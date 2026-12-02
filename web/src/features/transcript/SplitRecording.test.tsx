@@ -41,6 +41,7 @@ describe('split a recording', () => {
       at_ms: 131_500,
       discard_after: false,
     })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
   it('refuses a point with less than 30 s on a side and can discard the part after the cut', async () => {

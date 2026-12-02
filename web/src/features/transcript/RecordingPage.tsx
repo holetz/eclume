@@ -101,9 +101,10 @@ export function RecordingPage() {
           startMs={startMs}
           audioDeleted={Boolean(data.audio_deleted_at)}
         >
-          {/* Inside the playback: the dialog offers the player's current position as a cut point. */}
+          {/* Inside the playback: the dialog offers the player's current position as a cut point. Keyed by the
+              recording, so the dialog closes when the split opens the first new recording. */}
           <div className={styles.tools}>
-            <SplitRecording recording={data} markers={markers.data ?? []} />
+            <SplitRecording key={data.id} recording={data} markers={markers.data ?? []} />
           </div>
           {data.transcript_id !== null && (
             <>
