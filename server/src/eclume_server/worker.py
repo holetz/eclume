@@ -35,6 +35,7 @@ from eclume_engines.registro import configurar_logs, contexto_do_job
 from eclume_server.agenda_types import ensure_type, run_detect
 from eclume_server.agent_actions import run_agent_action_job
 from eclume_server.agent_sessions import run_agent_turn_job
+from eclume_server.audio_cut import cut
 from eclume_server.audio_retention import purge_due_audio
 from eclume_server.base_chat import run_base_chat_job
 from eclume_server.config import Settings, get_settings
@@ -53,6 +54,7 @@ from eclume_server.queue import (
     step_job_id,
 )
 from eclume_server.resume import resume
+from eclume_server.splits import run_split
 from eclume_server.stalled import INGEST_FAILED, INGEST_FAILED_MESSAGE, reap
 from eclume_server.storage import Storage
 from eclume_server.storage_deletions import drain, reconcile
@@ -70,6 +72,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("eclume_server.worker")
 AGENT_ACTION_TIMEOUT_S = 600
 SUMMARIZE_TIMEOUT_S = 30 * 60
+# Below `splits.STALE_AFTER`, so a split still running is never failed by a new request.
+SPLIT_TIMEOUT_S = 25 * 60
 SUMMARIZE_MAX_TRIES = 500
 # Slots of the `eclume:default` worker (arq's default, made explicit): only ingestion, failures and sweeps.
 DEFAULT_MAX_JOBS = 10
@@ -370,6 +374,12 @@ async def base_chat(ctx: dict[str, Any], chat_id: str) -> str:
     return result
 
 
+async def split_recording(ctx: dict[str, Any], split_id: str) -> str:
+    """Split a recording after the fact (`splits.py`): cut, upload the parts and swap the original for them."""
+    cutter = ctx.get("audio_cutter") or cut
+    return await run_split(ctx["engine"], ctx["storage"], ctx["redis"], split_id, cutter)
+
+
 async def expire_uploads(ctx: dict[str, Any]) -> int:
     """Abort the in-progress uploads that are past their deadline."""
     now = datetime.now(UTC)
@@ -491,6 +501,8 @@ def worker_settings(settings: Settings) -> dict[str, Any]:
             func(ingest_transcript, max_tries=RETURN_MAX_TRIES),
             func(transcription_failed, max_tries=RETURN_MAX_TRIES),
             purge_embedding_objects,
+            # A failed split leaves the original as it was and the user asks again: one attempt.
+            func(split_recording, max_tries=1, timeout=SPLIT_TIMEOUT_S),
         ],
         "cron_jobs": [
             cron(expire_uploads, minute={0, 30}, run_at_startup=False),

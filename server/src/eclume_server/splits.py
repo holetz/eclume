@@ -8,25 +8,39 @@ untouched. Rules in docs/standards/code/server-nucleo.md.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hashlib
+import logging
+import tempfile
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 
+from eclume_server.audio_cut import AUDIO_CUT_FAILED, cut
 from eclume_server.db import tables as t
-from eclume_server.db.session import user_tx
+from eclume_server.db.session import system_tx, user_tx
+from eclume_server.dispatch import next_for
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
-from eclume_server.recordings import lock_recording
+from eclume_server.recordings import insert_job, lock_recording
+from eclume_server.storage import audio_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from uuid import UUID
 
-    from sqlalchemy.ext.asyncio import AsyncConnection
+    from arq import ArqRedis
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from eclume_server.context import AppContext
     from eclume_server.serialize import Row
+    from eclume_server.storage import Storage
+
+log = logging.getLogger("eclume_server.splits")
 
 # Each part keeps at least this much audio.
 MIN_PART_MS = 30_000
@@ -126,3 +140,157 @@ async def get_split(ctx: AppContext, user_id: UUID, split_id: UUID) -> dict[str,
     if row is None:
         raise not_found("Split does not exist or is not accessible.")
     return split_json(row)
+
+
+# --- the cut (CPU worker) ---------------------------------------------------------------------------
+
+RECORDING_CHANGED = "recording_changed"
+RECORDING_GONE = "recording_gone"
+PART_CONTENT_TYPE = "audio/ogg"
+# Copied from the original to each part as they are.
+_COPIED = ("owner_id", "kind", "source", "recorded_at_source", "language", "tags", "collection_ids")
+_COPIED_TOO = ("collections_origin", "metadata", "capture")
+
+type Cutter = Callable[..., list[Path]]
+
+
+class SplitAbortedError(Exception):
+    """The split cannot go on; `code` is the split's error."""
+
+    def __init__(self, code: str, message: str) -> None:
+        """The split's error `code` and its message."""
+        super().__init__(message)
+        self.code = code
+
+
+async def _claim(conn: AsyncConnection, split_id: str) -> Row | None:
+    """Lock the open split and mark it `running`; `None` when it is already finished."""
+    s = t.recording_splits.c
+    row = (await conn.execute(select(t.recording_splits).where(s.id == split_id).with_for_update())).mappings().first()
+    if row is None or row["state"] not in OPEN_STATES:
+        return None
+    await conn.execute(
+        update(t.recording_splits).where(s.id == split_id).values(state="running", started_at=datetime.now(UTC))
+    )
+    return row
+
+
+async def _original(conn: AsyncConnection, split: Row, *, lock: bool) -> Row:
+    """The original recording, still splittable as when the split was asked, or `SplitAbortedError`."""
+    query = select(t.recordings).where(t.recordings.c.id == split["recording_id"])
+    recording = (await conn.execute(query.with_for_update() if lock else query)).mappings().first()
+    if recording is None:
+        raise SplitAbortedError(RECORDING_GONE, "The recording was deleted before the split ended.")
+    jobs = t.transcription_jobs.c
+    open_job = (
+        await conn.execute(
+            select(jobs.id).where(jobs.recording_id == recording["id"], jobs.state.in_(OPEN_STATES)).limit(1)
+        )
+    ).first()
+    if recording["status"] not in SPLITTABLE or open_job is not None or recording["audio_key"] is None:
+        raise SplitAbortedError(RECORDING_CHANGED, "A transcription started or the audio was deleted meanwhile.")
+    return recording
+
+
+def _digest(path: Path) -> str:
+    sha = hashlib.sha256()
+    with path.open("rb") as audio:
+        for chunk in iter(lambda: audio.read(1 << 20), b""):
+            sha.update(chunk)
+    return f"sha256:{sha.hexdigest()}"
+
+
+def _part_values(original: Row, split: Row, index: int, path: Path) -> dict[str, Any]:
+    at_ms = split["at_ms"]
+    first = index == 0
+    alone = len(split["part_ids"]) == 1
+    part_id = split["part_ids"][index]
+    return {
+        "id": part_id,
+        **{column: original[column] for column in (*_COPIED, *_COPIED_TOO)},
+        "title": original["title"] if alone else f"{original['title']} ({index + 1}/2)",
+        "status": "queued",
+        "recorded_at": original["recorded_at"] if first else original["recorded_at"] + timedelta(milliseconds=at_ms),
+        "duration_ms": at_ms if first else original["duration_ms"] - at_ms,
+        "size_bytes": path.stat().st_size,
+        "content_type": PART_CONTENT_TYPE,
+        "content_hash": _digest(path),
+        "audio_key": audio_key(original["owner_id"], part_id),
+    }
+
+
+async def _move_markers(conn: AsyncConnection, original: Row, split: Row) -> None:
+    """The markers before the cut go to the first part; the rest, rebased, to the second (or away)."""
+    m = t.markers.c
+    rows = (await conn.execute(select(t.markers).where(m.recording_id == original["id"]))).mappings().all()
+    at_ms = split["at_ms"]
+    for row in rows:
+        before = row["at_ms"] < at_ms
+        if not before and split["discard_after"]:
+            continue
+        values = {
+            column: row[column]
+            for column in ("owner_id", "client_id", "note", "device_name", "created_by", "created_at")
+        }
+        await conn.execute(
+            insert(t.markers).values(
+                **values,
+                recording_id=split["part_ids"][0 if before else 1],
+                at_ms=row["at_ms"] if before else row["at_ms"] - at_ms,
+            )
+        )
+
+
+async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> None:
+    """Re-check the original, insert the parts, their markers and jobs, delete it and close the split."""
+    original = await _original(conn, split, lock=True)
+    for index, path in enumerate(parts):
+        await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
+    await _move_markers(conn, original, split)
+    for part_id in split["part_ids"]:
+        await insert_job(conn, {"id": part_id, "owner_id": original["owner_id"], "language": original["language"]}, 1)
+    # The trigger queues the original's audio and artifacts for deletion in this transaction.
+    await conn.execute(delete(t.recordings).where(t.recordings.c.id == original["id"]))
+    await conn.execute(
+        update(t.recording_splits)
+        .where(t.recording_splits.c.id == split["id"])
+        .values(state="done", finished_at=datetime.now(UTC))
+    )
+
+
+async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, split_id: str, cutter: Cutter = cut) -> str:
+    """The `split_recording` job: cut, upload, then swap the original for its parts in one transaction."""
+    async with system_tx(engine) as conn:
+        split = await _claim(conn, split_id)
+        if split is None:
+            return "finished"
+        try:
+            original = await _original(conn, split, lock=False)
+        except SplitAbortedError as exc:
+            await fail_split(conn, split_id, exc.code, str(exc))
+            return exc.code
+    keys = [audio_key(original["owner_id"], part_id) for part_id in split["part_ids"]]
+    try:
+        with tempfile.TemporaryDirectory(prefix="eclume-split-") as work:
+            workdir = Path(work)
+            source = workdir / "source"
+            await storage.download_to(original["audio_key"], source)
+            parts = await asyncio.to_thread(
+                cutter, source, split["at_ms"], original["duration_ms"], workdir, keep_after=not split["discard_after"]
+            )
+            for path, key in zip(parts, keys, strict=True):
+                await storage.upload_from(path, key, PART_CONTENT_TYPE)
+            async with system_tx(engine) as conn:
+                await _commit_parts(conn, split, parts)
+    except Exception as exc:
+        # Every failure leaves the original as it was and fails the split.
+        code = getattr(exc, "code", None)
+        code = code if code in {AUDIO_CUT_FAILED, RECORDING_CHANGED, RECORDING_GONE} else STORAGE_FAILED
+        log.warning("split %s failed: %s", split_id, code, exc_info=code == STORAGE_FAILED)
+        async with system_tx(engine) as conn:
+            await fail_split(conn, split_id, code, str(exc)[:500] or code)
+        with contextlib.suppress(Exception):
+            await storage.delete_keys(keys)
+        return code
+    await next_for(engine, redis, original["owner_id"])
+    return "done"
