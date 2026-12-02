@@ -5,10 +5,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
-use eclume_detect::{default_policy, Action, AppKey, AutoRecorder, Policy, Recording};
+use eclume_detect::{
+    default_policy, Action, AppKey, AutoRecorder, Condition, Guard, GuardAction, GuardConfig,
+    Observation, Policy, Recording,
+};
 use eclume_recorder::session::{self, ActiveRecording, RecorderConfig, StartOptions, StopReason};
 use eclume_recorder::{AudioSource, Mixer, SilenceDetector, SourceState};
 use eclume_recorder::{
@@ -105,6 +108,30 @@ pub enum Reaped {
     NoteDiscarded,
 }
 
+/// What [`AppState::watch_guard`] did to the current meeting recording.
+#[derive(Debug)]
+pub enum GuardEvent {
+    /// Asked whether to keep recording (and marked where the condition began).
+    Asked(Condition),
+    /// The asked condition cleared: the question goes away.
+    Withdrawn,
+    /// Nobody answered: the recording stopped, trimmed after the condition began.
+    Stopped {
+        recording: Box<QueuedRecording>,
+        condition: Condition,
+    },
+}
+
+/// The forgotten-recording question awaiting an answer, for the window and tray.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GuardQuestion {
+    pub condition: Condition,
+    /// Why it asks, in the app language.
+    pub reason: String,
+    /// Time left before the recording stops.
+    pub stops_in_ms: u64,
+}
+
 /// Meter for the current voice note, for the window.
 #[derive(Clone, Debug, Serialize)]
 pub struct NoteMeter {
@@ -196,6 +223,8 @@ pub struct StatusView {
     pub account: Option<Account>,
     /// Microphone in the current recording has been unavailable for over 5 s (reconnecting).
     pub mic_lost: bool,
+    /// "Still recording?" question of the forgotten-recording guard awaiting an answer.
+    pub pending_guard: Option<GuardQuestion>,
 }
 
 /// "Test connection": who the server recognizes and when the last upload occurred.
@@ -275,6 +304,8 @@ pub struct SettingsView {
     pub mirror_transcripts: bool,
     /// Silence that ends a voice note, in seconds; `None` means "Never".
     pub note_silence_s: Option<u32>,
+    /// Forgotten-recording guard; a `null` threshold means "Never".
+    pub guard: GuardConfig,
 }
 
 /// What settings sends on save.
@@ -335,6 +366,9 @@ pub struct SettingsInput {
     /// Voice note silence stop in seconds, `0` for "Never"; missing keeps the current value.
     #[serde(default)]
     pub note_silence_s: Option<u32>,
+    /// Forgotten-recording guard; missing keeps the current one.
+    #[serde(default)]
+    pub guard: Option<GuardConfig>,
 }
 
 /// Synced folder status, for the window tab.
@@ -376,6 +410,8 @@ struct Inner {
     mic_lost: bool,
     /// Who started `active`.
     origin: Option<Origin>,
+    /// Forgotten-recording guard of `active`, for meeting recordings only.
+    guard: Option<Guard>,
     /// A start is in progress (opening devices), outside the lock.
     starting: bool,
     syncing: bool,
@@ -604,6 +640,7 @@ impl AppState {
                 stopping: None,
                 mic_lost: false,
                 origin: None,
+                guard: None,
                 starting: false,
                 syncing: false,
                 config,
@@ -705,6 +742,16 @@ impl AppState {
             connection: connection(&inner),
             account: inner.config.account.clone(),
             mic_lost: inner.mic_lost,
+            pending_guard: current.and(inner.guard.as_ref()).and_then(|guard| {
+                let condition = guard.pending()?;
+                Some(GuardQuestion {
+                    condition,
+                    reason: locale.guard_reason(condition, &inner.config.guard),
+                    stops_in_ms: guard.stops_in(Instant::now()).map_or(0, |left| {
+                        u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
+                    }),
+                })
+            }),
         })
     }
 
@@ -899,6 +946,7 @@ impl AppState {
                 .list("missing", opened.missing)
                 .text(locale)
         });
+        inner.guard = (active.kind() == Kind::Meeting).then(Guard::new);
         inner.active = Some(active);
         inner.mic_lost = false;
         inner.origin = Some(origin);
@@ -910,6 +958,13 @@ impl AppState {
     /// `rename`); under the queue, hands it over. The window and tray remain responsive;
     /// stopping again in the meantime returns [`Busy`].
     pub fn stop_recording(&self) -> Result<QueuedRecording> {
+        self.stop_recording_trimmed(None)
+    }
+
+    /// [`Self::stop_recording`], dropping the audio after `cut_ms` when given (the guard's
+    /// unanswered stop): the closed file is trimmed before it is queued, and markers past the
+    /// new end move to it.
+    pub fn stop_recording_trimmed(&self, cut_ms: Option<i64>) -> Result<QueuedRecording> {
         let active = {
             let mut inner = self.inner()?;
             let Some(active) = inner.active.take() else {
@@ -925,13 +980,23 @@ impl AppState {
             });
             active
         };
-        let result = active
-            .close()
-            .and_then(|closed| closed.deliver(&*self.lock_queue()?));
+        let result = active.close().and_then(|closed| {
+            let closed = match cut_ms {
+                Some(at_ms) => closed.trim_to(at_ms),
+                None => closed,
+            };
+            let queue = self.lock_queue()?;
+            let recording = closed.deliver(&queue)?;
+            if let (Some(_), Some(duration_ms)) = (cut_ms, recording.duration_ms) {
+                queue.clamp_markers(&recording.id, duration_ms)?;
+            }
+            Ok(recording)
+        });
         let mut inner = self.inner()?;
         inner.stopping = None;
         inner.mic_lost = false;
         inner.origin = None;
+        inner.guard = None;
         if let Err(err) = &result {
             let locale = resolved_locale(&inner.config);
             inner.notice = Some(
@@ -1038,6 +1103,87 @@ impl AppState {
             _ => return Ok(None),
         };
         Ok(Some(change))
+    }
+
+    /// Ticks the forgotten-recording guard of the current meeting recording with what it and
+    /// detection observe now: asks (marking where the condition began), withdraws, or stops an
+    /// unanswered one, trimmed. Called by the reaper every second.
+    pub fn watch_guard(&self, now: Instant) -> Result<Option<GuardEvent>> {
+        let obs = {
+            let inner = self.inner()?;
+            match (&inner.active, &inner.guard) {
+                (Some(active), Some(_)) => {
+                    let progress = active.progress();
+                    Observation {
+                        audio_ms: progress.position_ms(),
+                        silence_ms: progress.silence_ms(),
+                        meeting: inner.auto.meeting().is_some(),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        };
+        self.guard_tick(now, obs)
+    }
+
+    /// [`Self::watch_guard`] with the observation given (tests drive it without hours of audio).
+    fn guard_tick(&self, now: Instant, obs: Observation) -> Result<Option<GuardEvent>> {
+        let mut inner = self.inner()?;
+        let Inner {
+            active,
+            guard,
+            config,
+            ..
+        } = &mut *inner;
+        let (Some(active), Some(guard)) = (active.as_ref(), guard.as_mut()) else {
+            return Ok(None);
+        };
+        let locale = resolved_locale(config);
+        let id = active.id().to_string();
+        match guard.tick(now, obs, &config.guard) {
+            GuardAction::None => Ok(None),
+            GuardAction::Withdraw => {
+                log::info!("recording {id}: guard question withdrawn");
+                Ok(Some(GuardEvent::Withdrawn))
+            }
+            GuardAction::Ask {
+                condition,
+                since_ms,
+            } => {
+                if let (Some(at_ms), Some(note)) = (since_ms, locale.guard_marker(condition)) {
+                    self.lock_queue()?.add_marker(&id, at_ms, Some(note))?;
+                }
+                log::info!("recording {id}: guard asks ({condition:?}, since {since_ms:?} ms)");
+                Ok(Some(GuardEvent::Asked(condition)))
+            }
+            GuardAction::Stop { condition, cut_ms } => {
+                let reason = locale.guard_reason(condition, &config.guard);
+                drop(inner);
+                log::warn!(
+                    "recording {id}: guard stops it unanswered ({condition:?}, cut {cut_ms:?} ms)"
+                );
+                let recording = self.stop_recording_trimmed(cut_ms)?;
+                let mut inner = self.inner()?;
+                inner.notice = Some(format!("{} · {reason}", locale.texts().recording_stopped));
+                Ok(Some(GuardEvent::Stopped {
+                    recording: Box::new(recording),
+                    condition,
+                }))
+            }
+        }
+    }
+
+    /// Answer to the guard question: keep recording (the condition is snoozed) or stop now
+    /// (untrimmed). Returns the stopped recording; `None` when keeping or with nothing pending.
+    pub fn answer_guard(&self, keep: bool) -> Result<Option<QueuedRecording>> {
+        let answered = {
+            let mut inner = self.inner()?;
+            inner.guard.as_mut().is_some_and(|guard| guard.answer(keep))
+        };
+        if !answered || keep {
+            return Ok(None);
+        }
+        self.stop_recording().map(Some)
     }
 
     /// Closes recordings left in `recording` without a live session (`.part` was stuck on stop),
@@ -1407,6 +1553,7 @@ impl AppState {
             mirror_dir: config.mirror.dir.clone(),
             mirror_transcripts: config.mirror.transcripts,
             note_silence_s: config.note_silence_s,
+            guard: config.guard,
             shortcut_mode: inner.shortcut_mode.clone(),
             shortcuts: ShortcutAction::ALL
                 .into_iter()
@@ -1470,6 +1617,9 @@ impl AppState {
         }
         if let Some(seconds) = input.note_silence_s {
             next.note_silence_s = (seconds > 0).then_some(seconds);
+        }
+        if let Some(guard) = input.guard {
+            next.guard = guard;
         }
         if let Some(shortcuts) = input.shortcuts {
             next.shortcuts = Shortcuts {
@@ -2003,6 +2153,7 @@ mod tests {
             mirror_dir: None,
             mirror_transcripts: None,
             note_silence_s: None,
+            guard: None,
         }
     }
 
@@ -2345,6 +2496,187 @@ mod tests {
         );
         let recording = state.stop_recording().unwrap();
         assert_eq!(recording.meeting_app, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Waits until the current recording's source ran out, so its audio length is known.
+    fn wait_source_end(state: &AppState) {
+        for _ in 0..4_000 {
+            if state
+                .inner()
+                .unwrap()
+                .active
+                .as_ref()
+                .is_some_and(|active| active.is_finished())
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("source did not end");
+    }
+
+    fn obs(audio_ms: i64, silence_ms: i64, meeting: bool) -> Observation {
+        Observation {
+            audio_ms,
+            silence_ms,
+            meeting,
+        }
+    }
+
+    const GUARD_MIN: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn guard_asks_marks_and_stops_unanswered_trimming_the_tail() {
+        let (state, dir) = state_en("guarda-corte");
+        state.start_recording(|| mic(1_000, 6_000)).unwrap();
+        wait_source_end(&state);
+        let t0 = Instant::now();
+        assert!(state.guard_tick(t0, obs(500, 0, true)).unwrap().is_none());
+        // The meeting ended at 1 s of audio; people stayed silent from then on.
+        let gone = t0 + Duration::from_secs(1);
+        assert!(state
+            .guard_tick(gone, obs(1_000, 0, false))
+            .unwrap()
+            .is_none());
+        let asked = state
+            .guard_tick(gone + 3 * GUARD_MIN, obs(6_000, 5_000, false))
+            .unwrap();
+        assert!(matches!(
+            asked,
+            Some(GuardEvent::Asked(Condition::MeetingOver))
+        ));
+        let view = state.view().unwrap();
+        let question = view.pending_guard.unwrap();
+        assert_eq!(question.condition, Condition::MeetingOver);
+        assert_eq!(question.reason, "the meeting ended");
+        assert!(question.stops_in_ms <= 120_000);
+        let marker = view.last_marker.unwrap();
+        assert_eq!(marker.note.as_deref(), Some("meeting ended"));
+        assert_eq!(marker.at_ms, 1_000);
+        // A marker past the cut moves to the new end.
+        state.add_marker(Some("late".into())).unwrap();
+
+        let stopped = state
+            .guard_tick(gone + 5 * GUARD_MIN, obs(6_000, 5_000, false))
+            .unwrap();
+        let Some(GuardEvent::Stopped {
+            recording,
+            condition,
+        }) = stopped
+        else {
+            panic!("{stopped:?}");
+        };
+        assert_eq!(condition, Condition::MeetingOver);
+        let duration = recording.duration_ms.unwrap();
+        assert!((1_000..=2_100).contains(&duration), "{duration} ms kept");
+        let markers = state
+            .queue()
+            .lock()
+            .unwrap()
+            .markers(&recording.id)
+            .unwrap();
+        assert!(markers.iter().all(|m| m.at_ms <= duration), "{markers:?}");
+        let view = state.view().unwrap();
+        assert_eq!(view.status, AppStatus::Idle);
+        assert!(view.pending_guard.is_none());
+        assert_eq!(
+            view.notice.as_deref(),
+            Some("Recording stopped · the meeting ended")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn guard_question_is_withdrawn_and_keep_snoozes_it() {
+        let (state, dir) = state_en("guarda-manter");
+        state.start_recording(|| sine_sources(60)).unwrap();
+        let t0 = Instant::now();
+        let asked = state.guard_tick(t0, obs(16 * 60_000, 15 * 60_000, false));
+        assert!(matches!(
+            asked.unwrap(),
+            Some(GuardEvent::Asked(Condition::NoVoice))
+        ));
+        assert_eq!(
+            state.view().unwrap().pending_guard.unwrap().reason,
+            "no voice for 15 min"
+        );
+        assert_eq!(
+            state.view().unwrap().last_marker.unwrap().note.as_deref(),
+            Some("no voice since here")
+        );
+        // Voice again: the question goes away.
+        let withdrawn = state.guard_tick(t0 + Duration::from_secs(1), obs(16 * 60_000, 0, false));
+        assert!(matches!(withdrawn.unwrap(), Some(GuardEvent::Withdrawn)));
+        assert!(state.view().unwrap().pending_guard.is_none());
+
+        let t1 = t0 + 20 * GUARD_MIN;
+        state
+            .guard_tick(t1, obs(32 * 60_000, 15 * 60_000, false))
+            .unwrap();
+        assert!(state.answer_guard(true).unwrap().is_none());
+        assert!(state.view().unwrap().pending_guard.is_none());
+        // Snoozed: the same silence, past the answer deadline, neither asks nor stops.
+        assert!(state
+            .guard_tick(t1 + 10 * GUARD_MIN, obs(42 * 60_000, 25 * 60_000, false))
+            .unwrap()
+            .is_none());
+        assert_eq!(state.status().unwrap(), AppStatus::Recording);
+        assert!(
+            state.answer_guard(false).unwrap().is_none(),
+            "nothing pending"
+        );
+
+        // Stop now: stops untrimmed.
+        state
+            .guard_tick(t1 + 30 * GUARD_MIN, obs(60 * 60_000, 15 * 60_000, false))
+            .unwrap();
+        state
+            .guard_tick(t1 + 31 * GUARD_MIN, obs(61 * 60_000, 0, false))
+            .unwrap();
+        state
+            .guard_tick(t1 + 50 * GUARD_MIN, obs(80 * 60_000, 15 * 60_000, false))
+            .unwrap();
+        assert!(state.view().unwrap().pending_guard.is_some());
+        assert!(state.answer_guard(false).unwrap().is_some());
+        assert_eq!(state.status().unwrap(), AppStatus::Idle);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn voice_notes_have_no_guard_and_settings_save_it() {
+        let (state, dir) = state_en("guarda-config");
+        state.toggle_note(|| mic(1_000, 60_000)).unwrap();
+        assert!(state
+            .guard_tick(Instant::now(), obs(16 * 60_000, 15 * 60_000, false))
+            .unwrap()
+            .is_none());
+        state.stop_recording().unwrap();
+
+        assert_eq!(state.settings().unwrap().guard, GuardConfig::default());
+        let mut input = settings_input(&state);
+        input.guard = Some(GuardConfig {
+            enabled: true,
+            meeting_over_minutes: Some(5),
+            silence_minutes: None,
+            max_hours: Some(8),
+        });
+        state.save_settings(input).unwrap();
+        let saved = Config::load(&dir.join("config.json"));
+        assert_eq!(saved.guard.silence_minutes, None);
+        assert_eq!(state.settings().unwrap().guard.max_hours, Some(8));
+        // Missing keeps the current guard; out of range is refused.
+        state.save_settings(settings_input(&state)).unwrap();
+        assert_eq!(
+            state.settings().unwrap().guard.meeting_over_minutes,
+            Some(5)
+        );
+        let mut bad = settings_input(&state);
+        bad.guard = Some(GuardConfig {
+            max_hours: Some(48),
+            ..GuardConfig::default()
+        });
+        assert!(state.save_settings(bad).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
