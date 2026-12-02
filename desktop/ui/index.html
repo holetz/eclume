@@ -112,6 +112,17 @@
         </div>
       </div>
 
+      <div class="tray-section" id="guard" hidden>
+        <div class="alert alert-warning">
+          <span class="alert-title" data-i18n="home.guardTitle">Still recording?</span>
+          <span id="guard-text"></span>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" id="guard-keep" data-i18n="home.guardKeep">Keep recording</button>
+          <button type="button" class="btn btn-secondary" id="guard-stop" data-i18n="home.guardStop">Stop now</button>
+        </div>
+      </div>
+
       <div class="tray-section">
         <div class="row row-between">
           <span class="kicker" data-i18n="home.uploadQueue">Upload queue</span>
@@ -367,6 +378,47 @@
           <span class="text-muted small"
             data-i18n="settings.meetingStopHint">Automatic recording stops when the meeting ends. A recording you start continues until you stop it.</span
           >
+        </div>
+        <div class="tray-section tray-section-list" id="guard-settings">
+          <label class="switch"><input type="checkbox" id="guard-enabled" /><span class="track"></span><span data-i18n="settings.guard">Stop forgotten recordings</span></label>
+          <span class="text-muted small"
+            data-i18n="settings.guardHint">Asks first; with no answer in 2 min, the recording stops and the silent end is dropped.</span
+          >
+          <div class="list" id="guard-thresholds">
+            <div class="list-row">
+              <span class="list-row-title" data-i18n="settings.guardMeetingOver">After the meeting ends</span>
+              <span class="list-row-actions">
+                <span class="seg" role="radiogroup" aria-label="After the meeting ends" data-i18n-aria-label="settings.guardMeetingOver" id="guard-meeting-over">
+                  <label class="seg-opt"><input type="radio" name="guard-meeting-over" value="3" />3 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-meeting-over" value="5" />5 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-meeting-over" value="10" />10 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-meeting-over" value="never" /><span data-i18n="settings.never">Never</span></label>
+                </span>
+              </span>
+            </div>
+            <div class="list-row">
+              <span class="list-row-title" data-i18n="settings.guardSilence">Without voice</span>
+              <span class="list-row-actions">
+                <span class="seg" role="radiogroup" aria-label="Without voice" data-i18n-aria-label="settings.guardSilence" id="guard-silence">
+                  <label class="seg-opt"><input type="radio" name="guard-silence" value="10" />10 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-silence" value="15" />15 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-silence" value="30" />30 min</label>
+                  <label class="seg-opt"><input type="radio" name="guard-silence" value="never" /><span data-i18n="settings.never">Never</span></label>
+                </span>
+              </span>
+            </div>
+            <div class="list-row">
+              <span class="list-row-title" data-i18n="settings.guardMaxHours">Longer than</span>
+              <span class="list-row-actions">
+                <span class="seg" role="radiogroup" aria-label="Longer than" data-i18n-aria-label="settings.guardMaxHours" id="guard-max-hours">
+                  <label class="seg-opt"><input type="radio" name="guard-max-hours" value="2" />2 h</label>
+                  <label class="seg-opt"><input type="radio" name="guard-max-hours" value="4" />4 h</label>
+                  <label class="seg-opt"><input type="radio" name="guard-max-hours" value="8" />8 h</label>
+                  <label class="seg-opt"><input type="radio" name="guard-max-hours" value="never" /><span data-i18n="settings.never">Never</span></label>
+                </span>
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 

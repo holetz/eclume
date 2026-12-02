@@ -78,6 +78,7 @@
         recording_app: null,
         meeting: null,
         pending_ask: null,
+        pending_guard: null,
         counts: { recording: 0, pending: 0, syncing: 0, synced: 3, failed: 0 },
         web_url: "https://192.0.2.10:8443",
         notice: null,
@@ -129,6 +130,7 @@
         mirror_dir: null,
         mirror_transcripts: true,
         note_silence_s: 4,
+        guard: { enabled: true, meeting_over_minutes: 3, silence_minutes: 15, max_hours: 4 },
       },
       mirror: { running: false, last_sync_ms: null, last_error: null, last: null },
       recent: { items: [], fetched_at: now, error: null },
@@ -231,6 +233,10 @@
         { client_id: "m1", recording_id: "r1", at_ms: 125_000, note: "decisão do orçamento", created_at: now - 60_000 },
       ];
       syncMarkers(e);
+    },
+    guard(e) {
+      scenarios.isRecording(e);
+      e.status.pending_guard = { condition: "no_voice", reason: "no voice for 15 min", stops_in_ms: 95_000 };
     },
     prompt(e) {
       e.status.meeting = { app: "zoom", label: "Zoom" };
@@ -373,6 +379,14 @@
       e.status.pending_ask = null;
       return null;
     },
+    answer_guard(e, { keep }) {
+      e.guardAnswer = keep;
+      e.status.pending_guard = null;
+      if (!keep) {
+        Object.assign(e.status, { status: "idle", recording_id: null, recording_started_at: null });
+      }
+      return null;
+    },
     toggle_recording(e) {
       if (e.status.status === "recording") {
         Object.assign(e.status, { status: "idle", recording_id: null, recording_started_at: null, recording_auto: false, recording_app: null });
@@ -442,6 +456,11 @@
       const mirrorDir = input.mirror_dir === undefined ? e.settings.mirror_dir : input.mirror_dir || null;
       const mirrorEnabled = input.mirror_enabled ?? e.settings.mirror_enabled;
       if (mirrorEnabled && !mirrorDir) throw "Escolha a pasta dos resumos para ligar a sincronização";
+      const guard = input.guard ?? e.settings.guard;
+      const within = (value, min, max) => value == null || (value >= min && value <= max);
+      if (!within(guard.meeting_over_minutes, 1, 120) || !within(guard.silence_minutes, 1, 240) || !within(guard.max_hours, 1, 24)) {
+        throw "parar gravações esquecidas: use de 1 a 120 min após a reunião, de 1 a 240 min sem voz e de 1 a 24 h, ou Nunca";
+      }
       e.lastInput = input;
       e.settings = {
         ...e.settings,
@@ -463,6 +482,7 @@
         mirror_enabled: mirrorEnabled,
         mirror_dir: mirrorDir,
         mirror_transcripts: input.mirror_transcripts ?? e.settings.mirror_transcripts,
+        guard,
         shortcuts: input.shortcuts
           ? e.settings.shortcuts.map((a) => ({ ...a, keys: input.shortcuts[a.action] }))
           : e.settings.shortcuts,

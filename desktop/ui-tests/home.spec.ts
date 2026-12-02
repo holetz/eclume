@@ -65,6 +65,25 @@ test("meeting prompt offers Record and Not now", async ({ open }) => {
   expect(made).toContainEqual({ command: 'answer_meeting', args: { record: false } })
 })
 
+test("the forgotten-recording question offers Keep recording and Stop now", async ({ open }) => {
+  const page = await open('guard')
+  await expect(page.locator('#guard')).toBeVisible()
+  await expect(page.locator('#guard .alert-title')).toHaveText('Ainda gravando?')
+  await expect(page.locator('#guard-text')).toHaveText('no voice for 15 min · para em 2 min')
+  await expect(page.locator('#guard-keep')).toHaveText('Continuar gravando')
+  await page.locator('#guard-keep').click()
+  await expect(page.locator('#guard')).toBeHidden()
+  expect(await calls(page)).toContainEqual({ command: 'answer_guard', args: { keep: true } })
+})
+
+test("Stop now on the forgotten-recording question stops the recording", async ({ open }) => {
+  const page = await open('guard')
+  await page.locator('#guard-stop').click()
+  await expect(page.locator('#guard')).toBeHidden()
+  await expect(page.locator('#record')).toHaveAttribute('aria-pressed', 'false')
+  expect(await calls(page)).toContainEqual({ command: 'answer_guard', args: { keep: false } })
+})
+
 test("the queue shows vocabulary badges, voice note, import and visible error", async ({ open }) => {
   const page = await open('queue')
   const rows = page.locator('#queue li')

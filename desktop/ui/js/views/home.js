@@ -118,6 +118,7 @@ export function mount(section, app) {
   const row = $("#line-status", section);
   const record = $("#record", section);
   const prompt = $("#prompt", section);
+  const guard = $("#guard", section);
   const queue = $("#queue", section);
   const notice = $("#notice", section);
   const note = $("#note", section);
@@ -263,6 +264,8 @@ export function mount(section, app) {
   $("#open-settings", section).addEventListener("click", () => app.go("settings"));
   $("#prompt-record", section).addEventListener("click", () => execute("answer_meeting", { record: true }));
   $("#prompt-now-no", section).addEventListener("click", () => execute("answer_meeting", { record: false }));
+  $("#guard-keep", section).addEventListener("click", () => execute("answer_guard", { keep: true }));
+  $("#guard-stop", section).addEventListener("click", () => execute("answer_guard", { keep: false }));
   $("#account-server", section).addEventListener("click", (event) => {
     event.preventDefault();
     execute("open_web");
@@ -390,6 +393,13 @@ export function mount(section, app) {
       prompt.hidden = !state.pending_ask;
       if (state.pending_ask) {
         $("#prompt-text", prompt).textContent = t("home.prompt", { app: state.pending_ask.label });
+      }
+
+      const question = state.pending_guard;
+      guard.hidden = !question;
+      if (question) {
+        const minutes = Math.max(1, Math.ceil(question.stops_in_ms / 60000));
+        $("#guard-text", guard).textContent = t("home.guardText", { reason: question.reason, minutes });
       }
 
       drawNotice(state);

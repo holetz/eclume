@@ -1,5 +1,5 @@
 // Tabbed settings, as in the DS: General (appearance, autostart and notifications), opened
-// by default; Meetings (detection and per-app policy, including automatic stopping), Audio
+// by default; Meetings (detection, per-app policy and the forgotten-recording guard), Audio
 // (microphone, system audio, per-source level test, global shortcuts and silence stop),
 // Storage (retention, local folder, space and retrying failed uploads), Sync (the folder
 // mirroring summaries and transcripts, its state and Sync now), and Server (the account
@@ -81,6 +81,13 @@ export function folderText(config, state) {
   return ["synced", t("settings.folder.synced", { time, loaded })];
 }
 
+/** The guard threshold radio groups and the `guard` field each one sets. */
+const GUARD_FIELDS = [
+  ["guard-meeting-over", "meeting_over_minutes"],
+  ["guard-silence", "silence_minutes"],
+  ["guard-max-hours", "max_hours"],
+];
+
 /** What `save_settings` receives, from the `settings` result and the changes. */
 export function input(config, changes = {}) {
   return {
@@ -144,6 +151,17 @@ export function mount(section, app) {
     const code = language && (LANGUAGE_CODES.has(language) ? language : language.split("-")[0]);
     const name = language && (LANGUAGE_CODES.has(code) ? t(`settings.languages.${code}`) : language);
     $("#language-default", section).textContent = name ? t("settings.accountDefaultNamed", { name }) : t("settings.accountDefault");
+  }
+
+  /** The forgotten-recording guard: the switch, and the thresholds only while it is on. */
+  function drawGuard() {
+    const guard = config.guard ?? { enabled: true, meeting_over_minutes: 3, silence_minutes: 15, max_hours: 4 };
+    $("#guard-enabled", section).checked = guard.enabled;
+    $("#guard-thresholds", section).hidden = !guard.enabled;
+    for (const [name, field] of GUARD_FIELDS) {
+      const value = guard[field] == null ? "never" : String(guard[field]);
+      for (const option of section.querySelectorAll(`input[name="${name}"]`)) option.checked = option.value === value;
+    }
   }
 
   async function save(changes, success) {
@@ -403,6 +421,7 @@ export function mount(section, app) {
     for (const option of section.querySelectorAll('input[name="silence"]')) option.checked = option.value === silence;
     drawShortcuts();
     $("#detect", section).checked = config.detection_enabled;
+    drawGuard();
     replace($("#apps", section), config.apps.map(appRow));
 
     const retention = config.retention_days == null ? "forever" : config.retention_days === 0 ? "delete" : "days";
@@ -530,6 +549,14 @@ export function mount(section, app) {
   $("#config-back", section).addEventListener("click", () => app.back());
 
   $("#detect", section).addEventListener("change", (event) => save({ detection_enabled: event.target.checked }));
+  $("#guard-enabled", section).addEventListener("change", (event) => save({ guard: { ...config.guard, enabled: event.target.checked } }));
+  for (const [name, field] of GUARD_FIELDS) {
+    for (const option of section.querySelectorAll(`input[name="${name}"]`)) {
+      option.addEventListener("change", () =>
+        save({ guard: { ...config.guard, [field]: option.value === "never" ? null : Number(option.value) } }),
+      );
+    }
+  }
   $("#restore-defaults", section).addEventListener("click", (event) => {
     event.preventDefault();
     save({ policies: Object.fromEntries(config.apps.map((a) => [a.app, a.default_policy])) });
