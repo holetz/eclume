@@ -2,12 +2,12 @@
 type: project
 title: Production deploy on the GPU host
 description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation and coexistence with lumea.
-resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh
+resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh, deploy/test_redis_aof_reload.py
 tags: [deploy, producao, host, caddy, backup, runbook]
 timestamp: 2026-11-05
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151
+source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398
 maintainer: holetz
 ---
 
@@ -699,6 +699,17 @@ bash deploy/deploy.sh --context gpu-host --services "server caddy"   # only serv
 - **Disk:** `deploy.sh` shows the usage in `--plan`. To free space, run
   `docker --context gpu-host builder prune -f --filter until=720h`; never do `image prune -a`,
   because it would delete images of the personal services.
+- **Redis does not come back after a restart (502 on every page):** `redis` stays `Restarting` and its
+  log shows `-NOPERM ACLs rules changed between the moment the transaction was accumulated and the EXEC
+  call`, then `Bad file format reading the append only file`. Redis 7.4 replays the AOF's MULTI/EXEC
+  as `default`; a `user default off` with no grant refuses them (the outage of 2026-12-02). The
+  `redis-conf` line `user default off ~* &* +@all` prevents it, and `deploy/test_redis_aof_reload.py`
+  proves the reload. To recover, set the AOF aside (the data is transient: queues, progress and
+  heartbeats; an interrupted job is marked `worker_lost`/`job_lost` and retranscribed) and start again:
+  `"${P[@]}" stop redis`, then
+  `ssh holetz@192.168.15.199 'sudo mv /srv/eclume/redis /srv/eclume/redis.bad-$(date +%F) && sudo mkdir /srv/eclume/redis'`
+  (the whole folder, as in the cutover above, so `appendonlydir/` and `dump.rdb` go together),
+  then `"${P[@]}" up -d redis`; delete `redis.bad-*` once the stack is healthy.
 
 ## Coexistence with other services on the host
 
