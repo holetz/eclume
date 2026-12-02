@@ -13,33 +13,37 @@ in a spec are machine contracts — the `## Tasks` checkboxes and the one parsed
 
 ## Contents
 
-`.agents/quenching/bin/cq components read <this file>` returns the heading index; `--sections` addresses one.
+`components_read(verb="read", path=<this file>)` returns the heading index; `sections=[…]` addresses one.
 
 ## Writing a section through stdin
 
 <!-- rules -->
 
-`.agents/quenching/bin/cq specs section <slug> "<Heading>[,<Heading>…]" --write` (bodies on stdin) creates each heading in
+`specs_write(verb="section_write", spec=<slug>, sections=[{"heading": "<Heading>", "body": <body>}, …])` creates each heading in
 canonical position on first write, so creating and revising are the same call. An emptied section
 becomes an explicit `- none — <reason>`, never a deleted heading (§The explicit-none rule).
 
-**The bodies go on stdin as one heredoc, in the same call** — a scratch file, a `mkdir` and a `cat`
-are three turns buying what one already does, and a pass that filled six sections over six calls
-paid six round trips for one edit:
+**An empty body refuses** (exit 2, `sp-write-empty-body`, naming the empty headings) and writes
+nothing — an empty `body` in `sections`, or, on the CLI fallback, a tty stdin, a producer that
+failed upstream of the pipe, or a `## <Heading>` block with no body in the stream. `--clear` beside `--write` is the explicit ask that lets an empty body
+through and puts the template's guidance back under that heading; without `--write` it refuses
+(`sp-clear-without-write`).
 
-```bash
-.agents/quenching/bin/cq specs section "<slug>" "<Heading>,<Other Heading>" --write <<'BODY'
-## <Heading>
+**The bodies go in ONE call** — a scratch file, a `mkdir` and a `cat` are three turns buying what
+one already does, and a pass that filled six sections over six calls paid six round trips for one
+edit. `specs_write(verb="section_write", spec=<slug>, heading="<Heading>", body=<body>)` writes one heading; the
+N-heading write is the same tool with `sections`:
 
-<the drafted section, verbatim>
-
-## <Other Heading>
-
-<the other drafted section, verbatim>
-BODY
+```text
+specs_write(verb="section_write", spec=<slug>, sections=[
+  {"heading": "<Heading>", "body": "<the drafted section, verbatim>"},
+  {"heading": "<Other Heading>", "body": "<the other drafted section, verbatim>"}])
 ```
 
-Quote the delimiter (`<<'BODY'`) so nothing in the prose is expanded by the shell.
+A repeated heading or one outside the canonical thirteen refuses (exit 2) **without writing any of
+them**. With no server, the fallback is the CLI's stream — each body opened by its `## <Heading>`
+line on the stdin of `cq specs section "<slug>" "<Heading>,<Other Heading>" --write`, <!-- cli: fallback -->
+the heredoc delimiter quoted (`<<'BODY'`) so nothing in the prose is expanded by the shell.
 
 The `## <Heading>` lines in the stream are the delimiter, and the set they carry must equal the set
 declared on the command line — a mismatch, a repeat, or a heading outside the canonical thirteen
@@ -61,9 +65,9 @@ gave is worse than leaving the heading absent, because it looks decided. And nev
 of them at creation: a spec that did would derive as `designed` and clear the whole ready gate
 without anyone having thought anything.
 
-`.agents/quenching/bin/cq specs new <id>` stamps the frontmatter and `## Problem` alone, from
+`specs_write(verb="create", name=<id>)` stamps the frontmatter and `## Problem` alone, from
 `assets/specs/templates/spec.md`. Every other heading is created on first write by
-`.agents/quenching/bin/cq specs section <id> "<Heading>" --write`, in canonical position. Do not invent new top-level
+`specs_write(verb="section_write", spec=<id>, heading="<Heading>", body=<body>)`, in canonical position. Do not invent new top-level
 headings — one outside the canonical thirteen is a stray and `validate` flags it — and never paste
 this doctrine into the spec.
 
@@ -90,6 +94,7 @@ costs one line.
   produce, the fixtures, the invariants that must still hold. **Load-bearing**: a `## Tasks` item
   with no `verify:` line falls back to it. `- none — <reason>` here is a claim that the spec is
   unverifiable by construction — make it deliberately or fill the section in.
+  **A measured figure** (a count, a total, a largest item) enters only beside the command and the key that print it: no figure without its reproducing command. A contradiction between the figure and what the execute artifact prints is fixed here before conclude, never left only in `## Discoveries`.
 - **`## Design`** — each decision with the alternatives weighed and why this one, plus the binding
   contracts the design must not contradict (the relevant `docs/standards/`, the existing code
   shape, external limits). State a decision as a **durable rule**, not a diary entry: this is the
@@ -107,7 +112,7 @@ costs one line.
 ## `## Impact` — the parsed sub-heading
 
 <!-- rules -->
-Three sub-headings, and exactly one is machine-checked:
+Four sub-headings, and exactly one is machine-checked:
 
 ```markdown
 ### Standards this spec will write into docs/standards/
@@ -121,9 +126,14 @@ Three sub-headings, and exactly one is machine-checked:
 ### Product code this spec expects to touch
 
 - `src/auth/session.ts` — the mint/revoke path
+
+### Process surface this spec expects to touch
+
+- `quenching/references/specs-develop/artifacts.md` — declare the process surface scope
+- `quenching/skills/quenching-specs/SKILL.md` — route the revised authoring flow
 ```
 
-`.agents/quenching/bin/cq specs validate` parses **only the first sub-heading** (`parse_impact_standards`) and emits
+`specs_read(verb="validate")` parses **only the first sub-heading** (`parse_impact_standards`) and emits
 `sp-impact-uncovered` (warn) for any `docs/standards/**.md` path bulleted there that no `## Tasks`
 item names. Keep the heading text verbatim — it is the anchor.
 
@@ -131,14 +141,21 @@ A spec with no such sub-heading declares nothing and is never flagged — **the 
 writing the heading**. An unfilled `<placeholder>` declares nothing either.
 
 This sub-heading is also the **declared/emergent line**: a `docs/standards/` doc named here *and*
-by a task is written during execution; anything the work merely reveals is one `.agents/quenching/bin/cq specs discover`
+by a task is written during execution; anything the work merely reveals is one `specs_write(verb="discover")`
 line and is written at conclude
 ([execution-delegation.md](.agents/quenching/references/specs-execute/execution-delegation.md) §Declared
 versus emergent `knowledge/`).
 
+The process-surface sub-heading **declares scope for the human reviewer**, like the product-code
+one. It is **unparsed**: no validator reads it, and writing it is never itself a finding. **Every
+path it names gets a task** (§`## Tasks`). A declared surface path that no `## Tasks` item names is
+a review finding, not a validation error: the reader checks coverage; the only automation is the
+task's own `verify:`.
+
 <!-- rationale -->
-The other two are deliberately **not** parsed: they name paths the spec does not promise to write,
-and checking them would flag a spec for not delivering a doc it never claimed.
+The first sub-heading is parsed because it promises standards the spec will write. The three
+beyond it are deliberately **not** parsed: they name paths the spec does not promise to write as
+standards, and checking them would flag a spec for not delivering a standard it never claimed.
 
 ## `## Handoff` — small, and refreshed on events
 
@@ -152,8 +169,8 @@ closed section's block and never the whole `## Handoff`.
 It is warned on (not gated) once the ready gate is met, and it is rewritten on **four events** —
 the run pauses · a task is written blocked · a discovery is recorded · the run's last commit lands
 — rather than when someone judges it stale. What changed is what a rewrite touches, not when one
-happens: `.agents/quenching/bin/cq specs section <id> Handoff --write --scope global` for the evergreen block,
-`--scope current` for the block of whichever section still has open work — never both, and never a
+happens: `specs_write(verb="section_write", spec=<id>, heading="Handoff", scope="global", body=<body>)` for the evergreen block,
+`scope="current"` for the block of whichever section still has open work — never both, and never a
 closed section's.
 
 A section's block **closes** the moment its last task commits, but closing is not a fifth event:
@@ -167,7 +184,7 @@ tasks all land between two rewrite events never gets a block of its own at all, 
 Each of those four is a moment the executor *just finished doing something*, never one where it
 appraises something: that is the property that makes the rule survivable unattended, and it is what
 any future edit has to preserve. What a resumed run can derive on its own — which tasks are done,
-which commit carried each — lives in `git log` and in the `subjects` `.agents/quenching/bin/cq specs status` returns;
+which commit carried each — lives in `git log` and in the `subjects` `specs_read(verb="status")` returns;
 this section carries only what nothing derives.
 
 <!-- rationale -->
@@ -186,8 +203,8 @@ less often already fixed *when* the resend happened; this fixes *how much* each 
 ## `## Tasks`
 
 The implementation checklist `.agents/quenching/bin/cq specs` parses: checkboxes `- [ ] <id> <text>` grouped under
-`### N. <Section>` headings. `.agents/quenching/bin/cq specs task --spec <id> --check <id>` flips a box mechanically —
-never hand-edit the checkbox character.
+`### N. <Section>` headings. `specs_write(verb="task", spec=<id>, action="check", task=<id>)` flips a box mechanically —
+never hand-edit the checkbox character. After `approved`, `specs_write(verb="section_write", spec=<id>, heading="Tasks", body=<body>)` is append-only: it refuses (`sp-tasks-frozen`) when an existing id disappears or its text, `verify:`, `files:` or `cwd:` changes; scope leaves only through `specs_write(verb="task", action="descope", reason=…)`; a task rebuilt as another is descoped with `replaced_by=<id>`, which writes the `(dropped → <id>)` marker below so the verifier owes it no sha.
 
 Shape it so `/quenching-specs execute` can walk it top to bottom:
 
@@ -210,7 +227,9 @@ Shape it so `/quenching-specs execute` can walk it top to bottom:
   `authority`-graded when it lands. This is the pairing `sp-impact-uncovered` checks: **name the
   path in the task text** so the match is findable.
 - **Verification belongs in the list** — a task whose completion is "tests pass" or "the standard
-  is written and self-checks clean" is a task, not an implicit hope.
+  is written and self-checks clean" is a task, not an implicit hope. Each `### N.` that delivers
+  behavior a user observes carries at least one `verify:` that exercises it through the real surface
+  (the `cq <verb>` itself, the HTTP call, the browser where the target has one).
 - **What the merge owns is never written here.**
   A version bump, a changelog entry, a manifest re-stamp; the `/docs/` the work *revealed* rather
   than declared; and the cycle's own closing actions — all three belong to
@@ -266,25 +285,49 @@ while the task is being written. Declare the test beside the implementation it p
 only proof is the `verify:`, whose absence is the `sp-operational-no-verify` warning. It is how a
 redeploy, a `systemctl is-active` or the repository gate is declared without inventing a path, and
 the verifier accepts such a task without a commit sha because it has no path to hang one on. The
-readers that hand a task on carry `operational: true` beside `files: []` (`.agents/quenching/bin/cq specs next`,
-`.agents/quenching/bin/cq specs show --task`), and that flag — never the empty list — is what excuses the sha: a task with
+readers that hand a task on carry `operational: true` beside `files: []` (`specs_read(verb="next")`,
+`specs_read(verb="show", tasks=[…])`), and that flag — never the empty list — is what excuses the sha: a task with
 no `files:` line parses to the same `[]`, and only the flag tells the two apart.
 
-**Declare every generated mirror the diff changes.** A task that edits a translated source also
-rewrites what the generator emits from it. List each such derived output in the task's `files:`
-beside the source, whichever of these the diff changes: the surface a repository deploys into
-itself (`.agents/quenching/**`, `.agents/skills/**`, `.claude/skills/**`, `.opencode/agents/**`,
-`.agents/.quenching-deploy.json`), any other generated bundle with its `.generated-files.json` and
-`.generated-from.json`, `plugins/README.md`, and the goldens. The verifier executes nothing from the branch and discounts only the paths its audit
-proved a byte-for-byte copy of their source in a manifest-declared module: an undeclared derived
-output that is no such copy (a manifest, a hash index, a rewritten `plugin.json`, a golden) is an
-out-of-scope diff. Run the generators in the task, read what changed, and declare exactly that set.
+**An abandoned task replaced by another is marked `(dropped → <id>)`** in its checkbox line, naming
+the live task that delivered the work (`- [x] 1.3 Root por chamada (dropped → 1.6)`). `validate`
+refuses a target that is missing, the task itself or another dropped task (`sp-dropped-target`), and
+the readers that hand a task on carry `dropped: "<id>"`. The verifier excuses the abandoned task's
+missing sha only when the replacement is checked and carries its own; never point the abandoned task
+at the replacement's commit.
+
+**Declare the source, not the mirror.** A task lists in `files:` what it edits. What the deploy
+regenerates from it (the mirrors under `.agents/`, `.claude/`, `.opencode/` and the deploy manifest)
+is implicit in the verifier's scope check when a path under `quenching/` changed; run the
+generators in the task, but do not list their outputs. A derived output the deploy does not
+regenerate (a golden, a hand-written `plugin.json`) still has to be declared.
+
+**Two triggers bring derived files the author must declare up front.** A new published document
+under `docs/` brings `zensical.toml` (the nav), because the nav test refuses a page it does not
+list. A new `cq` verb cited in a skill, reference or agent body brings
+`quenching/assets/bin/quenching/mcp/catalog.py`, because the coverage test refuses a verb with no
+tool; the agent mirrors that catalog regenerates follow the paragraph above and are not listed.
+**A new verb in a pillar's parser brings the coverage pair too, cited or not**: it grows the CLI
+residue, so `quenching/assets/bin/quenching/mcp/coverage.py` (a catalog row or an `EXCEPTIONS`
+entry with its reason) and `quenching/tests/test_quenching_mcp_coverage.py` (the residue
+expectations) belong to the task that creates the verb.
+**A task that creates, moves, renames or deletes a module under `quenching/tests/fixtures/`, or
+changes the declared proof layers or cost contract, brings `quenching/README.md`**: the generated
+proof README lists the layers, the fixture-library modules and the cost contract — never the test
+modules — so only those go stale (`pf-readme-stale`) at the gate; a plain test module leaves the
+README untouched. The task declares the README in `files:` and regenerates it in its
+own body with `cq proof readme --write`, <!-- cli: no MCP tool for the proof README -->
+never leaving it to a corrective task or the conclude.
+Name them in the same task as the document or the citation: `## Tasks` is append-only after
+`approved`, so a path found at build time costs a corrective task.
 
 **Scope each `verify:` to what its own task could break** — not to what the repo can check. A gate
 that re-runs a check whose inputs the section could not have touched is a `verify:` written too
 wide, not a policy to be filtered at build time.
 
 **A Python test `verify:` takes the gate's form** — `python3 -m unittest discover -s <tests dir> -p test_x.py`, run from the repo root. `unittest <path to .py>` and `unittest tests.test_x` fail with `ModuleNotFoundError` when the test imports a sibling helper (`_paths`), because only `discover -s` puts the tests directory at the head of `sys.path`.
+
+**A `verify:` that covers a measured figure must match the figure, never only the key.** `grep '"skills"'` matches the key whatever the count; `grep '"total": 18552'` fails when the figure drifts.
 
 And **a `verify:` that cannot fail proves nothing when it passes.** Run each one against the tree
 *before* the fix and require it to exit non-zero; only then does its later exit 0 mean the task did
@@ -299,8 +342,9 @@ matching.
 ```
 
 Set it **here, at definition time** — execution never infers it. It is honoured only when the
-marked tasks' `files:` sets are provably disjoint and none writes into `knowledge/`, which
-`.agents/quenching/bin/cq specs parallel` checks mechanically. Serial is the default and needs no marker: without proven
+marked tasks' `files:` sets are provably disjoint, none waits `after:` another task of the same
+group and none writes into `knowledge/`, which
+`specs_read(verb="parallel")` checks mechanically. Serial is the default and needs no marker: without proven
 disjunction, parallel execution trades wall-clock for merge conflicts and loses on both.
 
 **A blocked task is a visible marker, not a hidden counter** —
@@ -327,7 +371,7 @@ checks run; `verify:` answers *what* runs. Declaring it during definition is wha
 ## `## Discoveries` and `## Outcome`
 
 **`## Discoveries`** has no gate — it is appended to during execution, one line per finding, by
-`.agents/quenching/bin/cq specs discover`. Captured **indiscriminately**: whether a discovery is worth acting on is a
+`specs_write(verb="discover")`. Captured **indiscriminately**: whether a discovery is worth acting on is a
 later judgment, and asking the executor to make it mid-task is how a finding gets dropped for being
 inconvenient. Each line is resolved **in place** by `/quenching-specs develop`'s discoveries stage, so
 provenance is never lost:

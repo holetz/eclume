@@ -27,6 +27,8 @@ AZURE_PR_URL = re.compile(
     r"(?P<legacy>[\w.-]+\.visualstudio\.com)(?:/DefaultCollection)?)/"
     r"(?P<project>[\w.%~-]+)/_git/(?P<repo>[\w.%~-]+)/pullrequest/(?P<number>[1-9]\d*)")
 BUILD_POLICY = "0609b952-1397-4640-95ec-e00a01b2c241"
+#: The Azure DevOps application id `az rest` asks a token for.
+AZURE_DEVOPS_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 
 
 def _read(argv: list[str], kind: type):
@@ -89,6 +91,27 @@ def _checks(number: int, org: str) -> tuple[str, list[str], str]:
     return ("green" if certified else "no-checks"), [], ""
 
 
+#: `_checks`' Azure states in the vocabulary `cq git pr checks` publishes for every provider.
+CHECKS_STATE = {"green": "green", "failed": "red", "skipped-required": "skipped",
+                "pending": "pending", "no-checks": "none", "checks-unreadable": "error"}
+
+
+def checks_azure(args, match: re.Match) -> int:
+    """Read-only `pr checks` for an Azure web URL: the build and blocking policies, by `az`."""
+    org = "https://" + (match["modern"] or match["legacy"])
+    state, names, message = _checks(int(match["number"]), org)
+    payload = {"ok": True, "url": args.url, "provider": "azure", "state": CHECKS_STATE[state],
+               "checks": names}
+    if state == "no-checks":
+        payload.update(reason="no-policy", message="no build policy evaluates this PR: the "
+                                                   "target branch has no build validation")
+    elif state == "checks-unreadable":
+        payload.update(reason="unreadable", message=message)
+    emit(args.json, payload, f"checks {payload['state']}: {' '.join(names)}"
+         + (f" — {payload['message']}" if payload.get("message") else ""))
+    return OK
+
+
 def merge_azure(args, match: re.Match) -> int:
     number = int(match["number"])
     org = "https://" + (match["modern"] or match["legacy"])
@@ -107,6 +130,20 @@ def merge_azure(args, match: re.Match) -> int:
                 payload["message"] = message
         else:
             payload["ok"] = True
+            spec = getattr(args, "spec", None)
+            if spec:
+                from quenching.git.pull import _stamp_merge
+
+                branch = str(pr["sourceRefName"]).removeprefix("refs/heads/")
+                target = str(pr["targetRefName"]).removeprefix("refs/heads/")
+                payload["merge"] = stamp = _stamp_merge(
+                    spec, number, args.url,
+                    subject=f"Merge pull request {number} from {branch} into {target}")
+                if not stamp["ok"]:
+                    payload.update(ok=False, reason="stamp-failed", message=stamp["message"])
+                    emit(args.json, payload, f"merged {args.url}; `merge` record not stamped: "
+                         f"{stamp['message']}")
+                    return FINDINGS
             payload["specs"] = sync_store(find_repo_root(os.getcwd()))
         emit(args.json, payload, f"not merged: {reason} {message}".rstrip() if reason
              else f"merged {args.url} (noFastForward)" + _specs_note(payload["specs"]))
@@ -134,8 +171,12 @@ def merge_azure(args, match: re.Match) -> int:
         print(f"checks pending; re-reading in {POLL_S}s", file=sys.stderr, flush=True)
         time.sleep(POLL_S)
     payload.update(checks=state, notGreen=names)
-    if state != "green":
-        return finish(state, message)
+    from quenching.git.pull import ci_refusal
+
+    refusal = ci_refusal(args, payload, {"no-checks": "none"}.get(state, state), head,
+                         pr["targetRefName"][len("refs/heads/"):])
+    if refusal is not None:
+        return finish(refusal[0] or state, refusal[1] or message)
     now, message = _read(route + ["--http-method=GET"], dict)
     if now is None:
         return finish("merge-state", message)
@@ -154,7 +195,13 @@ def merge_azure(args, match: re.Match) -> int:
     with tempfile.TemporaryDirectory(prefix="cq-pr-merge-") as scratch:
         path = Path(scratch) / "completion.json"
         path.write_text(json.dumps(body), encoding="utf-8")
-        code, out, err = _az(*route, "--http-method=PATCH", f"--in-file={path}")
+        # `az devops invoke` resolves `pullRequests` to the project-scoped location, which is
+        # read-only (405 on PATCH); completion lives under the repository, reached by `az rest`.
+        update = (f"{org}/{match['project']}/_apis/git/repositories/{match['repo']}"
+                  f"/pullrequests/{number}?api-version=7.1")
+        code, out, err = _az("rest", "--method=patch", f"--url={update}",
+                             f"--resource={AZURE_DEVOPS_RESOURCE}", f"--body=@{path}",
+                             "--output=json")
     if code != 0:
         late, _ = _read(route + ["--http-method=GET"], dict)
         if (late is not None and late.get("pullRequestId") == number

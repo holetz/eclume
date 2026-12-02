@@ -35,6 +35,10 @@ def subagents_dir(arg: str | None) -> tuple[Path | None, str]:
                 return None, ("several sessions have subagents here, pass the session id of the one to "
                               "cost: " + ", ".join(live))
             if len(live) == 1:
+                current, _ = resolve_transcript(None, Path.cwd().resolve())
+                if current is not None and current.stem != live[0]:
+                    return None, (f"the most recent session {current.stem} has no subagents yet; "
+                                  f"pass the session id to cost another one: {live[0]}")
                 return project / live[0] / "subagents", "the only session with subagents in the project dir"
     path, how = resolve_transcript(arg, Path.cwd().resolve())
     if path is None:
@@ -205,6 +209,17 @@ def aggregate(directory: Path, descendants_of: str | None = None, nested: bool =
             "anomalies": anomalies}
 
 
+def price_rows(out: dict) -> None:
+    """`--usd`: each group and model row at list price; a cache write here carries no lifetime, so
+    it prices at the 5-minute floor. An unpriced model is `null`, never a neighbour's rate."""
+    from quenching.session import pricing
+    for row in [*out["groups"], *out["byModel"]]:
+        row["usd"] = pricing.usd(row["model"], input=row["input"], cache_read=row["cacheRead"],
+                                 write_other=row["cacheWrite"], output=row["output"])
+    out["pricing"] = {"sourceDate": pricing.table()["sourceDate"],
+                      "basis": "list price estimate; cache writes at the 5-minute rate"}
+
+
 def agent_peaks(transcripts: list) -> list:
     """Each agent's recorded context peak against its role budget, whole transcript.
 
@@ -222,20 +237,237 @@ def agent_peaks(transcripts: list) -> list:
     return rows
 
 
+def _since(args):
+    """(instant, refusal): `--since` parsed, or why it is not an instant."""
+    if not getattr(args, "since", None):
+        return None, None
+    when = parse_instant(args.since)
+    if when is None:
+        return None, {"code": "se-bad-since", "message": f"--since is not an ISO-8601 instant: {args.since}"}
+    return when, None
+
+
+def _cell(value, width: int) -> str:
+    return f"{'-' if value is None else value:>{width}}"
+
+
+def _print(out: dict, args, how: str) -> int:
+    if args.json:
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    else:
+        print(f"subagents: {out['subagents']}  ({how})")
+        print(f"{'agentType':<22}{'model':<26}{'req':>6}{'input':>9}{'cacheRead':>12}"
+              f"{'cacheWrite':>12}{'output':>9}{'maxWindow':>11}")
+        for g in out["groups"]:
+            print(f"{g['agentType']:<22}{g['model']:<26}{_cell(g['requests'], 6)}{g['input']:>9}"
+                  f"{g['cacheRead']:>12}{g['cacheWrite']:>12}{g['output']:>9}{_cell(g['maxWindow'], 11)}")
+        print("\nper model (tiers are never summed together):")
+        for m in out["byModel"]:
+            print(f"  {m['model']}: req={'-' if m['requests'] is None else m['requests']} input={m['input']}"
+                  f" cacheRead={m['cacheRead']} cacheWrite={m['cacheWrite']} output={m['output']}")
+        for a in out["anomalies"]:
+            print(f"  ! {a['file']} line {a['line']}: {a['message']}")
+    return FINDINGS if out["anomalies"] else OK
+
+
+def _cost_opencode(args) -> int:
+    """The tree of an OpenCode session, from its database (opened read-only)."""
+    from quenching.session import opencode_cost  # these import commands.cache, which imports this module
+    from quenching.session.opencode_transcript import OpenCodeError
+    if getattr(args, "self_marker", None):
+        return refuse({"code": "se-opencode-self", "message":
+                       "--self selects a Claude Code subagent transcript by its latest call; on OpenCode pass "
+                       "--descendants-of with the orchestrator's session id"}, args.json)
+    since, bad = _since(args)
+    if bad:
+        return refuse(bad, args.json)
+    try:
+        sessions, path, how, root = opencode_cost.read_tree(args.transcript, Path.cwd().resolve(),
+                                                            getattr(args, "opencode_db", None))
+    except OpenCodeError as error:
+        return refuse({"code": error.code, "message": error.message}, args.json)
+    out = opencode_cost.aggregate(sessions, root, getattr(args, "descendants_of", None),
+                                  getattr(args, "nested", False),
+                                  int(since.timestamp() * 1000) if since else None,
+                                  getattr(args, "latest_orchestrator", False))
+    if out.get("noOrchestrator"):
+        return refuse({"code": "se-no-orchestrator",
+                       "message": f"--latest-orchestrator: no orchestrator agent under session {root}"}, args.json)
+    if out.get("unknownScope"):
+        return refuse({"code": "se-no-transcript", "message":
+                       f"--descendants-of: session {out['unknownScope']} is not in the tree of {root}"}, args.json)
+    if not out["groups"]:
+        return refuse({"code": "se-no-requests", "message": f"no session with tokens under {root} in {path}"},
+                      args.json)
+    out.update(ok=True, subagents=f"{path}#{root}", resolvedBy=how)
+    if getattr(args, "usd", False):
+        price_rows(out)
+    return _print(out, args, how)
+
+
+
+def _copilot_asked(args) -> bool:
+    """Whether this call is about the Copilot store: a home named, its session id, or the running client.
+
+    The client exports `COPILOT_HOME` to every child, so that is the default source — but only when
+    its store has a session for this checkout: a client that never opened this repository keeps
+    answering from Claude, which is the session the caller meant."""
+    from quenching.session import copilot
+    if getattr(args, "copilot_home", None):
+        return True
+    try:
+        known = copilot.sessions(copilot.home(None))
+    except copilot.CopilotError:
+        return False
+    if getattr(args, "transcript", None):
+        return args.transcript in known
+    if not copilot.wants_copilot(None, None):
+        return False
+    return any(copilot.in_scope(row, Path.cwd().resolve()) for row in known.values())
+
+
+def _copilot_rows(rows: list, agents: dict) -> tuple[list, list]:
+    """(groups by agent and model, byModel) with `input` the fresh tokens and `maxWindow` the prompt total."""
+    from quenching.session import copilot
+    groups: dict = {}
+    for request in rows:
+        agent = bare_agent(copilot.agent_name(request.agent_id, agents))
+        g = groups.setdefault((agent, request.model), {
+            "agentType": agent, "model": request.model, "sessions": 1, "requests": 0,
+            "input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": 0,
+            "maxWindow": 0, "_nano": 0, "_creditsReported": True})
+        g["requests"] += 1
+        g["input"] += request.fresh
+        g["cacheRead"] += request.cache_read
+        g["cacheWrite"] += request.cache_write
+        g["output"] += request.output
+        g["reasoning"] += request.reasoning
+        g["maxWindow"] = max(g["maxWindow"], request.input)
+        if request.nano_aiu is None:
+            g["_creditsReported"] = False
+        else:
+            g["_nano"] += request.nano_aiu
+    out = sorted(groups.values(), key=lambda g: (g["agentType"], g["model"]))
+    models: dict = {}
+    for g in out:
+        m = models.setdefault(g["model"], {"model": g["model"], "sessions": 1, "requests": 0, "input": 0,
+                                           "cacheRead": 0, "cacheWrite": 0, "output": 0, "reasoning": 0,
+                                           "_nano": 0, "_creditsReported": True})
+        for key in ("requests", "input", "cacheRead", "cacheWrite", "output", "reasoning"):
+            m[key] += g[key]
+        m["_nano"] += g["_nano"]
+        m["_creditsReported"] = m["_creditsReported"] and g["_creditsReported"]
+    from quenching.session import pricing
+    for row in [*out, *models.values()]:
+        reported, nano = row.pop("_creditsReported"), row.pop("_nano")
+        row["aiCredits"] = pricing.aiu(nano) if reported else None
+    return out, sorted(models.values(), key=lambda m: m["model"])
+
+
+def _copilot_agents(rows: list, agents: dict, budgets: dict) -> list:
+    """Each agent's prompt peak against its role budget; unknown topology or role stays unmeasured."""
+    from quenching.session import copilot
+    from quenching.session.commands.context import ROLES
+    peaks: dict = {}
+    for request in rows:
+        peaks[request.agent_id] = max(peaks.get(request.agent_id, 0), request.input)
+    out = []
+    for agent_id, peak in peaks.items():
+        name = bare_agent(copilot.agent_name(agent_id, agents))
+        role = "main" if agent_id is None else ROLES.get(bare_agent(name), "unknown")
+        budget = budgets.get(role)
+        out.append({"agentId": agent_id if agent_id else "main", "agentType": name, "role": role,
+                    "peakContext": peak, "budget": budget,
+                    "exceeded": peak > budget if budget is not None else None})
+    return sorted(out, key=lambda row: row["agentId"])
+
+
+def _copilot_scope(rows: list, agents: dict, descendants_of: str | None, nested: bool,
+                   latest: bool, session: str) -> tuple:
+    """(kept requests, refusal): a subtree of the launch tree, parented agents, or the last orchestrator's."""
+    from datetime import datetime, timezone
+    from quenching.session import copilot
+    if latest:
+        found = [agent_id for agent_id, row in agents.items()
+                 if bare_agent(row.get("name") or "") in ("spec-orchestrator", "orchestrator")]
+        if not found:
+            return [], {"code": "se-no-orchestrator", "message":
+                        f"--latest-orchestrator: no orchestrator agent under session {session}"}
+        floor = datetime.min.replace(tzinfo=timezone.utc)
+        descendants_of = max(found, key=lambda agent_id: agents[agent_id].get("start") or floor)
+    if descendants_of:
+        if descendants_of == "main":       # the ledger's own name for the root of the tree
+            return [r for r in rows if r.agent_id in agents], None
+        if descendants_of not in agents:
+            return [], {"code": "se-unknown-agent", "message":
+                        f"--descendants-of: agent {descendants_of} is not in the launch tree of {session}"}
+        keep = set(copilot.descendant_ids(agents, descendants_of))
+        return [r for r in rows if r.agent_id in keep], None
+    if nested:
+        keep = {agent_id for agent_id, row in agents.items() if row.get("parent")}
+        return [r for r in rows if r.agent_id in keep], None
+    return rows, None
+
+
+def _cost_copilot(args) -> int:
+    """The tree of a Copilot session from the client's ledger and its event log."""
+    from quenching.session import copilot
+    from quenching.session.commands.context import effective_budgets
+    if getattr(args, "self_marker", None):
+        return refuse({"code": "se-copilot-self", "message":
+                       "--self has no Copilot marker; scope with --descendants-of <agent id> or "
+                       "--latest-orchestrator"}, args.json)
+    since, bad = _since(args)
+    if bad:
+        return refuse(bad, args.json)
+    home = copilot.home(getattr(args, "copilot_home", None))
+    try:
+        session, how = copilot.resolve(home, getattr(args, "transcript", None), Path.cwd().resolve())
+        agents, facts = copilot.events(home, session)
+        by_session, anomalies = copilot.requests(home, [session], since)
+    except copilot.CopilotError as error:
+        return refuse({"code": error.code, "message": error.message}, args.json)
+    except OSError as error:
+        return refuse({"code": "se-unreadable-transcript", "message": str(error)}, args.json)
+    rows, refusal = _copilot_scope(by_session[session], agents, getattr(args, "descendants_of", None),
+                                   getattr(args, "nested", False),
+                                   getattr(args, "latest_orchestrator", False), session)
+    if refusal:
+        return refuse(refusal, args.json)
+    if not rows:
+        return refuse({"code": "se-no-requests", "message": f"no Copilot request with usage under {session}"},
+                      args.json)
+    budgets = effective_budgets(Path.cwd())
+    groups, models = _copilot_rows(rows, agents)
+    measured = _copilot_agents(rows, agents, budgets)
+    out = {"groups": groups, "byModel": models, "agents": measured,
+           "overBudget": [a["agentId"] for a in measured if a["exceeded"]],
+           "anomalies": [*facts.pop("anomalies", []), *anomalies],
+           "session": {"id": session, "client": facts.get("client"), "producer": facts.get("producer"),
+                       "cwd": facts.get("cwd"), "gitRoot": facts.get("gitRoot")}}
+    out.update(ok=True, subagents=f"{copilot.store(home)}#{session}", resolvedBy=how)
+    if getattr(args, "usd", False):
+        price_rows(out)
+    return _print(out, args, how)
+
+
 def cmd_cost(args) -> int:
+    from quenching.session.opencode_cost import wants_opencode_cost  # circular at module level
+    if wants_opencode_cost(args.transcript, getattr(args, "opencode_db", None)):
+        return _cost_opencode(args)
+    if _copilot_asked(args):
+        return _cost_copilot(args)
     directory, how = subagents_dir(args.transcript)
     if directory is None:
-        code = "se-ambiguous-session" if how.startswith("several sessions") else "se-no-transcript"
+        code = ("se-ambiguous-session" if how.startswith("several sessions")
+                else "se-no-subagents" if how.startswith("the most recent session") else "se-no-transcript")
         return refuse({"code": code, "message": how}, args.json)
     if not directory.is_dir():
         return refuse({"code": "se-no-subagents", "message": f"no subagents directory at {directory}"},
                       args.json)
-    since = None
-    if getattr(args, "since", None):
-        since = parse_instant(args.since)
-        if since is None:
-            return refuse({"code": "se-bad-since",
-                           "message": f"--since is not an ISO-8601 instant: {args.since}"}, args.json)
+    since, bad = _since(args)
+    if bad:
+        return refuse(bad, args.json)
     descendants_of = getattr(args, "descendants_of", None)
     marker = getattr(args, "self_marker", None)
     if marker:
@@ -255,19 +487,6 @@ def cmd_cost(args) -> int:
         return refuse({"code": "se-no-requests",
                        "message": f"no subagent request with usage under {directory}"}, args.json)
     out.update(ok=True, subagents=str(directory), resolvedBy=how)
-    if args.json:
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-    else:
-        print(f"subagents: {directory}  ({how})")
-        print(f"{'agentType':<22}{'model':<26}{'req':>6}{'input':>9}{'cacheRead':>12}"
-              f"{'cacheWrite':>12}{'output':>9}{'maxWindow':>11}")
-        for g in out["groups"]:
-            print(f"{g['agentType']:<22}{g['model']:<26}{g['requests']:>6}{g['input']:>9}"
-                  f"{g['cacheRead']:>12}{g['cacheWrite']:>12}{g['output']:>9}{g['maxWindow']:>11}")
-        print("\nper model (tiers are never summed together):")
-        for m in out["byModel"]:
-            print(f"  {m['model']}: req={m['requests']} input={m['input']} cacheRead={m['cacheRead']}"
-                  f" cacheWrite={m['cacheWrite']} output={m['output']}")
-        for a in out["anomalies"]:
-            print(f"  ! {a['file']} line {a['line']}: {a['message']}")
-    return FINDINGS if out["anomalies"] else OK
+    if getattr(args, "usd", False):
+        price_rows(out)
+    return _print(out, args, how)

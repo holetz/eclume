@@ -14,7 +14,8 @@ import argparse
 import os
 import sys
 
-from quenching.common.output import REFUSAL, NoAbbrevParser
+from quenching.common.config import GitFlowRefusal
+from quenching.common.output import REFUSAL, NoAbbrevParser, emit_err
 from quenching.common.version import VERSION
 from quenching.git.audit import cmd_audit
 from quenching.git.base import cmd_base
@@ -26,6 +27,7 @@ from quenching.git.preflight import cmd_preflight
 from quenching.git.prune import cmd_prune
 from quenching.git.pull import cmd_pr
 from quenching.git.push import cmd_push
+from quenching.git.refresh import cmd_refresh
 from quenching.git.slugs import cmd_specs
 from quenching.git.stale import cmd_stale
 from quenching.git.state import cmd_state
@@ -35,7 +37,8 @@ DISPATCH = {"base": cmd_base, "specs": cmd_specs, "stale": cmd_stale,
             "conventions": cmd_conventions, "worktree": cmd_worktree,
             "commit": cmd_commit, "audit": cmd_audit, "state": cmd_state,
             "push": cmd_push, "prune": cmd_prune, "pr": cmd_pr,
-            "history": cmd_history, "preflight": cmd_preflight, "identity": cmd_identity}
+            "history": cmd_history, "preflight": cmd_preflight, "identity": cmd_identity,
+            "refresh": cmd_refresh}
 
 
 READ_VERBS = ("base", "stale", "conventions", "state", "history", "preflight", "audit",
@@ -64,6 +67,9 @@ def build_parser() -> argparse.ArgumentParser:
                                        "registers with no directory on disk — a report only")
     sp.add_argument("--remote", default="origin", metavar="REMOTE",
                     help="remote whose fetched branches are reported (default: origin)")
+    sp.add_argument("--full", action="store_true",
+                    help="also print the assessed worktrees, held slots, manifest and groups "
+                         "(the default JSON carries the result and their counts)")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("conventions", help="read-if-present: whether the target declares "
@@ -71,26 +77,58 @@ def build_parser() -> argparse.ArgumentParser:
                                              "plugin's defaults govern")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
-    sp = sub.add_parser("worktree", help="materialise declared shared paths in this checkout, or "
-                                          "cut a branch from the remote base into a new worktree")
-    sp.add_argument("action", choices=("link", "add", "retire"),
-                    help="link: link each declared shared path; add: fetch, cut and link; "
-                         "retire: remove a merged spec's worktree and `branch -d` its branch")
-    sp.add_argument("--path", metavar="PATH", help="add: the new worktree's directory; "
-                                                    "retire: the worktree to remove")
-    sp.add_argument("--branch", metavar="BRANCH", help="add: the branch to create; "
-                                                        "retire: the branch it holds")
-    sp.add_argument("--base", metavar="BASE", help="add: the base branch to cut from; "
-                                                    "retire: the base it must be merged into")
+    sp = sub.add_parser("worktree", help="take or give back a reusable worktree slot, adopt a "
+                                          "linked worktree, materialise declared shared paths, or "
+                                          "cut and retire a worktree")
+    sp.add_argument("action", choices=("acquire", "release", "slots", "workspace", "link",
+                                       "adopt", "add", "retire"),
+                    help="acquire: lock a free slot (or a new one under shared.worktreeSlots.max), "
+                         "switch it to --branch, link and run `worktreeSetup`; release: detach a "
+                         "clean slot at the remote base and re-lock it as free; slots: list "
+                         "the slots and "
+                         "who holds each; link: link each declared shared path; adopt: prepare a "
+                         "linked worktree the quenching flow did not cut; add: fetch, cut, link "
+                         "and run the declared `worktreeSetup` in a one-off worktree; retire: "
+                         "remove a merged spec's worktree and `branch -d` its branch; "
+                         "workspace: project the active slots into a machine-local "
+                         "`.code-workspace`")
+    sp.add_argument("--path", metavar="PATH", help="adopt: the checkout to prepare (default: the "
+                                                    "current directory); add: the new worktree's "
+                                                    "directory; retire/release: the worktree to "
+                                                    "give back")
+    sp.add_argument("--branch", metavar="BRANCH", help="acquire/add: the branch to switch to or "
+                                                        "create; retire/release: the branch it holds")
+    sp.add_argument("--base", metavar="BASE", help="acquire/add: the base branch to cut from; "
+                                                    "retire/release: the base it must be merged into "
+                                                    "(release: default the remote's HEAD)")
     sp.add_argument("--remote", default="origin", metavar="REMOTE",
                     help="add/retire: the remote whose base is fetched (default: origin); a remote "
                          "that does not exist falls back to the local base")
     sp.add_argument("--spec", metavar="ID",
-                    help="add: stamp this spec's `branch` record (base, work) once the worktree "
-                         "is cut; refused before any write when the spec does not own --branch")
+                    help="acquire/add: stamp this spec's `branch` record (base, work) once the "
+                         "worktree is taken; refused before any write when the spec does not own --branch")
+    sp.add_argument("--wait", action="store_true",
+                    help="acquire: at the limit, retry every shared.worktreeSlots.pollSeconds "
+                         "until a slot frees or the wait times out (then needs-human)")
+    sp.add_argument("--timeout-minutes", type=int, dest="timeout_minutes", metavar="N",
+                    help="acquire --wait: give up after N minutes (default "
+                         "shared.worktreeSlots.waitMinutes, 30)")
+    sp.add_argument("--session", metavar="ID",
+                    help="acquire: the session named in the lock reason (default "
+                         "$OPENCODE_SESSION_ID or $CLAUDE_SESSION_ID)")
+    sp.add_argument("--no-setup", action="store_true",
+                    help="acquire/adopt/add: do not run the declared `worktreeSetup` in the "
+                         "worktree (it runs by default, once, after the link)")
     sp.add_argument("--discard-ignored", action="store_true",
                     help="retire: remove the worktree even though it holds ignored files "
                          "that are not symlinks")
+    sp.add_argument("--write", action="store_true",
+                    help="workspace: write the `.code-workspace` file (default: print it)")
+    sp.add_argument("--all", action="store_true",
+                    help="workspace: include the free slots and every other registered worktree")
+    sp.add_argument("--output", metavar="PATH",
+                    help="workspace: the file to write (default: "
+                         "<primary>/.vscode/quenching-slots.code-workspace)")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("commit", help="commit the existing index with the given subject — "
@@ -111,6 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--path", action="append", default=[], metavar="PATH",
                     help="limit to this path; repeat for each")
     sp.add_argument("--max-count", type=int, default=50, metavar="N", help="log: commits shown")
+    sp.add_argument("--name-only", action="store_true",
+                    help="diff and log: list the changed paths (payload `paths`); a revision git "
+                         "refuses answers ok: false")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("push", help="push one local branch to one remote under its own name, "
@@ -120,19 +161,26 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a configured remote (default: origin)")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
-    sp = sub.add_parser("preflight", help="read-only: store writable, type catalog, push reach, "
-                                           "gh auth and base CI availability — never skips a hook")
+    sp = sub.add_parser("preflight", help="read-only by default: store writable, type catalog, push "
+                                           "reach, gh auth and base CI availability — never skips a hook")
     sp.add_argument("--remote", default="origin", metavar="REMOTE",
                     help="the remote probed (default: origin)")
+    sp.add_argument("--probe-claims", action="store_true",
+                    help="also create and delete one refs/quenching/claims/* ref on the remote "
+                         "(a write; off by default)")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
-    sp = sub.add_parser("prune", help="delete one item `cq git stale` reports — `branch -d`, "
-                                       "`worktree remove`, or a reported remote branch")
+    sp = sub.add_parser("prune", help="act on one item `cq git stale` reports — `branch -d`, "
+                                       "`worktree remove`, a reported remote branch, or the "
+                                       "release of a reclaimable slot")
     target = sp.add_mutually_exclusive_group(required=True)
     target.add_argument("--branch", metavar="BRANCH", help="a reported stale local branch")
     target.add_argument("--worktree", metavar="PATH", help="a reported orphan worktree")
     target.add_argument("--remote-branch", metavar="BRANCH",
                         help="a branch reported under remoteBranches for --remote")
+    target.add_argument("--slot", metavar="PATH",
+                        help="a held slot reported as a `kind: slot` candidate; released, "
+                             "never removed")
     sp.add_argument("--remote", default="origin", metavar="REMOTE",
                     help="the remote the report reads (default: origin)")
     sp.add_argument("--expect-tip", metavar="SHA",
@@ -167,6 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
                                     "configured provider reports them")
     pp.add_argument("--number", required=True, type=int, metavar="N", help="the PR's id")
     pp.add_argument("--json", action="store_true", help="machine-readable output")
+    pp = pr.add_parser("checks", help="read-only: a PR's checks as green|red|skipped|pending|none"
+                                      "|error, their names and, for none, why")
+    pp.add_argument("--url", required=True, metavar="URL",
+                    help="the PR's URL, a GitHub pull URL or the Azure web URL `pr create` prints")
+    pp.add_argument("--json", action="store_true", help="machine-readable output")
     pp = pr.add_parser("record", help="stamp a spec's `pr` record with a PR opened elsewhere"
                                       "; checks --spec owns --head and the "
                                       "PR really publishes it")
@@ -175,14 +228,30 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--number", required=True, type=int, metavar="N", help="the PR's id")
     pp.add_argument("--url", required=True, metavar="URL", help="the PR's webUrl")
     pp.add_argument("--json", action="store_true", help="machine-readable output")
-    pp = pr.add_parser("merge", help="merge on GitHub or Azure with a merge commit, only on green CI")
+    pp = pr.add_parser("merge", help="merge on GitHub or Azure with a merge commit, on green CI unless "
+                                       "`shared.ci.enforce` relaxes it (then the local gate proves)")
     pp.add_argument("--url", required=True, metavar="URL", help="the PR's URL")
     pp.add_argument("--wait", type=int, default=0, metavar="SECONDS",
                     help="re-read pending checks every 20s for up to this long (max 540); "
                          "progress goes to stderr — keep it under the caller's Bash timeout")
     pp.add_argument("--spec", metavar="ID",
-                    help="stamp this spec's `merge` record once the PR is merged (GitHub)")
+                    help="stamp this spec's `merge` record once the PR is merged")
+    pp.add_argument("--allow-no-checks", action="store_true",
+                    help="deprecated, no effect: declare `shared.ci.enforce` in the project "
+                         "layer instead (required | when-present | off)")
+    pp.add_argument("--gate-exit", type=int, metavar="N",
+                    help="deprecated, no effect: with `shared.ci.enforce` other than `required` "
+                         "the merge reads the record scripts/verify_repo.sh wrote for the PR's "
+                         "head (.quenching/gate/record.json), never a declared exit")
     pp.add_argument("--json", action="store_true", help="machine-readable output")
+
+    sp = sub.add_parser("refresh", help="fast-forward the local base branch to <remote>/<base> — "
+                                         "never discards a commit or an uncommitted change, "
+                                         "never switches a branch")
+    sp.add_argument("--base", metavar="BRANCH", help="the base branch (default: the resolved base)")
+    sp.add_argument("--remote", default="origin", metavar="REMOTE",
+                    help="the remote read (default: origin)")
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("audit", help="the verifier's facts inside one registered worktree — "
                                        "status, stash, commits, scope, ancestry, reflog; "
@@ -229,4 +298,7 @@ def main(argv: list[str]) -> int:
             print(f"cq git: --root {root!r} is not a directory", file=sys.stderr)
             return REFUSAL
         os.chdir(root)
-    return DISPATCH[args.cmd](args)
+    try:
+        return DISPATCH[args.cmd](args)
+    except GitFlowRefusal as exc:
+        return emit_err(getattr(args, "json", False), exc.err)

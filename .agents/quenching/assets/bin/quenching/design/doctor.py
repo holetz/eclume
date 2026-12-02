@@ -42,7 +42,7 @@ def inspect_design(root: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
     if not token_path.is_file():
         findings.append({
             "severity": "error", "code": "design-front-absent", "path": ".design/tokens.json",
-            "message": "design front is not installed; run `/quenching-design align`",
+            "message": "design front is not installed; run `/quenching-align design`",
         })
         return payload, findings
     try:
@@ -123,6 +123,12 @@ def _orphan_assets(root: Path) -> list[dict[str, str]]:
     if not assets.is_dir():
         return []
     searchable: list[str] = []
+    # A public README shows the interface asset it cites; that citation is a reference too.
+    for readme in sorted(root.glob("README*")):
+        try:
+            searchable.append(readme.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
     for base in (root / ".design", root / "docs" / "standards" / "design"):
         if not base.exists():
             continue

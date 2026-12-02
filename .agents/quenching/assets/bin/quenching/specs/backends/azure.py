@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 
+from quenching.common.cache import cache_path
 from quenching.common.git import COMMAND_TIMEOUT_S, _git
 from quenching.common.config import CONFIG_FILE, find_repo_root
 from quenching.common.io import write_text
@@ -21,6 +22,7 @@ from quenching.specs.backends.hybrid import (hybrid_project, hybrid_split, hybri
 from quenching.specs import store
 from quenching.specs.config import (AZ_DEFAULT_DISCOVERY_TAG, announce_unproved, load_config,
                                     resolve_work_item_type)
+from quenching.specs.iterations import azure_iteration_paths, native_iteration_path
 from quenching.specs.parse.deps import deps_of
 from quenching.specs.parse import (FIELD_KEYS, PHASES, board_state_of,
                                    carry_forward_fields, declared_tags, derive_info,
@@ -92,10 +94,8 @@ def azure_cache_path(org: str, project: str) -> str:
 
     Keyed by org and project so two projects in one org never see each other's answers."""
     import hashlib
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
-        os.path.expanduser("~"), ".cache")
     key = hashlib.sha256(f"{org}\n{project}".encode()).hexdigest()[:16]
-    return os.path.join(base, "quenching", "azure", f"{key}.json")
+    return cache_path("azure", f"{key}.json")
 
 
 def azure_cache_read(org: str, project: str) -> dict:
@@ -207,7 +207,7 @@ def _az_run(cwd: str, *argv: str, stdin: str | None = None) -> tuple[int, str, s
     for attempt in range(1, max_attempts + 1):
         try:
             out = subprocess.run(spawn_argv(["az", *argv, "--only-show-errors"]), capture_output=True,
-                                 text=True, timeout=COMMAND_TIMEOUT_S, cwd=cwd, input=stdin,
+                                 text=True, encoding="utf-8", errors="replace", timeout=COMMAND_TIMEOUT_S, cwd=cwd, input=stdin,
                                  env=env)
             code, stdout, stderr = out.returncode, out.stdout, out.stderr
         except FileNotFoundError as e:
@@ -355,6 +355,50 @@ def resolve_azure_project(cwd: str) -> tuple[tuple[str, str], dict]:
         name = project
     azure_cache_write(org, project, projectName=name)
     return (org, name), {}
+
+
+# The remedy every publication gate names. `--allow-no-subscriptions` because an Azure DevOps
+# identity often holds no Azure subscription, and a bare `az login` then ends without a usable
+# account. The person runs it in their own terminal: a device code is never relayed by an agent.
+AZ_LOGIN_REMEDY = ("run `az login --allow-no-subscriptions` yourself, in your own terminal, and "
+                   "try again; no device code is ever started or relayed for you")
+# What `az rest` says when the Entra token is missing, expired or revoked, or when the service
+# answers 401: none of it carries the `az login` fragment `AZ_STDERR_SIGNALS` matches.
+_AZ_TOKEN_SIGNALS = ("aadsts", "401", "unauthorized", "please run", "token", "credential")
+
+
+def azure_boards_preflight(cwd: str) -> dict:
+    """`{}` when this identity holds an Azure DevOps token that READS the resolved project's
+    Boards, else an exit-2 refusal — asked before anything is published.
+
+    The branch push authenticates through git's credential manager and the card through `az`,
+    so a push can land and the card write after it answer 401: a published branch with no spec
+    record and no PR. One `az rest` GET (the area root, a few hundred bytes) proves both halves
+    at once — the token for `AZ_DEVOPS_RESOURCE_ID`, the audience every `az rest` here uses, and
+    read access to the project the cards are written to — for about half a second. Read-only:
+    `_az_run` admits a GET under the read-only transport and repeats it on a transient error."""
+    (org, project), refusal = resolve_azure_project(cwd)
+    if refusal:
+        return refusal
+    from urllib.parse import quote
+    uri = (f"{org.rstrip('/')}/{quote(project)}/_apis/wit/classificationnodes/areas"
+           "?$depth=0&api-version=7.1")
+    code, out, err = _az_run(cwd, "rest", "--method", "get", "--uri", uri,
+                             "--resource", AZ_DEVOPS_RESOURCE_ID)
+    if code == 0:
+        return {}
+    action = f"reading the Azure Boards of {project!r} before publishing"
+    found = az_refusal(action, code, out, err)
+    text = f"{err or ''}\n{out or ''}".lower()
+    if found["code"] in ("sp-az-unauthenticated", "sp-az-api-error") and (
+            found["code"] == "sp-az-unauthenticated" or any(s in text for s in _AZ_TOKEN_SIGNALS)):
+        found.update(code="sp-az-unauthenticated", remedy=AZ_LOGIN_REMEDY,
+                     message=f"Azure Boards of {project!r} is not reachable with this identity, "
+                             f"so nothing was published — {AZ_LOGIN_REMEDY}; az said: "
+                             f"{found.get('az', '')}")
+    else:
+        found["message"] = f"{found['message']}; nothing was published"
+    return found
 
 
 def azure_query_wiql(project: str, area_path: str | None, discovery_tag: str | None) -> str:
@@ -665,8 +709,12 @@ class AzureBoardsBackend(SpecBackend):
                 repository: str | None = None,
                 column_map: dict[str, str] | None = None,
                 tag_catalog: dict[str, str] | None = None,
-                types: dict[str, dict] | None = None) -> None:
+                types: dict[str, dict] | None = None,
+                iterations: dict[str, str] | None = None) -> None:
         self.org = org
+        # `{iteration id: iteration path}` of `specs.iterations[].handles.azure` (spec 753): a
+        # spec's `iteration:` that maps here wins over the static `iteration_path` on write.
+        self.iterations = iterations or {}
         self.project = project
         self.states = states
         self.cwd = cwd
@@ -1107,8 +1155,10 @@ class AzureBoardsBackend(SpecBackend):
                    "System.Description": hybrid_wrap(chunks[0][0], fmt="div")}
         if self.area_path:
             desired["System.AreaPath"] = self.area_path
-        if self.iteration_path:
-            desired["System.IterationPath"] = self.iteration_path
+        iteration_path = native_iteration_path(fresh["frontmatter"], self.iterations) \
+            or self.iteration_path
+        if iteration_path:
+            desired["System.IterationPath"] = iteration_path
         # CARRIED FORWARD, not read off `fresh` alone: `strip_frontmatter_keys` means an
         # ORDINARY write — a section edit, a ticked task — hands this method text that never
         # mentions `tags`/`assignee`/`start`/`target` at all, because they were never in the
@@ -1582,4 +1632,5 @@ def open_azure_backend(root: str) -> tuple[SpecBackend | None, dict]:
                               repository=placement.get("repository"),
                               column_map=cfg["azureColumns"],
                               tag_catalog=cfg["tagCatalog"],
-                              types=cfg["workItemTypes"]), {}
+                              types=cfg["workItemTypes"],
+                              iterations=azure_iteration_paths(cfg["iterations"])), {}

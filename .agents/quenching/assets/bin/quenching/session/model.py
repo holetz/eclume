@@ -23,7 +23,8 @@ class Command:
     """One command, aggregated across every turn attributed to it."""
 
     __slots__ = ("name", "plugin", "invocations", "tools", "first", "last",
-                 "first_ts", "last_ts", "reads", "touches", "shell", "closed", "may_include")
+                 "first_ts", "last_ts", "reads", "touches", "shell", "closed", "may_include",
+                 "runs", "direct", "cq_shell", "cq_mcp")
 
     def __init__(self, name: str):
         self.name = name
@@ -35,9 +36,17 @@ class Command:
         self.reads = {}            # file path -> [window, ...], one entry per Read
         self.touches = {}          # file path -> count of Edit/Write, which are not reads
         self.shell = {}            # bash command string -> count
+        self.cq_shell = {}         # "pillar verb" -> count, `cq` calls that ran through the shell
+        self.cq_mcp = {}           # quenching MCP tool -> count
         # True until proven otherwise: only a stage whose caller never resumed is unclosed.
         self.closed = True
         self.may_include = None
+        # One (first, last) window per `Skill` invocation, filled by `close_attribution`;
+        # empty for a command never invoked as a stage.
+        self.runs = []
+        # One (first, last) window per direct execution — typed, or a `Skill` with no caller —
+        # also filled by `close_attribution`. Kept apart from `runs`, which is serialised.
+        self.direct = []
 
     def touch(self, index: int, ts):
         if self.first is None:
@@ -69,6 +78,7 @@ class Command:
                 "lastTimestamp": self.last_ts,
                 "closed": self.closed,
                 "mayIncludeTurnsFrom": self.may_include,
+                "runs": [list(run) for run in self.runs],
             },
         }
 

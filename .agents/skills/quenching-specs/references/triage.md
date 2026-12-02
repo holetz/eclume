@@ -8,9 +8,9 @@ allowed-tools: Bash(cq:*), Bash(cq.cmd:*), Read, Grep, Glob, Bash(python3:*), Ba
 the open (`plans`) phase.
 
 It reads every spec in the open front, proposes ONE ordered list, and — on a single confirmation —
-writes each spec's `priority` record.
+writes each spec's `priority` record, with the class of service and the cost of delay it drafted.
 
-**This is the only command that ranks.** `.agents/quenching/bin/cq specs next --front` consumes what this writes; with no
+**This is the only command that ranks.** `specs_read(verb="next")` consumes what this writes; with no
 `priority` anywhere its ordering falls back to age alone.
 
 **It ranks and nothing else.** Closing out is `/quenching-specs conclude`'s, resolving
@@ -54,6 +54,14 @@ priority:
 The record is `writeOnce: false`: a later sweep re-ranks, and each write restamps `date`. Only this
 command writes it.
 
+**The service it drafts beside it** (spec 758): the `classOfService` key (`expedite` · `fixed-date`
+· `standard` · `intangible`) and the `costOfDelay` record — `business`, `time`, `risk` on
+`1 2 3 5 8 13 20`, an optional relative `size` (`xs`..`xl`), never hours. Both are proposed only
+where `## Problem` or the human gives grounds — a deadline, a blocked customer, a risk named —
+and left absent otherwise: `specs_read(verb="rank")` reads an absent class as `standard` and an
+absent component as `missing`. A `fixed-date` proposal names its due (the spec's milestone, or a
+`due` the human states).
+
 **`complexity` answers a different question than `level`.** Propose it against the criterion
 [spec-driven.md](.agents/quenching/references/specs-develop/spec-driven.md) §The scale
 states: how much a human needs to be part of the process, from `low` (the LLM can carry it with
@@ -64,11 +72,12 @@ close to no supervision) to `xhigh` (a judgment stage joins the plan). A spec to
 
 ### 1. Read the front directly
 Resolve the open front through `.agents/quenching/bin/cq specs`. A store refusal → report it and stop. Then:
-```bash
-.agents/quenching/bin/cq specs list --phase plans --json      # every spec in plans/: folder, derived stage, and its records
-.agents/quenching/bin/cq specs section <id> Problem         # per spec being ranked, for the reason column
+```text
+specs_read(verb="list", phase="plans")   # every spec in plans/: folder, derived stage, and its records
+specs_read(verb="section", spec=<id>, headings="Problem")   # per spec being ranked, for the reason column
+specs_read(verb="rank")   # the class, effective due, WSJF and missing components of every open spec
 ```
-`list --phase plans --json` carries the `records` for exactly the front this sweep ranks, so the
+`specs_read(verb="list", phase="plans")` carries the `records` for exactly the front this sweep ranks, so the
 current `priority` of every spec in scope arrives in that one call — **never open a spec to read
 it.** Read `/docs/vision/` when present, to ground the ordering in where the repo is going rather
 than in what is loudest.
@@ -82,7 +91,7 @@ command owns.
 §The spec table, in its proposal form — the shared columns carrying each spec's **current** state,
 then the four this command adds:
 
-| Spec | Summary | Stage | Tasks | Priority | Complexity | Proposed `level` | Proposed `criticality` | Proposed `complexity` | Reason |
+| Spec | Summary | Stage | Tasks | Priority | Complexity | Class · WSJF | Proposed `level` | Proposed `criticality` | Proposed `complexity` | Proposed class · cost of delay | Reason |
 
 Rules for the table:
 - **Every spec in scope gets a row** — including "stays unranked, because …".
@@ -96,6 +105,9 @@ Rules for the table:
   the reason column says which of the two it is ("floored at `medium`, no `## Proposal` yet" reads
   differently from "`medium` — the pattern is proven in the tree"). `low` appears only where the
   reason names the grounds that earned it.
+- `Class · WSJF` quotes `rank`'s row as it stands; the proposed class and cost of delay read
+  `—` where the sweep has no grounds, and an expedite or a fixed-date proposal carries its grounds
+  in the reason column.
 - Anything the sweep noticed but does not rank — a near-duplicate pair, a stub going nowhere, a
   ranking whose grounds have expired — is listed **below** the table as an observation naming the
   command **and the exact argument** that would act on it, runnable as printed. Never as a row.
@@ -109,26 +121,32 @@ rather than asking it open-ended.
 **Done when:** the human has approved, adjusted, or rejected the whole table.
 
 ### 4. Apply exactly what was approved
-One `.agents/quenching/bin/cq specs record` per approved spec, **in sequence** in one Bash block, and never an edit to
+One `specs_write(verb="record")` call per approved spec, **in sequence**, and never an edit to
 the file. On the git store each write is a local compare-and-swap on the clone's pending commit, so
-writers still run one at a time; a refusal stops the block, and the run resumes from the refused
-line (`sp-git-cas-exhausted` is re-run alone). The priorities reach the branch and the cards at the
-next sync point; run `.agents/quenching/bin/cq specs push` after the block when another clone or the board needs the
+writers still run one at a time; a refusal stops the sequence, and the run resumes from the refused
+call (`sp-git-cas-exhausted` is re-run alone). The priorities reach the branch and the cards at the
+next sync point; run `specs_external(verb="push")` after the sequence when another clone or the board needs the
 ranking now:
-```bash
-.agents/quenching/bin/cq specs record <id1> priority --set level=<n1> --set criticality=<word1> --set complexity=<word1> --set date=<today> \
-&& .agents/quenching/bin/cq specs record <id2> priority --set level=<n2> --set criticality=<word2> --set complexity=<word2> --set date=<today> \
-&& ...
+```text
+specs_write(verb="record", spec=<id1>, name="priority", fields={"level": "<n1>", "criticality": "<word1>", "complexity": "<word1>", "date": "<today>"})
+specs_write(verb="record", spec=<id2>, name="priority", fields={"level": "<n2>", "criticality": "<word2>", "complexity": "<word2>", "date": "<today>"})
+...
 ```
-One fully-formed line per approved row — all four `--set` on every line, since `complexity` is
+Then, for each approved row that proposed them, the class and the cost of delay — the record
+merges, so a component not named survives:
+```text
+specs_write(verb="service", spec=<id1>, value="<class>")
+specs_write(verb="record", spec=<id1>, name="costOfDelay", fields={"business": "<n>", "time": "<n>", "risk": "<n>", "date": "<today>"})
+```
+One fully-formed `priority` call per approved row — all four fields on every call, since `complexity` is
 floored at `medium`, never omitted. The tool merges: a field not named survives, and the spec's
 `id`, `title`, `date`, `verification` and its other records are never in reach of this write. The
 record's own `date` is a different key from the spec's capture `date:`.
 **Done when:** each approved row is recorded through `.agents/quenching/bin/cq specs` and no unapproved row was touched.
 
 ### 5. Check
-```bash
-.agents/quenching/bin/cq specs validate --phase plans --json
+```text
+specs_read(verb="validate", phase="plans")
 ```
 That is the whole check, and it must exit 0. The ranking lives in each spec's own `priority`
 record; nothing else is written and nothing goes into the `/docs/` bundle.
@@ -136,15 +154,15 @@ record; nothing else is written and nothing goes into the `/docs/` bundle.
 
 ### 6. Report
 
-```bash
-.agents/quenching/bin/cq components read .agents/quenching/references/specs-develop/report-mold.md \
-  --sections "§The report mold" --rules-only
+```text
+components_read(verb="read", path=".agents/quenching/references/specs-develop/report-mold.md", sections=["§The report mold"], rules_only=true)
 ```
 
 Emit §The report mold. Two body blocks:
 
 1. **The ranking as it now stands** — fixed. Run one tool call and quote its output verbatim
    (§Quoting a tool's own output) rather than recomposing the step 2 table in prose:
+   <!-- cli: flag -->
    ```bash
    .agents/quenching/bin/cq specs next --front --table --order priority \
      --columns "spec,summary,stage,tasks,priority,complexity"
@@ -174,12 +192,13 @@ spec the approved ranking put first — the first thing the `priority` this just
 - Never write a ranked row without a `complexity`, and never guess one below `medium`. `low` is a
   claim that the work can run almost unattended, so it is written only where the reason names what
   earned it.
-- Never write a field outside the `priority` record. This command ranks; it does not develop,
-  execute, or conclude.
-- Never edit a spec's frontmatter directly; `.agents/quenching/bin/cq specs record` is the writer.
+- Never write outside the `priority` record, the `classOfService` key and the `costOfDelay`
+  record, and never a class or a cost of delay the sweep had no grounds for. This command ranks;
+  it does not develop, execute, or conclude.
+- Never edit a spec's frontmatter directly; `specs_write(verb="record")` is the writer.
 - Never remove a spec, move a spec, tick a checkbox, or resolve a `## Discoveries` line.
 - Never infer completion or abandonment, and never treat staleness as evidence of either.
-- Never fan out sub-agents, and never re-implement a check in prose — run `.agents/quenching/bin/cq specs validate` and
+- Never fan out sub-agents, and never re-implement a check in prose — run `specs_read(verb="validate")` and
   report what it says.
 - **Never print an observation whose `Recommended action` is not runnable as printed** — a bare
   command name, or a literal `<id>` reaching the output, is a defect.

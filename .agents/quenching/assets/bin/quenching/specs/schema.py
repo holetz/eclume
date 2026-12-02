@@ -51,11 +51,12 @@ DEFAULT_SCHEMA: dict = {
     },
     "frontmatter": {
         "required": ["title", "date"],
-        "optional": ["verification", "priority", "refined", "approved", "branch", "pr", "reviewed",
-                     "merge", "buildCost", "run", "outcome", "workItemType", "epic", "dependsOn", "tags", "assignee", "start", "target"],
+        "optional": ["verification", "card", "priority", "refined", "approved", "branch", "pr", "reviewed",
+                     "merge", "buildCost", "run", "swept", "outcome", "workItemType", "epic", "dependsOn", "tags", "assignee", "start", "target", "end", "subject", "team", "area", "owner", "assignees", "iteration", "milestone", "classOfService", "due", "costOfDelay"],
         "verification": list(VERIFICATION_POLICIES),
         "outcome": list(OUTCOMES),
         "records": {
+            "card": {"fields": ["number"], "writtenBy": "create", "writeOnce": True},
             "priority": {"fields": ["level", "criticality", "complexity", "date"],
                          "writtenBy": "triage", "writeOnce": False, "label": "spec:ranked",
                          "complexity": {"levels": ["low", "medium", "high", "xhigh"],
@@ -64,10 +65,11 @@ DEFAULT_SCHEMA: dict = {
                         "writtenBy": "develop", "writeOnce": False,
                         "label": "spec:interrogated"},
             "approved": {"fields": ["date", "by"],
-                         "by": {"levels": ["human", "session", "low-gear", "orchestrator-forced"]},
+                         "by": {"levels": ["human", "human-in-context", "session", "low-gear",
+                                           "orchestrator-forced"]},
                          "writtenBy": "develop, or execute inline", "writeOnce": True,
                          "label": "spec:approved"},
-            "branch": {"fields": ["base", "work"],
+            "branch": {"fields": ["base", "work", "supersedes", "reason"],
                        "writtenBy": "execute, or git:branch", "writeOnce": True},
             "pr": {"fields": ["number", "url", "date"],
                    "writtenBy": "git:pr:create", "writeOnce": False},
@@ -83,10 +85,18 @@ DEFAULT_SCHEMA: dict = {
                           "status": {"levels": ["measured", "unavailable"]},
                           "writtenBy": "conclude", "writeOnce": False},
             "run": {"fields": ["state", "verifier", "by", "date"],
-                    "state": {"levels": ["done", "continue", "blocked", "failed"]},
+                    "state": {"levels": ["done", "continue", "blocked", "failed", "interrupted"]},
                     "verifier": {"levels": ["pass", "fail", "not-run"]},
                     "by": {"levels": ["verifier"]},
                     "writtenBy": "spec-runner", "writeOnce": False},
+            "swept": {"fields": ["captured", "declined", "date"],
+                      "writtenBy": "conclude", "writeOnce": False},
+            "costOfDelay": {"fields": ["business", "time", "risk", "size", "date"],
+                            "writtenBy": "triage", "writeOnce": False,
+                            "business": {"levels": ["1", "2", "3", "5", "8", "13", "20"]},
+                            "time": {"levels": ["1", "2", "3", "5", "8", "13", "20"]},
+                            "risk": {"levels": ["1", "2", "3", "5", "8", "13", "20"]},
+                            "size": {"levels": ["xs", "s", "m", "l", "xl"]}},
             "outcome": {"valuesFrom": "frontmatter.outcome",
                         "writtenBy": "conclude", "writeOnce": True},
         },
@@ -426,7 +436,20 @@ verification: <VERIFICATION>
 """
 
 
+_SCHEMA_MEMO: dict[str, dict] = {}
+
+
 def load_schema() -> dict:
+    """The schema, parsed once per process and path: a listing derives ~1000 documents and
+    each used to re-read and re-parse `schema.json`. Callers treat it as read-only."""
+    p = os.path.join(ASSET_DIR, "schema.json")
+    hit = _SCHEMA_MEMO.get(p)
+    if hit is None:
+        hit = _SCHEMA_MEMO[p] = _load_schema_uncached()
+    return hit
+
+
+def _load_schema_uncached() -> dict:
     p = os.path.join(ASSET_DIR, "schema.json")
     txt = read_text(p)
     if txt:

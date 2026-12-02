@@ -15,6 +15,7 @@ from quenching.common.config import detect_provider
 from quenching.common.tools import spawn_argv
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, front_fields
+from quenching.specs.contract import CONTRACTS, envelope
 from quenching.specs.members import origin_url, own_repo, read_members
 from quenching.specs.parse.edit import upsert_section
 from quenching.specs.parse.epics import (derive_epic, group_titles, local_key, member_key,
@@ -30,6 +31,19 @@ GROUP_NUMBER_RE = re.compile(r"^\d+\.\s*")
 HELD = ("blocked", "dropped", "missing", "unmerged", "unverified", "unreadable")
 # `az repos pr` `status` in `gh pr view`'s `state` vocabulary, so the derivation reads one.
 AZURE_PR_STATE = {"completed": "MERGED", "active": "OPEN", "abandoned": "CLOSED"}
+# The most PR lookups `pr_states` keeps in flight at once.
+PR_LOOKUPS = 8
+# `(provider, repo, root, target) -> (state, head)` of the PRs already seen MERGED, a terminal
+# state whose head never changes either. None keeps it off: only a long-lived server turns it on
+# (`remember_merged`), because a one-shot CLI process would never read it back.
+_MERGED: dict | None = None
+
+
+def remember_merged() -> None:
+    """Keep every MERGED PR lookup for the rest of this process."""
+    global _MERGED
+    if _MERGED is None:
+        _MERGED = {}
 
 
 def _refuse(out: Emitter, args, code: str, message: str, **extra) -> int:
@@ -66,7 +80,7 @@ def _pr_view(member: dict, provider: str | None, root: str | None,
     else:
         argv = ["gh", "pr", "view", _pr_target(member), "--json", "state,headRefName"]
     try:
-        r = subprocess.run(spawn_argv(argv), capture_output=True, text=True, timeout=timeout, cwd=root)
+        r = subprocess.run(spawn_argv(argv), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=root)
         got = json.loads(r.stdout) if r.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -98,23 +112,38 @@ def pr_states(members: dict, root: str | None = None, timeout: int = 15) -> dict
     recorded `branch.work`, is left out, and the derivation then marks it `unverified` — unless the
     member's `merge:` record names that same merged PR, which is what a branch renamed after the
     write-once `branch:` stamp looks like. A member with no `branch.work` has nothing to
-    contradict."""
+    contradict. The lookups run concurrently (each is one network round trip), so a composite
+    pays the slowest of them rather than their sum; the answer keeps the members' order."""
+    wanted = [(str(sid), m, split_ref(sid)[0]) for sid, m in members.items()
+              if m and m["phase"] == "archive" and pr_number(m)]
+    provider = (_provider(root) or "github") if any(r is None for _, _, r in wanted) else None
+
+    def key(w):
+        return (None if w[2] else provider, w[2], root, _pr_target(w[1]))
+
+    def view(w):
+        if _MERGED is not None and key(w) in _MERGED:
+            return _MERGED[key(w)]
+        return _pr_view(w[1], key(w)[0], root, timeout, w[2])
+
+    if len(wanted) > 1:
+        from concurrent.futures import ThreadPoolExecutor   # lazy: a leaf status never pays it
+        with ThreadPoolExecutor(max_workers=min(PR_LOOKUPS, len(wanted))) as pool:
+            views = list(pool.map(view, wanted))
+    else:
+        views = [view(w) for w in wanted]
     out: dict[str, str] = {}
-    provider = None
-    for sid, m in members.items():
-        if not m or m["phase"] != "archive" or not pr_number(m):
-            continue
-        repo = split_ref(sid)[0]
-        if repo is None:
-            provider = provider or _provider(root) or "github"
-        got = _pr_view(m, provider, root, timeout, repo)
+    for w, got in zip(wanted, views):
+        sid, m = w[0], w[1]
         if got is None:
             continue
+        if _MERGED is not None and got[0] == "MERGED":
+            _MERGED[key(w)] = got
         rec = m["frontmatter"].get("branch")
         work = str(rec.get("work", "")).strip() if isinstance(rec, dict) else ""
         if work and got[1] != work and not _merge_record_explains_the_head(m, got[0]):
             continue
-        out[str(sid)] = got[0]
+        out[sid] = got[0]
     return out
 
 
@@ -339,7 +368,9 @@ def cmd_epic_status(args, root: str, out: Emitter) -> int:
     obj = {"ok": True, **front_fields(root), "id": info["id"],
            "title": info["frontmatter"].get("title", ""), "phase": info["phase"], **view}
     if args.json:
-        print(json.dumps(obj, indent=2, ensure_ascii=False))
+        name = getattr(args, "contract", None)
+        print(json.dumps(envelope(obj, "epic", name) if name in CONTRACTS else obj, indent=2,
+                         ensure_ascii=False))
         return 0
     p = obj["progress"]
     print(f"spec {info['id']} ({obj['level']}) — {obj['title']}: {p['done']}/{p['total']} "
@@ -371,11 +402,15 @@ def cmd_next_epic(args, root: str, out: Emitter) -> int:
     if code is not None:
         return code
     order = {i["label"]: n for n, i in enumerate(d["items"])}
-    ready = sorted(d["ready"], key=lambda i: (
+    # Under declared autonomy a member the worker will develop first is eligible too.
+    develop = [i for i in d["items"] if i["status"] == "not-ready"] \
+        if getattr(args, "autonomous", False) else []
+    ready = sorted(d["ready"] + develop, key=lambda i: (
         i["status"] != "in-progress", _priority_rank(i["member"]["frontmatter"].get("priority"))[0],
         i["group"], order[i["label"]]))
     shown = ready[:limit] if limit else ready
     rows = [{**_row(i), "executing": i["status"] == "in-progress",
+             "needsDevelop": i["status"] == "not-ready",
              "priority": i["member"]["frontmatter"].get("priority") or None} for i in shown]
     left = [i for i in d["items"] if i["status"] != "done"]
     obj = {"ok": True, "spec": info["id"], "level": presentation_level(info),

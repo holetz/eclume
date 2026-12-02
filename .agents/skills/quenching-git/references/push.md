@@ -15,16 +15,20 @@ pull request.
 
 Read the current branch, working-tree status, remotes, remote URL and the base from:
 
+```text
+git_read(verb="base")
+```
+
 ```bash
 git status --porcelain --untracked-files=all
 git branch --show-current
 git remote -v
 git remote get-url <remote>
-.agents/quenching/bin/cq git base --json
 ```
 
-Refuse a dirty tree, detached HEAD, missing remote, missing branch, or target equal to the resolved
-base. The default remote is `origin`; an alternate remote requires `--remote`. **Done when:** the
+Refuse a dirty tree, detached HEAD, missing remote, missing branch, or a target equal to either
+long-lived branch the payload names: the resolved `base` or its `releaseBranch` (one branch under
+the trunk flow, two under the integration flow). Both receive work only through a PR. The default remote is `origin`; an alternate remote requires `--remote`. **Done when:** the
 remote URL, local branch, target ref and base comparison are known, or the refusal names its cause.
 
 ### 2. Measure upstream, divergence and commits to publish
@@ -68,7 +72,7 @@ succeeded with its remote facts, or its refusal/failure is reported and no bypas
 ## Invariants
 
 - Publish only the selected local branch to the selected remote; never open, edit or merge a PR.
-- Refuse dirty trees, detached HEAD, base branches, missing remotes, unproven behind/divergent
+- Refuse dirty trees, detached HEAD, the base and the `releaseBranch`, missing remotes, unproven behind/divergent
   upstreams and bare force requests before any push.
 - A `--force-with-lease` push is allowed only for the proven local-rebase case, after showing the
   expected remote SHA and receiving a fresh confirmation.

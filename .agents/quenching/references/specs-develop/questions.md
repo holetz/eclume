@@ -11,7 +11,7 @@ where composing starts, a concrete signal says whether refining runs without bei
 
 ## Contents
 
-`.agents/quenching/bin/cq components read <this file>` returns the heading index; `--sections` addresses one.
+`components_read(verb="read", path=<this file>)` returns the heading index; `sections=[…]` addresses one.
 
 ## The pass — what runs, and in what order
 
@@ -24,8 +24,8 @@ A pass runs up to four stages, always in this order:
 | 2 | [refine](#refine) | a concrete signal fired, or a human asked for it | is this the right thing to build at all? |
 | 3 | [approval](#approval--the-close-and-its-recommendation) | always | does this spec get a go, and what should happen to it next? |
 
-**The stage says where composing starts, never which operation runs.** `.agents/quenching/bin/cq specs status --spec <id>
---json` reports it, and the `sections` and `ready` fields of that same payload say exactly which
+**The stage says where composing starts, never which operation runs.** `specs_read(verb="status", spec=<id>)`
+reports it, and the `sections` and `ready` fields of that same payload say exactly which
 headings compose still owes:
 
 | Derived stage | What compose has left to do |
@@ -155,9 +155,9 @@ not. Invoking the command is the authorization, and the human's window on the ed
 URL in the backend.
 
 **The edit lands per pass, not per stage** — compose and refine write together, in one call, and the
-tool is built for exactly that: `.agents/quenching/bin/cq specs section <id> "<H1>,<H2>,…" --write` splices N headings and
-**lands them as ONE write**, so a mismatched heading set refuses (exit 2) without writing any of
-them. A pass is therefore all-or-nothing: an abandoned one leaves the spec exactly as it was.
+tool is built for exactly that: `specs_write(verb="section_write", spec=<id>, sections=[…])` splices N headings and
+**lands them as ONE write**, so a repeated or non-canonical heading refuses (exit 2) without writing
+any of them. A pass is therefore all-or-nothing: an abandoned one leaves the spec exactly as it was.
 
 <!-- rationale -->
 - Later answers routinely revise earlier ones, and refine exists to revise what compose just wrote.
@@ -203,7 +203,7 @@ stage.** What the session calculates is two things — **who answers** a stage t
 **whether refine runs**.
 
 **The calculation.** Before it asks anything, the session reads the state
-(`.agents/quenching/bin/cq specs status --spec <id> --json`), enumerates the decisions the execution will need, and
+(`specs_read(verb="status", spec=<id>)`), enumerates the decisions the execution will need, and
 classifies each as **resolved by evidence** (the spec, the codebase, the `/docs/standards/` its
 `## Impact` declares and `/docs/glossary.md` answer it), **dependent on the human** (appetite, a
 policy, a choice of direction no evidence settles) or **very costly to undo** (irreversible, or of
@@ -214,7 +214,7 @@ it informs the calculation and never replaces it. Absent reads as `high`.
 | Calculation | Track | Who answers | Stamp |
 | --- | --- | --- | --- |
 | no decision depends on the human | **simple** | the session composes everything from evidence and **announces** what it will do before it does | `approved --set by=session` |
-| at least one decision depends on the human | **complex** | the session asks **in batches**, one round at a time, then decides | `approved --set by=human` |
+| at least one decision depends on the human | **complex** | the session asks **in batches**, one round at a time, then decides | `approved --set by=human-in-context` |
 | `autonomous` declared | **declared autonomy** | the session, from evidence, asking nobody | `approved --set by=orchestrator-forced` |
 
 **Batches.** A round carries the questions whose answers do not change one another, each with the
@@ -267,7 +267,7 @@ are worth tabling at all; once a shape is on the page, the remaining headings do
 another and travel together on one decision sheet.
 
 **Drive the gap off the tool, never off a reading of the file.** The `sections` and `ready`
-(`{ok, missing, malformed}`) fields of the step's own `.agents/quenching/bin/cq specs status --spec <id> --json` payload
+(`{ok, missing, malformed}`) fields of the step's own `specs_read(verb="status", spec=<id>)` payload
 already name every heading that is absent or malformed, and the section read returns
 `(## X is absent)` for the rest — so the map of what compose owes costs no call of its own.
 
@@ -338,14 +338,14 @@ frontmatter, so `execute` never has to guess mid-build) and the parsed `### Stan
 write into docs/standards/` sub-heading under `## Impact`.
 
 **Evidence answers** all seven symptoms and all three execution decisions — `[P]`, `files:`
-and `pattern:` are provable against the tree, and `.agents/quenching/bin/cq specs parallel` proves the first
+and `pattern:` are provable against the tree, and `specs_read(verb="parallel")` proves the first
 mechanically. **Only a human answers** the `verification` policy; on the simple track and on declared autonomy the pass **declares
 nothing** and lets the default stand, because stamping the default records a decision nobody made.
 
 **Stop when** the ready set is closed — every gate section answered with content or a reasoned
 `- none`, every task with a judgeable completion, no `## Impact` path uncovered — and the human
 would recognise the spec as describing their idea. A `[P]` compose set is **proved** when the edit
-lands, by `.agents/quenching/bin/cq specs parallel`, never argued about here: the tool checks disjunction mechanically and
+lands, by `specs_read(verb="parallel")`, never argued about here: the tool checks disjunction mechanically and
 names the group it refuses.
 
 <!-- rationale -->
@@ -462,7 +462,60 @@ Both land in the pass's single edit, so the spec never holds the superseded vers
 table exists and the human has chosen — and the spec's biggest remaining risk is one they
 explicitly accepted.
 
+## Surface refinement
+
+**A second subject, never a stage.** The definition pass plans the spec's objective and the
+process surface together; both land in `## Tasks`.
+
+**Explicit input only.** The human asks — "refine the workflow too", "change the process alongside
+the objective" — or supplies `--with-surface`. Like `autonomous`, this is a declaration in the
+input, never a reading of the state: `## Impact`, a missing section and the pass's own judgment
+cannot trigger it.
+
+**It plans; it does not edit.** Definition writes the spec and nothing else: no workflow, skill,
+reference, structure or code file. `/quenching-specs execute` writes the surface files one task
+at a time, each with its own commit and `verify:`. That boundary lets the pass obey the doctrine
+it is changing.
+
+**Enumerate with the ask.** Account for every process-surface opportunity found while forming the
+objective — a workflow, a skill, a reference, their structure or an automation. Fold each into
+the task group or park it as one `## Discoveries` line (§Discoveries); nothing is dropped or edited.
+
+**The task group.** Use the grammar of [spec-driven.md](spec-driven.md) §`## Tasks`:
+
+| Contract | Required shape |
+| --- | --- |
+| Position | `### 1. Process surface` is the FIRST group of `## Tasks`, ahead of the objective's tasks that rely on the new behaviour: the dependency is real and serial. |
+| Items | Every item carries `files:` and `verify:`. `files:` names the surface paths listed under `## Impact` in the `Process surface this spec expects to touch` list ([artifacts.md](artifacts.md)), plus any generated `.agents/**` / `.claude/**` mirrors and deploy manifest the source edit rewrites, declared in the same task. |
+| Coverage | Every path under that `## Impact` sub-heading is named by a task in the group; a declared path without a task is a review finding. |
+| Order | No `[P]` crosses the group: its tasks share the surface and land in order. |
+| Timing | Plan the group during definition; execution never infers it. |
+
+**The research profile.** Where the plan needs what current practice says, delegate the reading to
+a read-only research sub-agent: `Read`, `Grep`, `Glob`, `WebSearch`, `WebFetch` — never `Edit`,
+`Write`, `NotebookEdit` or `Bash`. It returns one table and no raw page text — per row the source
+URL, the publication date (`undated` when none), the retrieval date, the claim, and what it would
+change in this spec; a claim that cannot carry the three source facts is dropped rather than
+hedged. It never decides: the pass chooses the alternative and cites the row in
+`## Alternatives Considered` or `## Design`. A web source may support an alternative or a
+rationale; it never grounds a binding rule alone
+(`quenching/references/align/evidence-doctrine.md` §3). A target that carries its own profile under
+`docs/standards/automation/agents.md` §The research profile uses that grant, which never narrows
+this one.
+
+**Stop when** every declared surface path is named by a task carrying `files:` and `verify:`,
+`specs_read(verb="parallel", spec=<id>)` exits 0, and nothing outside the spec was
+written.
+
 ## Discoveries
+
+**Park the process surface, always.** Every pass — with or without the surface ask, on every
+track — parks a finding that the workflow, a skill, a reference, the structure or an automation
+around the spec is the constraint as ONE `## Discoveries` line carrying `path:line` and the
+consequence. A cost finding is one kind of it, and it carries a counted figure — tokens, round
+trips or whole-file reads — read from `components_read(verb="session_context")` or
+`components_read(verb="session_cost")`, never from the pass's recollection. Parking is not an offer and
+mints nothing.
 
 **Runs when** `## Discoveries` holds a line with no resolution on it — stage 0 of the pass, before
 compose, at any derived stage.
@@ -487,7 +540,7 @@ Three resolutions and nothing else:
 
 | Resolution | When | What it costs |
 | --- | --- | --- |
-| `promoted: <id>` | it is work someone will do, and the front does not already hold it | one `.agents/quenching/bin/cq specs list --json` to check, then one `.agents/quenching/bin/cq specs new` — offer it, and write the ID back |
+| `promoted: <id>` | it is work someone will do, and the front does not already hold it | one `specs_read(verb="list")` to check, then one `specs_write(verb="create")` — offer it, and write the ID back |
 | `folded: <section>` | it changes THIS spec | the answer lands in that section in the same edit |
 | `dismissed: <reason>` | it is real but not worth acting on, or another spec already covers it | one line, and the reason is the whole value |
 
@@ -516,23 +569,11 @@ built** — and say what should happen to it next.
 This stage adds nothing to the body: it writes one record and no section. What it shows is always
 the same: what the spec now commits to, in the proposal's one line, the task count, the
 `verification` policy in force, the declared `docs/standards/` paths, and the biggest accepted
-risk, plus the declared-reading estimate, worker budget and unknown inputs.
+risk.
 
-**The size signal precedes every approval stamp.** Run `.agents/quenching/bin/cq specs estimate <id> --json` after
-ready verification. Its `overBudget` compares the largest task section's known reading estimate
-with `workerBudgetTokens` (S2: 100000). Bytes / 4 is a heuristic, not measured build context;
-excluded overhead and unknown inputs remain visible below the budget. Never claim a build fits
-from this signal, and never change `complexity` to make a plan appear smaller.
-
-An excess recommends **decomposition in the develop session**, not an unconditional approve:
-from the source spec and section estimates, propose independent slices
-and dependency edges, and present them before asking to capture an epic. Capture/linking needs
-explicit authorization and keeps the original problem available; an existing approval or task
-history is never silently rewritten. The human may instead **explicitly accept** the unsplit
-estimate risk or stop. **No automatic approval** above budget, including the simple track
-and `autonomous`: a worker returns `STATE: blocked` / `NOTE: needs-human:` with the evidence and
-proposal so the conductor holds the decision. An estimator refusal/failure also leaves approval
-unstamped. Incomplete input coverage is reported honestly; it never becomes a false fits verdict.
+**No token-budget check precedes approval.** The approval runs no `specs_read(verb="estimate")`, shows no
+estimate and never asks, blocks or recommends decomposition over a budget. Splitting a spec is a
+scope judgment §Refine's signals make, never a byte count.
 
 **The screen recommends, rather than defaulting to approve.** It judges what the pass just produced
 against §Refine's three signals and leads with the move those signals argue for, as option A of
@@ -541,19 +582,17 @@ text:
 
 | Recommendation | When | What choosing it does |
 | --- | --- | --- |
-| **Decompose** | known declared reading exceeds worker budget | propose independently verifiable slices in this session; capture only on explicit authorization |
-| **Approve** | no signal fired | `.agents/quenching/bin/cq specs record "<id>" approved --set date=<today> --set by=human`, never by editing the provider document directly |
+| **Approve** | no signal fired | `specs_write(verb="record", spec=<id>, name="approved", by="human-in-context")`, which writes the date and that `by`, never by editing the provider document directly; the human's choice on this sheet IS the go, so the server is not asked to confirm it again |
 | **Refine** | a scope or critique signal fired, and refine has not run this pass | the choice IS the OK to refine with the lens the signal names, restamping `complexity` if the depth grew, and the pass re-enters at refine |
 | **Refine with the premortem** | the spec is irreversible | same mechanics, premortem lens |
 | **Stop here** | — | nothing stamped, and the report says what is open |
 
-A pass where refine already ran does not recommend refining again; absent a size excess it recommends approving, and
+A pass where refine already ran does not recommend refining again; it recommends approving, and
 names what the argument settled. Recommending the raise a human has already taken is asking them to
 decide the same thing twice.
 
-**On the simple track, after the size check leaves no unresolved oversized-plan decision — the pass
-approves, and the record says so.**
-`.agents/quenching/bin/cq specs record "<id>" approved --set date=<today> --set by=session`. There is no screen, because
+**On the simple track, the pass approves, and the record says so.**
+`specs_write(verb="record", spec=<id>, name="approved", by="session")`, which writes the date with it. There is no screen, because
 the simple track is the one with nothing left for a human to decide. The review window is **the
 spec's URL in the backend**, announced before the pass read anything and repeated in its report. The
 stamp is not an inference from the sections and never claims to be one. When the conductor declared
@@ -575,9 +614,14 @@ question later.
 Every stage that reads the codebase or `docs/` to answer its own questions — compose's
 "read it, do not theorize" included, not only what follows below — does so under
 [align/evidence-doctrine.md](.agents/quenching/references/align/evidence-doctrine.md):
-the aggregate a `grep`/`gh`/`cq` call produces, never the raw dump; `.agents/quenching/bin/cq components read <path>
---sections "§X"` for `docs/standards/` and `knowledge/glossary.md`, the same way this
+the aggregate a `grep`/`gh`/`cq` call produces, never the raw dump; `components_read(verb="read", path=<path>,
+sections=["§X"])` for `docs/standards/` and `knowledge/glossary.md`, the same way this
 plugin's own references already address a section instead of a whole file.
+
+**Park at the read.** A reading that exposes a constraint in the workflow, a skill, a reference,
+the structure or an automation around the spec parks it on the spot, under §Discoveries' own
+always-park rule — one line, `path:line` and the consequence, a counted figure for a cost
+finding. The reading never becomes the edit.
 
 Two uses delegate that reading to a sub-agent, and they do not share one tool profile.
 
@@ -590,7 +634,9 @@ A spec is swept **at most once**, and never for having crossed a `complexity` le
 small exactly while nobody has read its dependencies. Its sub-agent runs the **wider** profile —
 read-only in full, everything but `Edit`, `Write`, `NotebookEdit` and `Agent`, `Bash` included —
 because a dependency map is exactly the aggregate a `grep`/`gh`/`cq` call produces, and the narrower
-profile below could not return it.
+profile below could not return it. Where the executor has no `Task` tool (a profile declaring
+`task: false`), it runs the sweep itself, inline, under the same wider profile and writes nothing
+but the table; the map's date line then says `(varredura inline: executor sem Task)`.
 
 **Compose and refine** additionally ask questions that only a reading answers: which alternatives
 the codebase actually admits, which `docs/standards/` contract a task would violate, which term
@@ -661,8 +707,10 @@ from evidence, and **that drafting IS the interrogation** — the record says wh
 never who answered. What the record can never survive is a pass that ran nothing and stamped anyway.
 `mode: refine` is unreachable on declared autonomy by construction, since it never refines.
 
-**`approved` carries a second field, and it is never omitted.** `by: human` for a person's word on
-the closing screen, `by: session` for the stamp the simple track makes on the session's own
+**`approved` carries a second field, and it is never omitted.** `by: human-in-context` for a person's
+go given in this conversation — the closing screen's Approve, `execute`'s inline yes — and read by the
+session, `by: human` only for a go the client itself confirmed (the MCP elicitation, the CLI or the
+portal run by the person), `by: session` for the stamp the simple track makes on the session's own
 calculation (§Approval), `by: orchestrator-forced` for the stamp a declared-autonomy pass makes under
 an `--autonomous` conductor, and `by: low-gear` only as the historical value on older specs. A
 record written with no `by:` reads as `human` — that is the only thing that could have written it

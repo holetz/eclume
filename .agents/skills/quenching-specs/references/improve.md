@@ -33,7 +33,7 @@ never builds anything; building is `/quenching-specs orchestrate` or `/quenching
 ### 1. Frame
 Resolve `cq` per [align/tool-resolution.md](.agents/quenching/references/align/tool-resolution.md)
 §Resolving the tool. Read the root harness (`AGENTS.md`; legacy `AGENTS.md`), the `/docs/` index if
-present, `.agents/quenching/bin/cq specs config` and `.agents/quenching/bin/cq specs list --lean --json` (open specs, to avoid duplicates), and
+present, `specs_read(verb="config")` and `specs_read(verb="list")` (open specs, to avoid duplicates), and
 `git log --since=90.days --format=%s | wc -l`. Probe each installed front with its read-only verb
 (`cq <front> doctor --json` or `status --json`); a finding there is evidence, an exit 2 is
 "inconclusive", not a finding. State the focus (from `$ARGUMENTS`, else the whole repository) in
@@ -75,7 +75,7 @@ migrations, breaking changes, autonomy limits. Leave out the ones you can settle
 default. Ask them on decision sheets ([questions.md](.agents/quenching/references/specs-develop/questions.md) §The four shared mechanics §1), no cap: independent ones on one sheet, recommendation first, each dependent one on the next sheet, shaped by the last. Then present the backlog as ordered waves with dependencies, and ask which
 part to approve: all, some waves, or chosen items. **Ask the epic's autonomy policy** in the same
 rounds, recommendation first: develop the members to `ready` now with the human present (each one
-reaches `approved by=human`), or authorize forced execution (`/quenching-specs orchestrate
+reaches `approved by=human-in-context`), or authorize forced execution (`/quenching-specs orchestrate
 --autonomous`, each approval stamped `by=orchestrator-forced`). Only the second choice records
 the canonical policy text "forced execution, push, PR and merge of every member"; the first records
 "human present; no forced execution, no push, no merge", which the orchestrator never reads as a merge authorization. Record each decision and default in the map's
@@ -88,22 +88,22 @@ run with the map as its only output.
 Composition is a property of the document, not a type: do not look for an `epic` entry in the
 target's `workItemTypes` and do not create the spec with `--type epic`.
 
-1. **Composite.** Create it with `.agents/quenching/bin/cq specs new "<title>"`. Fill its `## Problem` (the goal),
+1. **Composite.** Create it with `specs_write(verb="create", name=<title>)`. Fill its `## Problem` (the goal),
    `## Proposal`, `## Out of Scope`, `## Risks`, `## Validation` (done criteria per wave) and
    `## Design` (the recorded decisions, **including the autonomy policy chosen in step 5, dated, in the canonical text of that choice**) with
-   `.agents/quenching/bin/cq specs section <id> "<Heading>" --write`.
+   `specs_write(verb="section_write", spec=<id>, heading="<Heading>", body=<body>)`, one call per heading.
 2. **Members.** For each approved candidate, in wave order:
    - Search the lean listing by title first, so a retry never duplicates.
-   - Create it with `.agents/quenching/bin/cq specs new` with the suggested `--type`, `--subject`, `--tags` and
+   - Create it with `.agents/quenching/bin/cq specs new "<title>"` with the suggested `--type`, `--subject`, `--tags` and <!-- cli: flag -->
      `--complexity`.
    - Write its `## Problem` from the candidate file.
-   - Run `.agents/quenching/bin/cq specs link add <composite> <spec> --group "<wave>" --after <labels>`.
+   - Run `specs_write(verb="link_add", epic=<composite>, spec=<spec>, after=<labels>, group=<wave>)`.
 
-Write members one at a time. Every write is checked with `.agents/quenching/bin/cq specs status` and `validate`. The
+Write members one at a time. Every write is checked with `specs_read(verb="status")` and `validate`. The
 level is derived: one wave of members is a `feature`, two or more waves are an `epic` — there is
 nothing to declare.
-**Done when:** `.agents/quenching/bin/cq specs status --epic <id>` lists every approved item with its wave and
-dependencies, and `.agents/quenching/bin/cq specs validate` raises no `sp-link-*` finding.
+**Done when:** `specs_read(verb="epic_progress", epic=<id>)` lists every approved item with its wave and
+dependencies, and `specs_read(verb="validate")` raises no `sp-link-*` finding.
 
 ### 7. Hand off
 Print the composite id, its derived level, its members per wave, and the next commands:

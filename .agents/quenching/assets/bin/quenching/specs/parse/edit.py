@@ -4,6 +4,8 @@ block back into a document in canonical position.
 Moved verbatim out of the pre-refactor specs script."""
 from __future__ import annotations
 
+import re
+
 from quenching.specs.parse.handoff import (current_handoff_section, parse_handoff,
                                            task_section_title)
 from quenching.specs.parse.sections import section_spans
@@ -119,6 +121,62 @@ def nested_heading(text: str) -> str | None:
             if h and len(h.group(1)) == 2:
                 return line.strip()
     return None
+
+
+def unclosed_fence(text: str) -> str | None:
+    """The opening line of a fence the text never closes, or None.
+
+    Spliced into a document, such a fence runs past the section's end, and `parse_sections`
+    then reads every following `## ` as code: the sections after it vanish, and the next write
+    of this section deletes them. Same fence rule `parse_sections` holds."""
+    found = unclosed_fence_at(text)
+    return found[1] if found else None
+
+
+def unclosed_fence_at(text: str) -> tuple[int, str] | None:
+    """`(1-based line number, opening line)` of the fence the text never closes, or None —
+    `unclosed_fence` with the position, so a check over a whole stored document can name the
+    line a reader has to go to."""
+    fence: str | None = None
+    opener: tuple[int, str] = (0, "")
+    for lineno, line in enumerate(split_lines(text), 1):
+        m = FENCE_RE.match(line)
+        if not m:
+            continue
+        mark = m.group(1)
+        if fence is None:
+            fence, opener = mark[0] * len(mark), (lineno, line.strip())
+        elif mark[0] == fence[0] and len(mark) >= len(fence):
+            fence = None
+    return opener if fence is not None else None
+
+
+_MOJIBAKE_WORD = re.compile(r"(?<=[^\W\d_])\?{1,4}(?=[^\W\d_])")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+MOJIBAKE_THRESHOLD = 2
+
+
+def mojibake_words(text: str) -> list[str]:
+    """The words a stdin body carries as letter-`?`-letter, once code and URLs are set aside.
+
+    A native pipe encoded as ASCII turns every non-ASCII character into a literal `?` (0x3F), so a
+    corrupted Portuguese body reads `descri??o` and `n?o`. Fenced blocks, code spans and words that
+    carry `://`, `=` or `&` (a URL query) legitimately hold a `?` and are not read."""
+    prose: list[str] = []
+    fence: str | None = None
+    for line in split_lines(text):
+        m = FENCE_RE.match(line)
+        if m:
+            mark = m.group(1)
+            if fence is None:
+                fence = mark[0] * len(mark)
+            elif mark[0] == fence[0] and len(mark) >= len(fence):
+                fence = None
+        elif fence is None:
+            prose.append(_CODE_SPAN.sub(" ", line))
+    words = " ".join(prose).split()
+    return [w for w in words
+            if _MOJIBAKE_WORD.search(w) and not any(c in w for c in ("://", "=", "&"))]
 
 
 def whole_body(content: str, heading: str) -> tuple[str, str | None]:

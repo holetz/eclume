@@ -1,13 +1,18 @@
-"""`cq git pr create|probe|view|record|merge` — the pull-request writes, with a fixed argv.
+"""`cq git pr create|probe|view|checks|record|merge` — the pull-request writes, with a fixed argv.
 
 The `spec-orchestrator` (the only agent that publishes) holds no `gh pr create`/`gh pr merge` grant and no `az repos pr` grant: a
 pattern on the command text never fenced `-d`, `-s`, `-r`, an alias, or Azure's
 `--bypass-policy`/`--auto-complete`. Here every `gh` and `az` argv is built in this module, and
 the route is the `provider` `cq specs config --json` prints. `create` names the base and the head
 explicitly — on GitHub the body goes on stdin; on Azure it opens the PR with no completion
-option at all, so no policy is bypassed and nothing completes on its own. `probe` reads the
-provider's route and `view` one PR's state, base and head; neither writes. `merge` dispatches
-Azure web URLs to `azure_pull` (build validation policies, pinned head, no-fast-forward,
+option at all, so no policy is bypassed and nothing completes on its own, and a body past
+Azure's 4000-character description limit goes in cut at a section boundary and whole as the PR's
+first comment thread (`az devops invoke`, argv built here too). Where the specs or their cards
+live on Azure Boards, `create` first proves the identity reads those Boards (`boards_gate`) and
+opens nothing otherwise. `probe` reads the
+provider's route and `view` one PR's state, base and head; neither writes. `checks` reads a
+GitHub pull URL through `gh` and an Azure web URL through `az` policies, in one vocabulary.
+`merge` dispatches Azure web URLs to `azure_pull` (build validation policies, pinned head, no-fast-forward,
 no policy bypass). On GitHub it reads `gh pr checks`
 first and merges only with every check green — a `skipping` check the gate requires is not
 green — and the PR's `mergeStateStatus` clean, pinning the head it read with
@@ -22,8 +27,10 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 
@@ -35,7 +42,7 @@ from quenching.specs.backends import open_backend
 from quenching.specs.commands.epic import AZURE_PR_STATE
 from quenching.specs.commands.output import Emitter, read_one
 from quenching.git.pr import normalize_azure_pull_request
-from quenching.git.push import _specs_note
+from quenching.git.push import _specs_note, boards_gate
 from quenching.specs.commands.push import sync_store
 from quenching.specs.config import find_repo_root, load_config
 
@@ -46,11 +53,19 @@ RED = {"fail", "cancel"}
 POLL_S = 20
 WAIT_MAX_S = 540
 GH_TIMEOUT_S = 120
+# Azure DevOps refuses a PR description longer than this, in characters, markdown or not.
+AZURE_DESCRIPTION_MAX = 4000
+AZURE_BODY_NOTE = "Corpo completo no primeiro comentário deste PR."
 
 
 def _tool(tool: str, *argv: str, stdin: str | None = None) -> tuple[int, str, str]:
+    command = spawn_argv([tool, *argv])
+    if command[0] == tool:
+        # Windows looks a bare name up as `.exe` only; the path `which` resolves also reaches a
+        # `.cmd`. Elsewhere it is the same program the bare name would have run.
+        command[0] = shutil.which(tool) or tool
     try:
-        done = subprocess.run(spawn_argv([tool, *argv]), capture_output=True, text=True, input=stdin or "",
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", input=stdin or "",
                               timeout=GH_TIMEOUT_S, env={**os.environ, "LC_ALL": "C", "LANG": "C"})
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
@@ -96,6 +111,56 @@ def _checks(url: str) -> tuple[str, list[dict], str]:
     return "pending", checks, err.strip()
 
 
+NONE_MESSAGES = {
+    "no-workflow": "no check is reported for this head: probably no workflow was queued yet "
+                   "(Actions has not run, or is still starting); re-read in a moment",
+    "permission": "gh could not read the checks: the token probably lacks permission to read "
+                  "them (checks:read / repo scope)",
+    "unreachable": "gh could not reach the API; the checks are unknown, not absent",
+}
+
+
+def explain_none(err: str) -> tuple[str, str]:
+    """`reason` and `message` for a PR with no readable check, from gh's stderr."""
+    lowered = err.lower()
+    if any(w in lowered for w in ("403", "permission", "not accessible", "auth", "forbidden")):
+        reason = "permission"
+    elif any(w in lowered for w in ("connect", "timeout", "timed out", "resolve", "network")):
+        reason = "unreachable"
+    else:
+        reason = "no-workflow"
+    return reason, NONE_MESSAGES[reason] + (f" — gh: {err.strip()}" if err.strip() else "")
+
+
+def _checks_read(args) -> int:
+    """Read-only: `state` green|red|skipped|pending|none|error for a PR's checks, their names,
+    and why `none`; a GitHub pull URL reads `gh`, an Azure web URL its policies through `az`."""
+    from quenching.git.azure_pull import AZURE_PR_URL, checks_azure
+
+    azure = AZURE_PR_URL.fullmatch(args.url or "")
+    if not azure and not PR_URL.fullmatch(args.url or ""):
+        return refuse({"code": "git-pr-url-invalid",
+                       "message": f"not a pull-request URL: {args.url}"}, args.json)
+    if azure:
+        return checks_azure(args, azure)
+    state, checks, err = _checks(args.url)
+    names = sorted(str(c.get("name")) for c in checks if isinstance(c, dict))
+    payload = {"ok": True, "url": args.url, "provider": "github", "state": state, "checks": names}
+    if state == "error":
+        reason, message = explain_none(err)
+        if reason == "no-workflow":
+            payload.update(reason="unreadable", message=err or "gh returned no readable checks")
+        elif reason == "permission":
+            payload.update(state="none", reason=reason, message=message)
+        else:
+            payload.update(reason=reason, message=message)
+    elif state == "none":
+        payload["reason"], payload["message"] = explain_none(err)
+    emit(args.json, payload, f"checks {payload['state']}: {' '.join(names)}"
+         + (f" — {payload['message']}" if payload.get("message") else ""))
+    return OK
+
+
 def _required_skipped(url: str, checks: list[dict]) -> set[str]:
     """Names of the `skipping` checks the gate requires; when gh cannot list the required
     checks, every skipping check counts as required."""
@@ -121,6 +186,15 @@ def _view(url: str) -> tuple[str, str]:
         return "", ""
 
 
+def _base_ref(url: str) -> str | None:
+    """The PR's base branch as gh reports it; `None` when gh cannot say."""
+    _, out, _ = _gh("pr", "view", url, "--json", "baseRefName")
+    try:
+        return str(json.loads(out)["baseRefName"]) or None
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+
+
 def _is_merged(url: str) -> bool:
     """True only when gh reports the PR `MERGED`; anything unreadable is not merged."""
     _, out, _ = _gh("pr", "view", url, "--json", "state")
@@ -130,11 +204,12 @@ def _is_merged(url: str) -> bool:
         return False
 
 
-def _stamp_merge(spec: str, number: int, url: str) -> dict:
+def _stamp_merge(spec: str, number: int, url: str, subject: str | None = None) -> dict:
     """Merge the `merge` record of the spec this PR was merged for, through `cmd_record`.
 
     Write-once: a record already present is reported as `stamped: false`, never rewritten.
-    The subject follows GitHub's `Merge pull request #N from owner/head` without the `#`, which frontmatter reads as a comment."""
+    The subject follows GitHub's `Merge pull request #N from owner/head` without the `#`, which frontmatter reads as a comment;
+    Azure passes its own `Merge pull request N from <branch> into <target>`."""
     quiet = _Quiet()
     try:
         backend, err = open_backend(find_repo_root(os.getcwd()))
@@ -144,11 +219,12 @@ def _stamp_merge(spec: str, number: int, url: str) -> dict:
         present = (info.get("frontmatter") or {}).get("merge")
         if present:
             return {"ok": True, "stamped": False, "value": present}
-        head = _real_head(number, url)
-        if isinstance(head, str):
-            return {"ok": False, "message": f"head unreadable: {head}"}
-        owner = url.split("/")[3]
-        subject = f"Merge pull request {number} from {owner}/{head[1]}"
+        if subject is None:  # GitHub: the subject names owner/head, read from the PR itself
+            head = _real_head(number, url)
+            if isinstance(head, str):
+                return {"ok": False, "message": f"head unreadable: {head}"}
+            owner = url.split("/")[3]
+            subject = f"Merge pull request {number} from {owner}/{head[1]}"
         ns = SimpleNamespace(spec=spec, name="merge", json=True, set=[
             "strategy=merge-commit", f"subject={subject}", f"pr={number}"])
         code = cmd_record(ns, find_repo_root(os.getcwd()), quiet)
@@ -172,6 +248,40 @@ def _merged(args, payload: dict, human: str) -> int:
     payload["specs"] = specs = sync_store(find_repo_root(os.getcwd()))
     emit(args.json, payload, human + _specs_note(specs))
     return OK
+
+
+def ci_refusal(args, payload: dict, state: str, head: str | None = None,
+               base: str | None = None) -> tuple[str | None, str | None] | None:
+    """Judge the checks against `shared.ci.enforce` (project layer, default `required`), or
+    `integrationEnforce` when `base` — the PR's base as the provider reports it, never the
+    config — is the integration branch (`ci.exigence`).
+
+    `state` is `green`, `none` or `pending`; anything else (red, skipped, unreadable) is refused
+    under every value. `None` accepts — and a relaxed accept records `ciRelaxed` in `payload`;
+    otherwise `(reason, message)`, with `reason` None when the caller keeps its own. The gate's
+    proof is the record `verify_repo.sh` wrote for `head`, never a flag the caller declares."""
+    from quenching.config import ci
+
+    mode, warnings, scopes = ci.exigence(os.getcwd(), base)
+    gate_exit = ci.proven_exit(os.getcwd(), head, scopes)
+    accepted, reason = ci.judge(mode, state, gate_exit)
+    if warnings:
+        payload["ciWarnings"] = warnings
+    if accepted:
+        if state != "green":
+            payload["ciRelaxed"] = {"enforce": mode, "checks": state, "gateExit": gate_exit}
+            if "affected" in scopes:
+                payload["ciRelaxed"]["integrationBase"] = base
+            if state == "none":
+                payload["noChecksAccepted"] = True
+        return None
+    message = None
+    if reason == "gate-proof-required":
+        message = ci.proof_message(mode, state, scopes)
+    elif reason == "no-checks" and getattr(args, "allow_no_checks", False):
+        message = ("--allow-no-checks no longer relaxes the exigence: declare shared.ci.enforce "
+                   "in the project layer (.agents/quenching.json)")
+    return reason, message
 
 
 def _merge(args) -> int:
@@ -205,11 +315,18 @@ def _merge(args) -> int:
                    and (c.get("bucket") not in GREEN or state == "skipped"))
     payload = {"ok": False, "url": args.url, "number": int(match.group(1)), "checks": state,
                "notGreen": names}
-    if state != "green":
-        payload["reason"] = {"red": "failed", "pending": "pending", "none": "no-checks",
-                                    "skipped": "skipped-required"}.get(
+    # The base decides only what a non-green state may do; a green PR costs no extra read.
+    base = _base_ref(args.url) if state != "green" else None
+    refusal = ci_refusal(args, payload, state, head, base)
+    if refusal is not None:
+        payload["reason"] = refusal[0] or {"red": "failed", "pending": "pending",
+                                           "none": "no-checks", "skipped": "skipped-required"}.get(
             state, "checks-unreadable")
-        if message:
+        if refusal[1]:
+            payload["message"] = refusal[1]
+        elif state == "none":
+            payload["noneReason"], payload["message"] = explain_none(message)
+        elif message:
             payload["message"] = message
         emit(args.json, payload, f"not merged: {payload['reason']} {' '.join(names)}".rstrip())
         return FINDINGS
@@ -286,6 +403,27 @@ def _spec_vs_head(spec: str, head: str, *, by_name: bool = True) -> dict | None:
     return None
 
 
+def _spec_body(spec: str) -> str:
+    """The default PR body of a spec: the non-empty `Problem`, `Proposal`, `Impact` and `Validation`
+    sections under their headings, then a `Tasks` count. Empty string when the spec has none."""
+    from quenching.specs.parse.sections import parse_sections
+    backend, err = open_backend(find_repo_root(os.getcwd()))
+    info, err2 = (None, err) if err else read_one(backend, spec, _Quiet())
+    if err2 or not info or not info.get("text"):
+        return ""
+    sections = parse_sections(info["text"])
+    parts = []
+    for heading in ("Problem", "Proposal", "Impact", "Validation"):
+        entry = sections.get(heading)
+        if entry and entry.get("filled"):
+            parts.append(f"## {heading}\n\n{entry['body'].strip()}")
+    tasks = info.get("tasks") or []
+    if tasks:
+        done = sum(1 for t in tasks if isinstance(t, dict) and t.get("checked"))
+        parts.append(f"## Tasks\n\n{done}/{len(tasks)} tasks checked.")
+    return "\n\n".join(parts)
+
+
 def _real_head(number: int, url: str) -> tuple[int, str] | str:
     """The PR's own `(number, head branch)` as the provider reports it, or gh's/az's message."""
     if _provider() == "azure-boards":
@@ -342,12 +480,65 @@ def _open_github(args) -> tuple[int, str, dict] | str:
     return int(PR_URL.fullmatch(url).group(1)), url, {}
 
 
+def _azure_description(body: str) -> str:
+    """The body as Azure's description, which the API refuses past `AZURE_DESCRIPTION_MAX`
+    characters (markdown does not change the count): a longer body is cut at the last `\\n## `
+    section boundary that fits beside the note, or at the raw limit when none does."""
+    if len(body) <= AZURE_DESCRIPTION_MAX:
+        return body
+    note = f"\n\n{AZURE_BODY_NOTE}"
+    room = AZURE_DESCRIPTION_MAX - len(note)
+    cut = body.rfind("\n## ", 0, room + len("\n## "))
+    head = body[:cut] if 0 < cut <= room else body[:room]
+    return head.rstrip() + note
+
+
+def _azure_comment(raw: dict, number: int, body: str) -> dict:
+    """Publish the whole body as the PR's first thread (markdown, status closed) through
+    `az devops invoke`; the result, never an exception — a failure here never undoes the PR."""
+    repository = raw.get("repository") if isinstance(raw.get("repository"), dict) else {}
+    project = repository.get("project") if isinstance(repository.get("project"), dict) else {}
+    project_ref = project.get("name") or project.get("id")
+    repository_id = repository.get("id")
+    if not project_ref or not repository_id:
+        return {"ok": False, "message": "az returned no repository/project id for the comment"}
+    thread = {"comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
+              "status": 4}
+    try:
+        handle, path = tempfile.mkstemp(prefix="cq-pr-thread-", suffix=".json")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(thread, stream, ensure_ascii=False)
+    except OSError as e:
+        return {"ok": False, "message": f"could not write the comment payload: {e}"}
+    try:
+        code, out, err = _az("devops", "invoke", "--detect=true", "--area=git",
+                             "--resource=pullRequestThreads", "--route-parameters",
+                             f"project={project_ref}", f"repositoryId={repository_id}",
+                             f"pullRequestId={number}", "--http-method=POST",
+                             f"--in-file={path}", "--output=json")
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if code != 0:
+        return {"ok": False, "message": (err or out).strip() or f"az exited {code}"}
+    try:
+        thread_id = json.loads(out).get("id")
+    except (json.JSONDecodeError, AttributeError):
+        thread_id = None
+    return {"ok": True, "threadId": thread_id}
+
+
 def _open_azure(args) -> tuple[int, str, dict] | str:
-    """`az repos pr create` with no `--auto-complete`, `--bypass-policy` or merge option."""
+    """`az repos pr create` with no `--auto-complete`, `--bypass-policy` or merge option. A body
+    past Azure's description limit goes in cut (`_azure_description`) and, once the PR exists,
+    whole as its first comment thread; a comment that fails is a finding, the PR stands."""
     argv = ["repos", "pr", "create", "--detect=true", f"--source-branch={args.head}",
             f"--target-branch={args.base}", f"--title={args.title}"]
-    if args.body:
-        argv.append(f"--description={args.body}")
+    description = _azure_description(args.body) if args.body else ""
+    if description:
+        argv.append(f"--description={description}")
     if args.work_item:
         argv.append(f"--work-items={args.work_item}")
     if args.transition_work_items:
@@ -356,12 +547,24 @@ def _open_azure(args) -> tuple[int, str, dict] | str:
         argv.append("--delete-source-branch=true")
     code, out, err = _az(*argv, "--output=json")
     try:
-        pr = normalize_azure_pull_request(json.loads(out)) if code == 0 else None
+        raw = json.loads(out) if code == 0 else None
+        pr = normalize_azure_pull_request(raw) if raw is not None else None
     except (json.JSONDecodeError, AttributeError):
-        pr = None
+        raw = pr = None
     if not pr or not pr["webUrl"] or not str(pr["id"]).isdigit():
         return (err or out).strip() or "az returned no pull request"
-    return int(pr["id"]), pr["webUrl"], {"apiUrl": pr["apiUrl"]}
+    number = int(pr["id"])
+    extra: dict = {"apiUrl": pr["apiUrl"]}
+    if description != (args.body or ""):
+        extra["descriptionTruncated"] = True
+        comment = _azure_comment(raw, number, args.body)
+        extra["bodyComment"] = comment
+        if not comment["ok"]:
+            extra["findings"] = [{"code": "git-pr-azure-comment-failed",
+                                  "message": "the PR stands with a cut description; the whole "
+                                             f"body was not posted as a comment: "
+                                             f"{comment['message']}"}]
+    return number, pr["webUrl"], extra
 
 
 def _create(args) -> int:
@@ -388,6 +591,14 @@ def _create(args) -> int:
             return refuse(bad, args.json)
     if args.body == "-":
         args.body = sys.stdin.read()
+    if not args.body.strip() and args.spec:
+        args.body = _spec_body(args.spec)
+    if not args.body.strip():
+        return refuse({"code": "git-pr-body-empty",
+                       "message": "the PR body is empty: pass --body, or --spec of a spec "
+                                  "that carries a Problem, Proposal, Impact or Validation "
+                                  "section; a PR is never opened without a description"},
+                      args.json)
     if provider == "azure-boards":
         at = next((flag for flag, value in (("--title", args.title), ("--description", args.body),
                                             ("--head", args.head), ("--base", args.base))
@@ -397,6 +608,9 @@ def _create(args) -> int:
                            "message": f"az reads a {at} value starting with `@` as a local "
                                       "file; rewrite it so it does not begin with `@`"},
                           args.json)
+    gate = boards_gate(cwd)
+    if gate:   # the PR and its `pr` record go together: neither is opened when the card cannot follow
+        return refuse(gate, args.json)
     opened = _open_azure(args) if provider == "azure-boards" else _open_github(args)
     if isinstance(opened, str):
         emit(args.json, {"ok": False, "provider": provider, "reason": "create-refused",
@@ -413,7 +627,13 @@ def _create(args) -> int:
                                      f"{stamp['message']}")
             return FINDINGS
     payload["specs"] = specs = sync_store(find_repo_root(os.getcwd()))
-    emit(args.json, payload, f"PR #{number}: {url}" + _specs_note(specs))
+    if args.spec and not specs["ok"]:   # the record lives only in this clone until the sync lands
+        payload.update(ok=False, reason="store-not-synced", message=specs.get("message", ""))
+        emit(args.json, payload, f"PR #{number}: {url} opened and `pr` record stamped; "
+                                 f"spec store not synced: {specs.get('message', '')}")
+        return FINDINGS
+    notes = "".join(f"\nfinding: {f['message']}" for f in payload.get("findings", []))
+    emit(args.json, payload, f"PR #{number}: {url}" + _specs_note(specs) + notes)
     return OK
 
 
@@ -484,4 +704,6 @@ def cmd_pr(args) -> int:
         return _record(args)
     if args.action == "probe":
         return _probe(args)
+    if args.action == "checks":
+        return _checks_read(args)
     return _merge(args) if args.action == "merge" else _create(args)

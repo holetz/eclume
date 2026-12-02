@@ -85,6 +85,28 @@ def parse_items(info: dict) -> list[dict]:
     return items
 
 
+def reverse_index(infos: dict) -> dict[str, list[dict]]:
+    """Where each spec sits: member id → the composites that name it, by label and wave.
+
+    The other end of `parse_items`. The link lives in the composite's `## Tasks`, so only a
+    store-wide read can answer it — that is why this rides the bulk `schedule --all` instead of a
+    per-spec verb. An id the store does not hold is skipped (a stale reference is `validate`'s
+    finding, not a row that points nowhere), and so is a composite naming itself.
+    """
+    index: dict[str, list[dict]] = {}
+    for key in sorted(infos, key=str):
+        for item in parse_items(infos[key]):
+            member = str(item.get("spec") or "")
+            if not member or member == str(key) or member not in infos:
+                continue
+            index.setdefault(member, []).append({
+                "epic": str(key),
+                "label": str(item.get("label") or ""),
+                "group": int(item.get("group") or 0),
+            })
+    return index
+
+
 def pr_number(member: dict) -> str | None:
     """The PR number a member's `pr:` record carries, or `None` when it has none."""
     rec = member["frontmatter"].get("pr")
@@ -143,6 +165,22 @@ def find_cycle(items: list[dict]) -> list[str] | None:
                 color[stack.pop()] = 2
                 frames.pop()
     return None
+
+
+def task_after_problems(info: dict) -> dict:
+    """The task `after:` labels that can never be satisfied, for one document.
+
+    `unknown` lists `{task, label, line}` for every label naming neither a task id nor a spec
+    item of this document — the set `next` counts as done. `cycle` is one task cycle as a label
+    path, or `None`. A spec item's own `after:` is `composition_findings`'s, not this one's."""
+    tasks = info.get("tasks") or []
+    known = {t["id"] for t in tasks if t["id"]}
+    known |= {i["label"] for i in info.get("links") or [] if i.get("label")}
+    unknown = [{"task": t["id"] or t["index"], "label": d, "line": t["lineno"]}
+               for t in tasks for d in t.get("after") or [] if d not in known]
+    cycle = find_cycle([{"label": t["id"], "after": t.get("after") or []}
+                        for t in tasks if t["id"]])
+    return {"unknown": unknown, "cycle": cycle}
 
 
 def composition_cycle(infos: dict[str, dict]) -> list[str] | None:
@@ -309,9 +347,17 @@ def open_items(info: dict, members: dict[str, dict | None],
                pr_state: dict[str, str] | None = None,
                unreadable: set[str] | None = None) -> list[dict]:
     """Items that keep a composite from being archived as `done`. With `pr_state` (the
-    caller's PR lookup) a member whose PR is not merged, or could not be read, stays open."""
+    caller's PR lookup) a member whose PR is not merged, or could not be read, stays open.
+    A member archived with `outcome: abandoned` was given up explicitly, so its item does not
+    keep the composite open (it still never unblocks its dependents, which stay `waiting`)."""
     return [i for i in derive_epic(info, members, pr_state, unreadable)["items"]
-            if i["status"] != "done"]
+            if i["status"] != "done" and not _given_up(i)]
+
+
+def _given_up(item: dict) -> bool:
+    member = item.get("member")
+    return (item["status"] == "dropped" and member is not None
+            and str(member["frontmatter"].get("outcome", "")).strip() == "abandoned")
 
 
 def composition_findings(info: dict, members: dict[str, dict | None],
