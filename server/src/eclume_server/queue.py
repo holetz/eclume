@@ -60,6 +60,11 @@ def summary_chat_job_id(message_id: UUID | str) -> str:
     return f"summary_chat:{message_id}"
 
 
+def split_job_id(split_id: UUID | str) -> str:
+    """`_job_id` of a recording split (`split_recording`): one job per split."""
+    return f"split:{split_id}"
+
+
 # Cancellation request of a `transcribe`, which the GPU worker checks (cooperative).
 CANCEL_TTL_S = 7 * 24 * 3600
 
@@ -215,6 +220,12 @@ class Queue:
         """Enqueue on the CPU worker the removal of the `speaker_embeddings.json` of the platform, or of one account only."""
         args = (str(owner_id),) if owner_id is not None else ()
         await self.pool.enqueue_job("purge_embedding_objects", *args, _queue_name=DEFAULT_QUEUE)
+
+    async def enqueue_split(self, split_id: UUID) -> None:
+        """Enqueue `split_recording` on the CPU worker; one job per split."""
+        await self.pool.enqueue_job(
+            "split_recording", str(split_id), _job_id=split_job_id(split_id), _queue_name=DEFAULT_QUEUE
+        )
 
     async def raw_progress(self, recording_ids: list[UUID]) -> dict[UUID, dict[str, str]]:
         """Progress hashes published by the GPU worker, per recording (only those present)."""

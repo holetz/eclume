@@ -1,4 +1,4 @@
-"""The user's recordings: list, get, edit, delete, audio and retranscribe."""
+"""The user's recordings: list, get, edit, delete, audio, retranscribe and split."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from eclume_server.input_limits import (
     MAX_RECORDING_TAG_LENGTH,
     MAX_RECORDING_TAGS,
 )
+from eclume_server.markers import MAX_AT_MS
 from eclume_server.operations import change_agenda_type, check_collections
 from eclume_server.pagination import Cursor, Limit
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, not_found, unauthorized
@@ -46,6 +47,7 @@ from eclume_server.routes.uploads import LANGUAGE, Kind
 from eclume_server.security import sign, signature_matches
 from eclume_server.settings_admin import SpeakerCount
 from eclume_server.speaker_naming import CONTINUED, release
+from eclume_server.splits import get_split, request_split
 
 router = APIRouter()
 media_router = APIRouter()
@@ -53,6 +55,8 @@ Ctx = Annotated[AppContext, Depends(get_ctx)]
 Reader = Annotated[Principal, Depends(requires("recordings:read"))]
 Writer = Annotated[Principal, Depends(requires("recordings:write"))]
 Deleter = Annotated[Principal, Depends(requires("recordings:delete"))]
+# The split deletes the original (and, with `discard_after`, audio): it needs both scopes.
+Splitter = Annotated[Principal, Depends(requires("recordings:write", "recordings:delete"))]
 Many = Annotated[list[str] | None, Query()]
 AUDIO_URL_TTL_SECONDS = 3600
 
@@ -91,6 +95,13 @@ class RetranscribeRequest(BaseModel):
             msg = "min_speakers cannot exceed max_speakers"
             raise ValueError(msg)
         return self
+
+
+class RecordingSplitRequest(BaseModel):
+    """Schema `RecordingSplitRequest`."""
+
+    at_ms: int = Field(ge=0, le=MAX_AT_MS)
+    discard_after: bool = False
 
 
 @router.get("/recordings")
@@ -301,3 +312,22 @@ async def continue_without_names(recording_id: UUID, principal: Writer, ctx: Ctx
         refreshed = await get_visible(conn, recording_id)
     await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
     return (await render(ctx, principal.user_id, [refreshed]))[0]
+
+
+@router.post("/recordings/{recording_id}/split", status_code=202)
+async def split_recording(
+    recording_id: UUID, body: RecordingSplitRequest, response: Response, principal: Splitter, ctx: Ctx
+) -> dict[str, Any]:
+    """Splits the recording at `at_ms` in the background; the same split already open answers 200."""
+    split, created = await request_split(
+        ctx, principal.user_id, recording_id, body.at_ms, discard_after=body.discard_after
+    )
+    if not created:
+        response.status_code = 200
+    return split
+
+
+@router.get("/recording-splits/{split_id}")
+async def get_recording_split(split_id: UUID, principal: Reader, ctx: Ctx) -> dict[str, Any]:
+    """State of a split; it outlives the original recording, which the split deletes when done."""
+    return await get_split(ctx, principal.user_id, split_id)
