@@ -1142,14 +1142,13 @@ mod catalog_tests {
             Locale::En.guard_question(Condition::MeetingOver, &config),
             "the meeting ended · stops in 2 min"
         );
-        for pick in [
-            |t: &Texts| t.guard_body,
-            |t: &Texts| t.guard_no_voice,
-            |t: &Texts| t.guard_too_long,
-        ] {
+        let picks: [fn(&Texts) -> &'static str; 3] =
+            [|t| t.guard_body, |t| t.guard_no_voice, |t| t.guard_too_long];
+        for pick in picks {
             assert_eq!(placeholders(pick(&EN)), placeholders(pick(&PT_BR)));
         }
     }
+
     #[test]
     fn reasons_match_web_english() {
         assert_eq!(
