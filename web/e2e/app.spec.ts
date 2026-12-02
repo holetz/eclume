@@ -311,6 +311,28 @@ test('recording centered on the summary: pipeline, markers, transcript, editing,
   await expect(page).toHaveURL(/visao=semana&data=2026-09-21/)
 })
 
+test('split a recording at a marker: durations, confirm and the first new recording opens', async ({ page }) => {
+  // Prism answers the split with its 202 example and the poll with the `done` one (two new recordings).
+  await page.route('**/api/v1/recordings/*/split', (route) =>
+    route.continue({ headers: { ...route.request().headers(), prefer: 'code=202' } }),
+  )
+  await login(page)
+  await page.goto('/gravacoes/01928f3a-1c00-7a00-8000-000000000401')
+  await expect(page.getByRole('heading', { level: 1, name: 'Alinhamento do programa de lideranças' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Dividir…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Dividir esta gravação?' })
+  await dialog.getByLabel('Cortar em').selectOption({ label: 'Marcador em 00:00:42: Decisão sobre as turmas' })
+  await expect(dialog.getByText('Parte 1: 00:00:42 · Parte 2: 00:02:04')).toBeVisible()
+  await screenshot(page, '5b-gravacao-dividir')
+
+  const requested = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/split'))
+  await dialog.getByRole('button', { name: 'Dividir', exact: true }).click()
+  expect((await requested).postDataJSON()).toEqual({ at_ms: 42_000, discard_after: false })
+  await expect(page).toHaveURL(/\/gravacoes\/01928f3a-1c00-7a00-8000-000000000a02$/)
+  await expect(dialog).toBeHidden()
+})
+
 test('protected summary draft: leaving asks for confirmation and reloading finds the text again', async ({ page }) => {
   await login(page)
   await page.goto('/?visao=semana&data=2026-09-21')
