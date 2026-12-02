@@ -18,6 +18,7 @@ import styles from './RecordingPage.module.css'
 import { parseStart } from './segments'
 import { useSummaryState } from './summary'
 import { SpeakersDisclosure } from './SpeakersDisclosure'
+import { SplitRecording } from './SplitRecording'
 import { ChangeTypeDialog, SummaryDoc } from './SummaryDoc'
 import { TranscriptDisclosure } from './TranscriptDisclosure'
 
@@ -100,6 +101,10 @@ export function RecordingPage() {
           startMs={startMs}
           audioDeleted={Boolean(data.audio_deleted_at)}
         >
+          {/* Inside the playback: the dialog offers the player's current position as a cut point. */}
+          <div className={styles.tools}>
+            <SplitRecording recording={data} markers={markers.data ?? []} />
+          </div>
           {data.transcript_id !== null && (
             <>
               {/* Fixed below the header: pausing is one click away from anywhere on the page. */}
