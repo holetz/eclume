@@ -245,8 +245,8 @@ describe.each(LOCALES)('help center articles (%s)', (locale) => {
     expect(new Set(articles.map((a) => a.slug)).size).toBe(articles.length)
   })
 
-  it('cover the whole center: 44 articles, three or more per topic and one or more per page key', () => {
-    expect(articles).toHaveLength(44)
+  it('cover the whole center: 45 articles, three or more per topic and one or more per page key', () => {
+    expect(articles).toHaveLength(45)
     for (const key of TOPIC_KEYS) expect(articlesByTopic(catalog, key).length, key).toBeGreaterThanOrEqual(3)
     for (const key of HELP_PAGES) expect(articlesForPage(catalog, key).length, `page key ${key}`).toBeGreaterThanOrEqual(1)
   })
