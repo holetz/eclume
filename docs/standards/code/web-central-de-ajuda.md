@@ -95,7 +95,7 @@ updated: 2026-09-27
   placeholders (`{assunto}`, `{data}`, `{tipo}`, `{chave}`) and the agenda types seeded for a new
   account (`Geral`, `Reunião de equipe`…).
 - `catalog.test.ts` runs for each locale: a valid header, internal links to routes and articles
-  that exist, `related` that exist, 44 articles, three or more per topic, at least one per page key,
+  that exist, `related` that exist, 45 articles, three or more per topic, at least one per page key,
   the old-product terms refused (organization, tenant, invitation, consent form, voice consent, live
   transcription, "shared with" and template, and their Portuguese forms), and **every bolded label
   an article cites must be a string of the same locale's catalogs**. Bold text that is not a web UI
