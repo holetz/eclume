@@ -60,7 +60,12 @@ def test_credential_per_service(service: str, redis_user: str, s3_user: str, s3_
 
 
 def test_credential_redis_default_disabled() -> None:
-    assert re.search(r"^user default off$", CONFIGS["redis-conf"]["content"], re.MULTILINE)
+    """`default` is off with no password, but holds the grant the AOF replay runs under (#398)."""
+    rules = _acl("default").split()
+    assert "off" in rules
+    assert "nopass" not in rules
+    assert not [rule for rule in rules if rule.startswith((">", "#"))]
+    assert {"~*", "&*", "+@all"} <= set(rules)
     assert "redis-conf" in {c["source"] for c in SERVICES["redis"]["configs"]}
 
 

@@ -369,12 +369,15 @@ configs:
   # it only reads the cancellation request. `maxmemory` below `mem_limit` with `noeviction`: at the
   # ceiling, Redis refuses the write (the job fails with an error) instead of evicting queue keys or
   # being killed by the cgroup OOM; the slack covers the fork of the AOF rewrite.
+  # `default` keeps every permission while `off`: Redis 7.4 replays the AOF's MULTI/EXEC under
+  # `default` and, without the grant, refuses them (NOPERM) and stops on `Bad file format`. An `off`
+  # user cannot authenticate, so the grant is unreachable from a connection (#398).
   redis-conf:
     content: |
       appendonly yes
       maxmemory ${ECLUME_REDIS_MAXMEMORY:-160mb}
       maxmemory-policy noeviction
-      user default off
+      user default off ~* &* +@all
       user eclume-server on >${ECLUME_REDIS_SERVER_PASSWORD} ~* &* +@all -@dangerous +info
       user eclume-gpu on >${ECLUME_REDIS_GPU_PASSWORD} resetchannels ~arq:* ~eclume:gpu* ~eclume:default ~eclume:progress:* %R~eclume:cancel:* +@all -@dangerous -@admin -@pubsub +info
   # Bucket, users and policies on every deploy (idempotent): `user add` on an existing user only
