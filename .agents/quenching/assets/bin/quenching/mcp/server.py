@@ -33,6 +33,30 @@ class ToolArgs(ValueError):
     """A tool argument that fails validation — reported as a tool error, never a crash."""
 
 
+INSTRUCTIONS = ("Every tool takes an optional `root`: act on that directory instead of the "
+                "server's workspace (a worktree, another repository); a relative path resolves "
+                "against the workspace.")
+
+ROOT = {"type": "string", "description": "Directory this call acts on"}
+
+
+def call_root(args: dict, root: str) -> str:
+    """The directory one call acts on: `args["root"]` when given, else the server's workspace.
+
+    The same reach as the CLI's `--root`: any existing directory, a relative one resolved against
+    the workspace. A value that is not one line, starts with `-` or names no directory is refused."""
+    value = args.get("root")
+    if value is None:
+        return root
+    if not isinstance(value, str) or not value.strip() or "\0" in value or "\n" in value \
+            or value.strip().startswith("-"):
+        raise ToolArgs("`root` must be a directory path")
+    path = os.path.realpath(os.path.join(root, os.path.expanduser(value.strip())))
+    if not os.path.isdir(path):
+        raise ToolArgs(f"`root` is not a directory: {value.strip()}")
+    return path
+
+
 class ResourceError(Exception):
     """A resource read that fails: a JSON-RPC error with the MCP code, never a crash."""
 
@@ -108,7 +132,16 @@ class Composite:
         return self._owner(name) is not None
 
     def list_tools(self) -> list[dict]:
-        return [tool for part in self.parts for tool in part.list_tools()]
+        """The union of the parts' tools; a part that raises is left out and named on stderr, so
+        one broken part never empties the list."""
+        tools = []
+        for part in self.parts:
+            try:
+                tools.extend(part.list_tools())
+            except Exception as exc:  # the other parts still answer
+                print(f"quenching mcp: part {type(part).__name__} skipped — "
+                      f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return tools
 
     def call_tool(self, name, args, root, session):
         return self._owner(name).call_tool(name, args, root, session)
@@ -149,18 +182,27 @@ def handle(message, root: str, session: Session | None, surface):
         return _error(message.get("id") if isinstance(message, dict) else None,
                       -32600, "invalid request")
     method, request_id = message["method"], message.get("id")
-    params = message.get("params") or {}
+    params = message.get("params")
     if "id" not in message:
         return None
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        return _error(request_id, BAD_PARAMS, "params must be an object")
     if method == "initialize":
         asked = params.get("protocolVersion")
-        session.elicitation = isinstance((params.get("capabilities") or {}).get("elicitation"),
-                                         dict)
+        capabilities = params.get("capabilities")
+        if capabilities is None:
+            capabilities = {}
+        elif not isinstance(capabilities, dict):
+            return _error(request_id, BAD_PARAMS, "capabilities must be an object")
+        session.elicitation = isinstance(capabilities.get("elicitation"), dict)
         return _result(request_id, {
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False},
                              "resources": {"subscribe": False, "listChanged": False}},
-            "serverInfo": {"name": surface.name, "version": VERSION}})
+            "serverInfo": {"name": surface.name, "version": VERSION},
+            "instructions": INSTRUCTIONS})
     if method == "ping":
         return _result(request_id, {})
     if method == "tools/list":
@@ -222,9 +264,15 @@ def serve(root: str, surface, stdin=None, stdout=None) -> int:
         if not line:
             continue
         try:
-            reply = handle(json.loads(line), root, session, surface)
+            message = json.loads(line)
         except ValueError:
-            reply = _error(None, -32700, "parse error")
+            _emit(stdout, _error(None, -32700, "parse error"))
+            continue
+        try:
+            reply = handle(message, root, session, surface)
+        except Exception as exc:  # one request never takes the whole stdio session down
+            request_id = message.get("id") if isinstance(message, dict) else None
+            reply = _error(request_id, -32603, f"internal error: {type(exc).__name__}")
         if reply is not None:
             _emit(stdout, reply)
     return OK

@@ -33,7 +33,7 @@ Resolve the repository root and verify `/docs/index.md`, then inventory `tutoria
 paths, heading skeletons, links, existing nav/config and relevant code/specs with read-only tools.
 The inventory is the whole bundle even when the requested editorial slice is small. **Done when:**
 the source inventory names each home, its paths and audience, or records the missing bundle as a
-handoff to `/quenching-knowledge align`.
+handoff to `/quenching-align knowledge`.
 
 ### 2. Diagnose faults and truth risks
 
@@ -79,8 +79,9 @@ marked `enabled` are forwarded to `build`; disabled or unsupported capabilities 
 decisions and do not add dependencies.
 
 An incremental run accepts `--desde <ref>` only after reading the previous plan and validating the
-ref with Git. Record `ref`, UTC `timestamp`, source path, destination route and transformation for
-each changed item. Without a readable previous plan, use the full run and report the fallback;
+ref with `git_read(verb="history_diff", revs=["<ref>"], name_only=true)` — `ok: false` is an invalid
+ref, a denied call is reported, never read as one. Record `ref`, UTC `timestamp`, source path,
+destination route and transformation for each changed item. Without a readable previous plan, use the full run and report the fallback;
 never infer deletions, renames or dependencies from a partial diff.
 
 Safety rules: an invalid ref or missing prior plan falls back to a full inventory; a rename or

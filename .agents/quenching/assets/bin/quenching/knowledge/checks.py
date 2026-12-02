@@ -87,13 +87,39 @@ def _scalar(value: str) -> str:
     return value
 
 
+def _split_flow(inner: str) -> list[str]:
+    """Split the inside of a YAML flow collection on its top-level commas only.
+
+    A comma nested in `{…}` or `[…]`, or inside a quoted scalar, belongs to its item.
+    """
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    for i, ch in enumerate(inner):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(inner[start:i])
+            start = i + 1
+    parts.append(inner[start:])
+    return parts
+
+
 def _flow_map(value: str) -> dict | None:
     """A `{ k: v, ... }` flow map as a dict, or None when the text is not one."""
     value = value.strip()
     if not (value.startswith("{") and value.endswith("}")):
         return None
     out: dict = {}
-    for part in value[1:-1].split(","):
+    for part in _split_flow(value[1:-1]):
         if ":" in part:
             key, _, val = part.partition(":")
             out[_scalar(key)] = _scalar(val)
@@ -128,7 +154,9 @@ def _read_mapping_list(text: str, key: str) -> list[dict] | None:
         if not (inline.startswith("[") and inline.endswith("]")):
             return None
         items: list[dict] = []
-        for part in inline[1:-1].split(","):
+        for part in _split_flow(inline[1:-1]):
+            if not part.strip():
+                continue
             mapped = _flow_map(part)
             if mapped is None:
                 return None
@@ -381,7 +409,9 @@ def check_concept(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
-GLOSSARY_ENTRY_RE = re.compile(r"^- (?:\[)?\*\*(.+?)\*\*")
+# Entries open with `- ` or `* ` (the published skeleton writes `* `); the term is bold,
+# bold inside a link, or a plain link (`* [Term](path.md) —`).
+GLOSSARY_ENTRY_RE = re.compile(r"^[-*] (?:\[?\*\*(.+?)\*\*|\[([^\]]+)\]\()")
 GLOSSARY_MAX_WORDS = 70
 
 
@@ -398,14 +428,14 @@ def check_glossary(text: str) -> list[tuple[str, str, str]]:
         return out
     end = text.find("\n## ", start + 4)
     body = text[start:end if end != -1 else len(text)]
-    entries = re.split(r"\n(?=- )", body)[1:]
+    entries = re.split(r"\n(?=[-*] )", body)[1:]
     seen: set[str] = set()
     prev = ""
     for entry in entries:
         m = GLOSSARY_ENTRY_RE.match(entry)
         if not m:
             continue
-        term = m.group(1)
+        term = m.group(1) or m.group(2)
         key = _glossary_key(term)
         if key in seen:
             out.append(("WARN", "glossary-duplicate", f"term `{term}` is defined more than once"))
@@ -489,7 +519,7 @@ def check_okf_signature(has_root_index: bool, has_okf_version: bool,
     missing = "has no `index.md`" if not has_root_index else "`index.md` declares no `okf_version`"
     return [("ERROR", root_rel, "not-an-okf-bundle",
              f"`{root_rel}/` {missing} — it is a directory, not an OKF bundle; "
-             f"`/quenching-knowledge align` converts one, and per-file OKF findings are "
+             f"`/quenching-align knowledge` converts one, and per-file OKF findings are "
              f"withheld until it does")]
 
 

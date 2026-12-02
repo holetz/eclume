@@ -9,7 +9,7 @@ from quenching.delivery.model import DeliveryInventory, Job, Workflow
 from quenching.delivery.probe import probe_delivery, workflow_artifacts
 
 
-_TOP_LEVEL = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:\s*(.*?))?\s*$")
+_TOP_LEVEL = re.compile(r"^[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?:(?:\s*(.*?))?\s*$")
 _RUSTUP_SETUP = re.compile(r"(?:^|&&|\|\||;|\n)\s*rustup\s+(?:toolchain\s+install|default|show\s+active-toolchain)\b")
 _MAPPING = re.compile(r"^\s+([A-Za-z_][A-Za-z0-9_.-]*):(?:\s*(.*?))?\s*$")
 _LIST = re.compile(r"^\s*-\s*([^\s#]+)")
@@ -197,6 +197,27 @@ def _values_after(lines: list[str], key: str) -> tuple[str, ...]:
     return ()
 
 
+def _permission_grants(lines: list[str]) -> tuple[str, ...]:
+    """Return the first `permissions` block as `scope:level` pairs, or its inline value."""
+    for index, line in enumerate(lines):
+        found = _key_value(line, "permissions")
+        if found is None:
+            continue
+        indent, inline = found
+        if inline:
+            return (inline.strip(" '\""),)
+        grants: list[str] = []
+        for child in lines[index + 1:]:
+            child_indent = len(child) - len(child.lstrip())
+            if child.strip() and child_indent <= indent:
+                break
+            if (match := _MAPPING.match(child)):
+                level = _strip_comment(match.group(2) or "").strip(" '\"")
+                grants.append(f"{match.group(1)}:{level}")
+        return tuple(sorted(set(grants)))
+    return ()
+
+
 def _job(lines: list[str], name: str, kind: str) -> Job:
     actions = tuple(sorted(set(match.group(1) for line in lines
                                 if (match := re.search(r"\buses:\s*([^\s#]+)", line)))))
@@ -259,6 +280,7 @@ def _job(lines: list[str], name: str, kind: str) -> Job:
     if kind == "azure-pipelines":
         needs = tuple(sorted(set(needs) | set(_values_after(lines, "dependsOn"))))
     permissions = _values_after(lines, "permissions")
+    permission_grants = _permission_grants(lines)
     release = bool(re.search(r"(?i)(release|publish|deploy)", name)
                    or any(re.search(r"(?i)(gh\s+release|npm\s+publish|twine\s+upload|docker\s+push|publish)", value)
                           for value in commands)
@@ -286,13 +308,15 @@ def _job(lines: list[str], name: str, kind: str) -> Job:
         or kind == "gitlab-ci" and any(re.match(r"^\s*(?:image|before_script):", line)
                                         for line in lines)
         or kind == "azure-pipelines" and any(
-            re.search(r"\btask:\s*(?:UsePythonVersion|UseDotNet|NodeTool)@", line)
-            or re.match(r"^\s*container:", line) for line in lines),
+            re.search(r"\btask:\s*(?:UsePythonVersion|UseDotNet|NodeTool)@", line) for line in lines)
+        or kind in {"azure-pipelines", "github-actions"} and any(
+            re.match(r"^\s*container:", line) for line in lines),
         runtimes=tuple(sorted(set(runtimes))),
         stage=stage,
         release=release,
         environment=environment,
         permissions=permissions,
+        permission_grants=permission_grants,
         active=active,
     )
 
@@ -338,6 +362,10 @@ def _azure_extra_triggers(lines: list[str]) -> list[str]:
 
 def _triggers(lines: list[str], kind: str) -> tuple[str, ...]:
     names = _trigger_names(lines, kind)
+    # An absent trigger key is the platform's default: run on every push.
+    if (kind == "azure-pipelines" and not _block(lines, "trigger")
+            or kind == "gitlab-ci" and not (_block(lines, "workflow") or _block(lines, "rules"))):
+        names.append("push")
     if kind == "azure-pipelines":
         names += _azure_extra_triggers(lines)
     return tuple(sorted(set(name for name in names if name.lower() != "none")))
@@ -361,6 +389,7 @@ def _workflow(root: Path, relative: str, provider: str, kind: str) -> Workflow:
         stages=_list_values(lines, "stages"),
         job_details=tuple(_job(block, name, kind) for name, block in job_blocks),
         permissions=_values_after(lines, "permissions"),
+        permission_grants=_permission_grants(lines),
     )
 
 

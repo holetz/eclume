@@ -10,12 +10,15 @@ import sys
 from quenching.common.dates import today
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.fields import record_field_value_error
+from quenching.specs.commands.granular import refuse_mojibake
 from quenching.specs.commands.output import Emitter, display_locator
 from quenching.specs.commands.push import card_failures, card_warnings
+from quenching.specs.commands.scope import check_value
 from quenching.specs.config import (azure_workitemtype_retirement, load_config,
                                     resolve_subject, resolve_type_key)
 from quenching.specs.parse import derive_info
-from quenching.specs.parse.edit import split_section_stream, upsert_section
+from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, mojibake_words, split_section_stream,
+                                        upsert_section)
 from quenching.specs.parse.fields import (scalar_break, set_frontmatter_record,
                                           yaml_title_scalar)
 from quenching.specs.parse.sections import section_state
@@ -74,6 +77,24 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         if retirement:
             print(f"note: {retirement['message']}", file=sys.stderr)
 
+    # Who answers and where (spec 752): an explicit `--team`/`--area` is checked against the
+    # directory and the areas before anything is written; the subject's `team` is inherited.
+    scope_keys: list[tuple[str, str]] = []
+    if subject:
+        scope_keys.append(("subject", args.subject
+                           or (cfg.get("azurePlacement") or {}).get("defaultSubject")))
+    for field in ("team", "area"):
+        value = (getattr(args, field, None) or "").strip()
+        if value:
+            _, refusal = check_value(field, value, cfg, root)
+            if refusal:
+                out.emit(args.json, {"ok": False, "field": field, **refusal},
+                         f"error: {refusal['message']}")
+                return 2
+            scope_keys.append((field, value))
+        elif field == "team" and subject and subject.get("team"):
+            scope_keys.append(("team", subject["team"]))
+
     schema = load_schema()
 
     # `--complexity` — validated against the SAME per-field rule `cq specs record` enforces,
@@ -93,6 +114,8 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     # The stdin stream — read once, decomposed and checked before the document exists at all.
     content = sys.stdin.read() if not sys.stdin.isatty() else ""
     blocks: list[tuple[str | None, str]] = []
+    if len(garbled := mojibake_words(content)) >= MOJIBAKE_THRESHOLD:
+        return refuse_mojibake(args, out, garbled)
     if content.strip():
         blocks = split_section_stream(content, canonical_headings(schema))
         if not blocks:
@@ -126,11 +149,15 @@ def cmd_new(args, root: str, out: Emitter) -> int:
 
     policy = args.verification or DEFAULT_VERIFICATION
     title = args.title or args.name
-    body = (capture_form(schema=schema)
-            .replace("title: <TITLE>", f"title: {yaml_title_scalar(title)}")
-            .replace("<TITLE>", title)
-            .replace("<DATE>", today())
-            .replace("<VERIFICATION>", policy))
+    # The title goes in last and in one pass, so a `<DATE>`, `<VERIFICATION>` or `<TITLE>` the
+    # title itself carries is never rescanned as a template placeholder.
+    template = (capture_form(schema=schema)
+                .replace("<DATE>", today())
+                .replace("<VERIFICATION>", policy))
+    body = re.sub(r"title: <TITLE>|<TITLE>",
+                  lambda m: (f"title: {yaml_title_scalar(title)}"
+                             if m.group(0) != "<TITLE>" else title),
+                  template)
     # The subject's fixed tags go into the CANONICAL DOCUMENT, never applied to the tracker
     # directly: `tags:` is a recognised frontmatter key, so `create_spec` reads them off this
     # text through the same path every other stored field takes — never a second,
@@ -150,6 +177,9 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     if type_key:
         close = body.index("\n---\n")
         body = body[:close] + f"\nworkItemType: {type_key}" + body[close:]
+    for key, value in scope_keys:
+        close = body.index("\n---\n")
+        body = body[:close] + f"\n{key}: {value}" + body[close:]
     if complexity_record:
         body = set_frontmatter_record(body, "priority", complexity_record)
     if blocks:
@@ -182,6 +212,9 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         if item["body"].strip() and section_state(cur["sections"], "Problem") != "filled":
             body, _ = upsert_section(cur, "Problem", f"## Problem\n\n{item['body'].strip()}\n")
         card_args = {"card": args.card}
+    if backend.name == "git":
+        # A capture is a local pending write; the push belongs to the sync point, not to it.
+        card_args["push"] = False
     path = backend.create_spec("plans", body, **card_args)
     # The provider-native id is the locator's trailing number (issue or work-item URL); a
     # caller chaining `validate --spec <id>` must not have to parse the URL to get it.

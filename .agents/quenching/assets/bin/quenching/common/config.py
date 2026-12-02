@@ -10,9 +10,10 @@ import json
 import os
 from typing import Protocol
 
-from quenching.common.git import _git
+from quenching.common.git import _git, remember_remote_url
 from quenching.common.remote import remote_host as _remote_host
 from quenching.common.io import read_text, write_text
+from quenching.common.paths import native_path
 
 
 CONFIG_FILE = os.path.join(".agents", "quenching.json")
@@ -23,9 +24,14 @@ CLAUDE_CONFIG_FILE = os.path.join(".claude", "quenching.json")
 CONFIG_FILES = (CONFIG_FILE, CLAUDE_CONFIG_FILE)
 LEGACY_CONFIG_FILE = "config.json"
 USER_CONFIG_ENV = "QUENCHING_USER_CONFIG"
+LOCAL_CONFIG_FILE = os.path.join(".agents", "quenching.local.json")
 NAMESPACES = ("shared", "specs", "ops", "proof", "delivery")
 PROVIDER_ENV = "QUENCHING_CONFIG_PROVIDER"
 DEFAULT_PROVIDER = "file"
+
+# `find_repo_root`'s git answer per directory: a repository's top does not move under a running
+# process, and one `git rev-parse` per call is ~50 ms on Windows. Only a found top is kept.
+_TOPLEVEL: dict[str, str] = {}
 
 # Root-level keys accepted by the pre-envelope format. They are diagnostic-only now: a front
 # adapter must refuse to interpret them because doing so makes a half-migrated repository look
@@ -60,6 +66,11 @@ LEGACY_DESTINATIONS = {
     "proofExclusions": "proof",
     "ratchetPath": "proof",
 }
+
+
+def posix_path(path):
+    """A file path as a cq JSON payload carries it: POSIX separators on every platform."""
+    return path.replace(os.sep, "/") if isinstance(path, str) else path
 
 
 def config_path(repo_root: str) -> str:
@@ -169,11 +180,33 @@ def find_repo_root(specs_root: str) -> str:
         if parent == current:
             break
         current = parent
-    top = (_git(specs_root, "rev-parse", "--show-toplevel").strip()
-           if os.path.isdir(specs_root) else "")
+    start = os.path.abspath(specs_root)
+    top = _TOPLEVEL.get(start)
+    if top is None and os.path.isdir(specs_root) and not os.environ.get("GIT_DIR") \
+            and not os.environ.get("GIT_WORK_TREE"):
+        # The nearest ancestor holding `.git` (a directory, or the file of a worktree) is the
+        # work tree's top: no process needed to learn what the file system already says.
+        walk = start
+        while True:
+            if os.path.exists(os.path.join(walk, ".git")):
+                top = _TOPLEVEL[start] = walk
+                break
+            up = os.path.dirname(walk)
+            if up == walk:
+                break
+            walk = up
+        if top is None and not (os.path.isdir(os.path.join(start, "objects"))
+                                and os.path.isfile(os.path.join(start, "HEAD"))):
+            # No `.git` above and not a bare repository: git has no work tree to name here.
+            return os.path.dirname(start)
+    if top is None and os.path.isdir(specs_root):
+        top = _git(specs_root, "rev-parse", "--show-toplevel").strip()
+        if top:
+            # git prints `C:/x` on Windows; the cache keeps the native form, so a hit is native too.
+            top = _TOPLEVEL[start] = native_path(top)
     if top:
-        return top
-    return os.path.dirname(os.path.abspath(specs_root))
+        return native_path(top)
+    return os.path.dirname(start)
 
 
 def detect_provider(root: str) -> tuple[str | None, str | None]:
@@ -182,6 +215,7 @@ def detect_provider(root: str) -> tuple[str | None, str | None]:
     remote = _git(repo, "remote", "get-url", "origin").strip()
     if not remote:
         return None, None
+    remember_remote_url(repo, "origin", remote)
     host = _remote_host(remote)
     if host == "github.com" or host.endswith(".github.com"):
         return "github", host
@@ -191,19 +225,74 @@ def detect_provider(root: str) -> tuple[str | None, str | None]:
     return None, host
 
 
-def infer_base_branch(cfg: dict, origin_head: str | None, init_default: str | None) -> str:
-    """Resolve the unstamped base branch from already-collected git facts.
+class GitFlowRefusal(Exception):
+    """A declared branch flow that cannot resolve, carried to the CLI boundary as an exit-2
+    refusal already built (`err`), the shape `BackendRefusal` uses."""
 
-    The branch chain is shared by the git and specs fronts. Keeping it here lets git consume
-    the common envelope without importing the specs adapter just for this pure decision.
-    ``cfg`` remains in the signature for callers that pass the full configuration envelope;
-    no configuration key participates in the fallback chain.
+    def __init__(self, err: dict) -> None:
+        super().__init__(err["message"])
+        self.err = err
+
+
+def declared_flow(cfg: dict) -> tuple[str | None, str | None]:
+    """`(integrationBranch, releaseBranch)` declared under `shared.git`, each `None` when absent."""
+    shared = cfg.get("shared") if isinstance(cfg, dict) else None
+    block = shared.get("git") if isinstance(shared, dict) else None
+    if not isinstance(block, dict):
+        return None, None
+
+    def pick(key: str) -> str | None:
+        value = block.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    return pick("integrationBranch"), pick("releaseBranch")
+
+
+def _branch_chain(origin_head: str | None, init_default: str | None) -> str:
+    return origin_head or init_default or "main"
+
+
+def resolve_flow(cfg: dict, origin_head: str | None, init_default: str | None,
+                 integration_exists: bool | None = None) -> dict:
+    """The base a spec is cut from and the primary a release lands on, from git facts already read.
+
+    Trunk (no `shared.git.integrationBranch`): base and primary are one branch,
+    `releaseBranch` when declared, else `origin/HEAD -> init.defaultBranch -> main`.
+    Integration: the base is the declared integration branch and the primary is `releaseBranch`,
+    else the same chain. A primary equal to the integration branch, or an integration branch
+    `origin` does not carry (`integration_exists is False`), raises `GitFlowRefusal`;
+    `None` means the caller could not tell and refuses nothing.
     """
-    if origin_head:
-        return origin_head
-    if init_default:
-        return init_default
-    return "main"
+    integration, release = declared_flow(cfg)
+    primary = release or _branch_chain(origin_head, init_default)
+    if not integration:
+        return {"flow": "trunk", "base": primary, "releaseBranch": primary}
+    if primary == integration:
+        raise GitFlowRefusal({
+            "code": "git-flow-collision", "exit": 2, "base": integration, "releaseBranch": primary,
+            "message": f"shared.git.integrationBranch and the primary branch are both "
+                       f"`{integration}`; the integration flow needs two branches",
+            "remedy": "declare shared.git.releaseBranch as the branch releases land on, "
+                      "different from the integration branch"})
+    if integration_exists is False:
+        raise GitFlowRefusal({
+            "code": "git-flow-branch-missing", "exit": 2, "base": integration,
+            "releaseBranch": primary,
+            "message": f"shared.git.integrationBranch is `{integration}`, which origin does not carry",
+            "remedy": f"create it from the primary (`git push origin "
+                      f"origin/{primary}:refs/heads/{integration}`) or `git fetch origin` "
+                      f"when it already exists"})
+    return {"flow": "integration", "base": integration, "releaseBranch": primary}
+
+
+def infer_base_branch(cfg: dict, origin_head: str | None, init_default: str | None) -> str:
+    """The base branch of an unstamped spec: `resolve_flow`'s `base`, without the existence check."""
+    return resolve_flow(cfg, origin_head, init_default)["base"]
+
+
+def infer_release_branch(cfg: dict, origin_head: str | None, init_default: str | None) -> str:
+    """The primary branch a release lands on: `resolve_flow`'s `releaseBranch`."""
+    return resolve_flow(cfg, origin_head, init_default)["releaseBranch"]
 
 
 def _migration_refusal(path: str, obj: dict, legacy_keys: list[str]) -> dict | None:
@@ -266,6 +355,72 @@ def _load_user_layer() -> dict:
     return out
 
 
+def local_config_path(repo_root: str) -> str:
+    """The local layer: this repository on this machine, kept out of git."""
+    return os.path.join(repo_root, LOCAL_CONFIG_FILE)
+
+
+def _load_local_layer(repo_root: str) -> dict:
+    """Read `.agents/quenching.local.json`: namespaces only, an unreadable file reported."""
+    path = local_config_path(repo_root)
+    out = {"path": path, "present": os.path.isfile(path), "unparseable": None, "namespaces": {}}
+    if not out["present"]:
+        return out
+    try:
+        obj = json.loads(read_text(path) or "")
+    except json.JSONDecodeError as exc:
+        out["unparseable"] = str(exc)
+        return out
+    if not isinstance(obj, dict):
+        out["unparseable"] = f"top level is {type(obj).__name__}, not an object"
+        return out
+    out["namespaces"] = {k: v for k, v in obj.items() if k in NAMESPACES and isinstance(v, dict)}
+    out["ignoredKeys"] = sorted(k for k in obj if k not in out["namespaces"])
+    return out
+
+
+def _has_path(document: dict, parts: list[str]) -> bool:
+    node = document
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _apply_local_layer(out: dict, layer: dict, repo: dict) -> None:
+    """Set each local leaf the key's scope lets through: `machine` over everything, `either` only
+    where the repository is silent, `project` never (listed in `localConfig.ignored`)."""
+    if not layer:      # the common case: skip the registry, whose import chain is the pillar's heaviest
+        out["localConfig"].update(applied=[], ignored=[])
+        return
+    from quenching.config.schema import local_decision, registry_leaves   # registry imports this
+
+    applied, ignored = [], []
+    for name, values in layer.items():
+        if name in out["invalidNamespaces"]:
+            continue
+        for key, value in registry_leaves({name: values}):
+            parts = key.split(".")
+            ok, why = local_decision(key, _has_path(repo, parts))
+            if not ok:
+                if why:
+                    ignored.append({"key": key, "reason": why})
+                continue
+            merged = dict(out[name])
+            node = merged
+            for part in parts[1:-1]:
+                node[part] = dict(node[part]) if isinstance(node.get(part), dict) else {}
+                node = node[part]
+            node[parts[-1]] = value
+            out[name] = merged
+            out["namespaces"][name] = merged
+            if isinstance(out["data"], dict):
+                out["data"] = {**out["data"], name: merged}
+            applied.append(key)
+    out["localConfig"].update(applied=sorted(applied), ignored=ignored)
+
+
 def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
     """Return the parsed envelope and metadata without interpreting any namespace."""
     repo = find_repo_root(root)
@@ -296,7 +451,12 @@ def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
         if os.path.isfile(os.path.join(root, LEGACY_CONFIG_FILE)) else None,
         "userConfig": {"path": None, "present": False, "unparseable": None,
                        "ignoredKeys": [], "keys": {}},
+        "localConfig": {"path": None, "present": False, "unparseable": None,
+                        "applied": [], "ignored": []},
     }
+    local = _load_local_layer(repo)
+    out["localConfig"].update(path=local["path"], present=local["present"],
+                              unparseable=local["unparseable"])
     user = _load_user_layer()
     out["userConfig"] = {"path": user["path"], "present": user["present"],
                          "unparseable": user["unparseable"],
@@ -315,6 +475,7 @@ def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
     if obj is None:
         if not info["unparseable"]:
             _apply_user_layer(out, user["namespaces"], {})
+            _apply_local_layer(out, local["namespaces"], {})
         return out
 
     out["data"] = obj
@@ -326,6 +487,7 @@ def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
         elif name in obj:
             out["invalidNamespaces"].append(name)
     _apply_user_layer(out, user["namespaces"], obj)
+    _apply_local_layer(out, local["namespaces"], obj)
     out["legacyKeys"] = sorted(key for key in obj if key in LEGACY_KEYS)
     envelope_keys = {"backend", *NAMESPACES}
     out["unknownKeys"] = sorted(

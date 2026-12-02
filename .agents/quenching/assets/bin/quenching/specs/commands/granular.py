@@ -13,12 +13,13 @@ from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, display_locator, read_one
 from quenching.specs.commands.task import _find_task
 from quenching.specs.parse import derive_info
-from quenching.specs.parse.edit import (_match_heading, fold_stray_heading,
-                                        resolve_heading_name, split_section_stream,
-                                        upsert_section, whole_body,
+from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, _match_heading, fold_stray_heading,
+                                        mojibake_words, resolve_heading_name, split_section_stream,
+                                        unclosed_fence, upsert_section, whole_body,
                                         write_handoff_block)
 from quenching.specs.parse.handoff import current_handoff_section, parse_handoff
 from quenching.specs.parse.sections import section_state, stray_headings
+from quenching.specs.parse.tasks import TAIL_RE
 from quenching.specs.parse.text import body_after_frontmatter
 from quenching.specs.schema import canonical_headings, headings_for_moment, section_guidance
 
@@ -80,6 +81,7 @@ def _fold_stray(args, backend, info: dict, root: str, out: Emitter) -> int:
     it has no honest host — inventing one is worse than the refusal, so it writes nothing."""
     beside = [flag for flag, val in (("--moment", args.moment), ("--write", args.write),
                                      ("--scope", getattr(args, "scope", None)),
+                                     ("--clear", getattr(args, "clear", False)),
                                      ("a heading", args.heading)) if val]
     if beside:
         msg = f"--fold takes the stray heading alone; drop {', '.join(beside)}"
@@ -189,6 +191,35 @@ def _refuse_nested_heading(args, out: Emitter, heading: str, line: str) -> int:
     return 2
 
 
+def _refuse_unclosed_fence(args, out: Emitter, heading: str, line: str) -> int:
+    msg = (f"the body of `## {heading}` opens `{line}` and never closes it — written, the fence "
+           "would swallow every section after it; close the block and write again")
+    out.emit(args.json, {"ok": False, "code": "sp-write-unclosed-fence", "heading": heading,
+                         "line": line, "message": msg}, f"error: {msg}")
+    return 2
+
+
+def refuse_mojibake(args, out: Emitter, words: list[str]) -> int:
+    shown = words[:3]
+    msg = (f"the body carries {len(words)} words with a `?` between letters ({', '.join(shown)}) — "
+           "the signature of a non-ASCII character lost in the pipe, so nothing was written. In "
+           "PowerShell 5 run `$OutputEncoding=[Text.UTF8Encoding]::new($false)` before the pipe, "
+           "or write through the MCP tool `specs_section_write`; a `?` that is meant goes in a "
+           "code span")
+    out.emit(args.json, {"ok": False, "code": "sp-write-mojibake", "words": shown,
+                         "count": len(words), "message": msg}, f"error: {msg}")
+    return 2
+
+
+def _refuse_empty_body(args, out: Emitter, empty: list[str]) -> int:
+    names = ", ".join(f"## {h}" for h in empty)
+    msg = (f"the body of {names} is empty — written, it would replace the section with the "
+           "template's guidance; pass --clear to ask for that, or send the body")
+    out.emit(args.json, {"ok": False, "code": "sp-write-empty-body", "headings": empty,
+                         "message": msg}, f"error: {msg}")
+    return 2
+
+
 def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
                    content: str) -> tuple[str, list[dict]] | int:
     """The text with every streamed section spliced in, or the exit code of a refusal."""
@@ -220,6 +251,11 @@ def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
     # It is the ONE case the set check cannot govern, because the stream declares nothing
     # for it to be checked against.
     singular = not blocks and len(headings) == 1
+    # Before the set check: a fence left open swallows the `## ` lines after it, so the set
+    # mismatch it causes is a symptom and the open fence is what the writer must fix.
+    for heading, body in (blocks or ([(headings[0], content)] if singular else [])):
+        if opener := unclosed_fence(body):
+            return _refuse_unclosed_fence(args, out, heading, opener)
     if not singular and set(carried) != set(headings):
         out.emit(args.json,
                  {"ok": False, "code": "sp-write-set-mismatch", "declared": headings,
@@ -229,17 +265,49 @@ def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
                  f"error: declared {', '.join(headings)}; stream carries "
                  f"{', '.join(carried) or 'none'}")
         return 2
+    # Last of the refusals: an empty body only rides with the explicit --clear, so a producer
+    # that failed upstream of the pipe cannot wipe a filled section and still exit 0.
+    pairs = blocks or [(headings[0], content)]
+    empty = [h for h, body in pairs if not body.strip()]
+    if empty and not getattr(args, "clear", False):
+        return _refuse_empty_body(args, out, empty)
     # `upsert_section` splices by the line numbers of the info it was handed, so each
     # section's write invalidates the next one's offsets — re-derive between them, and
     # hand the backend the one text they all landed in.
     new_text, results, cur = info["text"], [], info
-    for heading, body in (blocks or [(headings[0], content)]):
+    for heading, body in pairs:
         block = (f"## {heading}\n\n{body.strip()}\n"
                  if body.strip() else section_guidance(heading))
         new_text, action = upsert_section(cur, heading, block)
         results.append({"heading": heading, "action": action})
         cur = derive_info(cur, new_text)
+    if info["frontmatter"].get("approved") and any(h == "Tasks" for h, _ in pairs):
+        if changed := _frozen_task_changes(info["tasks"], cur["tasks"]):
+            return _refuse_frozen_tasks(args, out, changed)
     return new_text, results
+
+
+def _task_contract(t: dict) -> tuple:
+    """What an approved task promises: its words, its proof and its scope. State and `subject:`
+    are the task verbs' to write, so they are not part of it."""
+    return (TAIL_RE.sub("", t["text"]).strip(), t["verify"], t["files"], t["operational"],
+            t["cwd"])
+
+
+def _frozen_task_changes(old: list[dict], new: list[dict]) -> list[str]:
+    """Ids of approved tasks the new `## Tasks` dropped or rewrote; appending is not one."""
+    now = {t["id"]: t for t in new if t["id"]}
+    return [t["id"] for t in old if t["id"]
+            and (t["id"] not in now or _task_contract(t) != _task_contract(now[t["id"]]))]
+
+
+def _refuse_frozen_tasks(args, out: Emitter, ids: list[str]) -> int:
+    msg = (f"## Tasks is append-only after `approved`: task(s) {', '.join(ids)} were removed or "
+           "had their text, `verify:`, `files:` or `cwd:` changed — retire scope with "
+           "`task --descope --reason`, or add a task instead")
+    out.emit(args.json, {"ok": False, "code": "sp-tasks-frozen", "tasks": ids, "message": msg},
+             f"error: {msg}")
+    return 2
 
 
 def cmd_section(args, root: str, out: Emitter) -> int:
@@ -277,6 +345,11 @@ def cmd_section(args, root: str, out: Emitter) -> int:
     if code:
         return code
     scope = getattr(args, "scope", None)
+    if getattr(args, "clear", False) and not args.write:
+        msg = "--clear empties a section on a write; it takes --write beside it"
+        out.emit(args.json, {"ok": False, "code": "sp-clear-without-write", "message": msg},
+                 f"error: {msg}")
+        return 2
     if not args.write:
         return _read_sections(args, out, info, headings, scope)
     if scope and headings != ["Handoff"]:
@@ -285,6 +358,8 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         return _refuse_scope(args, out, headings)
 
     content = sys.stdin.read() if not sys.stdin.isatty() else ""
+    if len(garbled := mojibake_words(content)) >= MOJIBAKE_THRESHOLD:
+        return refuse_mojibake(args, out, garbled)
     if scope or (len(headings) == 1
                  and not split_section_stream(content, canonical_headings())):
         # A body written whole (scoped, or the raw singular form) is spliced under `## <heading>`
@@ -292,6 +367,10 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         content, refusal = whole_body(content, headings[0])
         if refusal:
             return _refuse_nested_heading(args, out, headings[0], refusal)
+    if scope and (opener := unclosed_fence(content)):
+        return _refuse_unclosed_fence(args, out, headings[0], opener)
+    if scope and not content.strip() and not getattr(args, "clear", False):
+        return _refuse_empty_body(args, out, headings)
     if scope:
         new_text, action = write_handoff_block(info, scope, content)
         results = [{"heading": "Handoff", "action": action}]
@@ -324,7 +403,7 @@ def cmd_section(args, root: str, out: Emitter) -> int:
 # empty list — the verifier would then excuse a sha it owes (`files: (operational)`) or
 # charge one the task does not owe.
 SHOWN_TASK_KEYS = ("index", "id", "state", "checked", "blocked", "reason", "text",
-                   "section", "parallel", "files", "operational", "pattern", "verify",
+                   "section", "parallel", "files", "operational", "dropped", "pattern", "verify",
                    "subject", "commit", "lineno")
 
 

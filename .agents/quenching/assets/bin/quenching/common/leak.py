@@ -3,7 +3,8 @@
 Three pattern sets, one scanner:
 
 * the GENERIC patterns below, safe to publish (Brazilian tax ids, Azure Databricks workspace
-  hosts, Databricks personal access tokens, classic cluster ids, private keys);
+  hosts, Databricks personal access tokens, classic cluster ids, private keys, provider tokens with
+  a fixed prefix, and hidden Unicode — zero-width, bidi and tag characters);
 * the PATH patterns, built at run time from `$HOME` — the home directory itself and the slug
   Claude Code derives from it for project and scratchpad directories. No user name is ever written
   into this file, and a machine with another `$HOME` finds nothing that only exists on this one;
@@ -30,6 +31,7 @@ from pathlib import Path
 
 DENYLIST_ENV = "QUENCHING_DENYLIST_FILE"
 ZERO_SHA = "0" * 40
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 EXCERPT_CHARS = 160
 
 GENERIC_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -38,12 +40,34 @@ GENERIC_PATTERNS: dict[str, re.Pattern[str]] = {
     "azure-databricks-host": re.compile(r"adb-\d{6,}\.\d+\.azuredatabricks\.net", re.IGNORECASE),
     "databricks-pat": re.compile(r"\bdapi[0-9a-f]{32}\b"),
     "classic-cluster-id": re.compile(r"\b\d{4}-\d{6}-[a-z0-9]{8}\b"),
-    "private-key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    "private-key": re.compile(
+        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"),
+    # Provider tokens with a fixed prefix: the prefix makes a match near-certain, so these stay
+    # precise where a generic `password=` or `token:` pattern would refuse ordinary prose.
+    "github-token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})"),
+    "aws-access-key-id": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    "anthropic-api-key": re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
+    "openai-project-key": re.compile(r"\bsk-proj-[A-Za-z0-9_-]{40,}"),
+    "slack-token": re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    "gitlab-token": re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    # Characters a reader cannot see but a model reads: zero-width and bidi controls, the BOM
+    # anywhere but where an editor puts it, and the Unicode tag block that smuggles ASCII. Every
+    # command body, reference and imported doc is loaded straight into an agent's context, so a
+    # hidden instruction there is an injection no review catches by eye. ZWJ (U+200D) is left
+    # out: it joins emoji sequences in ordinary prose.
+    "hidden-unicode": re.compile(
+        "[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
+        "\U000e0000-\U000e007f]|(?!^)\ufeff"),
 }
 
 # A Claude Code session scratchpad: `/tmp/claude-<uid>/<project slug>/<session>/scratchpad`.
 _SCRATCHPAD = re.compile(
     r"(?:/private)?/tmp/claude-\d+/[^/\s`'\")\]]+(?:/[0-9a-fA-F-]{36})?(?:/scratchpad)?")
+
+
+# A slug starts a path segment, so it never follows a word character, a dot or a dash: for a root
+# home it would otherwise match a `--root` flag or the tail of `temp-root`.
+_SLUG_LEFT = r"(?<![\w.-])"
 
 
 class DenylistMissing(Exception):
@@ -104,7 +128,7 @@ def path_patterns() -> dict[str, re.Pattern[str]]:
         return {}
     return {
         "home-path": re.compile(re.escape(home) + r"(?![\w.-])"),
-        "home-slug": re.compile(re.escape(_home_slug(home)) + r"(?![\w.])"),
+        "home-slug": re.compile(_SLUG_LEFT + re.escape(_home_slug(home)) + r"(?![\w.])"),
     }
 
 
@@ -154,14 +178,20 @@ def normalize_paths(text: str, root: str | None = None) -> str:
     home slug of a Claude Code project directory to `<project>`."""
     text = _SCRATCHPAD.sub("<scratchpad>", text)
     if root:
-        top = os.path.abspath(root).rstrip("/\\")
-        if len(top) > 1:
-            text = re.sub(re.escape(top) + r"/", "", text)
-            text = re.sub(re.escape(top) + r"(?![\w./-])", ".", text)
+        # The root as given and as `abspath` spells it (`/r` is `C:\r` on Windows), each with
+        # either separator: a Windows path reaches a text as `C:\r\x` or as `C:/r/x`.
+        tops = set()
+        for top in (root, os.path.abspath(root)):
+            top = top.rstrip("/\\")
+            if len(top) > 1:
+                tops |= {top, top.replace("\\", "/"), top.replace("/", "\\")}
+        for top in sorted(tops, key=len, reverse=True):
+            text = re.sub(re.escape(top) + r"[/\\]", "", text)
+            text = re.sub(re.escape(top) + r"(?![\w./\\-])", ".", text)
     home = _home()
     if home:
         text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
-        text = re.sub(re.escape(_home_slug(home)) + r"(?:-[^/\s`'\")\]]*)?(?![\w.])", "<project>", text)
+        text = re.sub(_SLUG_LEFT + re.escape(_home_slug(home)) + r"(?:-[^/\s`'\")\]]*)?(?![\w.])", "<project>", text)
     return text
 
 
@@ -206,7 +236,7 @@ def guard_store_write(text: str, root: str | None, previous: str | None,
 
 def _git(root: str, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                          text=True).stdout
+                          text=True, encoding="utf-8", errors="replace").stdout
 
 
 def _is_binary(blob: bytes) -> bool:
@@ -216,7 +246,7 @@ def _is_binary(blob: bytes) -> bool:
 def scan_staged(root: str, pats: dict[str, re.Pattern[str]]) -> list[Finding]:
     """The index version of every staged file and the email that will sign the commit."""
     email = subprocess.run(["git", "config", "user.email"], cwd=root, capture_output=True,
-                           text=True).stdout
+                           text=True, encoding="utf-8", errors="replace").stdout
     findings = scan_text("git config user.email", email, pats)
     for path in _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z").split("\0"):
         if not path:
@@ -228,15 +258,46 @@ def scan_staged(root: str, pats: dict[str, re.Pattern[str]]) -> list[Finding]:
     return findings
 
 
+def _known_commit(root: str, sha: str) -> bool:
+    """Whether `sha` is a full object name this clone resolves to a commit."""
+    if not _SHA.fullmatch(sha):
+        return False
+    return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=root,
+                          capture_output=True).returncode == 0
+
+
+class PushInputInvalid(subprocess.CalledProcessError):
+    """A `pre-push` stdin field that is not a full object name. A `CalledProcessError`, so every
+    verb that already refuses a failed git call refuses it too (exit 2), and the push is blocked
+    rather than scanned over a set the field rewrote."""
+
+    def __init__(self, field: str, value: str):
+        super().__init__(2, ["pre-push"], stderr=f"pre-push stdin carries a {field} that is not "
+                                                 f"a full object name: {value!r}")
+
+
+def _is_zero(sha: str) -> bool:
+    """git's null object name in either object format: 40 zeros (sha1) or 64 (sha256)."""
+    return bool(_SHA.fullmatch(sha)) and not sha.strip("0")
+
+
 def _commits_to_push(root: str, local_sha: str, remote_sha: str,
                      remote: str | None = None) -> list[str]:
-    """The commits a push publishes; a new ref publishes what the destination's remote-tracking
-    refs do not have yet. Without the destination's name every commit of the ref is judged: a
-    commit already on another remote may still be new to this one."""
-    if local_sha == ZERO_SHA:
+    """The commits a push publishes: what the destination's remote-tracking refs and the ref's old
+    tip do not have yet, so a merge of an already published base is not judged again. Without the
+    destination's name only the old tip is excluded, and a new ref is judged whole: a commit
+    already on another remote may still be new to this one. An old tip this clone does not have
+    (the remote moved and nothing was fetched) is judged as a new ref, so the cut is never
+    narrower than with no old tip at all. A local sha that is not a full object name refuses
+    (`PushInputInvalid`): it never reaches `git rev-list` as an option or a revision."""
+    if _is_zero(local_sha):
         return []
-    if remote_sha != ZERO_SHA:
-        revs = [f"{remote_sha}..{local_sha}"]
+    if not _SHA.fullmatch(local_sha):
+        raise PushInputInvalid("local sha", local_sha)
+    if not _is_zero(remote_sha) and _known_commit(root, remote_sha):
+        revs = [local_sha, "--not", remote_sha]
+        if remote:
+            revs.append(f"--remotes={remote}")
     elif remote:
         revs = [local_sha, "--not", f"--remotes={remote}"]
     else:

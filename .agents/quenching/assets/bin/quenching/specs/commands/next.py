@@ -1,10 +1,12 @@
 """`next` — THE single next action, and the ranking behind `--front`.
 
-The ranking lives here and nowhere else: four lexicographic factors, plus a live `plan/<id>-<handle>`
-ref that outranks all four in both directions.
+The build ranking lives here and nowhere else: four lexicographic factors, plus a live
+`plan/<id>-<handle>` ref that outranks all four in both directions. The DEMAND order — class of
+service, due and WSJF (spec 758) — is `cq specs rank`'s (`quenching.specs.service.rank_key`); it
+reads the same `priority.level` as a tie-break and never reorders what this returns.
 
 `--spec` has three live consumers — `/quenching-specs execute`, the gate bank of
-`/quenching-specs develop`, and `assets/checks/conclude-order-check.sh`. `--front` was kept
+`/quenching-specs develop`, and the conclude text tests. `--front` was kept
 deliberately through a period with none, because the front's ordering logic exists nowhere else;
 `--table` gave it two — `/quenching-specs status` prints it as its whole spec block, and
 `/quenching-specs triage` prints it under `--order priority` as its closing ranking. Both quote the
@@ -17,13 +19,19 @@ import json
 from quenching.common.dates import today
 from quenching.common.git import _git
 from quenching.specs.backends import open_backend
+from quenching.specs import claims
 from quenching.specs.backends.base import SpecBackend
+from quenching.specs.areas import scope_matches, spec_scope
 from quenching.specs.commands.epic import cmd_next_epic, pr_states
+from quenching.specs.commands.read import scope_filters
+from quenching.specs.config import load_config
 from quenching.specs.commands.output import Emitter, display_locator, front_fields, read_one
+from quenching.specs.commands import promote
 from quenching.specs.members import read_members
 from quenching.specs.parse import derive_info, spec_handle
 from quenching.specs.parse.derive import derive_stage
-from quenching.specs.parse.epics import derive_composition, has_links, parse_items
+from quenching.specs.parse.epics import (derive_composition, has_links, parse_items,
+                                         task_after_problems)
 from quenching.specs.parse.records import spec_records
 from quenching.specs.parse.sections import ready_report
 from quenching.specs.parse.tasks import (_files_bad_annotation, operational_entries,
@@ -182,6 +190,7 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
                  info["date"], str(s["id"])),
         "_why": pwhy,
         "_executing": executing,
+        "_info": info,
     }
 
 
@@ -319,12 +328,34 @@ def _next_front(args, root: str, out: Emitter) -> int:
     backend, err = open_backend(root)
     if err:
         return out.emit_err(args.json, err)
+    cfg = load_config(root)
+    flt = scope_filters(args, root, cfg)
     cands = [_candidate(backend, s, schema, heads, current, root)
              for s in backend.list_specs("plans")]
+    if flt:
+        # The front of one scope (spec 752): the same rule `list --team/--area/...` applies.
+        cands = [c for c in cands if scope_matches(spec_scope(c["_info"], cfg), **flt)]
     cands.sort(key=_order_key(getattr(args, "order", "rank")))
     ranked = []
+    merged_not_archived = []
+    claim_snap = claims.snapshot(root)
+    include_claimed = getattr(args, "include_claimed", False)
+    claimed_excluded = []
     for c in cands:
         c = dict(c)
+        info = c.pop("_info")
+        fm = info["frontmatter"]
+        c["claim"] = claims.reading(claim_snap, c["id"],
+                                    bool(fm.get("outcome") or fm.get("merge")))
+        if c["claim"] and c["claim"]["live"] and not c["claim"]["mine"] and not include_claimed:
+            # Another machine is building it: a chooser that offered it would start a second run.
+            claimed_excluded.append(c["id"])
+            continue
+        if promote.isolated(info):
+            merged, reason = promote.merge_evidence(info, root, fetch=False, ask_pr=False)
+            if merged:
+                merged_not_archived.append({"id": c["id"], "title": c["title"],
+                                            "reason": reason})
         c["reason"] = _rank_reason(c)
         for k in ("_key", "_why", "_executing"):
             c.pop(k)
@@ -342,6 +373,10 @@ def _next_front(args, root: str, out: Emitter) -> int:
     obj = {"ok": True, **front_fields(root), "count": len(ranked),
            "top": ranked[0]["id"] if ranked else None,
            "needsTriage": needs_triage,
+           "mergedNotArchived": merged_not_archived,
+           "claimsAvailable": claim_snap["available"],
+           "claimedExcluded": claimed_excluded,
+           **({"scope": flt} if flt else {}),
            "candidates": ranked}
     if args.json:
         print(json.dumps(obj, indent=2, ensure_ascii=False))
@@ -359,6 +394,12 @@ def _next_front(args, root: str, out: Emitter) -> int:
     if needs_triage:
         print("\n  nothing is in flight and nothing carries a priority record — this order "
               "is age alone.\n  `cq specs`-driven triage would give it something to stand on.")
+    if claimed_excluded:
+        print(f"\n  {len(claimed_excluded)} reserved by another machine, left out "
+              f"({', '.join(str(i) for i in claimed_excluded)}) — `--include-claimed` lists them")
+    if merged_not_archived:
+        print(f"\n  {len(merged_not_archived)} merged but not archived — run "
+              "`cq specs reconcile --write`")
     return 0
 
 
@@ -479,25 +520,37 @@ def cmd_next(args, root: str, out: Emitter) -> int:
                     f"\n  [{i['status']}] {i['label']} spec {i['spec']}" for i in remaining))
                 return 0
             obj = {"ok": True, "action": "promote", "to": "archive", **base,
-                   "message": "every task and every member is done — write ## Outcome, then "
-                              f"`cq specs promote {info['id']} --to archive`"}
+                   "message": "every task and every member is done — write ## Outcome and "
+                              "open the PR; after the merge, `cq specs reconcile --write` "
+                              "archives it"}
             out.emit(args.json, obj, obj["message"])
             return 0
         waiting = [t for t in info["tasks"]
                    if not t["checked"] and not t["blocked"] and t not in openable]
         if base["blocked"] or waiting:
-            obj = {"ok": True, "action": "blocked", **base,
-                   "waiting": [{"id": t["id"], "text": t["text"], "after": t["after"]}
-                               for t in waiting],
+            # A label nothing carries, or a loop, is never satisfied: name it beside the row so
+            # the wait points at the bad line instead of looking like work in flight.
+            bad = task_after_problems(info)
+            cyclic = set(bad["cycle"] or [])
+            rows = [{"id": t["id"], "text": t["text"], "after": t["after"],
+                     "unknown": [u["label"] for u in bad["unknown"]
+                                 if u["task"] == (t["id"] or t["index"])],
+                     "cycle": t["id"] in cyclic}
+                    for t in waiting]
+            hint = (f" — an `after:` can never be met; run `cq specs validate --spec "
+                    f"{info['id']}` (sp-after-unknown, sp-after-cycle)"
+                    if any(r["unknown"] or r["cycle"] for r in rows) else "")
+            obj = {"ok": True, "action": "blocked", **base, "waiting": rows,
                    "message": f"every remaining task is blocked or waiting "
-                              f"({len(base['blocked'])} blocked, {len(waiting)} waiting)"}
+                              f"({len(base['blocked'])} blocked, {len(waiting)} waiting)"
+                              + hint}
             out.emit(args.json, obj, obj["message"] + "".join(
                 f"\n  [{t['state']}] {t['text']}" for t in waiting)
                 + "".join(f"\n  [!] {b['text']}" for b in base["blocked"]))
             return 0
         obj = {"ok": True, "action": "promote", "to": "archive", **base,
-               "message": f"all tasks complete — write ## Outcome, then "
-                          f"`cq specs promote {info['id']} --to archive`"}
+               "message": "all tasks complete — write ## Outcome and open the PR; after "
+                          "the merge, `cq specs reconcile --write` archives it"}
         out.emit(args.json, obj, obj["message"])
         return 0
 

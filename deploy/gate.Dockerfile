@@ -27,11 +27,12 @@ RUN cargo install --locked cargo-deny --version 0.20.2 && rm -rf /opt/cargo/regi
  && chmod -R a+rwX /opt/cargo && cargo deny --version
 # The `cq` of the `docs` pillar: the public holetz/quenching at the pinned ref (the same as the ci.yml
 # `docs` job; deploy/test_docs_check.py checks it).
-ARG QUENCHING_SHA=200373a8a804aa9426351c5ed3271fabc493ba38
+ARG QUENCHING_SHA=218fd13254f5b5317fd4365df643485244090733
 RUN git init -q /opt/quenching && cd /opt/quenching \
  && git fetch -q --depth 1 https://github.com/holetz/quenching.git "$QUENCHING_SHA" \
  && git checkout -q FETCH_HEAD && rm -rf .git \
- && ln -s /opt/quenching/plugins/quenching/bin/cq /usr/local/bin/cq && cq --version
+ && chmod +x /opt/quenching/quenching/assets/bin/cq \
+ && ln -s /opt/quenching/quenching/assets/bin/cq /usr/local/bin/cq && cq --version
 # Core and mobile app for Android (the NDK, SDK and JDK come from the host, read-only): the targets
 # of the release APK (aarch64, armv7) and of the emulator (x86_64) of the android pillar.
 RUN rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android \
