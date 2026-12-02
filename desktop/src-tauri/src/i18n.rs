@@ -1,6 +1,6 @@
 //! Supported desktop locales, preference resolution and native text catalog.
 
-use eclume_detect::AppKey;
+use eclume_detect::{AppKey, Condition, GuardConfig, ANSWER_WITHIN};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -294,6 +294,16 @@ pub struct Texts {
     pub mirror_transcripts_denied: &'static str,
     pub mirror_failed_one: &'static str,
     pub mirror_failed_other: &'static str,
+    pub guard_title: &'static str,
+    pub guard_body: &'static str,
+    pub guard_meeting_over: &'static str,
+    pub guard_no_voice: &'static str,
+    pub guard_too_long: &'static str,
+    pub guard_keep: &'static str,
+    pub guard_stop: &'static str,
+    pub guard_marker_meeting_over: &'static str,
+    pub guard_marker_no_voice: &'static str,
+    pub err_guard: &'static str,
 }
 
 pub const EN: Texts = Texts {
@@ -456,6 +466,16 @@ pub const EN: Texts = Texts {
     mirror_transcripts_denied: "Summaries synced, but the server does not yet let the app read transcripts (needs contract 2.8.0): update the server",
     mirror_failed_one: "{count} recording could not be read; trying again in the next cycle",
     mirror_failed_other: "{count} recordings could not be read; trying again in the next cycle",
+    guard_title: "Still recording?",
+    guard_body: "{reason} · stops in {minutes} min",
+    guard_meeting_over: "the meeting ended",
+    guard_no_voice: "no voice for {minutes} min",
+    guard_too_long: "recording for {hours} h",
+    guard_keep: "Keep recording",
+    guard_stop: "Stop now",
+    guard_marker_meeting_over: "meeting ended",
+    guard_marker_no_voice: "no voice since here",
+    err_guard: "stop forgotten recordings: use 1 to 120 min after the meeting, 1 to 240 min without voice and 1 to 24 h, or Never",
 };
 
 pub const PT_BR: Texts = Texts {
@@ -619,6 +639,16 @@ pub const PT_BR: Texts = Texts {
     mirror_transcripts_denied: "Resumos sincronizados, mas o servidor ainda não permite que o app leia transcrições (precisa do contrato 2.8.0): atualize o servidor",
     mirror_failed_one: "{count} gravação não pôde ser lida; nova tentativa no próximo ciclo",
     mirror_failed_other: "{count} gravações não puderam ser lidas; nova tentativa no próximo ciclo",
+    guard_title: "Ainda gravando?",
+    guard_body: "{reason} · para em {minutes} min",
+    guard_meeting_over: "a reunião terminou",
+    guard_no_voice: "sem voz há {minutes} min",
+    guard_too_long: "gravando há {hours} h",
+    guard_keep: "Continuar gravando",
+    guard_stop: "Parar agora",
+    guard_marker_meeting_over: "reunião terminou",
+    guard_marker_no_voice: "sem voz a partir daqui",
+    err_guard: "parar gravações esquecidas: use de 1 a 120 min após a reunião, de 1 a 240 min sem voz e de 1 a 24 h, ou Nunca",
 };
 
 impl Locale {
@@ -635,6 +665,43 @@ impl Locale {
             AppKey::Navegador => self.texts().app_browser,
             AppKey::Outro => self.texts().app_other,
             _ => key.label(),
+        }
+    }
+
+    /// Why the forgotten-recording guard asks, with the threshold in force.
+    pub fn guard_reason(self, condition: Condition, config: &GuardConfig) -> String {
+        let texts = self.texts();
+        let value = |n: Option<u32>| n.unwrap_or(0).to_string();
+        match condition {
+            Condition::MeetingOver => texts.guard_meeting_over.to_string(),
+            Condition::NoVoice => fill(
+                texts.guard_no_voice,
+                &[("minutes", &value(config.silence_minutes))],
+            ),
+            Condition::TooLong => {
+                fill(texts.guard_too_long, &[("hours", &value(config.max_hours))])
+            }
+        }
+    }
+
+    /// The guard question's body: the reason and the time left to answer.
+    pub fn guard_question(self, condition: Condition, config: &GuardConfig) -> String {
+        fill(
+            self.texts().guard_body,
+            &[
+                ("reason", &self.guard_reason(condition, config)),
+                ("minutes", &(ANSWER_WITHIN.as_secs() / 60).to_string()),
+            ],
+        )
+    }
+
+    /// The automatic marker at the instant a guard condition began; too long has none.
+    pub fn guard_marker(self, condition: Condition) -> Option<&'static str> {
+        let texts = self.texts();
+        match condition {
+            Condition::MeetingOver => Some(texts.guard_marker_meeting_over),
+            Condition::NoVoice => Some(texts.guard_marker_no_voice),
+            Condition::TooLong => None,
         }
     }
 }
@@ -838,7 +905,8 @@ mod catalog_tests {
             notice_mirror_sign_in,
             mirror_transcripts_denied,
             mirror_failed_one,
-            mirror_failed_other
+            mirror_failed_other,
+            err_guard
         ]
     }
 
@@ -1044,6 +1112,42 @@ mod catalog_tests {
             );
             assert!(!texts.state_ready.is_empty(), "state_ready");
             assert!(!texts.state_cancelled.is_empty(), "state_cancelled");
+            assert!(!texts.guard_title.is_empty(), "guard_title");
+            assert!(!texts.guard_keep.is_empty(), "guard_keep");
+            assert!(!texts.guard_stop.is_empty(), "guard_stop");
+            assert!(!texts.guard_meeting_over.is_empty(), "guard_meeting_over");
+            assert!(
+                !texts.guard_marker_meeting_over.is_empty(),
+                "guard_marker_meeting_over"
+            );
+            assert!(
+                !texts.guard_marker_no_voice.is_empty(),
+                "guard_marker_no_voice"
+            );
+        }
+    }
+
+    #[test]
+    fn guard_texts_follow_the_condition_and_the_thresholds() {
+        let config = GuardConfig::default();
+        assert_eq!(
+            Locale::En.guard_reason(Condition::NoVoice, &config),
+            "no voice for 15 min"
+        );
+        assert_eq!(
+            Locale::PtBr.guard_reason(Condition::TooLong, &config),
+            "gravando há 4 h"
+        );
+        assert_eq!(
+            Locale::En.guard_question(Condition::MeetingOver, &config),
+            "the meeting ended · stops in 2 min"
+        );
+        for pick in [
+            |t: &Texts| t.guard_body,
+            |t: &Texts| t.guard_no_voice,
+            |t: &Texts| t.guard_too_long,
+        ] {
+            assert_eq!(placeholders(pick(&EN)), placeholders(pick(&PT_BR)));
         }
     }
     #[test]

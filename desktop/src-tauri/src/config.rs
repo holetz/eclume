@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
-use eclume_detect::DetectionConfig;
+use eclume_detect::{DetectionConfig, GuardConfig};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n::Msg;
@@ -22,6 +22,10 @@ pub const MAX_RETENTION_DAYS: u32 = 3650;
 pub const NOTE_SILENCE_CHOICES: [u32; 3] = [2, 4, 8];
 /// Default voice note silence stop, in seconds.
 pub const DEFAULT_NOTE_SILENCE_S: u32 = 4;
+/// Bounds of the forgotten-recording guard thresholds (`guard`), inclusive.
+pub const GUARD_MEETING_OVER_MINUTES: (u32, u32) = (1, 120);
+pub const GUARD_SILENCE_MINUTES: (u32, u32) = (1, 240);
+pub const GUARD_MAX_HOURS: (u32, u32) = (1, 24);
 /// Window themes; `system` follows `prefers-color-scheme`.
 pub const THEMES: [&str; 3] = ["system", "light", "dark"];
 
@@ -137,6 +141,10 @@ pub struct Config {
     /// Meeting detection and per-app policies.
     #[serde(default)]
     pub detection: DetectionConfig,
+    /// Forgotten-recording guard for meeting recordings: on by default, also for config from an
+    /// earlier version.
+    #[serde(default)]
+    pub guard: GuardConfig,
     /// Days to keep the local file after the server confirms the recording: `0` deletes at once,
     /// `null` keeps it forever.
     #[serde(default = "default_retention_days")]
@@ -299,6 +307,7 @@ impl Default for Config {
             api_url: None,
             ca_path: None,
             detection: DetectionConfig::default(),
+            guard: GuardConfig::default(),
             retention_days: default_retention_days(),
             note_silence_s: default_note_silence(),
             shortcuts: Shortcuts::default(),
@@ -454,6 +463,15 @@ impl Config {
             if !NOTE_SILENCE_CHOICES.contains(&seconds) {
                 bail!(Msg::new(|t| t.err_note_silence));
             }
+        }
+        let within = |value: Option<u32>, (min, max): (u32, u32)| {
+            value.is_none_or(|value| (min..=max).contains(&value))
+        };
+        if !(within(self.guard.meeting_over_minutes, GUARD_MEETING_OVER_MINUTES)
+            && within(self.guard.silence_minutes, GUARD_SILENCE_MINUTES)
+            && within(self.guard.max_hours, GUARD_MAX_HOURS))
+        {
+            bail!(Msg::new(|t| t.err_guard));
         }
         if !THEMES.contains(&self.theme.as_str()) {
             bail!(Msg::new(|t| t.err_theme));
@@ -790,6 +808,39 @@ mod tests {
             serde_json::from_str(r#"{"retention_days": null, "note_silence_s": null}"#).unwrap();
         assert_eq!(keep.retention_days, None);
         assert_eq!(keep.note_silence_s, None);
+        assert_eq!(config.guard, GuardConfig::default());
+        assert!(config.guard.enabled);
+    }
+
+    #[test]
+    fn guard_thresholds_are_bounded_and_never_is_allowed() {
+        let mut config = Config::default();
+        config.validate().unwrap();
+        config.guard.silence_minutes = None;
+        config.guard.max_hours = Some(24);
+        config.validate().unwrap();
+        for guard in [
+            GuardConfig {
+                meeting_over_minutes: Some(0),
+                ..GuardConfig::default()
+            },
+            GuardConfig {
+                silence_minutes: Some(241),
+                ..GuardConfig::default()
+            },
+            GuardConfig {
+                max_hours: Some(25),
+                ..GuardConfig::default()
+            },
+        ] {
+            config.guard = guard;
+            assert!(config.validate().is_err(), "{guard:?}");
+        }
+        let saved: Config =
+            serde_json::from_str(r#"{"guard": {"enabled": false, "max_hours": null}}"#).unwrap();
+        assert!(!saved.guard.enabled);
+        assert_eq!(saved.guard.max_hours, None);
+        assert_eq!(saved.guard.silence_minutes, Some(15));
     }
 
     #[test]
