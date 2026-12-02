@@ -4,10 +4,10 @@ title: Meeting detection and sync in the desktop app
 description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
 resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
-timestamp: 2026-10-06
+timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153
+source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400
 maintainer: holetz
 ---
 
@@ -76,7 +76,11 @@ the user's decision, so `auto` is never a default.
 | answer "Ignorar" (Ignore), manual stop | — | holds until the end of that meeting |
 
 - A manual recording is never stopped by detection, and starting one by hand removes the pending
-  question.
+  question. The [forgotten-recording guard](desktop-gravacao.md#forgotten-recording-guard) may
+  stop any meeting recording, manual or automatic, after asking: when no meeting has been detected
+  for a while after one was, nobody spoke for a long time, or it passed a ceiling, and nobody
+  answered within 2 min. It reads the detected meeting from this state machine
+  (`AutoRecorder::meeting()`), and its question is a notification with actions like the one here.
 - **Visible indication:** an automatic recording only starts with the tray up; the tray switches
   the icon and the line ("Gravando · Microsoft Teams (automático)") and a notification goes out.
 - **The question** goes by native notification with the Gravar and Ignorar actions — `notify-rust`

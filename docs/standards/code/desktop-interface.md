@@ -4,10 +4,10 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
-timestamp: 2026-10-05
+timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400
 maintainer: holetz
 ---
 
@@ -78,10 +78,10 @@ In the order of `index.html`:
 
 | View | DS frame | What it shows |
 |---|---|---|
-| `home` | Main window, Voice note, Automatic recording, After an update | the Recentes panel at the top, status line, record, "Nova nota" and "Importar arquivo…", meter and markers, per-app policy, meeting question, upload queue and account |
+| `home` | Main window, Voice note, Automatic recording, After an update | the Recentes panel at the top, status line, record, "Nova nota" and "Importar arquivo…", meter and markers, per-app policy, meeting question, the forgotten-recording question (`#guard`: "Still recording?", the reason and the minutes left, with Keep recording and Stop now, from `status.pending_guard` and the `answer_guard` command), upload queue and account |
 | `first-run` | First run | known servers, fingerprint check, e-mail and password, and under "Avançado" the pairing code and the address |
 | `import` | Import file | the date read from the chosen file with its origin and the conversion progress; the drop area takes a dragged file or opens the picker again |
-| `settings` | Settings · Meetings, Audio, Storage, Server | the six tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop), Áudio, Armazenamento, Pasta and Servidor; `app.go("settings", { tab })` opens another |
+| `settings` | Settings · Meetings, Audio, Storage, Server | the six tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop, and the "Stop forgotten recordings" `.switch` with three `.seg` groups — after the meeting ends 3/5/10 min, without voice 10/15/30 min, longer than 2/4/8 h, each with Never — hidden while it is off), Áudio, Armazenamento, Pasta and Servidor; `app.go("settings", { tab })` opens another |
 | `shortcuts` | — (help menu) | the sheet with the global shortcuts and the window ones |
 
 - **Theme.** "Aparência", in the Geral tab, chooses Sistema (the default), Claro or Escuro

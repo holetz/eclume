@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Recording in the desktop app
-description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers and the extension points; the crates are shared with the mobile app.
+description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-10-05
+timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400
 maintainer: holetz
 ---
 
@@ -155,10 +155,52 @@ erased the system audio after the first pause (holetz/eclume#28).
   and does not notify, so as not to disturb the meeting. The tray tooltip says "3 marcadores".
 - **Automatic markers:** a microphone loss above 5 s marks "microfone perdido" at the instant of
   the drop (the position in the audio minus the time out), and the return marks "microfone de
-  volta". On the phone, also "silenciado pelo sistema" ([mobile-app.md](mobile-app.md)).
+  volta". On the phone, also "silenciado pelo sistema" ([mobile-app.md](mobile-app.md)). The
+  [forgotten-recording guard](#forgotten-recording-guard) marks "meeting ended" and "no voice
+  since here" (in the app language) where its condition began.
 - Markers go up **with the upload** (`UploadCreate.markers`), idempotent by `client_id`:
   resumption and the deduplicated upload resend the same ones, and the server merges them without
   duplicating (holetz/eclume#34).
+
+## Forgotten-recording guard
+
+A meeting recording that outlives its meeting fills the queue and the transcription with silence.
+The guard (`eclume-detect`, `crates/detect/src/guard.rs`, pure with an injected clock) watches
+every **meeting** recording, manual or automatic — never a voice note, which has its own silence
+stop — and the reaper ticks it every 1 s with the audio time, the silence since the last sustained
+voice and whether a meeting is detected now.
+
+- **Voice in meetings.** The meeting `record_loop` also runs the [silence
+  detector](#voice-note-and-silence-stop) without a stop (`SilenceDetector::new(None)`), and
+  `Progress::silence_ms()` is the audio time since its last sustained voice (since the start
+  without any). It never ends a meeting recording by itself.
+
+| Condition | Holds when | Snoozed by "Keep recording" until |
+|---|---|---|
+| Meeting over | the recording saw a detected meeting and none has been detected for `meeting_over_minutes` (wall clock) | a meeting is detected again |
+| No voice | `silence_ms ≥ silence_minutes` | voice is heard after the silence it covered |
+| Too long | the audio time passed `max_hours` × (1 + keeps) | another `max_hours` |
+
+- **One question at a time**, in that precedence. It goes out as a native notification ("Still
+  recording?", the reason and "stops in 2 min", with Keep recording and Stop now), in the tray
+  (the status line and two items) and on the window's home screen. The question is **withdrawn**
+  when its condition clears (the meeting returns, someone speaks, the guard is turned off).
+- **Unanswered for 2 minutes** (`ANSWER_WITHIN`), the recording stops and the "Recording stopped
+  · {duration} saved · {reason}" notice goes out. Stop now stops at once and keeps the whole
+  file.
+- **Trim.** Only the unanswered stop drops the tail: the cut is the later of the condition's
+  start and the last voice, never 0 (no voice since the start may be a detector miss) and none for
+  too long. `Closed::trim_to(at_ms)` runs between close and delivery: `encode::truncate` copies
+  the Ogg pages up to the first one whose granule passes the cut (page-granular, so up to about a
+  second stays), ends the stream on it and writes `<id>.ogg.trim`, which is synced, re-read with
+  `encode::duration_ms` and renamed over the recording. Any failure keeps the original whole and
+  is only logged. `Queue::clamp_markers` then moves markers past the new end to it.
+- **Markers.** On asking, "meeting ended" or "no voice since here" goes at the audio position
+  where the condition began; too long marks nothing.
+- **Config.** `config.json` → `guard: { enabled, meeting_over_minutes, silence_minutes,
+  max_hours }`, on by default (also for a file from an earlier version) with 3 min, 15 min and
+  4 h; `null` in a threshold means Never. `validate` accepts 1–120 min, 1–240 min and 1–24 h.
+  The desktop app never pauses a meeting recording, so the guard ignores pause.
 
 ## Files and queue
 
