@@ -1,5 +1,6 @@
 //! Native notifications, with text from the DS "Notifications" frame. The question "record this
-//! meeting?" has Record and Not now actions; a ready summary has Copy and Open; other processing
+//! meeting?" has Record and Not now actions, the forgotten-recording guard's "still recording?"
+//! has Keep recording and Stop now; a ready summary has Copy and Open; other processing
 //! outcomes (failed summary, ready without a summary, failed transcription) have Open, where the
 //! OS supports notification responses — Linux (D-Bus, `notify-rust`), Windows (toast with buttons,
 //! `tauri-winrt-notification`) and macOS (`mac-notification-sys`). The same question stays in the
@@ -13,7 +14,7 @@ use std::sync::Arc;
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::time::Duration;
 
-use eclume_detect::AppKey;
+use eclume_detect::{AppKey, Condition, GuardConfig};
 use eclume_recorder::session::StopReason;
 use eclume_sync::{Ended, Outcome};
 use tauri::{AppHandle, Manager};
@@ -27,6 +28,8 @@ const ACTION_RECORD: &str = "record";
 const ACTION_IGNORE: &str = "ignore";
 const ACTION_COPY: &str = "copy";
 const ACTION_OPEN: &str = "open";
+const ACTION_KEEP: &str = "keep";
+const ACTION_STOP: &str = "stop";
 /// How long a notification with actions waits for a response on Linux. The question and summary
 /// stay in the tray, window and web, so it can expire.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -71,6 +74,10 @@ pub enum Notice {
     RecordingStopped(Option<i64>, StopReason),
     /// The microphone has been unavailable for over 5 s and recording continues without it.
     MicLost,
+    /// The forgotten-recording guard asks whether to keep recording.
+    GuardAsk(Condition, GuardConfig),
+    /// Nobody answered the guard: the recording stopped, with the saved duration.
+    GuardStopped(Option<i64>, Condition, GuardConfig),
 }
 
 impl Notice {
@@ -98,6 +105,20 @@ impl Notice {
             Self::NoteDiscarded => (texts.note_discarded.into(), texts.no_speech.into()),
             Self::Busy => (texts.busy_title.into(), texts.busy_body.into()),
             Self::MicLost => (texts.mic_lost.into(), texts.mic_lost_body.into()),
+            Self::GuardAsk(condition, config) => (
+                texts.guard_title.into(),
+                locale.guard_question(condition, &config),
+            ),
+            Self::GuardStopped(ms, condition, config) => (
+                texts.recording_stopped.into(),
+                fill(
+                    texts.stopped_body,
+                    &[
+                        ("duration", &duration(ms)),
+                        ("reason", &locale.guard_reason(condition, &config)),
+                    ],
+                ),
+            ),
             Self::RecordingStopped(ms, reason) => (
                 texts.recording_stopped.into(),
                 fill(
@@ -220,6 +241,43 @@ pub fn ask(app: &AppHandle, key: AppKey) {
         vec![(ACTION_RECORD, texts.record), (ACTION_IGNORE, texts.ignore)],
         Arc::new(respond),
     );
+}
+
+/// Ask whether to keep the forgotten recording (the question also stays in the tray and window).
+pub fn ask_guard(app: &AppHandle, condition: Condition) {
+    let locale = locale_for(app);
+    let texts = locale.texts();
+    let config = app
+        .state::<AppState>()
+        .settings()
+        .map(|settings| settings.guard)
+        .unwrap_or_default();
+    let (title, body) = Notice::GuardAsk(condition, config).text(locale);
+    let on_action: OnAction = Arc::new(|app, action| match action {
+        ACTION_KEEP => crate::answer_guard(app, true),
+        ACTION_STOP => crate::answer_guard(app, false),
+        _ => {}
+    });
+    with_actions(
+        app.clone(),
+        title,
+        body,
+        vec![
+            (ACTION_KEEP, texts.guard_keep),
+            (ACTION_STOP, texts.guard_stop),
+        ],
+        on_action,
+    );
+}
+
+/// Nobody answered the guard and the recording stopped.
+pub fn guard_stopped(app: &AppHandle, duration_ms: Option<i64>, condition: Condition) {
+    let config = app
+        .state::<AppState>()
+        .settings()
+        .map(|settings| settings.guard)
+        .unwrap_or_default();
+    show(Notice::GuardStopped(duration_ms, condition, config));
 }
 
 /// How many outcomes per pass get individual notices; above this, use a grouped notice.
@@ -629,6 +687,31 @@ mod tests {
         );
         assert_eq!(reason_text(Some("new_reason"), Locale::En), "new_reason");
         assert_eq!(reason_text(None, Locale::En), "no reason provided");
+    }
+
+    #[test]
+    fn guard_notifications() {
+        let config = GuardConfig::default();
+        assert_eq!(
+            Notice::GuardAsk(Condition::NoVoice, config).text(Locale::En),
+            (
+                "Still recording?".into(),
+                "no voice for 15 min · stops in 2 min".into()
+            )
+        );
+        assert_eq!(
+            Notice::GuardStopped(Some(54 * 60_000), Condition::MeetingOver, config)
+                .text(Locale::PtBr),
+            (
+                "A gravação parou".into(),
+                "54 min salvos · a reunião terminou".into()
+            )
+        );
+        let texts = Locale::En.texts();
+        assert_eq!(
+            (texts.guard_keep, texts.guard_stop),
+            ("Keep recording", "Stop now")
+        );
     }
 
     #[test]
