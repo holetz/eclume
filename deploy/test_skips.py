@@ -47,11 +47,12 @@ def test_listed_skip_that_did_not_happen_fails() -> None:
     assert "stale" in out[0]
 
 
-def test_repo_lists_differ_only_in_the_real_claude() -> None:
+def test_repo_lists_differ_only_in_the_real_claude_and_docker() -> None:
+    """CI lacks the real claude; the gate's pillar container lacks Docker (the AOF reload proof)."""
     ci = skips.read_list((ROOT / "expected-skips-ci.txt").read_text())
     gate = skips.read_list((ROOT / "expected-skips-gate.txt").read_text())
     assert ci - gate == {c for c in ci if "test_agents_real" in c}
-    assert gate <= ci
+    assert gate - ci == {"deploy/test_redis_aof_reload.py::test_aof_transaction_survives_restart_under_the_acl"}
 
 
 def _skips_list(env: dict[str, str]) -> str:

@@ -284,7 +284,9 @@ default, or `gate`): `deploy/expected-skips-ci.txt` and `deploy/expected-skips-g
 `arquivo::teste | motivo` per skip. A skip outside the list fails the pillar, and so does a listed skip that stopped
 occurring (the list does not rot). In CI the expected skips are the 2 of `test_gpu_e2e.py`
 (`gpu-e2e` pillar, S4) and the 3 of `test_agents_real.py`; `ffmpeg` is installed in the job so the 9 preprocessing
-tests run. In the gate, only the 2 GPU ones: `gate-host.sh` runs the `python` pillar with
+tests run. In the gate, the 2 GPU ones and the AOF reload proof (`deploy/test_redis_aof_reload.py`,
+which needs a Docker daemon the pillar container does not have; it skips only under `ECLUME_SKIPS=gate`
+and runs in CI). The real claude does run: `gate-host.sh` runs the `python` pillar with
 `ECLUME_TEST_CLAUDE=1`, the host's Claude credential (`~/.claude/.credentials.json`) mounted
 read-only in `$HOME/.claude/` and the CLI binary read-only in `/usr/local/bin/claude`,
 only in that pillar (the smallest reach: no other pillar sees the credential, and it goes into no environment

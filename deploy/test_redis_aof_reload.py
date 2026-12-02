@@ -1,0 +1,136 @@
+# ruff: noqa: INP001, S101, S105, S603, S607  # loose test of the production compose; deploy/ is not a Python package
+"""The production Redis reloads its AOF under the production ACL (#398).
+
+Boots the compose's pinned `redis` image with the rendered `redis-conf`, writes a transaction as
+`eclume-server`, restarts the container and checks the key came back and `default` is still refused.
+Redis 7.4 replays the AOF's MULTI/EXEC under `default`: with `user default off` and no grant, it
+refuses them (NOPERM) and stops on `Bad file format`.
+
+Docker missing or unreachable skips, unless `ECLUME_TEST_REQUIRE_SERVICES=1` (the python pillar),
+which turns it into a failure. The host gate's pillar container has no Docker socket by contract
+(deploy/gate-host.sh): there (`ECLUME_SKIPS=gate`) it skips, and deploy/expected-skips-gate.txt lists it.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+import time
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import yaml
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+COMPOSE: dict[str, Any] = yaml.safe_load(
+    Path(__file__).with_name("docker-compose.prod.yml").read_text(encoding="utf-8")
+)
+REDIS: dict[str, Any] = COMPOSE["services"]["redis"]
+PASSWORD = "eclume-server-test"
+VARIABLES = {
+    "${ECLUME_REDIS_MAXMEMORY:-160mb}": "160mb",
+    "${ECLUME_REDIS_SERVER_PASSWORD}": PASSWORD,
+    "${ECLUME_REDIS_GPU_PASSWORD}": "eclume-gpu-test",
+}
+TIMEOUT = 120  # seconds: pulling the pinned image on a cold machine
+
+
+def _docker(*args: str, stdin: str | bytes | None = None) -> subprocess.CompletedProcess[str]:
+    data = stdin.encode() if isinstance(stdin, str) else stdin
+    result = subprocess.run(["docker", *args], input=data, capture_output=True, timeout=TIMEOUT, check=False)
+    return subprocess.CompletedProcess(result.args, result.returncode, result.stdout.decode(), result.stderr.decode())
+
+
+def _docker_unavailable() -> str | None:
+    if shutil.which("docker") is None:
+        return "no docker binary"
+    try:
+        info = _docker("info", "--format", "{{.ServerVersion}}")
+    except subprocess.TimeoutExpired:
+        return "docker daemon did not answer"
+    return None if info.returncode == 0 else f"docker daemon unreachable: {info.stderr.strip()}"
+
+
+def _rendered_conf() -> str:
+    content: str = COMPOSE["configs"]["redis-conf"]["content"]
+    for variable, value in VARIABLES.items():
+        content = content.replace(variable, value)
+    assert "${" not in content, content
+    return content
+
+
+def _conf_tar(target: str) -> bytes:
+    """A tar holding the rendered config at `target`: `docker cp -` creates its missing parents."""
+    data = _rendered_conf().encode()
+    member = tarfile.TarInfo(target.lstrip("/"))
+    member.size, member.mode = len(data), 0o644
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        tar.addfile(member, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def redis() -> Iterator[tuple[str, str]]:
+    """A created-and-started container of the pinned image with the rendered config, and its CLI."""
+    reason = _docker_unavailable()
+    if reason:
+        if os.environ.get("ECLUME_TEST_REQUIRE_SERVICES") == "1" and os.environ.get("ECLUME_SKIPS") != "gate":
+            pytest.fail(f"ECLUME_TEST_REQUIRE_SERVICES=1 and {reason}")
+        pytest.skip(reason)
+    server, conf = REDIS["command"]
+    cli = server.replace("-server", "-cli")
+    name = f"eclume-aof-reload-{uuid.uuid4().hex[:12]}"
+    created = _docker("create", "--name", name, REDIS["image"], server, conf)
+    assert created.returncode == 0, created.stderr
+    try:
+        copied = _docker("cp", "-", f"{name}:/", stdin=_conf_tar(REDIS["configs"][0]["target"]))
+        assert copied.returncode == 0, copied.stderr
+        started = _docker("start", name)
+        assert started.returncode == 0, started.stderr
+        yield name, cli
+    finally:
+        _docker("rm", "-f", "-v", name)
+
+
+def _cli(name: str, cli: str, *args: str, stdin: str | None = None) -> str:
+    result = _docker("exec", "-i", name, cli, *args, stdin=stdin)
+    return result.stdout + result.stderr
+
+
+def _as_server(name: str, cli: str, stdin: str) -> str:
+    return _cli(name, cli, "--no-auth-warning", "--user", "eclume-server", "--pass", PASSWORD, stdin=stdin)
+
+
+def _wait_ready(name: str, cli: str) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if "PONG" in _as_server(name, cli, "PING\n"):
+            return
+        time.sleep(0.2)
+    pytest.fail(f"{name} did not answer PING: {_docker('logs', name).stdout}")
+
+
+def test_aof_transaction_survives_restart_under_the_acl(redis: tuple[str, str]) -> None:
+    """A MULTI/EXEC written before the restart is back after it, and `default` stays refused."""
+    name, cli = redis
+    _wait_ready(name, cli)
+    reply = _as_server(name, cli, "MULTI\nSET aof-key aof-value\nPEXPIREAT aof-key 99999999999999\nEXEC\n")
+    assert "OK" in reply, reply
+
+    restarted = _docker("restart", name)
+    assert restarted.returncode == 0, restarted.stderr
+    _wait_ready(name, cli)
+
+    assert _as_server(name, cli, "GET aof-key\n").strip() == "aof-value"
+    logs = _docker("logs", name)
+    assert "NOPERM" not in logs.stdout + logs.stderr
+    assert "NOAUTH" in _cli(name, cli, "PING")
+    assert "WRONGPASS" in _cli(name, cli, "AUTH", "default", "anything")
