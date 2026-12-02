@@ -15,7 +15,7 @@
 //! ends on it, and only reports the silence since the last voice ([`Progress::silence_ms`]).
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -436,6 +436,27 @@ impl Closed {
         &self.id
     }
 
+    /// Drops the audio after `at_ms`, page-granular ([`crate::encode::truncate`]), for a
+    /// recording stopped long after its useful part ended: writes a separate file, re-reads it
+    /// and renames it over the recording. Keeps the original on any error, or when the cut falls
+    /// in the last page.
+    pub fn trim_to(mut self, at_ms: i64) -> Self {
+        match trim_file(&self.final_path, at_ms) {
+            Ok(Some((duration_ms, bytes))) => {
+                log::info!(
+                    "recording {} trimmed from {} ms to {duration_ms} ms",
+                    self.id,
+                    self.duration_ms
+                );
+                self.duration_ms = duration_ms;
+                self.bytes = bytes;
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("recording {} kept whole, trim failed: {err:#}", self.id),
+        }
+        self
+    }
+
     /// Delivers the closed recording to the queue: `pending`, with `interrupted` if recording
     /// failed and `details_pending` when config requests title and type on stop.
     pub fn deliver(self, queue: &Queue) -> Result<QueuedRecording> {
@@ -575,6 +596,38 @@ pub fn recover_orphans(queue: &Queue, live: &[&str]) -> Result<Vec<QueuedRecordi
         log::warn!("recording {} recovered (interrupted)", rec.id);
     }
     Ok(recovered)
+}
+
+/// [`Closed::trim_to`] on disk: the trimmed copy goes to `<id>.ogg.trim`, is synced, re-read
+/// and renamed over `path`. Returns the new duration and size, or `None` when nothing was
+/// dropped; the copy never survives a failure.
+fn trim_file(path: &Path, at_ms: i64) -> Result<Option<(i64, i64)>> {
+    let temp = path.with_extension("ogg.trim");
+    let result = (|| -> Result<Option<(i64, i64)>> {
+        let input = BufReader::new(File::open(path)?);
+        let output = BufWriter::new(File::create(&temp)?);
+        let Some((duration_ms, output)) = crate::encode::truncate(input, output, at_ms)? else {
+            return Ok(None);
+        };
+        let file = output
+            .into_inner()
+            .map_err(|err| anyhow!("failed to flush the trimmed copy: {}", err.error()))?;
+        file.sync_all()?;
+        drop(file);
+        let reread = crate::encode::duration_ms(BufReader::new(File::open(&temp)?))?;
+        if reread != duration_ms {
+            return Err(anyhow!(
+                "the trimmed copy reads {reread} ms, expected {duration_ms} ms"
+            ));
+        }
+        rename_retrying(&temp, path)?;
+        let bytes = i64::try_from(std::fs::metadata(path)?.len())?;
+        Ok(Some((duration_ms, bytes)))
+    })();
+    if !matches!(result, Ok(Some(_))) {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Renames the `.part`, retrying while the OS refuses (see [`RENAME_ATTEMPTS`]).
@@ -1121,6 +1174,56 @@ mod tests {
         let silence = active.progress().silence_ms();
         assert!(silence <= 300, "{silence} ms of silence");
         active.stop(&queue).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closed_meeting_trims_its_silent_tail_before_delivery() {
+        let dir = temp_dir("reuniao-corte");
+        let queue = Queue::open_in_memory().unwrap();
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(1_000, 6_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let rec = active
+            .close()
+            .unwrap()
+            .trim_to(1_000)
+            .deliver(&queue)
+            .unwrap();
+        let duration = rec.duration_ms.unwrap();
+        assert!((1_000..=2_100).contains(&duration), "{duration} ms kept");
+        let on_disk = crate::encode::duration_ms(BufReader::new(File::open(&rec.path).unwrap()));
+        assert_eq!(on_disk.unwrap(), duration);
+        assert_eq!(
+            rec.bytes.unwrap(),
+            i64::try_from(std::fs::metadata(&rec.path).unwrap().len()).unwrap()
+        );
+        assert!(!rec.path.with_extension("ogg.trim").exists());
+
+        // A cut past the end keeps the recording whole.
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(1_000, 3_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let rec = active
+            .close()
+            .unwrap()
+            .trim_to(60_000)
+            .deliver(&queue)
+            .unwrap();
+        let duration = rec.duration_ms.unwrap();
+        assert!((2_900..=3_100).contains(&duration), "{duration} ms kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

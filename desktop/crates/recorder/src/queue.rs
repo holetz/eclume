@@ -758,6 +758,15 @@ impl Queue {
         Ok(Marker { note, ..marker })
     }
 
+    /// Moves the markers past `max_ms` to `max_ms`, after the recording's tail was trimmed;
+    /// returns how many moved.
+    pub fn clamp_markers(&self, recording_id: &str, max_ms: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE markers SET at_ms = ?2 WHERE recording_id = ?1 AND at_ms > ?2",
+            params![recording_id, max_ms.max(0)],
+        )?)
+    }
+
     /// A recording's markers, in audio order.
     pub fn markers(&self, recording_id: &str) -> Result<Vec<Marker>> {
         let mut stmt = self
@@ -1194,6 +1203,25 @@ mod tests {
 
         queue.claim_next().unwrap().unwrap();
         assert!(queue.discard("imp").is_err(), "uploads are not discarded");
+    }
+
+    #[test]
+    fn queue_clamps_markers_past_a_trimmed_end() {
+        let queue = Queue::open_in_memory().unwrap();
+        queue.begin("t", Path::new("/tmp/t.ogg.part"), 1).unwrap();
+        queue.add_marker("t", 1_000, None).unwrap();
+        queue.add_marker("t", 5_000, None).unwrap();
+        queue.add_marker("t", 9_000, None).unwrap();
+        assert_eq!(queue.clamp_markers("t", 4_000).unwrap(), 2);
+        assert_eq!(
+            queue
+                .markers("t")
+                .unwrap()
+                .iter()
+                .map(|m| m.at_ms)
+                .collect::<Vec<_>>(),
+            [1_000, 4_000, 4_000]
+        );
     }
 
     #[test]

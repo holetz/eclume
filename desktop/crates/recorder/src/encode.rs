@@ -5,10 +5,11 @@
 //! what was already written remains readable. The granule position uses 48 kHz units, as the
 //! format requires, and the last page's position marks the exact duration.
 
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+use ogg::PacketReader;
 use opus::{Application, Bitrate, Channels, Encoder};
 
 use crate::mix::{FRAME, TARGET_RATE};
@@ -19,6 +20,10 @@ pub const DEFAULT_BITRATE: i32 = 24_000;
 const PACKETS_PER_PAGE: u32 = 50;
 /// The Ogg/Opus granule counts samples at 48 kHz.
 const GRANULE_PER_SAMPLE: u64 = (48_000 / TARGET_RATE) as u64;
+/// Granule units per millisecond of audio.
+const GRANULE_PER_MS: u64 = 48;
+/// Granule units per 20 ms packet.
+const GRANULE_PER_FRAME: u64 = FRAME as u64 * GRANULE_PER_SAMPLE;
 const MAX_PACKET: usize = 4_000;
 const VENDOR: &str = concat!("eclume-desktop ", env!("CARGO_PKG_VERSION"));
 
@@ -161,6 +166,99 @@ impl<W: Write> OggOpusWriter<W> {
     }
 }
 
+/// Reads the `OpusHead` and `OpusTags` packets; returns them with the pre-skip and the serial.
+fn read_headers<R: Read + Seek>(
+    reader: &mut PacketReader<R>,
+) -> Result<(Vec<u8>, Vec<u8>, u64, u32)> {
+    let head = reader
+        .read_packet_expected()
+        .context("failed to read the OpusHead")?;
+    if head.data.len() < 19 || !head.data.starts_with(b"OpusHead") {
+        bail!("the file does not start with OpusHead");
+    }
+    let pre_skip = u64::from(u16::from_le_bytes([head.data[10], head.data[11]]));
+    let serial = head.stream_serial();
+    let tags = reader
+        .read_packet_expected()
+        .context("failed to read the OpusTags")?;
+    Ok((head.data, tags.data, pre_skip, serial))
+}
+
+fn granule_ms(granule: u64, pre_skip: u64) -> i64 {
+    i64::try_from(granule.saturating_sub(pre_skip) / GRANULE_PER_MS).unwrap_or(i64::MAX)
+}
+
+/// Copies an Ogg/Opus stream written by [`OggOpusWriter`] up to the first page whose end
+/// reaches `keep_ms` of audio, and ends the stream there (end-of-stream flag on that page).
+/// Page-granular: keeps at most one page (~1 s) past the cut. Returns the kept duration in ms
+/// and the writer, or `None` when the cut falls in the last page (nothing to drop). A stream
+/// that ends without the end-of-stream page before the cut is an error.
+pub fn truncate<R: Read + Seek, W: Write>(
+    input: R,
+    output: W,
+    keep_ms: i64,
+) -> Result<Option<(i64, W)>> {
+    let mut reader = PacketReader::new(input);
+    let (head, tags, pre_skip, serial) = read_headers(&mut reader)?;
+    let mut writer = PacketWriter::new(output);
+    writer.write_packet(head, serial, PacketWriteEndInfo::EndPage, 0)?;
+    writer.write_packet(tags, serial, PacketWriteEndInfo::EndPage, 0)?;
+    let cut = pre_skip + u64::try_from(keep_ms.max(0)).unwrap_or(0) * GRANULE_PER_MS;
+    let mut page: Vec<Vec<u8>> = Vec::new();
+    while let Some(packet) = reader
+        .read_packet()
+        .context("failed to read the Ogg stream")?
+    {
+        let (last_in_page, last_in_stream) = (packet.last_in_page(), packet.last_in_stream());
+        let granule = packet.absgp_page();
+        page.push(packet.data);
+        if !last_in_page {
+            continue;
+        }
+        if last_in_stream {
+            return Ok(None);
+        }
+        let ends = granule >= cut;
+        let count = page.len();
+        for (i, data) in page.drain(..).enumerate() {
+            let info = match (i + 1 == count, ends) {
+                (true, true) => PacketWriteEndInfo::EndStream,
+                (true, false) => PacketWriteEndInfo::EndPage,
+                _ => PacketWriteEndInfo::NormalPacket,
+            };
+            // Every packet but the stream's last is one 20 ms frame.
+            let packet_granule = granule.saturating_sub((count - 1 - i) as u64 * GRANULE_PER_FRAME);
+            writer.write_packet(data, serial, info, packet_granule)?;
+        }
+        if ends {
+            let mut out = writer.into_inner();
+            out.flush()?;
+            return Ok(Some((granule_ms(granule, pre_skip), out)));
+        }
+    }
+    bail!("the Ogg stream ended without its end-of-stream page")
+}
+
+/// Duration of a complete Ogg/Opus stream, in ms, from its last page's granule; a stream that
+/// does not end on an end-of-stream page is an error.
+pub fn duration_ms<R: Read + Seek>(input: R) -> Result<i64> {
+    let mut reader = PacketReader::new(input);
+    let (_, _, pre_skip, _) = read_headers(&mut reader)?;
+    let mut last = None;
+    while let Some(packet) = reader
+        .read_packet()
+        .context("failed to read the Ogg stream")?
+    {
+        if packet.last_in_stream() {
+            last = Some(packet.absgp_page());
+        }
+    }
+    match last {
+        Some(granule) => Ok(granule_ms(granule, pre_skip)),
+        None => bail!("the Ogg stream ended without its end-of-stream page"),
+    }
+}
+
 fn opus_head(pre_skip: u16) -> Vec<u8> {
     let mut head = Vec::with_capacity(19);
     head.extend_from_slice(b"OpusHead");
@@ -297,6 +395,53 @@ mod tests {
         let per_second = bytes.len() / 10;
         // 24 kbps = 3,000 B/s; allow VBR variation and Ogg overhead.
         assert!((1_500..4_500).contains(&per_second), "{per_second} B/s");
+    }
+
+    fn three_seconds() -> Vec<u8> {
+        let mut writer = OggOpusWriter::new(Vec::new(), DEFAULT_BITRATE, 5).unwrap();
+        writer
+            .write(&sine(440.0, 0.4, TARGET_RATE as usize * 3))
+            .unwrap();
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn truncate_ends_the_stream_on_the_page_past_the_cut() {
+        let original = three_seconds();
+        assert_eq!(duration_ms(Cursor::new(original.clone())).unwrap(), 3_000);
+
+        let (kept, bytes) = truncate(Cursor::new(original.clone()), Vec::new(), 1_000)
+            .unwrap()
+            .expect("a cut 2 s before the end drops pages");
+        assert!((1_000..=2_100).contains(&kept), "kept {kept} ms");
+        assert!(bytes.len() < original.len());
+        assert_eq!(duration_ms(Cursor::new(bytes.clone())).unwrap(), kept);
+        let out = decode(bytes);
+        assert_eq!(out.pages_flagged_eos, 1);
+        assert_eq!(
+            (out.final_granule - u64::from(out.pre_skip)) / GRANULE_PER_MS,
+            u64::try_from(kept).unwrap()
+        );
+    }
+
+    #[test]
+    fn truncate_in_the_last_page_drops_nothing() {
+        let original = three_seconds();
+        assert!(truncate(Cursor::new(original.clone()), Vec::new(), 3_000)
+            .unwrap()
+            .is_none());
+        assert!(truncate(Cursor::new(original), Vec::new(), 60_000)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn truncate_refuses_a_stream_without_its_end() {
+        let original = three_seconds();
+        // Drop the last page (the end-of-stream one): a recording interrupted mid-write.
+        let cut = original.len() - 200;
+        assert!(truncate(Cursor::new(original[..cut].to_vec()), Vec::new(), 60_000).is_err());
+        assert!(duration_ms(Cursor::new(original[..cut].to_vec())).is_err());
     }
 
     #[test]
