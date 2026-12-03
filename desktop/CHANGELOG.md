@@ -16,6 +16,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   where the meeting ended or the voice stopped. On by default (3 min after the meeting, 15 min
   without voice, 4 h); Settings → Meetings → "Stop forgotten recordings" turns it off or changes
   each threshold (holetz/eclume#400).
+- When the meeting changes under a recording — back-to-back Teams meetings, or leaving one call and
+  joining another — the app notices: automatic recordings split into one per meeting, a recording
+  you started asks "Split the recording?" (Split / Keep), and a marker always goes where the meeting
+  changed. "Split recording" is also in the window, the tray and a global shortcut (`Ctrl+Alt+S`,
+  `⌘⇧D` on macOS); Settings → Meetings → "When the meeting changes" picks By origin, Split, Ask or
+  Ignore (holetz/eclume#401).
 
 ## [0.6.0] - 2026-11-06
 

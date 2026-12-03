@@ -65,8 +65,8 @@ cargo clippy --manifest-path desktop/Cargo.toml --workspace -- -D warnings
 cargo test --manifest-path desktop/Cargo.toml --workspace
 # real capture, no window: records 5 s of mic + system and prints the .ogg path
 cargo run --manifest-path desktop/Cargo.toml -p eclume-desktop --example record -- 5 /tmp/eclume-record
-# meeting signals, no window: prints for 10 s who uses the mic and the classification
-cargo run --manifest-path desktop/Cargo.toml -p eclume-detect --example sinais -- 10
+# meeting signals, no window: prints for 10 s who uses the mic, the classification and the meeting title
+cargo run --manifest-path desktop/Cargo.toml -p eclume-detect --example signals -- 10
 # sync against the contract mock (deploy/docker-compose.mock.yml on 127.0.0.1:4010)
 ECLUME_MOCK_URL=http://127.0.0.1:4010 cargo test --manifest-path desktop/Cargo.toml -p eclume-sync --test mock
 # the window in Chromium, with Tauri mocked (captures in ui-tests/capturas/)

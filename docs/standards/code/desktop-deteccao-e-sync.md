@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Meeting detection and sync in the desktop app
-description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
+description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, notices when the meeting changes (title or rejoin) and splits, asks or only marks, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
 resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
 timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400
+source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400, holetz/eclume#401
 maintainer: holetz
 ---
 
@@ -23,7 +23,8 @@ itself, the queue and the `Uploader`/`MeetingDetector` traits are in
 
 ```
 SignalSource::snapshot() ─▶ classify() ─▶ Debouncer ─▶ MeetingEvent ─▶ AutoRecorder ─▶ Action
-  (OS, every 1 s)          Option<AppKey>  3 s / 15 s   Started/Ended    policies        Start/Stop/Ask/Dismiss
+  (OS, every 1 s)          Option<AppKey>  3 s / 15 s   Started/Changed  policies        Start/Stop/Ask/Dismiss
+                           meeting_title()               /Ended                          Split/AskSplit
 ```
 
 **Signals** (`Snapshot { mic_users, mic_busy, processes, window_titles }`, `platform/`):
@@ -31,14 +32,15 @@ SignalSource::snapshot() ─▶ classify() ─▶ Debouncer ─▶ MeetingEvent 
 | OS | Who uses the mic | Window titles |
 |---|---|---|
 | Linux | Pulse source-outputs (or PipeWire's through the Pulse layer) that are not corked and do not read a monitor | not read (Wayland does not allow it) |
-| Windows | `HKCU\…\CapabilityAccessManager\ConsentStore\microphone`, packaged apps and `NonPackaged`, with `LastUsedTimeStop = 0` | `EnumWindows`, only when a browser uses the mic |
+| Windows | `HKCU\…\CapabilityAccessManager\ConsentStore\microphone`, packaged apps and `NonPackaged`, with `LastUsedTimeStop = 0` | `EnumWindows`, only when a browser or native Teams uses the mic |
 | macOS | Core Audio processes with active input (14+); before that, `DeviceIsRunningSomewhere` of the default device, with no owner, plus the process list | not read (requires Screen Recording) |
 
 eclume itself leaves the list by pid and by executable name, otherwise the recording would detect
 itself. The name comes only from the last component of the id (on Windows, the id is the whole
 path): an app in a folder with "eclume" in the path stays visible to detection.
-`cargo run -p eclume-detect --example sinais -- 10` prints the snapshots and the classification
-for field diagnosis.
+`cargo run -p eclume-detect --example signals -- 10` prints the snapshots, the classification and
+the derived meeting title for field diagnosis (on Windows, hop between two Teams meetings to see
+the title change).
 
 **Classification** (`AppKey`: `teams`, `zoom`, `meet`, `webex`, `slack`, `whatsapp`, `navegador`, `outro`):
 
@@ -55,15 +57,36 @@ for field diagnosis.
 
 The contract's `capture.meeting_app` receives `teams`, `meet` or `zoom`; the rest goes as `other`.
 
+**Meeting title** (`classify::meeting_title(app, &window_titles)`, pure): the meeting's identity
+where the OS shows one — the subject of a Teams meeting window (`Weekly sync | Microsoft Teams` →
+`Weekly sync`, a leading `(3)` counter dropped) and the Google Meet code (`Meet - abc-defg-hij -
+Google Chrome` → `Meet abc-defg-hij`). It is conservative: a generic title (a Teams section such as
+Chat or Calendar, the app name) is no identity, two different candidates are ambiguous (a
+popped-out chat beside the meeting) and give `None`, and every other app gives `None` because
+their meeting windows carry no subject. Linux and macOS read no titles, so they never have one.
+
 **Debounce**: the meeting starts after 3 s of continuous detection and ends after 15 s
-continuously without it. One `Started` per meeting; a failure to read the signals counts neither
-as presence nor as absence.
+continuously without it. One `Started { app, title }` per meeting; a failure to read the signals
+counts neither as presence nor as absence.
+
+**Meeting change** (`Changed { app, title }`): back-to-back meetings in the same app — a Teams hop
+from one call to the next — hold the mic the whole time, so `Ended` never fires. The debouncer
+announces a change, never in the first `CHANGE_WARMUP` (60 s) of a meeting, when:
+
+- **the title changes**: a new title holds for `TITLE_STABLE` (5 s) — an unreadable or ambiguous
+  instant restarts the count. A title already announced in this meeting never fires again, and the
+  first title of a meeting that started without one is adopted silently;
+- **a rejoin with no title**: with no title known at all, the mic was released for at least
+  `REJOIN_GAP` (3 s) and came back (a shorter release is a device switch). With a known title the
+  title decides, so a rejoin of the same meeting is not a change.
 
 ## Policies and automatic recording
 
-`config.json` → `detection: { enabled, policies: { <app>: auto | ask | ignore } }`. Default:
-`enabled: true`, `ask` for every app and `ignore` for `outro`. Recording someone without notice is
-the user's decision, so `auto` is never a default.
+`config.json` → `detection: { enabled, policies: { <app>: auto | ask | ignore }, on_change }`.
+Default: `enabled: true`, `ask` for every app and `ignore` for `outro`. Recording someone without
+notice is the user's decision, so `auto` is never a default. `on_change` (`ChangePolicy`) is what a
+meeting change does to the recording in progress: `by_origin` (the default: split an automatic
+recording, ask for a manual one), `split`, `ask` or `ignore`; a missing field reads `by_origin`.
 
 | Event | State | Action |
 |---|---|---|
@@ -74,6 +97,12 @@ the user's decision, so `auto` is never a default.
 | `Ended` | pending question | removes the question |
 | answer "Gravar" (Record) | idle | starts an automatic recording |
 | answer "Ignorar" (Ignore), manual stop | — | holds until the end of that meeting |
+| `Changed` | idle | a new meeting: as `Started` (ignoring one meeting does not silence the next) |
+| `Changed` | recording, `on_change` splits | `Split`: close the recording and open the next one |
+| `Changed` | recording, `on_change` asks | `AskSplit`: "Parece outra reunião · Dividir a gravação?" pending |
+| `Changed` | recording, `ignore` or detection off | nothing (the marker still goes in) |
+| `Ended`, recording stopped, next `Changed` | pending split question | removes the question |
+| answer "Dividir" (Split) / "Manter" (Keep) | recording | splits / keeps recording |
 
 - A manual recording is never stopped by detection, and starting one by hand removes the pending
   question. The [forgotten-recording guard](desktop-gravacao.md#forgotten-recording-guard) may
@@ -94,10 +123,22 @@ the user's decision, so `auto` is never a default.
 - **Action deadline on Linux:** a notification with actions (the question, the outcomes) waits at
   most 15 min; once the deadline passes with no answer, the app closes it and the waiting thread
   ends. The question and the summary remain in the tray, the window and the web.
+- **A meeting change always leaves a marker** in the meeting recording in progress, at the audio
+  position of the change: "possible meeting change: <title>" (or without the title), in the
+  account's locale, so the web can split there later even when nothing split. A voice note is
+  never split; a change during one is only a new meeting. The split itself (same sources, same
+  origin, the "Meeting: <title>" marker at 0 ms) is in
+  [desktop-gravacao.md](desktop-gravacao.md#split-recording).
+- **The split question** goes by notification with the Dividir and Manter actions, and stays in
+  the tray (two items below the status) and in the window, like the other questions. An automatic
+  split announces itself with "Nova reunião · gravação dividida"; a split the person asked for has
+  no notice.
 - With detection off, the detector only follows to the end the meeting it had already seen.
 - **Where it changes:** Settings · Meetings has the "Detectar reuniões" `.switch` and the 8 apps,
   each with the Gravar, Perguntar and Ignorar `.seg` and the DS subtitle, and "Restaurar padrões"
-  returns to `DetectionConfig::default()`. During an automatic recording, the main screen shows
+  returns to `DetectionConfig::default()`. "Quando a reunião muda" (When the meeting changes) is a
+  `.seg` with Pela origem, Dividir, Perguntar and Ignorar, with a hint for the chosen one. During an
+  automatic recording, the main screen shows
   the "Reuniões no <app>" `.seg`, which changes that app's policy right there.
 
 ## Sync
@@ -440,8 +481,10 @@ exist for it and do not change the desktop.
 
 ## Tests
 
-- Unit, without an OS: classification with mocked signals, debounce with an injected clock, the
-  automatic recording machine, the protocol over a scripted transport (new upload, dedup,
+- Unit, without an OS: classification with mocked signals, the meeting title over scripted window
+  titles, debounce with an injected clock (including a scripted Teams back-to-back hop, the
+  warm-up, title stability and the rejoin gap), the automatic recording machine with the change
+  policy, the protocol over a scripted transport (new upload, dedup,
   resumption, vanished upload, retry and `Retry-After`, `401` without retry, renewed presigned
   URL), sign-in and pairing with the refusals, pinned CA (fingerprint, TOFU, divergent descriptor,
   PEM with two certificates in the download, on write, in `trim_saved` and in `Pinned` mode), the

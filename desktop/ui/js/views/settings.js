@@ -1,5 +1,6 @@
 // Tabbed settings, as in the DS: General (appearance, autostart and notifications), opened
-// by default; Meetings (detection, per-app policy and the forgotten-recording guard), Audio
+// by default; Meetings (detection, per-app policy, what a meeting change does and the
+// forgotten-recording guard), Audio
 // (microphone, system audio, per-source level test, global shortcuts and silence stop),
 // Storage (retention, local folder, space and retrying failed uploads), Sync (the folder
 // mirroring summaries and transcripts, its state and Sync now), and Server (the account
@@ -114,7 +115,7 @@ export function mount(section, app) {
   let config = null;
   /** The extra CA chosen in the Server tab, until saved. */
   let caPath = null;
-  /** The shortcut being captured ("record", "note" or "marker"). */
+  /** The shortcut being captured ("record", "note", "marker" or "split"). */
   let capturing = null;
   let testPoll = null;
   /** The timer refreshing the synced folder state while its tab is open. */
@@ -151,6 +152,13 @@ export function mount(section, app) {
     const code = language && (LANGUAGE_CODES.has(language) ? language : language.split("-")[0]);
     const name = language && (LANGUAGE_CODES.has(code) ? t(`settings.languages.${code}`) : language);
     $("#language-default", section).textContent = name ? t("settings.accountDefaultNamed", { name }) : t("settings.accountDefault");
+  }
+
+  /** "When the meeting changes": the chosen policy and its hint. */
+  function drawOnChange() {
+    const value = config.on_change ?? "by_origin";
+    for (const option of section.querySelectorAll('input[name="on-change"]')) option.checked = option.value === value;
+    $("#on-change-hint", section).textContent = t(`settings.onChangeHint.${value}`);
   }
 
   /** The forgotten-recording guard: the switch, and the thresholds only while it is on. */
@@ -421,6 +429,7 @@ export function mount(section, app) {
     for (const option of section.querySelectorAll('input[name="silence"]')) option.checked = option.value === silence;
     drawShortcuts();
     $("#detect", section).checked = config.detection_enabled;
+    drawOnChange();
     drawGuard();
     replace($("#apps", section), config.apps.map(appRow));
 
@@ -549,6 +558,9 @@ export function mount(section, app) {
   $("#config-back", section).addEventListener("click", () => app.back());
 
   $("#detect", section).addEventListener("change", (event) => save({ detection_enabled: event.target.checked }));
+  for (const option of section.querySelectorAll('input[name="on-change"]')) {
+    option.addEventListener("change", () => save({ on_change: option.value }));
+  }
   $("#guard-enabled", section).addEventListener("change", (event) => save({ guard: { ...config.guard, enabled: event.target.checked } }));
   for (const [name, field] of GUARD_FIELDS) {
     for (const option of section.querySelectorAll(`input[name="${name}"]`)) {

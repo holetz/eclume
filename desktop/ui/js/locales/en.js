@@ -102,7 +102,8 @@ export default {
     "shortcut": {
       "record": "Start / stop recording",
       "note": "New voice note",
-      "marker": "Add marker"
+      "marker": "Add marker",
+      "split": "Split recording"
     }
   },
   "home": {
@@ -123,6 +124,12 @@ export default {
     "guardText": "{reason} · stops in {minutes} min",
     "guardKeep": "Keep recording",
     "guardStop": "Stop now",
+    "split": "Split recording",
+    "splitTitle": "Looks like a different meeting",
+    "splitText": "Split the recording?",
+    "splitTextTitled": "{title} · Split the recording?",
+    "splitDo": "Split",
+    "splitKeep": "Keep",
     "uploadQueue": "Upload queue",
     "today": "Today, {time}",
     "yesterday": "Yesterday, {time}",
@@ -288,6 +295,19 @@ export default {
     "guardMeetingOver": "After the meeting ends",
     "guardSilence": "Without voice",
     "guardMaxHours": "Longer than",
+    "onChange": "When the meeting changes",
+    "onChangeOption": {
+      "by_origin": "By origin",
+      "split": "Split",
+      "ask": "Ask",
+      "ignore": "Ignore"
+    },
+    "onChangeHint": {
+      "by_origin": "Automatic recordings split into one per meeting; a recording you started asks first. A marker always goes where the meeting changed.",
+      "split": "Always split into one recording per meeting. A marker always goes where the meeting changed.",
+      "ask": "Always ask before splitting. A marker always goes where the meeting changed.",
+      "ignore": "Keep one recording; only a marker goes where the meeting changed."
+    },
     "sources": "Sources",
     "microphone": "Microphone",
     "systemAudio": "System audio",
@@ -471,7 +491,8 @@ export default {
     "shortcut": {
       "record": "Start or stop recording",
       "note": "New note",
-      "marker": "Add marker"
+      "marker": "Add marker",
+      "split": "Split recording"
     },
     "registration": {
       "in_use": "In use by another app",

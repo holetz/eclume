@@ -17,8 +17,13 @@ pub trait Uploader: Send + Sync {
 /// Change observed by the meeting detector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeetingEvent {
-    /// A meeting started; `app` identifies the program (Teams, Meet, Zoom...).
-    Started { app: String },
+    /// A meeting started; `app` identifies the program (Teams, Meet, Zoom...) and `title` the
+    /// meeting, when the OS shows its window title.
+    Started { app: String, title: Option<String> },
+    /// The current meeting gave way to another one without ending (a back-to-back hop): the
+    /// meeting window title changed, or the app left the mic and came back. `title` is the new
+    /// meeting's, when known.
+    Changed { app: String, title: Option<String> },
     /// The current meeting ended.
     Ended,
 }
@@ -204,18 +209,21 @@ mod tests {
 
     #[test]
     fn session_detector_delivers_events_in_order() {
+        let started = MeetingEvent::Started {
+            app: "teams".into(),
+            title: Some("Weekly sync".into()),
+        };
+        let changed = MeetingEvent::Changed {
+            app: "teams".into(),
+            title: Some("Budget review".into()),
+        };
         let mut detector: Box<dyn MeetingDetector> = Box::new(ScriptedDetector(vec![
-            MeetingEvent::Started {
-                app: "teams".into(),
-            },
+            started.clone(),
+            changed.clone(),
             MeetingEvent::Ended,
         ]));
-        assert_eq!(
-            detector.poll(),
-            Some(MeetingEvent::Started {
-                app: "teams".into()
-            })
-        );
+        assert_eq!(detector.poll(), Some(started));
+        assert_eq!(detector.poll(), Some(changed));
         assert_eq!(detector.poll(), Some(MeetingEvent::Ended));
         assert_eq!(detector.poll(), None);
     }

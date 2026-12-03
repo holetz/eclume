@@ -27,8 +27,8 @@ export const MAC = /Mac/.test(navigator.platform || navigator.userAgent);
 
 /** The default global shortcuts, until settings arrive. */
 const DEFAULT_SHORTCUTS = MAC
-  ? { record: "Cmd+Shift+R", note: "Cmd+Shift+N", marker: "Cmd+Shift+K" }
-  : { record: "Ctrl+Alt+R", note: "Ctrl+Alt+N", marker: "Ctrl+Alt+M" };
+  ? { record: "Cmd+Shift+R", note: "Cmd+Shift+N", marker: "Cmd+Shift+K", split: "Cmd+Shift+D" }
+  : { record: "Ctrl+Alt+R", note: "Ctrl+Alt+N", marker: "Ctrl+Alt+M", split: "Ctrl+Alt+S" };
 
 const MAC_SYMBOLS = { cmd: "⌘", command: "⌘", super: "⌘", shift: "⇧", alt: "⌥", option: "⌥", ctrl: "⌃", control: "⌃" };
 
@@ -119,6 +119,7 @@ export function mount(section, app) {
   const record = $("#record", section);
   const prompt = $("#prompt", section);
   const guard = $("#guard", section);
+  const splitQuestion = $("#split-question", section);
   const queue = $("#queue", section);
   const notice = $("#notice", section);
   const note = $("#note", section);
@@ -172,6 +173,7 @@ export function mount(section, app) {
     for (const shortcut of settings?.shortcuts ?? []) shortcuts[shortcut.action] = shortcut.keys;
     $("#shortcut-note", section).textContent = keys(shortcuts.note);
     $("#shortcut-marker", section).textContent = keys(shortcuts.marker);
+    $("#shortcut-split", section).textContent = keys(shortcuts.split);
   }
   drawShortcuts();
 
@@ -266,6 +268,9 @@ export function mount(section, app) {
   $("#prompt-now-no", section).addEventListener("click", () => execute("answer_meeting", { record: false }));
   $("#guard-keep", section).addEventListener("click", () => execute("answer_guard", { keep: true }));
   $("#guard-stop", section).addEventListener("click", () => execute("answer_guard", { keep: false }));
+  $("#split", section).addEventListener("click", () => execute("split_recording"));
+  $("#split-do", section).addEventListener("click", () => execute("answer_split", { split: true }));
+  $("#split-keep", section).addEventListener("click", () => execute("answer_split", { split: false }));
   $("#account-server", section).addEventListener("click", (event) => {
     event.preventDefault();
     execute("open_web");
@@ -309,6 +314,8 @@ export function mount(section, app) {
 
     $("#recording-automatic", section).hidden = !(isRecording && state.recording_auto);
     markers.hidden = !isRecording;
+    // Split recording: a meeting recording only, never a voice note.
+    $("#split", section).hidden = !isRecording || inNote;
     const count = $("#count-markers", section);
     count.hidden = !state.marker_count;
     count.textContent = markerCount(state.marker_count ?? 0);
@@ -400,6 +407,14 @@ export function mount(section, app) {
       if (question) {
         const minutes = Math.max(1, Math.ceil(question.stops_in_ms / 60000));
         $("#guard-text", guard).textContent = t("home.guardText", { reason: question.reason, minutes });
+      }
+
+      const split = state.pending_split;
+      splitQuestion.hidden = !split;
+      if (split) {
+        $("#split-text", splitQuestion).textContent = split.title
+          ? t("home.splitTextTitled", { title: split.title })
+          : t("home.splitText");
       }
 
       drawNotice(state);

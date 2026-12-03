@@ -29,6 +29,9 @@ const MENU_ASK_RECORD: &str = "ask-record";
 const MENU_ASK_IGNORE: &str = "ask-ignore";
 const MENU_GUARD_KEEP: &str = "guard-keep";
 const MENU_GUARD_STOP: &str = "guard-stop";
+const MENU_SPLIT: &str = "split";
+const MENU_SPLIT_DO: &str = "split-do";
+const MENU_SPLIT_KEEP: &str = "split-keep";
 const MENU_OPEN_WEB: &str = "open-web";
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
@@ -52,6 +55,8 @@ struct MenuHandles {
     guard: bool,
     /// The menu has the Add marker item (only while recording).
     recording: bool,
+    /// The menu has the Split recording item and, when `split` is set, its question.
+    meeting: Option<SplitLines>,
     /// The shortcuts shown as accelerators.
     shortcuts: Shortcuts,
     /// The current icon: replacing it writes a PNG on Linux, so only replace it when it changes.
@@ -146,15 +151,25 @@ fn recent_lines(section: &TraySection, locale: Locale) -> Vec<MenuLine> {
     lines
 }
 
+/// What the menu shows of splitting while a meeting is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SplitLines {
+    /// "Split the recording?" awaits an answer: Split and Keep go below the status.
+    pub asking: bool,
+}
+
 /// Menu lines, as in the DS "Tray menu" frame: status line, record, new voice note,
 /// marker (only while recording), import, Recent section (when enabled), open eclume, open the
 /// web library and quit. The detected meeting question adds two items just below the status, and
-/// so does the forgotten-recording question (`guard`: Keep recording, Stop now). Recent stays
-/// below the actions to avoid moving Start recording.
+/// so does the forgotten-recording question (`guard`: Keep recording, Stop now) and the meeting
+/// change question (`meeting` asking: Split, Keep). A meeting recording (`meeting`) adds Split
+/// recording below the marker. Recent stays below the actions to avoid moving Start recording.
+#[allow(clippy::too_many_arguments)]
 pub fn menu_lines(
     ask: Option<AppKey>,
     recording: bool,
     guard: bool,
+    meeting: Option<SplitLines>,
     shortcuts: &Shortcuts,
     recent: Option<&TraySection>,
     locale: Locale,
@@ -180,6 +195,11 @@ pub fn menu_lines(
         lines.push(item(MENU_GUARD_KEEP, texts.guard_keep, None));
         lines.push(item(MENU_GUARD_STOP, texts.guard_stop, None));
     }
+    if recording && meeting.is_some_and(|m| m.asking) {
+        lines.push(MenuLine::Separator);
+        lines.push(item(MENU_SPLIT_DO, texts.split_do, None));
+        lines.push(item(MENU_SPLIT_KEEP, texts.split_keep, None));
+    }
     lines.push(MenuLine::Separator);
     let status = if recording {
         AppStatus::Recording
@@ -194,6 +214,13 @@ pub fn menu_lines(
     lines.push(item(MENU_NOTE, texts.new_note, Some(&shortcuts.note)));
     if recording {
         lines.push(item(MENU_MARKER, texts.add_marker, Some(&shortcuts.marker)));
+        if meeting.is_some() {
+            lines.push(item(
+                MENU_SPLIT,
+                texts.split_recording,
+                Some(&shortcuts.split),
+            ));
+        }
     }
     lines.push(item(MENU_IMPORT, texts.import_file, None));
     if let Some(section) = recent {
@@ -239,11 +266,13 @@ fn submenu(
     Ok(menu)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_menu(
     app: &AppHandle,
     ask: Option<AppKey>,
     recording: bool,
     guard: bool,
+    meeting: Option<SplitLines>,
     shortcuts: &Shortcuts,
     recent: Option<TraySection>,
     locale: Locale,
@@ -251,7 +280,15 @@ fn build_menu(
     let menu = Menu::new(app)?;
     let mut status = None;
     let mut toggle = None;
-    for line in menu_lines(ask, recording, guard, shortcuts, recent.as_ref(), locale) {
+    for line in menu_lines(
+        ask,
+        recording,
+        guard,
+        meeting,
+        shortcuts,
+        recent.as_ref(),
+        locale,
+    ) {
         match line {
             MenuLine::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
             MenuLine::Submenu { id, label, items } => {
@@ -283,6 +320,7 @@ fn build_menu(
             ask,
             guard,
             recording,
+            meeting,
             shortcuts: shortcuts.clone(),
             icon: None,
             recent,
@@ -294,7 +332,7 @@ fn build_menu(
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let shortcuts = app.state::<AppState>().shortcuts().unwrap_or_default();
     let locale = app.state::<AppState>().locale().unwrap_or(Locale::En);
-    let (menu, handles) = build_menu(app, None, false, false, &shortcuts, None, locale)?;
+    let (menu, handles) = build_menu(app, None, false, false, None, &shortcuts, None, locale)?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(TrayIconState::Idle)?)
         .tooltip(crate::APP_NAME)
@@ -352,6 +390,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         MENU_ASK_IGNORE => crate::auto::answer(app, false),
         MENU_GUARD_KEEP => crate::answer_guard(app, true),
         MENU_GUARD_STOP => crate::answer_guard(app, false),
+        MENU_SPLIT => crate::spawn_split_recording(app),
+        MENU_SPLIT_DO => crate::answer_split(app, true),
+        MENU_SPLIT_KEEP => crate::answer_split(app, false),
         MENU_OPEN_WEB => {
             if let Err(err) = crate::open_web(app, &app.state::<AppState>()) {
                 log::error!("{err:#}");
@@ -446,6 +487,7 @@ fn apply(app: &AppHandle) {
     let ask = view.pending_ask.map(|a| a.app);
     let recording = view.status == AppStatus::Recording;
     let guard = view.pending_guard.is_some();
+    let meeting = split_lines(&view);
     let shortcuts = app.state::<AppState>().shortcuts().unwrap_or_default();
     // The same local queue and panel snapshot; on failure, keep the section already in the menu.
     let recent = crate::recent::tray_section(app).unwrap_or_else(|err| {
@@ -455,13 +497,22 @@ fn apply(app: &AppHandle) {
     let result = (|| -> tauri::Result<()> {
         if menu.ask != ask
             || menu.guard != guard
+            || menu.meeting != meeting
             || menu.recording != recording
             || menu.shortcuts != shortcuts
             || menu.recent != recent
             || menu.locale != view.locale
         {
-            let (next, next_handles) =
-                build_menu(app, ask, recording, guard, &shortcuts, recent, view.locale)?;
+            let (next, next_handles) = build_menu(
+                app,
+                ask,
+                recording,
+                guard,
+                meeting,
+                &shortcuts,
+                recent,
+                view.locale,
+            )?;
             handles.tray.set_menu(Some(next))?;
             *menu = next_handles;
         }
@@ -522,6 +573,15 @@ pub fn note_title(view: &StatusView, now_ms: i64) -> Option<String> {
 /// The menu status line: state, app and recording mode (or voice note time), the
 /// forgotten-recording question, the meeting awaiting a response and how many recordings still
 /// need to sync.
+/// Split lines while a meeting (not a voice note) is recorded.
+pub fn split_lines(view: &StatusView) -> Option<SplitLines> {
+    (view.status == AppStatus::Recording && view.recording_kind != Some(Kind::Note)).then(|| {
+        SplitLines {
+            asking: view.pending_split.is_some(),
+        }
+    })
+}
+
 pub fn status_line(view: &StatusView, now_ms: i64) -> String {
     let texts = view.locale.texts();
     let mut parts = vec![view.status.label(view.locale).to_string()];
@@ -544,6 +604,12 @@ pub fn status_line(view: &StatusView, now_ms: i64) -> String {
         }
         if let Some(question) = &view.pending_guard {
             parts.push(format!("{} {}", texts.guard_title, question.reason));
+        }
+        if let Some(question) = &view.pending_split {
+            parts.push(match &question.title {
+                Some(title) => format!("{}: {title}", texts.split_title),
+                None => texts.split_title.into(),
+            });
         }
     } else if let Some(ask) = view.pending_ask {
         parts.push(fill(texts.meeting_detected, &[("app", ask.label)]));
@@ -625,6 +691,7 @@ mod tests {
             account: None,
             mic_lost: false,
             pending_guard: None,
+            pending_split: None,
         }
     }
 
@@ -642,6 +709,7 @@ mod tests {
             Some(AppKey::Zoom),
             false,
             false,
+            None,
             &Shortcuts::default(),
             None,
             Locale::En,
@@ -718,7 +786,15 @@ mod tests {
             status_line(&asking, 0),
             "Recording · Still recording? no voice for 15 min"
         );
-        let lines = menu_lines(None, true, true, &Shortcuts::default(), None, Locale::En);
+        let lines = menu_lines(
+            None,
+            true,
+            true,
+            None,
+            &Shortcuts::default(),
+            None,
+            Locale::En,
+        );
         assert_eq!(
             labels(&lines)[..4],
             ["Idle", "—", "Keep recording", "Stop now"]
@@ -728,11 +804,72 @@ mod tests {
             None,
             false,
             true,
+            None,
             &Shortcuts::default(),
             None,
             Locale::En
         ))
         .contains(&"Keep recording".to_string()));
+    }
+
+    #[test]
+    fn tray_offers_split_while_recording_a_meeting() {
+        let shortcuts = Shortcuts {
+            record: "Ctrl+Alt+R".into(),
+            note: "Ctrl+Alt+N".into(),
+            marker: "Ctrl+Alt+M".into(),
+            split: "Ctrl+Alt+S".into(),
+        };
+        let mut meeting = view(AppStatus::Recording, 0);
+        meeting.locale = Locale::En;
+        meeting.recording_kind = Some(Kind::Meeting);
+        assert_eq!(split_lines(&meeting), Some(SplitLines { asking: false }));
+        let lines = menu_lines(
+            None,
+            true,
+            false,
+            split_lines(&meeting),
+            &shortcuts,
+            None,
+            Locale::En,
+        );
+        assert!(labels(&lines).contains(&"Split recording [Ctrl+Alt+S]".to_string()));
+
+        meeting.pending_split = Some(crate::state::SplitQuestion {
+            app: MeetingView::new(AppKey::Teams, Locale::En),
+            title: Some("Budget review".into()),
+        });
+        assert_eq!(
+            status_line(&meeting, 0),
+            "Recording · Looks like a different meeting: Budget review"
+        );
+        let asking = menu_lines(
+            None,
+            true,
+            false,
+            split_lines(&meeting),
+            &shortcuts,
+            None,
+            Locale::En,
+        );
+        assert_eq!(labels(&asking)[..4], ["Idle", "—", "Split", "Keep"]);
+
+        // A voice note, or nothing recording, has no split.
+        let mut note = meeting.clone();
+        note.recording_kind = Some(Kind::Note);
+        assert_eq!(split_lines(&note), None);
+        assert_eq!(split_lines(&view(AppStatus::Idle, 0)), None);
+        assert!(!labels(&menu_lines(
+            None,
+            true,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::En
+        ))
+        .iter()
+        .any(|label| label.starts_with("Split")));
     }
 
     #[test]
@@ -779,12 +916,14 @@ mod tests {
             record: "Ctrl+Alt+R".into(),
             note: "Ctrl+Alt+N".into(),
             marker: "Ctrl+Alt+M".into(),
+            split: "Ctrl+Alt+S".into(),
         };
         assert_eq!(
             labels(&menu_lines(
                 None,
                 false,
                 false,
+                None,
                 &shortcuts,
                 None,
                 Locale::PtBr
@@ -806,6 +945,7 @@ mod tests {
             Some(AppKey::Zoom),
             true,
             false,
+            None,
             &shortcuts,
             None,
             Locale::PtBr,
@@ -842,6 +982,7 @@ mod tests {
             record: "Ctrl+Alt+R".into(),
             note: "Ctrl+Alt+N".into(),
             marker: "Ctrl+Alt+M".into(),
+            split: "Ctrl+Alt+S".into(),
         };
         let section = TraySection {
             header: "Recentes · 1 precisa de você".into(),
@@ -866,7 +1007,15 @@ mod tests {
                 },
             ],
         };
-        let lines = menu_lines(None, false, false, &shortcuts, Some(&section), Locale::PtBr);
+        let lines = menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            Some(&section),
+            Locale::PtBr,
+        );
         assert_eq!(
             labels(&lines)[4..11],
             [
@@ -917,6 +1066,7 @@ mod tests {
                 None,
                 false,
                 false,
+                None,
                 &shortcuts,
                 Some(&empty),
                 Locale::PtBr
@@ -928,6 +1078,7 @@ mod tests {
             None,
             false,
             false,
+            None,
             &shortcuts,
             None,
             Locale::PtBr

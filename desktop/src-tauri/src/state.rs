@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use eclume_detect::{
-    default_policy, Action, AppKey, AutoRecorder, Condition, Guard, GuardAction, GuardConfig,
-    Observation, Policy, Recording,
+    default_policy, Action, AppKey, AutoRecorder, ChangePolicy, Condition, Guard, GuardAction,
+    GuardConfig, Observation, Policy, Recording,
 };
 use eclume_recorder::session::{self, ActiveRecording, RecorderConfig, StartOptions, StopReason};
 use eclume_recorder::{AudioSource, Mixer, SilenceDetector, SourceState};
@@ -132,6 +132,15 @@ pub struct GuardQuestion {
     pub stops_in_ms: u64,
 }
 
+/// "Looks like a different meeting · Split the recording?" awaiting an answer, for the window and
+/// tray.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SplitQuestion {
+    pub app: MeetingView,
+    /// The new meeting's title, when known.
+    pub title: Option<String>,
+}
+
 /// Meter for the current voice note, for the window.
 #[derive(Clone, Debug, Serialize)]
 pub struct NoteMeter {
@@ -225,6 +234,8 @@ pub struct StatusView {
     pub mic_lost: bool,
     /// "Still recording?" question of the forgotten-recording guard awaiting an answer.
     pub pending_guard: Option<GuardQuestion>,
+    /// "Split the recording?" question of a detected meeting change awaiting an answer.
+    pub pending_split: Option<SplitQuestion>,
 }
 
 /// "Test connection": who the server recognizes and when the last upload occurred.
@@ -306,6 +317,8 @@ pub struct SettingsView {
     pub note_silence_s: Option<u32>,
     /// Forgotten-recording guard; a `null` threshold means "Never".
     pub guard: GuardConfig,
+    /// What a meeting change does to the recording in progress.
+    pub on_change: ChangePolicy,
 }
 
 /// What settings sends on save.
@@ -369,6 +382,9 @@ pub struct SettingsInput {
     /// Forgotten-recording guard; missing keeps the current one.
     #[serde(default)]
     pub guard: Option<GuardConfig>,
+    /// What a meeting change does; missing keeps the current one.
+    #[serde(default)]
+    pub on_change: Option<ChangePolicy>,
 }
 
 /// Synced folder status, for the window tab.
@@ -752,6 +768,12 @@ impl AppState {
                     }),
                 })
             }),
+            pending_split: current
+                .and(inner.auto.pending_split())
+                .map(|pending| SplitQuestion {
+                    app: MeetingView::new(pending.app, locale),
+                    title: pending.title.clone(),
+                }),
         })
     }
 
@@ -939,8 +961,14 @@ impl AppState {
         if let Some(app) = origin.app {
             queue.set_meeting_app(active.id(), app.meeting_app())?;
         }
-        drop(queue);
         let locale = resolved_locale(&inner.config);
+        if let (Kind::Meeting, Some(title)) = (active.kind(), inner.auto.title()) {
+            let note = locale.meeting_marker(title);
+            if let Err(err) = queue.add_marker(active.id(), 0, Some(&note)) {
+                log::warn!("recording {}: meeting title marker: {err:#}", active.id());
+            }
+        }
+        drop(queue);
         inner.notice = (!opened.missing.is_empty()).then(|| {
             Msg::new(|t| t.notice_recording_without)
                 .list("missing", opened.missing)
@@ -997,6 +1025,7 @@ impl AppState {
         inner.mic_lost = false;
         inner.origin = None;
         inner.guard = None;
+        inner.auto.on_recording_stopped();
         if let Err(err) = &result {
             let locale = resolved_locale(&inner.config);
             inner.notice = Some(
@@ -1006,6 +1035,36 @@ impl AppState {
             );
         }
         result
+    }
+
+    /// "Split recording": closes the current meeting recording and opens the next one with the
+    /// same origin (manual stays manual, automatic keeps its app) and sources opened again by
+    /// `open`, as a new queue row. Returns the closed recording. A voice note, or a recording
+    /// starting or stopping, is [`Busy`].
+    pub fn split_recording(
+        &self,
+        open: impl FnOnce() -> Result<OpenedSources>,
+    ) -> Result<QueuedRecording> {
+        let origin = {
+            let inner = self.inner()?;
+            match (&inner.active, inner.origin) {
+                (Some(active), Some(origin)) if active.kind() == Kind::Meeting => origin,
+                (Some(_), _) => return Err(Busy.into()),
+                (None, _) if inner.stopping.is_some() || inner.starting => return Err(Busy.into()),
+                (None, _) => bail!(Msg::new(|t| t.err_no_active_recording)),
+            }
+        };
+        let closed = self.stop_recording()?;
+        self.start(origin, StartOptions::MEETING, open)?;
+        Ok(closed)
+    }
+
+    /// Answer to the split question: `true` splits (the caller runs [`Action::Split`]), `false`
+    /// keeps recording.
+    pub fn answer_split(&self, split: bool) -> Result<Action> {
+        let mut inner = self.inner()?;
+        let recording = inner.recording();
+        Ok(inner.auto.answer_split(split, recording))
     }
 
     /// Starts (manually) or stops, depending on state.
@@ -1197,8 +1256,32 @@ impl AppState {
     }
 
     /// Detector event, through the automatic recording state machine; the caller runs the action.
+    /// A meeting change marks the meeting recording in progress ("possible meeting change") at
+    /// the current audio position, whatever the policy does, so the web can split there later;
+    /// for a voice note it is only a new meeting.
     pub fn on_meeting_event(&self, event: &MeetingEvent) -> Result<Action> {
         let mut inner = self.inner()?;
+        let kind = inner.active.as_ref().map(ActiveRecording::kind);
+        let note_event;
+        let event = match (event, kind) {
+            (MeetingEvent::Changed { title, .. }, Some(Kind::Meeting)) => {
+                if let Some(active) = inner.active.as_ref() {
+                    let note = resolved_locale(&inner.config).change_marker(title.as_deref());
+                    let at_ms = active.progress().position_ms();
+                    self.lock_queue()?
+                        .add_marker(active.id(), at_ms, Some(&note))?;
+                }
+                event
+            }
+            (MeetingEvent::Changed { app, title }, Some(Kind::Note)) => {
+                note_event = MeetingEvent::Started {
+                    app: app.clone(),
+                    title: title.clone(),
+                };
+                &note_event
+            }
+            _ => event,
+        };
         let recording = inner.recording();
         let Inner { auto, config, .. } = &mut *inner;
         Ok(auto.on_event(event, &config.detection, recording))
@@ -1554,6 +1637,7 @@ impl AppState {
             mirror_transcripts: config.mirror.transcripts,
             note_silence_s: config.note_silence_s,
             guard: config.guard,
+            on_change: config.detection.on_change,
             shortcut_mode: inner.shortcut_mode.clone(),
             shortcuts: ShortcutAction::ALL
                 .into_iter()
@@ -1621,11 +1705,15 @@ impl AppState {
         if let Some(guard) = input.guard {
             next.guard = guard;
         }
+        if let Some(policy) = input.on_change {
+            next.detection.on_change = policy;
+        }
         if let Some(shortcuts) = input.shortcuts {
             next.shortcuts = Shortcuts {
                 record: shortcuts.record.trim().to_string(),
                 note: shortcuts.note.trim().to_string(),
                 marker: shortcuts.marker.trim().to_string(),
+                split: shortcuts.split.trim().to_string(),
             };
         }
         next.validate()?;
@@ -2154,6 +2242,7 @@ mod tests {
             mirror_transcripts: None,
             note_silence_s: None,
             guard: None,
+            on_change: None,
         }
     }
 
@@ -2450,6 +2539,7 @@ mod tests {
         let (state, dir) = state("auto");
         let started = MeetingEvent::Started {
             app: "teams".into(),
+            title: None,
         };
         // Default policy: ask.
         assert_eq!(
@@ -2486,7 +2576,10 @@ mod tests {
     fn manual_recording_dismisses_prompt_and_keeps_going_after_meeting() {
         let (state, dir) = state("manual");
         state
-            .on_meeting_event(&MeetingEvent::Started { app: "zoom".into() })
+            .on_meeting_event(&MeetingEvent::Started {
+                app: "zoom".into(),
+                title: None,
+            })
             .unwrap();
         state.start_recording(|| sine_sources(60)).unwrap();
         assert!(state.view().unwrap().pending_ask.is_none());
@@ -2496,6 +2589,157 @@ mod tests {
         );
         let recording = state.stop_recording().unwrap();
         assert_eq!(recording.meeting_app, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn split_closes_and_opens_the_next_recording_with_the_same_origin() {
+        let (state, dir) = state_en("dividir");
+        state
+            .start_recording_as(Origin::detected(AppKey::Teams), || sine_sources(60))
+            .unwrap();
+        let first = state.view().unwrap().recording_id.unwrap();
+        let closed = state.split_recording(|| sine_sources(60)).unwrap();
+        assert_eq!(closed.id, first);
+        assert_eq!(closed.meeting_app.as_deref(), Some("teams"));
+        let view = state.view().unwrap();
+        assert_eq!(view.status, AppStatus::Recording);
+        assert_ne!(view.recording_id.as_deref(), Some(first.as_str()));
+        assert!(view.recording_auto);
+        assert_eq!(view.recording_app.map(|a| a.app), Some(AppKey::Teams));
+        let second = state.stop_recording().unwrap();
+        assert_eq!(second.meeting_app.as_deref(), Some("teams"));
+        assert_eq!(state.recordings(10).unwrap().len(), 2);
+
+        // A manual recording stays manual.
+        state.start_recording(|| sine_sources(60)).unwrap();
+        state.split_recording(|| sine_sources(60)).unwrap();
+        assert!(!state.view().unwrap().recording_auto);
+        state.stop_recording().unwrap();
+
+        // Nothing recording, or a voice note: nothing to split.
+        assert!(state.split_recording(|| sine_sources(60)).is_err());
+        state.toggle_note(|| mic(1_000, 60_000)).unwrap();
+        assert!(state
+            .split_recording(|| sine_sources(60))
+            .unwrap_err()
+            .is::<Busy>());
+        state.stop_recording().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn marker_notes(state: &AppState, id: &str) -> Vec<(i64, Option<String>)> {
+        state
+            .lock_queue()
+            .unwrap()
+            .markers(id)
+            .unwrap()
+            .into_iter()
+            .map(|marker| (marker.at_ms, marker.note))
+            .collect()
+    }
+
+    #[test]
+    fn meeting_change_marks_the_recording_and_asks_before_splitting_a_manual_one() {
+        let (state, dir) = state_en("troca");
+        state
+            .on_meeting_event(&MeetingEvent::Started {
+                app: "teams".into(),
+                title: Some("Weekly sync".into()),
+            })
+            .unwrap();
+        state.start_recording(|| sine_sources(60)).unwrap();
+        let id = state.view().unwrap().recording_id.unwrap();
+        assert_eq!(
+            marker_notes(&state, &id),
+            [(0, Some("Meeting: Weekly sync".to_string()))]
+        );
+
+        let changed = MeetingEvent::Changed {
+            app: "teams".into(),
+            title: Some("Budget review".into()),
+        };
+        assert_eq!(
+            state.on_meeting_event(&changed).unwrap(),
+            Action::AskSplit(AppKey::Teams)
+        );
+        assert!(marker_notes(&state, &id)
+            .iter()
+            .any(|(_, note)| note.as_deref() == Some("possible meeting change: Budget review")));
+        let question = state.view().unwrap().pending_split.unwrap();
+        assert_eq!(question.title.as_deref(), Some("Budget review"));
+        assert_eq!(question.app.app, AppKey::Teams);
+
+        // Keep: the same recording goes on, with no question.
+        assert_eq!(state.answer_split(false).unwrap(), Action::Dismiss);
+        assert!(state.view().unwrap().pending_split.is_none());
+        assert_eq!(
+            state.view().unwrap().recording_id.as_deref(),
+            Some(id.as_str())
+        );
+
+        // Split: the caller runs the action; the next recording starts with the new title.
+        state
+            .on_meeting_event(&MeetingEvent::Changed {
+                app: "teams".into(),
+                title: Some("Planning".into()),
+            })
+            .unwrap();
+        assert_eq!(
+            state.answer_split(true).unwrap(),
+            Action::Split(AppKey::Teams)
+        );
+        state.split_recording(|| sine_sources(60)).unwrap();
+        let next = state.view().unwrap().recording_id.unwrap();
+        assert_eq!(
+            marker_notes(&state, &next),
+            [(0, Some("Meeting: Planning".to_string()))]
+        );
+        assert!(state.view().unwrap().pending_split.is_none());
+        state.stop_recording().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn meeting_change_splits_automatic_recordings_and_leaves_voice_notes_alone() {
+        let (state, dir) = state_en("troca-auto");
+        state
+            .start_recording_as(Origin::detected(AppKey::Zoom), || sine_sources(60))
+            .unwrap();
+        let id = state.view().unwrap().recording_id.unwrap();
+        let changed = MeetingEvent::Changed {
+            app: "zoom".into(),
+            title: None,
+        };
+        assert_eq!(
+            state.on_meeting_event(&changed).unwrap(),
+            Action::Split(AppKey::Zoom)
+        );
+        assert_eq!(
+            marker_notes(&state, &id)
+                .into_iter()
+                .map(|(_, note)| note)
+                .collect::<Vec<_>>(),
+            [Some("possible meeting change".to_string())]
+        );
+        state.stop_recording().unwrap();
+
+        state.toggle_note(|| mic(1_000, 60_000)).unwrap();
+        assert_eq!(state.on_meeting_event(&changed).unwrap(), Action::None);
+        assert!(state.view().unwrap().pending_split.is_none());
+        state.stop_recording().unwrap();
+
+        assert_eq!(state.settings().unwrap().on_change, ChangePolicy::ByOrigin);
+        let mut input = settings_input(&state);
+        input.on_change = Some(ChangePolicy::Ask);
+        state.save_settings(input).unwrap();
+        assert_eq!(
+            Config::load(&dir.join("config.json")).detection.on_change,
+            ChangePolicy::Ask
+        );
+        // Missing keeps the current policy.
+        state.save_settings(settings_input(&state)).unwrap();
+        assert_eq!(state.settings().unwrap().on_change, ChangePolicy::Ask);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2750,7 +2994,7 @@ mod tests {
     fn settings_change_shortcuts_and_show_registration() {
         let (state, dir) = state("atalhos");
         let view = state.settings().unwrap();
-        assert_eq!(view.shortcuts.len(), 3);
+        assert_eq!(view.shortcuts.len(), 4);
         assert_eq!(view.shortcuts[0].keys, Shortcuts::default().record);
         assert_eq!(view.shortcuts[0].registration, None);
 
@@ -2797,7 +3041,8 @@ mod tests {
             [
                 None,
                 Some("Em uso por outro app"),
-                Some("Indisponível nesta sessão")
+                Some("Indisponível nesta sessão"),
+                None
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -3142,7 +3387,10 @@ mod tests {
     fn changing_policy_dismisses_pending_prompt() {
         let (state, dir) = state("politica");
         state
-            .on_meeting_event(&MeetingEvent::Started { app: "meet".into() })
+            .on_meeting_event(&MeetingEvent::Started {
+                app: "meet".into(),
+                title: None,
+            })
             .unwrap();
         let mut input = settings_input(&state);
         input.policies.insert(AppKey::Meet, Policy::Ignore);

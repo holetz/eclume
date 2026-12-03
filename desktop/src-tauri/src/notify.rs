@@ -1,6 +1,7 @@
 //! Native notifications, with text from the DS "Notifications" frame. The question "record this
 //! meeting?" has Record and Not now actions, the forgotten-recording guard's "still recording?"
-//! has Keep recording and Stop now; a ready summary has Copy and Open; other processing
+//! has Keep recording and Stop now, a meeting change's "split the recording?" has Split and Keep;
+//! a ready summary has Copy and Open; other processing
 //! outcomes (failed summary, ready without a summary, failed transcription) have Open, where the
 //! OS supports notification responses — Linux (D-Bus, `notify-rust`), Windows (toast with buttons,
 //! `tauri-winrt-notification`) and macOS (`mac-notification-sys`). The same question stays in the
@@ -30,6 +31,8 @@ const ACTION_COPY: &str = "copy";
 const ACTION_OPEN: &str = "open";
 const ACTION_KEEP: &str = "keep";
 const ACTION_STOP: &str = "stop";
+const ACTION_SPLIT: &str = "split";
+const ACTION_KEEP_ONE: &str = "keep-one";
 /// How long a notification with actions waits for a response on Linux. The question and summary
 /// stay in the tray, window and web, so it can expire.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -78,6 +81,8 @@ pub enum Notice {
     GuardAsk(Condition, GuardConfig),
     /// Nobody answered the guard: the recording stopped, with the saved duration.
     GuardStopped(Option<i64>, Condition, GuardConfig),
+    /// A meeting change split the automatic recording: the next one is already recording.
+    Split,
 }
 
 impl Notice {
@@ -105,6 +110,7 @@ impl Notice {
             Self::NoteDiscarded => (texts.note_discarded.into(), texts.no_speech.into()),
             Self::Busy => (texts.busy_title.into(), texts.busy_body.into()),
             Self::MicLost => (texts.mic_lost.into(), texts.mic_lost_body.into()),
+            Self::Split => (texts.split_done_title.into(), texts.split_done_body.into()),
             Self::GuardAsk(condition, config) => (
                 texts.guard_title.into(),
                 locale.guard_question(condition, &config),
@@ -265,6 +271,28 @@ pub fn ask_guard(app: &AppHandle, condition: Condition) {
         vec![
             (ACTION_KEEP, texts.guard_keep),
             (ACTION_STOP, texts.guard_stop),
+        ],
+        on_action,
+    );
+}
+
+/// Ask whether to split the recording at a meeting change (the question also stays in the tray
+/// and window).
+pub fn ask_split(app: &AppHandle, title: Option<&str>) {
+    let locale = locale_for(app);
+    let texts = locale.texts();
+    let on_action: OnAction = Arc::new(|app, action| match action {
+        ACTION_SPLIT => crate::answer_split(app, true),
+        ACTION_KEEP_ONE => crate::answer_split(app, false),
+        _ => {}
+    });
+    with_actions(
+        app.clone(),
+        texts.split_title.into(),
+        locale.split_body(title),
+        vec![
+            (ACTION_SPLIT, texts.split_do),
+            (ACTION_KEEP_ONE, texts.split_keep),
         ],
         on_action,
     );
@@ -712,6 +740,20 @@ mod tests {
             (texts.guard_keep, texts.guard_stop),
             ("Keep recording", "Stop now")
         );
+    }
+
+    #[test]
+    fn split_notifications() {
+        assert_eq!(
+            Notice::Split.text(Locale::En),
+            ("New meeting".into(), "recording split".into())
+        );
+        assert_eq!(
+            Notice::Split.text(Locale::PtBr),
+            ("Nova reunião".into(), "gravação dividida".into())
+        );
+        let texts = Locale::En.texts();
+        assert_eq!((texts.split_do, texts.split_keep), ("Split", "Keep"));
     }
 
     #[test]

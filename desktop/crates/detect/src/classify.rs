@@ -193,9 +193,123 @@ fn is_browser(haystack: &str) -> bool {
     BROWSERS.iter().any(|b| haystack.contains(b))
 }
 
-/// A browser is using the mic: only then is reading window titles useful.
+/// A browser or native Teams is using the mic: only then is reading window titles useful (the
+/// browser meeting's app, the Teams meeting's subject).
 pub fn wants_window_titles(users: &[AudioClient]) -> bool {
-    users.iter().any(|client| is_browser(&client.haystack()))
+    users.iter().any(|client| {
+        let haystack = client.haystack();
+        is_browser(&haystack) || native_app(&haystack) == Some(AppKey::Teams)
+    })
+}
+
+/// The Teams window title marker: `<subject> | Microsoft Teams`, natively and in a browser
+/// (`<subject> | Microsoft Teams - Microsoft Edge`).
+const TEAMS_TITLE: &str = "microsoft teams";
+
+/// First title segments that name Teams itself or one of its sections, never a meeting
+/// (lowercase, `en` and `pt-BR`).
+const GENERIC_TITLES: [&str; 28] = [
+    "microsoft teams",
+    "teams",
+    "chat",
+    "calendar",
+    "activity",
+    "calls",
+    "files",
+    "apps",
+    "people",
+    "notifications",
+    "meeting",
+    "meet",
+    "meet now",
+    "assignments",
+    "onedrive",
+    "communities",
+    "copilot",
+    "settings",
+    "calendário",
+    "atividade",
+    "chamadas",
+    "arquivos",
+    "equipes",
+    "reunião",
+    "notificações",
+    "pessoas",
+    "aplicativos",
+    "reunir agora",
+];
+
+/// The meeting's identity from the window titles, when the app shows one: the subject of a Teams
+/// meeting window (`Weekly sync | Microsoft Teams` → `Weekly sync`) or the Google Meet code
+/// (`Meet - abc-defg-hij - Google Chrome` → `Meet abc-defg-hij`). Conservative: a generic title
+/// (a Teams section, the app name) is no identity, two different candidates are ambiguous (a
+/// popped-out chat beside the meeting), and every other app gives `None` — their meeting
+/// windows carry no subject.
+pub fn meeting_title(app: AppKey, titles: &[String]) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for title in titles {
+        let candidate = match app {
+            AppKey::Teams => teams_subject(title),
+            AppKey::Meet => meet_code(title).map(|code| format!("Meet {code}")),
+            _ => None,
+        };
+        if let Some(candidate) = candidate {
+            if !found.contains(&candidate) {
+                found.push(candidate);
+            }
+        }
+    }
+    match found.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// The first ` | ` segment of a Teams title, without an unread counter (`(2) `), unless generic.
+fn teams_subject(title: &str) -> Option<String> {
+    if !title.to_lowercase().contains(TEAMS_TITLE) {
+        return None;
+    }
+    let (first, _) = title.split_once(" | ")?;
+    let subject = strip_counter(first.trim()).trim();
+    let lower = subject.to_lowercase();
+    if subject.is_empty()
+        || GENERIC_TITLES.contains(&lower.as_str())
+        || lower.starts_with(TEAMS_TITLE)
+    {
+        return None;
+    }
+    Some(subject.to_string())
+}
+
+/// `(3) Chat` → `Chat`: the unread counter browsers and Teams put before the title.
+fn strip_counter(text: &str) -> &str {
+    text.strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "))
+        .filter(|(count, _)| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+        .map_or(text, |(_, rest)| rest)
+}
+
+/// The Google Meet code (`abc-defg-hij`) in a title that mentions Meet.
+fn meet_code(title: &str) -> Option<String> {
+    let lower = title.to_lowercase();
+    if !lower.contains("meet") {
+        return None;
+    }
+    let bytes = lower.as_bytes();
+    let apart = |byte: Option<&u8>| byte.is_none_or(|b| !b.is_ascii_alphanumeric());
+    (0..bytes.len()).find_map(|start| {
+        let end = start + 12;
+        let window = bytes.get(start..end)?;
+        let shaped = window.iter().enumerate().all(|(i, b)| match i {
+            3 | 8 => *b == b'-',
+            _ => b.is_ascii_lowercase(),
+        });
+        let bounded =
+            apart(start.checked_sub(1).and_then(|i| bytes.get(i))) && apart(bytes.get(end));
+        // Every byte of the window is ASCII, so both ends are char boundaries.
+        (shaped && bounded).then(|| lower[start..end].to_string())
+    })
 }
 
 fn browser_meeting(titles: &[String]) -> Option<AppKey> {
@@ -321,6 +435,107 @@ mod tests {
         assert_eq!(classify(&snapshot), Some(AppKey::Navegador));
         snapshot.window_titles = vec!["Documento sem título".into()];
         assert_eq!(classify(&snapshot), Some(AppKey::Navegador));
+    }
+
+    fn titles(list: &[&str]) -> Vec<String> {
+        list.iter().map(|t| (*t).to_string()).collect()
+    }
+
+    #[test]
+    fn teams_meeting_title_from_native_and_browser_windows() {
+        assert_eq!(
+            meeting_title(
+                AppKey::Teams,
+                &titles(&[
+                    "Chat | Contoso | Microsoft Teams",
+                    "Weekly sync | Microsoft Teams"
+                ])
+            ),
+            Some("Weekly sync".into())
+        );
+        assert_eq!(
+            meeting_title(
+                AppKey::Teams,
+                &titles(&["(2) Budget review | Microsoft Teams - Microsoft Edge"])
+            ),
+            Some("Budget review".into())
+        );
+        // The same subject in two windows is one candidate.
+        assert_eq!(
+            meeting_title(
+                AppKey::Teams,
+                &titles(&[
+                    "Weekly sync | Microsoft Teams",
+                    "Weekly sync | Microsoft Teams"
+                ])
+            ),
+            Some("Weekly sync".into())
+        );
+        assert!(wants_window_titles(&[AudioClient::new(
+            "MSTeams_8wekyb3d8bbwe",
+            "MSTeams"
+        )]));
+    }
+
+    #[test]
+    fn generic_ambiguous_and_titleless_apps_give_no_meeting_title() {
+        for generic in [
+            "Chat | Microsoft Teams",
+            "Calendar | Contoso | Microsoft Teams",
+            "Calendário | Microsoft Teams",
+            "(5) Activity | Microsoft Teams",
+            "Microsoft Teams",
+            "Microsoft Teams | Microsoft Teams",
+            "Weekly sync - Outlook",
+        ] {
+            assert_eq!(
+                meeting_title(AppKey::Teams, &titles(&[generic])),
+                None,
+                "{generic}"
+            );
+        }
+        assert_eq!(
+            meeting_title(
+                AppKey::Teams,
+                &titles(&[
+                    "Weekly sync | Microsoft Teams",
+                    "Ana Souza | Microsoft Teams"
+                ])
+            ),
+            None
+        );
+        assert_eq!(
+            meeting_title(
+                AppKey::Zoom,
+                &titles(&["Zoom Meeting", "Weekly sync | Microsoft Teams"])
+            ),
+            None
+        );
+        assert_eq!(meeting_title(AppKey::Teams, &[]), None);
+    }
+
+    #[test]
+    fn meet_title_is_the_meeting_code() {
+        assert_eq!(
+            meeting_title(
+                AppKey::Meet,
+                &titles(&["Inbox - Gmail", "Meet - abc-defg-hij - Google Chrome"])
+            ),
+            Some("Meet abc-defg-hij".into())
+        );
+        assert_eq!(
+            meeting_title(AppKey::Meet, &titles(&["Meet \u{2013} xyz-abcd-efg"])),
+            Some("Meet xyz-abcd-efg".into())
+        );
+        assert_eq!(
+            meeting_title(AppKey::Meet, &titles(&["Google Meet - Google Chrome"])),
+            None
+        );
+        // Not a code: a longer word around the dashes.
+        assert_eq!(
+            meeting_title(AppKey::Meet, &titles(&["Meet - xabc-defg-hij - Chrome"])),
+            None
+        );
     }
 
     #[test]
