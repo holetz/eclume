@@ -29,6 +29,7 @@ class FakePreprocess:
 
     offset_ms: int = 0
     duration_ms: int | None = None
+    time_map: list[tuple[int, int]] = field(default_factory=list)
     split: bool = False
     error: Exception | None = None
     calls: list[tuple[dict[str, Any] | None, str | None]] = field(default_factory=list)
@@ -51,6 +52,8 @@ class FakePreprocess:
             steps=[{"step": "resample", "state": "done"}],
             ffmpeg_version="6.1",
             duration_ms=self.duration_ms,
+            time_map=self.time_map,
+            processed_ms=4000,
         )
 
 
@@ -553,6 +556,20 @@ def test_preprocesses_before_the_asr_and_gives_back_the_offset(tmp_path: Path, p
     assert info["preprocess"]["ffmpeg_version"] == "6.1"
     stages = [stage for stage, _ in ctx["redis"].history]
     assert stages.index("preprocess") < stages.index("asr")
+
+
+def test_maps_the_times_through_the_compaction_cuts(tmp_path: Path, pre: FakePreprocess):
+    # 2 s trimmed, then 15 s of silence cut after 3 s of processed audio.
+    pre.offset_ms = 2000
+    pre.time_map = [(0, 2000), (3000, 20_000)]
+    pre.duration_ms = 30_000
+    ctx = make_ctx(tmp_path)
+    run_job(ctx, {})
+    transcript = ctx["store"].saved[f"recordings/{RECORDING}/r3/transcript.raw.json"]
+    assert [(s["start_ms"], s["end_ms"]) for s in transcript["segments"]] == [(2000, 4000), (4000, 21_000)]
+    assert transcript["duration_ms"] == 30_000
+    [(_, args, _)] = ctx["redis"].jobs
+    assert args[3]["preprocess"]["processed_ms"] == 4000
 
 
 def test_separated_channels_run_the_asr_per_channel(tmp_path: Path, pre: FakePreprocess):

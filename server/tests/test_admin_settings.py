@@ -24,6 +24,7 @@ PREPROCESSING = {
     "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.6},
     "loudnorm": {"enabled": True, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
     "trim_silence": {"enabled": True, "min_silence_s": 3, "threshold_db": -50},
+    "compact_silence": {"enabled": True, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5},
     "split_channels": {"enabled": False},
 }
 
@@ -103,6 +104,12 @@ def test_read_and_per_block_merge(admin: Api):
         ({"preprocessing": {"loudnorm": {"lra": 30}}}, None),
         ({"preprocessing": {"trim_silence": {"min_silence_s": 0.5}}}, None),
         ({"preprocessing": {"trim_silence": {"threshold_db": -10}}}, None),
+        ({"preprocessing": {"compact_silence": {"threshold_db": -10}}}, None),
+        ({"preprocessing": {"compact_silence": {"min_silence_s": 0.5}}}, None),
+        ({"preprocessing": {"compact_silence": {"min_silence_s": 61}}}, None),
+        ({"preprocessing": {"compact_silence": {"keep_s": 6}}}, None),
+        ({"preprocessing": {"compact_silence": {"keep_s": -1}}}, None),
+        ({"preprocessing": {"compact_silence": None}}, "preprocessing.compact_silence"),
         ({"preprocessing": {"resample": {"enabled": False}}}, None),
         ({"preprocessing": {"denoise": None}}, "preprocessing.denoise"),
         ({"preprocessing": {"denoise": {"enabled": None}}}, "preprocessing.denoise.enabled"),

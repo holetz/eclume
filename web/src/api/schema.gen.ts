@@ -4674,9 +4674,9 @@ export interface components {
         };
         /**
          * @description Audio processing before transcription, by the GPU worker, in a fixed order: split
-         *     channels, reduce noise, normalize loudness and trim the silence at the start and end. The
-         *     conversion to 16 kHz mono is always done and has no key. Timestamps remain those of the
-         *     original audio.
+         *     channels, reduce noise, normalize loudness, trim the silence at the start and end, and
+         *     compact the long silences inside. The conversion to 16 kHz mono is always done and has no
+         *     key. Timestamps remain those of the original audio.
          */
         PreprocessingSettings: {
             denoise: {
@@ -4703,6 +4703,16 @@ export interface components {
                 min_silence_s: number;
                 /** @description Below this level, it is silence. */
                 threshold_db: number;
+            };
+            /** @description Since 2.33.0. Cuts every silence at least `min_silence_s` long inside the audio down to `keep_s` on each side, where every channel is silent; the worker maps the timestamps back to the original audio. */
+            compact_silence: {
+                enabled: boolean;
+                /** @description Below this level, measured after loudness normalization, it is silence. */
+                threshold_db: number;
+                /** @description Minimum silence to compact. */
+                min_silence_s: number;
+                /** @description Silence kept on each side of a cut. */
+                keep_s: number;
             };
             /** @description One channel per person (stereo recording of two sources); duplicated mono is skipped. */
             split_channels: {
@@ -4783,6 +4793,16 @@ export interface components {
                     min_silence_s?: number;
                     /** @description Below this level, it is silence. */
                     threshold_db?: number;
+                };
+                /** @description Since 2.33.0. Cuts every silence at least `min_silence_s` long inside the audio down to `keep_s` on each side, where every channel is silent; the worker maps the timestamps back to the original audio. */
+                compact_silence?: {
+                    enabled?: boolean;
+                    /** @description Below this level, measured after loudness normalization, it is silence. */
+                    threshold_db?: number;
+                    /** @description Minimum silence to compact. */
+                    min_silence_s?: number;
+                    /** @description Silence kept on each side of a cut. */
+                    keep_s?: number;
                 };
                 /** @description One channel per person (stereo recording of two sources); duplicated mono is skipped. */
                 split_channels?: {

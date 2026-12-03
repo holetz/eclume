@@ -3,9 +3,10 @@
 
 The configuration arrives in `options.preprocess` (the platform's `preprocessing` block). The order
 is fixed: split channels (only two-source stereo), 48 kHz, noise reduction, loudness normalization
-and 16 kHz mono at the end; then, trimming the silence at the start and at the end, measured
-already normalized. The processed audio lives only in the working directory: the bucket keeps the
-original, the one the user hears, and the trim offset goes back into the time marks. Contract in
+and 16 kHz mono at the end; then, trimming the silence at the start and at the end, and compacting
+the long silences in between, both measured already normalized. The processed audio lives only in
+the working directory: the bucket keeps the original, the one the user hears, and the time map
+(trim offset plus compaction cuts) takes the time marks back to it. Contract in
 docs/standards/api/jobs-transcricao.md.
 
 The container is chosen from the initial bytes, in an allow list, and reaches `ffprobe` and
@@ -16,7 +17,9 @@ timeout.
 
 from __future__ import annotations
 
+import bisect
 import json
+import math
 import re
 import subprocess
 import time
@@ -34,6 +37,13 @@ DUAL_MONO_DB = -60.0
 _STDERR_TAIL = 600
 # Tolerance (s) for a silence to "start at the start" or "end at the end".
 _EDGE_S = 0.05
+# Compaction works on frames of this many samples (10 ms at 16 kHz): cuts land on that grid, so the
+# time map is exact and `aselect` picks whole frames by index.
+_FRAME_SAMPLES = 160
+_FRAME_MS = _FRAME_SAMPLES * 1000 // SAMPLE_RATE
+# Above this many kept pieces, the `aselect` expression goes to a filter script file instead of the
+# command line.
+_INLINE_PIECES = 500
 
 _SILENCE_START = re.compile(r"silence_start: (-?[\d.]+)")
 _SILENCE_END = re.compile(r"silence_end: (-?[\d.]+)")
@@ -82,6 +92,15 @@ class PreprocessResult:
     ffmpeg_version: str | None = None
     # The duration of the original (ffprobe), the one the user hears; `None` if the container does not state it.
     duration_ms: int | None = None
+    # Ordered pieces `(processed_start_ms, original_start_ms)`: the trim offset and the compaction cuts.
+    # Empty means a single piece starting at `offset_ms`.
+    time_map: list[tuple[int, int]] = field(default_factory=list)
+    # The duration of the processed audio the ASR hears (ms).
+    processed_ms: int | None = None
+
+    def pieces(self) -> list[tuple[int, int]]:
+        """The time map, never empty: without cuts, one piece at the trim offset."""
+        return self.time_map or [(0, self.offset_ms)]
 
     def info(self) -> dict[str, Any]:
         """O `engine_info.preprocess`."""
@@ -89,12 +108,20 @@ class PreprocessResult:
             "steps": self.steps,
             "ms": self.ms,
             "offset_ms": self.offset_ms,
+            "processed_ms": self.processed_ms,
             "channels": self.channels,
             "split": self.split,
             "fallback": self.fallback,
             "warnings": self.warnings,
             "ffmpeg_version": self.ffmpeg_version,
         }
+
+
+def to_original(pieces: list[tuple[int, int]], ms: int) -> int:
+    """A processed time (ms) in the original timeline: through the last piece starting at or before it."""
+    index = bisect.bisect_right([start for start, _ in pieces], ms) - 1
+    processed_start, original_start = pieces[max(index, 0)]
+    return original_start + ms - processed_start
 
 
 def demuxer(path: Path) -> str:
@@ -307,6 +334,133 @@ def _trim(paths: list[Path], config: dict[str, Any], timeout: float) -> tuple[fl
     return start, {"step": "trim_silence", "state": "done", "params": params}
 
 
+def _silence_intervals(
+    path: Path, threshold_db: float, min_silence_s: float, timeout: float
+) -> tuple[list[tuple[float, float]], float] | None:
+    """Every silence `(start_s, end_s)` `silencedetect` finds, and the file's duration; `None` on failure."""
+    result = _run(
+        *_input(path, _WAV),
+        "-af",
+        f"silencedetect=noise={threshold_db:g}dB:d={min_silence_s:g}",
+        "-f",
+        "null",
+        "-",
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        return None
+    starts = [float(v) for v in _SILENCE_START.findall(result.stderr)]
+    ends = [float(v) for v in _SILENCE_END.findall(result.stderr)]
+    with wave.open(str(path)) as audio:
+        duration = audio.getnframes() / audio.getframerate()
+    # A silence that runs to the end of the file may come without `silence_end`.
+    return [(max(0.0, s), ends[i] if i < len(ends) else duration) for i, s in enumerate(starts)], duration
+
+
+def _intersect(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The intervals where both ordered interval lists overlap."""
+    out: list[tuple[float, float]] = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        low, high = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if high > low:
+            out.append((low, high))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _kept_frames(
+    silences: list[tuple[float, float]], minimum: float, keep: float, total: int
+) -> tuple[list[tuple[int, int]], int]:
+    """The frame ranges `[first, end)` left after cutting each long silence, and the number of cuts.
+
+    Each silence at least `minimum` long keeps `keep` seconds on each side.
+    """
+    frames_per_s = 1000 / _FRAME_MS
+    kept: list[tuple[int, int]] = []
+    position = cuts = 0
+    for start, end in silences:
+        if end - start < minimum:
+            continue
+        cut_first = max(math.ceil(round((start + keep) * frames_per_s, 6)), position)
+        cut_end = min(math.floor(round((end - keep) * frames_per_s, 6)), total)
+        if cut_end <= cut_first:
+            continue
+        if cut_first > position:
+            kept.append((position, cut_first))
+        position = cut_end
+        cuts += 1
+    if position < total:
+        kept.append((position, total))
+    return kept, cuts
+
+
+def _select_filter(kept: list[tuple[int, int]]) -> str:
+    expr = "+".join(f"between(n,{first},{end - 1})" for first, end in kept)
+    return f"asetnsamples=n={_FRAME_SAMPLES}:p=0,aselect='{expr}',asetpts=N/SR/TB"
+
+
+def _keep_only(paths: list[Path], kept: list[tuple[int, int]], timeout: float) -> str | None:
+    """Rewrite every file with only the kept frames; swap them all at the end, or none (the error)."""
+    graph = _select_filter(kept)
+    script = paths[0].with_name("compact.af")
+    if len(kept) > _INLINE_PIECES:
+        script.write_text(graph)
+        filter_args = ["-filter_script:a", str(script)]
+    else:
+        filter_args = ["-af", graph]
+    compacted = [path.with_name(path.stem + ".compact.wav") for path in paths]
+    try:
+        for path, target in zip(paths, compacted, strict=True):
+            result = _run("-y", *_input(path, _WAV), *filter_args, "-c:a", "pcm_s16le", str(target), timeout=timeout)
+            if result.returncode != 0:
+                for leftover in compacted:
+                    leftover.unlink(missing_ok=True)
+                return _tail(result.stderr)
+    finally:
+        script.unlink(missing_ok=True)
+    for path, target in zip(paths, compacted, strict=True):
+        target.replace(path)
+    return None
+
+
+def _compact(paths: list[Path], config: dict[str, Any], timeout: float) -> tuple[list[tuple[int, int]], dict[str, Any]]:
+    """Cut the long silences every file shares; return the kept ranges (ms, pre-cut timeline) and the step.
+
+    The ranges are empty when nothing was cut. With split channels, a cut is only where every channel
+    is silent, so the files stay aligned; either all come out compacted, or none do.
+    """
+    compact = _enabled(config, "compact_silence")
+    if compact is None:
+        return [], {"step": "compact_silence", "state": "skipped", "reason": "disabled"}
+    threshold, minimum = float(compact["threshold_db"]), float(compact["min_silence_s"])
+    keep = float(compact["keep_s"])
+    params = {"threshold_db": threshold, "min_silence_s": minimum, "keep_s": keep}
+    found = [_silence_intervals(path, threshold, minimum, timeout) for path in paths]
+    per_channel = [f[0] for f in found if f is not None]
+    if len(per_channel) < len(paths):
+        return [], {"step": "compact_silence", "state": "failed", "error": "silencedetect failed", "params": params}
+    silences = per_channel[0]
+    for other in per_channel[1:]:
+        silences = _intersect(silences, other)
+    with wave.open(str(paths[0])) as audio:
+        total = math.ceil(audio.getnframes() / _FRAME_SAMPLES)
+    kept, cuts = _kept_frames(silences, minimum, keep, total)
+    if not cuts:
+        return [], {"step": "compact_silence", "state": "skipped", "reason": "no_silence", "params": params}
+    if not kept:
+        return [], {"step": "compact_silence", "state": "skipped", "reason": "all_silence", "params": params}
+    error = _keep_only(paths, kept, timeout)
+    if error is not None:
+        return [], {"step": "compact_silence", "state": "failed", "error": error, "params": params}
+    removed = (total - sum(end - first for first, end in kept)) * _FRAME_MS
+    step = {"step": "compact_silence", "state": "done", "params": params, "cuts": cuts, "removed_ms": removed}
+    return [(first * _FRAME_MS, end * _FRAME_MS) for first, end in kept], step
+
+
 def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: str | None) -> PreprocessResult:
     """Process `src` for the ASR; without a configuration (old server), only convert the format.
 
@@ -353,9 +507,22 @@ def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: s
     steps += chain_steps
     offset, trim_step = _trim(paths, config, timeout)
     steps.append(trim_step)
+    offset_ms = round(offset * 1000)
+    kept, compact_step = _compact(paths, config, timeout)
+    steps.append(compact_step)
+    time_map: list[tuple[int, int]] = []
+    processed = 0
+    for start, end in kept:
+        time_map.append((processed, start + offset_ms))
+        processed += end - start
+    with wave.open(str(paths[0])) as audio:
+        processed_ms = round(audio.getnframes() * 1000 / audio.getframerate())
     return PreprocessResult(
         paths=paths,
-        offset_ms=round(offset * 1000),
+        # The first piece's original start: the trim, plus a leading cut when there was no trim.
+        offset_ms=time_map[0][1] if time_map else offset_ms,
+        time_map=time_map,
+        processed_ms=processed_ms,
         channels=channels,
         split=len(paths) > 1,
         fallback=fallback,

@@ -135,6 +135,7 @@ def test_everything_off_only_converts(tmp_path: Path):
         "denoise": "skipped",
         "loudnorm": "skipped",
         "trim_silence": "skipped",
+        "compact_silence": "skipped",
     }
     assert result.offset_ms == 0
     assert _wav(result.paths[0])[2] == pytest.approx(7.0, abs=0.2)
@@ -173,6 +174,134 @@ def test_trim_that_fails_on_one_channel_trims_none(tmp_path: Path, monkeypatch: 
     # Both channels stay whole (4 s), and no temporary is left.
     assert [round(_wav(path)[2]) for path in result.paths] == [4, 4]
     assert not list(tmp_path.glob("*.trim.wav"))
+
+
+COMPACT = {**CONFIG, "compact_silence": {"enabled": True, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5}}
+# 2 s of tone, 10 s of silence, 2 s of tone: one interior silence, nothing to trim at the edges.
+GAP = (
+    "sine=f=300:r=44100:d=2,volume=0.5[a];anullsrc=r=44100:cl=mono:d=10[b];"
+    "sine=f=300:r=44100:d=2,volume=0.5[c];[a][b][c]concat=n=3:v=0:a=1"
+)
+
+
+def _onsets(path: Path) -> list[float]:
+    """Where the tone comes back after each silence (s), measured on a processed WAV."""
+    detect = ["-i", str(path), "-af", "silencedetect=noise=-40dB:d=0.3", "-f", "null", "-"]
+    result = subprocess.run(  # noqa: S603
+        ["ffmpeg", "-hide_banner", "-nostdin", *detect],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [float(v) for v in module._SILENCE_END.findall(result.stderr)]
+
+
+@needs_ffmpeg
+def test_compacts_the_interior_silence_and_maps_back_to_the_original(tmp_path: Path):
+    src = _make(tmp_path / "gap.ogg", GAP)
+    reference_dir = tmp_path / "reference"
+    reference_dir.mkdir()
+    # The same chain without the compaction: the tone's onset in the original timeline.
+    reference = preprocess(src, reference_dir, CONFIG, None)
+    (original_onset,) = _onsets(reference.paths[0])
+    original_onset_ms = reference.pieces()[0][1] + round(original_onset * 1000)
+
+    result = preprocess(src, tmp_path, COMPACT, None)
+    (path,) = result.paths
+    # 2 s of tone, 0.5 s + 0.5 s of the silence and 2 s of tone.
+    assert _wav(path)[2] == pytest.approx(5.0, abs=0.3)
+    step = _steps(result)["compact_silence"]
+    assert (step["state"], step["cuts"]) == ("done", 1)
+    assert step["removed_ms"] == pytest.approx(9000, abs=300)
+    assert step["params"] == {"threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5}
+    assert len(result.time_map) == 2
+    (onset,) = _onsets(path)
+    assert module.to_original(result.pieces(), round(onset * 1000)) == pytest.approx(original_onset_ms, abs=20)
+    assert original_onset_ms == pytest.approx(12_000, abs=150)
+    # The duration stays the original's.
+    assert result.duration_ms == pytest.approx(14_000, abs=100)
+    assert not list(tmp_path.glob("*.compact.wav"))
+
+
+@needs_ffmpeg
+def test_split_channels_cut_only_where_every_channel_is_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Left: tone, 10 s of silence, tone. Right: tone, 4 s silence, tone, 4 s silence, tone.
+    graph = (
+        "sine=f=300:r=44100:d=2[l1];anullsrc=r=44100:cl=mono:d=10[l2];sine=f=300:r=44100:d=2[l3];"
+        "[l1][l2][l3]concat=n=3:v=0:a=1[l];"
+        "sine=f=900:r=44100:d=2[r1];anullsrc=r=44100:cl=mono:d=4[r2];sine=f=900:r=44100:d=2[r3];"
+        "anullsrc=r=44100:cl=mono:d=4[r4];sine=f=900:r=44100:d=2[r5];"
+        "[r1][r2][r3][r4][r5]concat=n=5:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo"
+    )
+    src = _make(tmp_path / "stereo.ogg", graph)
+    # The filter script path, as for a recording with very many cuts.
+    monkeypatch.setattr(module, "_INLINE_PIECES", 1)
+    result = preprocess(src, tmp_path, COMPACT, None)
+    assert result.split is True
+    step = _steps(result)["compact_silence"]
+    # Two 4 s silences shared by both channels, each down to 1 s: 14 s become 8 s.
+    assert (step["state"], step["cuts"]) == ("done", 2)
+    durations = [_wav(path)[2] for path in result.paths]
+    assert durations[0] == pytest.approx(8.0, abs=0.3)
+    assert len({round(d, 2) for d in durations}) == 1
+    assert len(result.time_map) == 3
+    assert not list(tmp_path.glob("compact.af"))
+
+
+@needs_ffmpeg
+def test_compaction_that_fails_on_one_channel_compacts_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    graph = (
+        "sine=f=300:r=44100:d=2[l1];anullsrc=r=44100:cl=mono:d=10[l2];sine=f=300:r=44100:d=2[l3];"
+        "[l1][l2][l3]concat=n=3:v=0:a=1[l];"
+        "sine=f=900:r=44100:d=2[r1];anullsrc=r=44100:cl=mono:d=10[r2];sine=f=900:r=44100:d=2[r3];"
+        "[r1][r2][r3]concat=n=3:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo"
+    )
+    src = _make(tmp_path / "stereo.ogg", graph)
+    real_run = module._run
+    compactions: list[str] = []
+
+    def second_compaction_fails(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if any("aselect" in arg for arg in args):
+            compactions.append(args[-1])
+            if len(compactions) == 2:
+                return subprocess.CompletedProcess(args, 1, "", "simulated failure")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_run", second_compaction_fails)
+    result = preprocess(src, tmp_path, COMPACT, None)
+    assert len(compactions) == 2
+    step = _steps(result)["compact_silence"]
+    assert (step["state"], step["error"]) == ("failed", "simulated failure")
+    assert result.time_map == []
+    # Both channels stay whole (14 s), and no temporary is left.
+    assert [round(_wav(path)[2]) for path in result.paths] == [14, 14]
+    assert not list(tmp_path.glob("*.compact.wav"))
+
+
+def test_kept_frames_cut_each_long_silence_down_to_keep_per_side():
+    # 20 s of audio (2000 frames of 10 ms); silences of 10 s, 2 s (too short) and 4 s up to the end.
+    kept, cuts = module._kept_frames([(2.0, 12.0), (13.0, 15.0), (16.0, 20.0)], 3.0, 0.5, 2000)
+    assert (kept, cuts) == ([(0, 250), (1150, 1650), (1950, 2000)], 2)
+    # Nothing long enough: one piece, no cut.
+    assert module._kept_frames([(1.0, 2.0)], 3.0, 0.5, 2000) == ([(0, 2000)], 0)
+    # A leading silence (no trim) is cut down too.
+    assert module._kept_frames([(0.0, 5.0)], 3.0, 0.5, 2000) == ([(0, 50), (450, 2000)], 1)
+
+
+def test_intersection_keeps_only_the_shared_silence():
+    left = [(2.0, 12.0)]
+    right = [(2.0, 6.0), (8.0, 14.0)]
+    assert module._intersect(left, right) == [(2.0, 6.0), (8.0, 12.0)]
+    assert module._intersect(left, []) == []
+
+
+def test_to_original_maps_through_the_piece_a_time_falls_in():
+    pieces = [(0, 2000), (2500, 11_500)]
+    assert module.to_original(pieces, 0) == 2000
+    assert module.to_original(pieces, 2499) == 4499
+    # Exactly on a cut boundary: the piece that starts there.
+    assert module.to_original(pieces, 2500) == 11_500
+    assert module.to_original(pieces, 3000) == 12_000
 
 
 ACCEPTED = {

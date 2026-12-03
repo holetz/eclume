@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.32.0
+  version: 2.33.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -10962,11 +10962,11 @@ components:
     PreprocessingSettings:
       description: 'Audio processing before transcription, by the GPU worker, in a fixed order: split
 
-        channels, reduce noise, normalize loudness and trim the silence at the start and end. The
+        channels, reduce noise, normalize loudness, trim the silence at the start and end, and
 
-        conversion to 16 kHz mono is always done and has no key. Timestamps remain those of the
+        compact the long silences inside. The conversion to 16 kHz mono is always done and has no
 
-        original audio.
+        key. Timestamps remain those of the original audio.
 
         '
       type: object
@@ -10974,6 +10974,7 @@ components:
       - denoise
       - loudnorm
       - trim_silence
+      - compact_silence
       - split_channels
       properties:
         denoise:
@@ -11039,6 +11040,34 @@ components:
               type: number
               minimum: -80
               maximum: -20
+        compact_silence:
+          description: Since 2.33.0. Cuts every silence at least `min_silence_s` long inside the audio
+            down to `keep_s` on each side, where every channel is silent; the worker maps the timestamps
+            back to the original audio.
+          type: object
+          required:
+          - enabled
+          - threshold_db
+          - min_silence_s
+          - keep_s
+          properties:
+            enabled:
+              type: boolean
+            threshold_db:
+              description: Below this level, measured after loudness normalization, it is silence.
+              type: number
+              minimum: -80
+              maximum: -20
+            min_silence_s:
+              description: Minimum silence to compact.
+              type: number
+              minimum: 1
+              maximum: 60
+            keep_s:
+              description: Silence kept on each side of a cut.
+              type: number
+              minimum: 0
+              maximum: 5
         split_channels:
           description: One channel per person (stereo recording of two sources); duplicated mono is skipped.
           type: object
@@ -11234,6 +11263,30 @@ components:
                   type: number
                   minimum: -80
                   maximum: -20
+            compact_silence:
+              description: Since 2.33.0. Cuts every silence at least `min_silence_s` long inside the audio
+                down to `keep_s` on each side, where every channel is silent; the worker maps the timestamps
+                back to the original audio.
+              type: object
+              additionalProperties: false
+              properties:
+                enabled:
+                  type: boolean
+                threshold_db:
+                  description: Below this level, measured after loudness normalization, it is silence.
+                  type: number
+                  minimum: -80
+                  maximum: -20
+                min_silence_s:
+                  description: Minimum silence to compact.
+                  type: number
+                  minimum: 1
+                  maximum: 60
+                keep_s:
+                  description: Silence kept on each side of a cut.
+                  type: number
+                  minimum: 0
+                  maximum: 5
             split_channels:
               description: One channel per person (stereo recording of two sources); duplicated mono is
                 skipped.
@@ -15810,6 +15863,11 @@ components:
             enabled: true
             min_silence_s: 3
             threshold_db: -50
+          compact_silence:
+            enabled: true
+            threshold_db: -40
+            min_silence_s: 3
+            keep_s: 0.5
           split_channels:
             enabled: false
         quotas:
@@ -15834,6 +15892,8 @@ components:
             strength: 0.4
           trim_silence:
             enabled: false
+          compact_silence:
+            threshold_db: -45
         retention:
           audio_max_days: 90
     AgentProviderPage:
