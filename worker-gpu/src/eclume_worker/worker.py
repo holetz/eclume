@@ -1,5 +1,7 @@
 """arq `WorkerSettings` for the GPU worker: `eclume:gpu` queue, one job at a time.
 
+Dictations arrive beside the queue (`dictation.py`), so they do not wait for the running job.
+
 ```bash
 arq eclume_worker.worker.WorkerSettings
 ```
@@ -25,6 +27,7 @@ from eclume_engines.logs import configure_logs
 from eclume_engines.queue_codec import deserialize
 from eclume_engines.vram import VramMonitor
 from eclume_worker.config import GPU_QUEUE, WorkerConfig
+from eclume_worker.dictation import serve_dictations
 from eclume_worker.health import heartbeat_loop, withdraw
 from eclume_worker.jobs import EngineRegistry, transcribe
 from eclume_worker.storage import ArtifactStore
@@ -36,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 CONFIG = WorkerConfig.from_env()
 IDLE_CHECK_SECONDS = 30.0
+# How long the shutdown waits for the dictation in flight.
+DICTATION_DRAIN_S = 60.0
 
 
 def _rss_mb() -> float:
@@ -72,7 +77,7 @@ async def idle_unloader(
         await asyncio.sleep(every)
         if await asyncio.to_thread(registry.unload_if_idle, idle_seconds):
             logger.info("models unloaded after %.0f s idle", idle_seconds)
-            if recycle and "torch" in sys.modules and not registry.busy:
+            if recycle and "torch" in sys.modules and not (registry.busy or registry.dictating):
                 logger.info("recycling the process to give the memory back (RSS %.0f MiB)", _rss_mb())
                 terminate()
                 return
@@ -88,10 +93,16 @@ async def startup(ctx: dict[str, Any]) -> None:
         idle_unloader(registry, CONFIG.model_idle_seconds, recycle=CONFIG.recycle_on_idle)
     )
     ctx["heartbeat_task"] = asyncio.create_task(heartbeat_loop(ctx["redis"], CONFIG, registry, VramMonitor()))
+    ctx["dictation_stop"] = stop = asyncio.Event()
+    ctx["dictation_task"] = asyncio.create_task(serve_dictations(ctx["redis"], CONFIG, registry, stop))
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
-    """Stop the idle unload and the heartbeat, withdraw the heartbeat and free the GPU."""
+    """Drain the dictations, stop the idle unload and the heartbeat, withdraw it and free the GPU."""
+    if "dictation_task" in ctx:
+        ctx["dictation_stop"].set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(ctx["dictation_task"], DICTATION_DRAIN_S)
     for name in ("idle_task", "heartbeat_task"):
         task = ctx.get(name)
         if task is not None:

@@ -53,6 +53,9 @@ INTERNAL_ERROR = "internal_error"
 WARN_HF_TOKEN_UNDECRYPTABLE = "hf_token_undecryptable"  # noqa: S105 — warning code, not a secret
 # How often the running job checks for the cancellation request.
 CANCEL_POLL_S = 5.0
+ENGINE_BUSY = "engine_busy"
+# How long a dictation waits to switch the engine while a meeting holds another one.
+ENGINE_SWITCH_WAIT_S = 5.0
 
 
 class JobCancelledError(Exception):
@@ -120,6 +123,8 @@ class EngineRegistry:
         self.hf_token = hf_token
         self.clock = clock
         self._lock = threading.Lock()
+        self._counter_lock = threading.Lock()
+        self._dictating = 0
         self._key: tuple[str, str | None] | None = None
         self._engine: Engine | None = None
         self._last_used = clock()
@@ -142,6 +147,11 @@ class EngineRegistry:
     def busy(self) -> bool:
         """There is a `transcribe` running (or the engine in use)."""
         return self.current_job is not None or self._lock.locked()
+
+    @property
+    def dictating(self) -> bool:
+        """There is a dictation in flight. Not part of `busy`: it takes seconds and holds no deploy."""
+        return self._dictating > 0
 
     def loaded_models(self) -> list[dict[str, Any]]:
         """The engine's resident models, for the heartbeat; engines without the method declare none."""
@@ -199,6 +209,40 @@ class EngineRegistry:
                 self._last_used = self.clock()
                 self._unloaded = False
 
+    def _dictation_engine(self, name: str, base_url: str | None) -> Engine:
+        """The resident engine, without the lock a running `transcribe` holds; switching engines needs it."""
+        key = (name, (base_url or self.config.remote_base_url) if name == "openai-compatible" else None)
+        engine = self._engine
+        if engine is not None and self._key == key:
+            return engine
+        if not self._lock.acquire(timeout=ENGINE_SWITCH_WAIT_S):
+            raise JobFailedError(ENGINE_BUSY, "another engine is transcribing")
+        try:
+            return self._get(name, base_url, None)
+        finally:
+            self._lock.release()
+
+    def dictate(
+        self, name: str, audio_path: Path, options: EngineOptions, *, base_url: str | None = None
+    ) -> tuple[str, str]:
+        """`(text, language)` of a short clip, beside whatever `transcribe` is running."""
+        with self._counter_lock:
+            self._dictating += 1
+        try:
+            engine = self._dictation_engine(name, base_url)
+            dictate = getattr(engine, "dictate", None)
+            if dictate is not None:
+                result = dictate(audio_path, options)
+                return result.text, result.language
+            # Engines without a fast path (`cpu`, `openai-compatible`) transcribe the clip as usual.
+            full = engine.transcribe(audio_path, dataclasses.replace(options, diarize=False, embeddings=False))
+            return " ".join(filter(None, (s.text.strip() for s in full.segments))), full.language
+        finally:
+            self._last_used = self.clock()
+            self._unloaded = False
+            with self._counter_lock:
+                self._dictating -= 1
+
     def unload_if_idle(self, idle_seconds: float) -> bool:
         """Unload if no job has used the engine for `idle_seconds`; it does not block a running job.
 
@@ -208,7 +252,8 @@ class EngineRegistry:
         if not self._lock.acquire(blocking=False):
             return False
         try:
-            if self._engine is None or self._unloaded or self.clock() - self._last_used < idle_seconds:
+            idle = not self.dictating and self.clock() - self._last_used >= idle_seconds
+            if self._engine is None or self._unloaded or not idle:
                 return False
             self._engine.unload()
             self._unloaded = True

@@ -42,9 +42,10 @@ def test_worker_settings_of_the_contract():
 class _Registry:
     """Minimal registry: `unload_if_idle` returns the agreed value and `busy` is fixed."""
 
-    def __init__(self, *, unloads: bool = True, busy: bool = False) -> None:
+    def __init__(self, *, unloads: bool = True, busy: bool = False, dictating: bool = False) -> None:
         self.unloads = unloads
         self.busy = busy
+        self.dictating = dictating
 
     def unload_if_idle(self, _idle_seconds: float) -> bool:
         return self.unloads
@@ -84,6 +85,7 @@ def test_idle_recycle_does_not_fire_without_torch_when_off_with_a_job_or_without
     monkeypatch.setitem(sys.modules, "torch", object())
     assert _idleness(_Registry(), recycle=False) == []  # ECLUME_RECYCLE_ON_IDLE=0
     assert _idleness(_Registry(busy=True), recycle=True) == []  # running job
+    assert _idleness(_Registry(dictating=True), recycle=True) == []  # dictation in flight
     assert _idleness(_Registry(unloads=False), recycle=True) == []  # nothing was unloaded
 
 
