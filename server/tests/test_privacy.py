@@ -65,7 +65,7 @@ def _by_purpose(client: TestClient) -> dict[str, dict]:
 def test_default_everything_on_the_server_and_agents_disabled(admin: Api, client: TestClient):
     del admin
     destinations = _by_purpose(client)
-    assert list(destinations) == ["transcription", "summaries", "fields", "chat", "agenda_detection"]
+    assert list(destinations) == ["transcription", "summaries", "fields", "chat", "agenda_detection", "dictation"]
     assert destinations["transcription"] == {"purpose": "transcription", "location": "server", "processor": None}
     assert {item["location"] for purpose, item in destinations.items() if purpose != "transcription"} == {"disabled"}
 

@@ -9,3 +9,4 @@ in [../code/](../code/index.md). One standard per file; each with `type: standar
 
 * [contrato-v1.md](contrato-v1.md) — the API v1 conventions (session and PAT with scopes, errors, pagination, S3 multipart upload, transcription) and the additive-only evolution rule
 * [jobs-transcricao.md](jobs-transcricao.md) — the job contract between the server and the GPU worker: arq queues, `transcribe` with audio preprocessing, artifacts in the bucket, `ingest_transcript`/`transcription_failed`, progress and idempotency
+* [dictation.md](dictation.md) — the synchronous dictation path: `/dictation/*`, request/reply over Redis pub/sub with the GPU and CPU workers, nothing of audio or text stored, limits and the rewrite templates

@@ -40,6 +40,11 @@ const errors: Catalog<typeof en> = {
     action_not_proposed: 'O agente não propôs esta ação.',
     action_expired: 'Esta ação expirou. Peça de novo ao agente.',
     action_cancelled: 'Esta ação foi cancelada.',
+    audio_too_long: 'O áudio é mais longo do que o ditado aceita (120 segundos).',
+    dictation_unavailable: 'O ditado está indisponível agora. Tente de novo em instantes.',
+    rewrite_unavailable: 'A reescrita está indisponível. Peça à administração que configure o provedor.',
+    rewrite_failed: 'A reescrita falhou. Tente de novo.',
+    shortcut_taken: 'Outro modelo já usa este atalho.',
     error: 'Algo deu errado.',
   },
   validation: {

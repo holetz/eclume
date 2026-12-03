@@ -19,7 +19,7 @@ export function usePrivacy(revision?: string | number) {
 }
 
 type Purpose = DataDestination['purpose']
-const PURPOSES: readonly Purpose[] = ['transcription', 'summaries', 'fields', 'chat', 'agenda_detection']
+const PURPOSES: readonly Purpose[] = ['transcription', 'summaries', 'fields', 'chat', 'agenda_detection', 'dictation']
 
 /** The purpose in words, in the active locale: each read goes through the catalog. */
 export const PURPOSE_LABEL: Readonly<Record<Purpose, string>> = Object.defineProperties(

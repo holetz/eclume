@@ -1,0 +1,417 @@
+"""Dictation: templates, the synchronous transcription and the rewrite (holetz/eclume#433).
+
+End to end through the real Redis: the API publishes, a fake GPU worker answers on the GPU channel and
+the real rewrite listener of the CPU worker answers with fake agents.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import secrets
+import threading
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from eclume_engines import rpc
+from eclume_server import dictation
+from eclume_server.agents import base as codes
+from eclume_server.agents.base import ProviderError
+from eclume_server.agents.prompting import REWRITE_SYSTEM
+from eclume_server.db.migrate import migrate
+from eclume_server.db.session import make_engine
+from eclume_server.limits import DICTATION_AUDIO_LIMIT
+from eclume_server_testing.api import override_quotas
+from eclume_server_testing.fakes import FakeAgents
+from eclume_server_testing.harness import DATABASE_URL, run
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from fastapi.testclient import TestClient
+
+    from eclume_server.config import Settings
+    from eclume_server_testing.api import Account, Api
+    from eclume_server_testing.harness import Services
+
+TRANSCRIPTIONS = "/api/v1/dictation/transcriptions"
+TEMPLATES = "/api/v1/dictation/templates"
+REWRITE = "/api/v1/dictation/rewrite"
+CLIP = b"OggS" + b"\x01" * 2000
+WAV = {"content-type": "audio/wav"}
+SAID = "manda pro time que a reunião mudou"
+PROVIDER = {"name": "Claude (servidor)", "kind": "claude-cli", "model": "sonnet"}
+
+
+@dataclass
+class Gpu:
+    """The fake GPU worker: records the requests and answers `reply`."""
+
+    reply: dict[str, Any] = field(
+        default_factory=lambda: {"ok": True, "text": SAID, "language": "pt", "duration_ms": 4200}
+    )
+    calls: list[tuple[dict[str, Any], bytes]] = field(default_factory=list)
+
+    async def handle(self, header: dict[str, Any], body: bytes) -> dict[str, Any]:
+        """Answer a GPU request."""
+        self.calls.append((header["options"], body))
+        return self.reply
+
+
+@contextlib.contextmanager
+def listening(settings: Settings, *, gpu: Gpu | None = None, agents: FakeAgents | None = None) -> Iterator[None]:
+    """Run the given listeners in a thread, over the session's Redis, until the block ends."""
+    ready, stop = threading.Event(), threading.Event()
+
+    async def main() -> None:
+        redis = Redis.from_url(settings.redis_url)
+        engine = make_engine(settings.database_url)
+        done = asyncio.Event()
+        tasks: list[asyncio.Task[None]] = []
+        channels = []
+        rewrites = None
+        try:
+            if gpu is not None:
+                tasks.append(asyncio.create_task(rpc.serve(redis, dictation.ASR_CHANNEL, gpu.handle, stop=done)))
+                channels.append(dictation.ASR_CHANNEL)
+            if agents is not None:
+                ctx = {"redis": redis, "engine": engine, "settings": settings, "provider_factory": agents}
+                rewrites = dictation.RewriteListener(ctx)
+                channels.append(dictation.REWRITE_CHANNEL)
+            while not all(count for _, count in await redis.pubsub_numsub(*channels)):  # noqa: ASYNC110 — polls Redis
+                await asyncio.sleep(0.02)
+            ready.set()
+            await asyncio.to_thread(stop.wait)
+        finally:
+            done.set()
+            await asyncio.gather(*tasks)
+            if rewrites is not None:
+                await rewrites.close()
+            await redis.aclose()
+            await engine.dispose()
+
+    thread = threading.Thread(target=lambda: asyncio.run(main()))
+    thread.start()
+    try:
+        assert ready.wait(10), "the listeners did not subscribe"
+        yield
+    finally:
+        stop.set()
+        thread.join(30)
+
+
+@pytest.fixture
+def member(make_user: Callable[..., Account]) -> Account:
+    return make_user()
+
+
+@pytest.fixture
+def api(admin: Api, member: Account, as_user: Callable[[Account], Api]) -> Api:
+    """A user's session on a platform with a provider that holds the `dictation` purpose."""
+    created = admin.post("/api/v1/admin/agent-providers", json={**PROVIDER, "used_for": ["dictation"]})
+    assert created.status_code == 201, created.text
+    return as_user(member)
+
+
+def _templates(api: Api, **headers: str) -> list[dict[str, Any]]:
+    response = api.get(TEMPLATES, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def _agent_requests(api: Api) -> int:
+    return api.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"]
+
+
+def test_defaults_are_seeded_once_in_the_account_locale(api: Api):
+    assert api.patch("/api/v1/me/locale", json={"locale": "pt-BR"}).status_code == 200
+    seeded = _templates(api)
+    assert [(t["name"], t["shortcut"], t["position"]) for t in seeded] == [
+        ("E-mail corporativo", 2, 0),
+        ("Prompt para uma LLM", 3, 1),
+    ]
+    assert _templates(api) == seeded
+    for template in seeded:
+        assert api.delete(f"{TEMPLATES}/{template['id']}").status_code == 204
+    assert _templates(api) == []
+
+
+def test_defaults_follow_accept_language_and_leave_a_taken_shortcut(api: Api):
+    mine = api.post(TEMPLATES, json={"name": "Mine", "instruction": "Shorten it.", "shortcut": 2})
+    assert mine.status_code == 201, mine.text
+    names = [(t["name"], t["shortcut"]) for t in _templates(api, **{"Accept-Language": "en-US"})]
+    assert names == [("Mine", 2), ("Corporate e-mail", None), ("Prompt for an LLM", 3)]
+
+
+def test_template_crud_and_shortcut_conflicts(api: Api):
+    first, second = _templates(api)
+    created = api.post(TEMPLATES, json={"name": " Ata ", "instruction": "Em tópicos.", "shortcut": 4})
+    assert created.status_code == 201, created.text
+    assert (created.json()["name"], created.json()["position"]) == ("Ata", 2)
+    taken = api.post(TEMPLATES, json={"name": "Outra", "instruction": "x", "shortcut": first["shortcut"]})
+    assert (taken.status_code, taken.json()["code"]) == (409, "shortcut_taken")
+    url = f"{TEMPLATES}/{second['id']}"
+    taken = api.patch(url, json={"shortcut": 4})
+    assert (taken.status_code, taken.json()["code"]) == (409, "shortcut_taken")
+    changed = api.patch(url, json={"shortcut": None, "name": "Prompt"})
+    assert (changed.json()["shortcut"], changed.json()["name"]) == (None, "Prompt")
+    for body in ({}, {"name": None}, {"name": "  "}, {"shortcut": 1}, {"outro": 1}):
+        assert api.patch(url, json=body).status_code == 422, body
+    for body in ({"name": "a"}, {"name": " ", "instruction": "x"}, {"name": "a", "instruction": "x" * 4001}):
+        assert api.post(TEMPLATES, json=body).status_code == 422, body
+
+
+def test_template_ceiling(api: Api, services: Services, member: Account):
+    async def fill(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(
+            text(
+                "INSERT INTO dictation_templates (owner_id, name, instruction, position) "
+                "SELECT :owner, 'n' || n, 'i', n FROM generate_series(1, 50) n"
+            ),
+            {"owner": member.user_id},
+        )
+
+    run(services.sql(fill))
+    over = api.post(TEMPLATES, json={"name": "a", "instruction": "x"})
+    assert (over.status_code, over.json()["code"]) == (409, "conflict")
+
+
+def test_templates_belong_to_their_account_and_follow_the_scopes(
+    api: Api, make_user: Callable[..., Account], as_user: Callable[[Account], Api]
+):
+    template = _templates(api)[0]
+    stranger = as_user(make_user())
+    url = f"{TEMPLATES}/{template['id']}"
+    assert stranger.patch(url, json={"name": "x"}).status_code == 404
+    assert stranger.delete(url).status_code == 404
+    assert stranger.post(REWRITE, json={"template_id": template["id"], "text": "a"}).status_code == 404
+    assert template["id"] not in {item["id"] for item in _templates(stranger)}
+    reader = api.pat("recordings:read")
+    assert len(_templates(reader)) == 2
+    assert reader.post(TEMPLATES, json={"name": "a", "instruction": "x"}).status_code == 403
+    assert reader.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 403
+    assert api.pat("people:read").get(TEMPLATES).status_code == 403
+
+
+def test_transcribes_with_the_account_language_and_vocabulary_and_stores_nothing(
+    api: Api, services: Services, member: Account
+):
+    api.patch("/api/v1/me/transcription", json={"language": "pt-BR"})
+    assert api.post("/api/v1/people", json={"name": "Fulana Teste"}).status_code == 201
+    gpu = Gpu()
+    with listening(services.settings, gpu=gpu):
+        response = api.pat("recordings:write").post(TRANSCRIPTIONS, content=CLIP, headers=WAV)
+        assert response.status_code == 200, response.text
+        api.patch("/api/v1/me/transcription", json={"language": "auto"})
+        assert api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 200
+    body = response.json()
+    assert body.pop("processing_ms") >= 0
+    assert body == {
+        "text": SAID,
+        "language": "pt",
+        "duration_ms": 4200,
+        "template_id": None,
+        "rewritten_text": None,
+        "rewrite_error": None,
+    }
+    (options, audio), (automatic, _) = gpu.calls
+    assert audio == CLIP
+    assert options["language"] == "pt"
+    assert automatic["language"] is None
+    assert options["vocabulary"] == ["Fulana Teste"]
+    assert set(options) == {"engine", "language", "model", "compute_type", "endpoint_url", "vocabulary"}
+
+    async def count(conn: Any) -> int:  # noqa: ANN401
+        query = text("SELECT count(*) FROM recordings WHERE owner_id = :owner")
+        return (await conn.execute(query, {"owner": member.user_id})).scalar_one()
+
+    assert run(services.sql(count)) == 0
+
+
+@pytest.mark.parametrize(
+    ("error_code", "status", "code"),
+    [
+        ("audio_decode_failed", 415, "unsupported_media_type"),
+        ("audio_too_long", 422, "audio_too_long"),
+        ("engine_busy", 503, "dictation_unavailable"),
+        ("asr_failed", 503, "dictation_unavailable"),
+    ],
+)
+def test_gpu_failures_become_problems(api: Api, services: Services, error_code: str, status: int, code: str):
+    with listening(services.settings, gpu=Gpu(reply={"ok": False, "error_code": error_code})):
+        response = api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)
+    assert (response.status_code, response.json()["code"]) == (status, code)
+
+
+def test_without_a_gpu_worker_the_answer_is_immediate_503(api: Api):
+    response = api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)
+    assert (response.status_code, response.json()["code"]) == (503, "dictation_unavailable")
+
+
+def test_refuses_what_is_not_a_short_clip(api: Api, client: TestClient):
+    del client
+    for content, headers in ((CLIP, {"content-type": "application/octet-stream"}), (b"", WAV)):
+        response = api.post(TRANSCRIPTIONS, content=content, headers=headers)
+        assert response.status_code == 415, response.text
+    large = api.post(TRANSCRIPTIONS, content=b"x" * (DICTATION_AUDIO_LIMIT + 1), headers=WAV)
+    assert (large.status_code, large.json()["code"]) == (413, "payload_too_large")
+    unknown = api.post(f"{TRANSCRIPTIONS}?template_id={'0' * 32}", content=CLIP, headers=WAV)
+    assert unknown.status_code == 404
+
+
+def test_a_clip_above_the_default_body_ceiling_is_accepted(api: Api, services: Services):
+    gpu = Gpu()
+    clip = b"x" * DICTATION_AUDIO_LIMIT
+    with listening(services.settings, gpu=gpu):
+        assert api.post(TRANSCRIPTIONS, content=clip, headers=WAV).status_code == 200
+    assert len(gpu.calls[0][1]) == DICTATION_AUDIO_LIMIT
+
+
+def test_out_of_gpu_minutes_is_403(api: Api, services: Services):
+    override_quotas(services, api, {"gpu_minutes_24h": 0})
+    response = api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)
+    assert (response.status_code, response.json()["quota"]) == (403, "gpu_minutes_24h")
+
+
+def test_transcribes_and_rewrites_in_one_request(api: Api, services: Services):
+    template = _templates(api)[0]
+    agents = FakeAgents(replies={"summaries": ["  Prezados, a reunião mudou.  "]})
+    with listening(services.settings, gpu=Gpu(), agents=agents):
+        response = api.post(f"{TRANSCRIPTIONS}?template_id={template['id']}", content=CLIP, headers=WAV)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["text"], body["rewritten_text"]) == (SAID, "Prezados, a reunião mudou.")
+    assert (body["template_id"], body["rewrite_error"]) == (template["id"], None)
+    [(config, system, prompt)] = agents.calls
+    assert (config.name, system) == (PROVIDER["name"], REWRITE_SYSTEM)
+    assert template["instruction"] in prompt
+    assert SAID in prompt
+    assert _agent_requests(api) == 1
+
+
+def test_silence_is_not_rewritten(api: Api, services: Services):
+    template = _templates(api)[0]
+    gpu = Gpu(reply={"ok": True, "text": " ", "language": "pt", "duration_ms": 900})
+    with listening(services.settings, gpu=gpu):
+        body = api.post(f"{TRANSCRIPTIONS}?template_id={template['id']}", content=CLIP, headers=WAV).json()
+    assert (body["text"], body["rewritten_text"], body["rewrite_error"]) == ("", None, None)
+    assert _agent_requests(api) == 0
+
+
+@pytest.mark.parametrize(
+    ("provider_code", "status", "code"),
+    [
+        (codes.PROVIDER_UNAVAILABLE, 502, "rewrite_failed"),
+        (codes.PROVIDER_NOT_CONFIGURED, 503, "rewrite_unavailable"),
+    ],
+)
+def test_a_failed_rewrite_is_refunded_and_keeps_the_raw_text(
+    api: Api, services: Services, provider_code: str, status: int, code: str
+):
+    template = _templates(api)[0]
+    agents = FakeAgents(errors=[ProviderError(provider_code, "x"), ProviderError(provider_code, "x")])
+    with listening(services.settings, gpu=Gpu(), agents=agents):
+        alone = api.post(REWRITE, json={"template_id": template["id"], "text": "oi"})
+        combined = api.post(f"{TRANSCRIPTIONS}?template_id={template['id']}", content=CLIP, headers=WAV)
+    assert (alone.status_code, alone.json()["code"]) == (status, code)
+    assert combined.status_code == 200, combined.text
+    assert (combined.json()["text"], combined.json()["rewritten_text"]) == (SAID, None)
+    assert combined.json()["rewrite_error"] == code
+    assert _agent_requests(api) == 0
+
+
+def test_rewrite(api: Api, services: Services):
+    template = _templates(api)[0]
+    with listening(services.settings, agents=FakeAgents(replies={"summaries": ["Prezados."]})):
+        response = api.post(REWRITE, json={"template_id": template["id"], "text": "oi pessoal"})
+    assert response.json() == {"template_id": template["id"], "text": "Prezados."}
+    assert _agent_requests(api) == 1
+    for body in ({"template_id": template["id"], "text": " "}, {"template_id": template["id"], "text": "x" * 20001}):
+        assert api.post(REWRITE, json=body).status_code == 422
+
+
+def test_rewrite_without_listener_or_provider_or_quota(api: Api, admin: Api, services: Services):
+    template = _templates(api)[0]
+    body = {"template_id": template["id"], "text": "oi"}
+    silent = api.post(REWRITE, json=body)
+    assert (silent.status_code, silent.json()["code"]) == (503, "rewrite_unavailable")
+    assert _agent_requests(api) == 0
+    override_quotas(services, api, {"agent_requests_24h": 0})
+    over = api.post(REWRITE, json=body)
+    assert (over.status_code, over.json()["quota"]) == (403, "agent_requests_24h")
+    [provider] = admin.get("/api/v1/admin/agent-providers").json()["items"]
+    assert admin.delete(f"/api/v1/admin/agent-providers/{provider['id']}").status_code == 204
+    missing = api.post(REWRITE, json=body)
+    assert (missing.status_code, missing.json()["code"]) == (503, "rewrite_unavailable")
+
+
+def test_requests_per_minute_are_limited(api: Api, services: Services, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(services.settings, "dictation_requests_per_minute", 2)
+    statuses = [api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code for _ in range(3)]
+    assert statuses == [503, 503, 429]
+
+
+def test_the_agent_worker_answers_rewrites_while_it_runs(services: Services):
+    from eclume_server.worker import agent_worker_settings  # noqa: PLC0415
+
+    async def go() -> list[int]:
+        params = agent_worker_settings(services.settings)
+        redis = Redis.from_url(services.settings.redis_url)
+        ctx = dict(params["ctx"]) | {"redis": redis}
+        seen = []
+        try:
+            await params["on_startup"](ctx)
+            for expected in (1, 0):
+                for _ in range(200):
+                    [(_, count)] = await redis.pubsub_numsub(dictation.REWRITE_CHANNEL)
+                    if count == expected:
+                        break
+                    await asyncio.sleep(0.02)
+                seen.append(count)
+                if expected:
+                    await params["on_shutdown"](ctx)
+        finally:
+            await redis.aclose()
+        return seen
+
+    assert run(go()) == [1, 0]
+
+
+def test_migration_gives_dictation_to_the_summaries_provider(services: Services):
+    database = f"eclume_mig037_{secrets.token_hex(4)}"
+    target = DATABASE_URL.rsplit("/", 1)[0] + f"/{database}"
+    seed = (
+        "INSERT INTO agent_providers (name, kind, model, used_for) VALUES "
+        "('resumos', 'claude-cli', 'm', '{summaries,fields}'), ('chat', 'claude-cli', 'm', '{chat}')"
+    )
+
+    async def admin(statement: str) -> None:
+        engine = create_async_engine(DATABASE_URL, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text(statement))
+        finally:
+            await engine.dispose()
+
+    async def go() -> list[tuple[str, list[str]]]:
+        await admin(f'CREATE DATABASE "{database}"')
+        engine = create_async_engine(target)
+        try:
+            await migrate(engine, until="036_recording_splits")
+            async with engine.begin() as conn:
+                await conn.execute(text(seed))
+            assert await migrate(engine, until="037_dictation") == ["037_dictation"]
+            async with engine.connect() as conn:
+                rows = await conn.execute(text("SELECT name, used_for FROM agent_providers ORDER BY name"))
+                return [(name, used_for) for name, used_for in rows]
+        finally:
+            await engine.dispose()
+            await admin(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
+
+    del services  # only for the test services check
+    assert run(go()) == [("chat", ["chat"]), ("resumos", ["summaries", "fields", "dictation"])]

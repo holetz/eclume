@@ -68,7 +68,7 @@ export function AgentsPage() {
         </p>
       )}
       <ExternalDataNotice
-        purposes={['summaries', 'fields', 'chat', 'agenda_detection']}
+        purposes={['summaries', 'fields', 'chat', 'agenda_detection', 'dictation']}
         revision={providers.dataUpdatedAt}
       />
       {providers.isSuccess && items.length === 0 && <p className="text-muted">{t('agents.none')}</p>}

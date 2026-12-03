@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     # Slots of the agent worker (`eclume:agents`): how many agent calls run together.
     agent_max_jobs: int = 4
 
+    # Dictation: requests per minute per account, and how long the API waits for the GPU worker's text
+    # (a cold model load takes ~15 s) and for the CPU worker's rewrite.
+    dictation_requests_per_minute: int = 30
+    dictation_asr_timeout_s: float = 45
+    dictation_rewrite_timeout_s: float = 60
+
     upload_part_size: int = 8 * 1024 * 1024
     upload_ttl_days: int = 7
     part_url_ttl_seconds: int = 3600

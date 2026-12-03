@@ -300,6 +300,7 @@ def run_cpu(
             # No wait between attempts: the worker in burst mode would wait for the postponement in real time.
             params["ctx"] = params["ctx"] | {
                 "provider_factory": agents,
+                "rewrite_listener": False,
                 "audio_cutter": cutter,
                 "retry_delays": (0, 0),
                 "gpu_retry_s": 0,

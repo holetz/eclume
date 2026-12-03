@@ -172,7 +172,7 @@ change, because the Redis DSN and the S3 keys come from the env (`ECLUME_REDIS_U
 | MinIO `eclume-gpu` (policy `eclume-fila-gpu`) | GPU worker | `GetObject` on `eclume/users/*/recordings/*/audio` and `PutObject` on `eclume/recordings/*`; does not list or delete |
 | Redis `default` | nobody | disabled (`user default off`) |
 | Redis `eclume-server` | server, CPU and agent workers | all keys, all commands except `@dangerous` (`INFO`, which arq reads at startup, comes back) |
-| Redis `eclume-gpu` | GPU worker | only `arq:*`, `eclume:gpu*`, `eclume:default`, `eclume:progress:*` and, read-only, `eclume:cancel:*`; no `@dangerous`, `@admin` or pub/sub |
+| Redis `eclume-gpu` | GPU worker | only `arq:*`, `eclume:gpu*`, `eclume:default`, `eclume:progress:*` and, read-only, `eclume:cancel:*`; no `@dangerous` or `@admin`; pub/sub (`subscribe`, `unsubscribe`, `publish`) only on the channels `eclume:gpu:dictation*` ([dictation.md](../api/dictation.md)) |
 
 - The Redis ACL is a `configs.content` interpolated from the production compose (the
   Caddyfile pattern). `minio-init` (root) creates the bucket, the users and the policies on every deploy,
@@ -190,7 +190,7 @@ change, because the Redis DSN and the S3 keys come from the env (`ECLUME_REDIS_U
 - **Each account owns what is its own.** Every content table has `owner_id` (FK to `users`,
   `ON DELETE CASCADE`): `recordings`, `uploads`, `collections`, `agenda_types`, `fields`,
   `field_values`, `pipeline_steps`, `people`, `transcription_jobs`, `transcripts`, `speakers`, `segments`, `speaker_embeddings`, `summaries`,
-  `voice_samples` and `speaker_suggestions`. On the derived ones, `owner_id` is denormalized from the
+  `voice_samples`, `speaker_suggestions` and `dictation_templates`. On the derived ones, `owner_id` is denormalized from the
   recording on write (ingestion and the creation of a job and a summary copy it).
 - **The only context is `app.user_id`** (`eclume_user()`). Every policy is a
   `LEAKPROOF` equality on the row itself: `<tabela>_own` with `USING` and `WITH CHECK`

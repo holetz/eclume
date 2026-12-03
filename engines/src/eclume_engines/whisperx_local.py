@@ -11,6 +11,9 @@ than `resident_min_free_mb` free, the ASR is unloaded; an OOM in a stage with th
 unloads it and repeats the stage once. At the end of the job the stage model leaves and the ASR
 stays, until the worker's idle unload. `keep_asr_resident=False` goes back to the single slot
 (loading a stage model unloads the previous one). Plain `fp16` is refused (NaN on the 16xx series).
+
+`dictate` runs a short clip on that resident ASR from a second thread, beside a running
+`transcribe`: CTranslate2 interleaves the two callers between batches.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import importlib
 import logging
 import statistics
 import sys
+import threading
 import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -89,6 +93,15 @@ def _hotwords(pipeline: Any, vocabulary: tuple[str, ...]) -> Iterator[None]:  # 
         pipeline.options = original
 
 
+@dataclasses.dataclass(frozen=True)
+class DictationResult:
+    """Plain text of a short clip."""
+
+    text: str
+    language: str
+    duration_s: float
+
+
 def _noop(_stage: str, _pct: float) -> None:
     return None
 
@@ -123,28 +136,36 @@ class WhisperXLocalEngine:
         # One slot per role ("asr" and "stage"): {role: (key, object, (kind, name, loaded at, VRAM))}.
         # Replaced by whole assignment: the heartbeat reads it from another thread.
         self._slots: dict[str, tuple[tuple[Any, ...], Any, tuple[str, str, str, int | None]]] = {}
+        # Held while a slot changes: `transcribe` and `dictate` run in different threads.
+        self._slot_lock = threading.RLock()
 
     # -- resident model -------------------------------------------------------------------
 
-    def _load(self, key: tuple[Any, ...], loader: Any, name: str) -> Any:  # noqa: ANN401 — WhisperX objects
+    def _load(self, key: tuple[Any, ...], loader: Any, name: str, *, evict_stage: bool = True) -> Any:  # noqa: ANN401 — WhisperX objects
+        """The model of `key`, loading it into its slot; `evict_stage=False` leaves a stage in use alone."""
         role = "asr" if key[0] == "asr" else "stage"
-        current = self._slots.get(role)
-        if current is not None and current[0] == key:
-            return current[1]
-        self._unload_role(role)
-        if role == "asr" or not self.keep_asr_resident:
-            # Single slot: the new model evicts the other. The ASR also evicts the stage, which is no longer used.
-            self._unload_role("stage" if role == "asr" else "asr")
-        elif not self._room_for_stage():
-            logger.info("Free VRAM below %d MB: unloading the resident ASR", self.resident_min_free_mb)
-            self._unload_role("asr")
-        before = self.vram.used_mb()
-        model = loader()
-        after = self.vram.used_mb()
-        vram_mb = max(0, after - before) if before is not None and after is not None else None
-        loaded_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-        self._slots = {**self._slots, role: (key, model, (_KINDS[key[0]], name, loaded_at, vram_mb))}
-        return model
+        with self._slot_lock:
+            current = self._slots.get(role)
+            if current is not None and current[0] == key:
+                return current[1]
+            self._unload_role(role)
+            if role == "asr":
+                # The ASR also evicts the stage of the previous job, which is no longer used.
+                if evict_stage:
+                    self._unload_role("stage")
+            elif not self.keep_asr_resident:
+                # Single slot: the new model evicts the other.
+                self._unload_role("asr")
+            elif not self._room_for_stage():
+                logger.info("Free VRAM below %d MB: unloading the resident ASR", self.resident_min_free_mb)
+                self._unload_role("asr")
+            before = self.vram.used_mb()
+            model = loader()
+            after = self.vram.used_mb()
+            vram_mb = max(0, after - before) if before is not None and after is not None else None
+            loaded_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+            self._slots = {**self._slots, role: (key, model, (_KINDS[key[0]], name, loaded_at, vram_mb))}
+            return model
 
     def _room_for_stage(self) -> bool:
         """Does a stage model fit with the ASR resident? Without NVML (no measure), it fits."""
@@ -152,9 +173,10 @@ class WhisperXLocalEngine:
         return free is None or free >= self.resident_min_free_mb
 
     def _unload_role(self, role: str) -> bool:
-        if role not in self._slots:
-            return False
-        self._slots = {r: slot for r, slot in self._slots.items() if r != role}
+        with self._slot_lock:
+            if role not in self._slots:
+                return False
+            self._slots = {r: slot for r, slot in self._slots.items() if r != role}
         gc.collect()
         torch = sys.modules.get("torch")
         if torch is not None and torch.cuda.is_available():
@@ -185,6 +207,53 @@ class WhisperXLocalEngine:
         self._unload_role("stage")
         self._unload_role("asr")
         return run()
+
+    # -- dictation --------------------------------------------------------------------------
+
+    def _resident_asr(self, model: str) -> Any:  # noqa: ANN401 — the WhisperX pipeline or `None`
+        """The resident ASR of `model`, whatever language and compute type loaded it."""
+        slot = self._slots.get("asr")
+        return slot[1] if slot is not None and slot[0][1] == model else None
+
+    def _dictation_asr(self, whisperx: Any, options: EngineOptions) -> Any:  # noqa: ANN401
+        model = options.model or DEFAULT_MODEL
+        # Without the lock: a dictation does not wait for the meeting job to load its aligner.
+        pipeline = self._resident_asr(model)
+        if pipeline is not None:
+            return pipeline
+        with self._slot_lock:
+            pipeline = self._resident_asr(model)
+            if pipeline is None:
+                pipeline, _ = self._load_asr(
+                    whisperx, model, self._compute_types(options, []), options.language, evict_stage=False
+                )
+            return pipeline
+
+    def dictate(self, audio_path: Path, options: EngineOptions) -> DictationResult:
+        """Text of a short clip on the resident ASR: no alignment, diarization or embeddings.
+
+        Safe beside a `transcribe` running in another thread. `options.language=None` detects it.
+        """
+        whisperx = importlib.import_module("whisperx")
+        try:
+            audio = whisperx.load_audio(str(audio_path))
+        except Exception as exc:
+            raise EngineError(AUDIO_DECODE_FAILED, f"falha ao decodificar o áudio: {exc}") from exc
+        try:
+            segments, info = self._dictation_asr(whisperx, options).model.transcribe(
+                audio,
+                language=options.language,
+                beam_size=5,
+                vad_filter=True,
+                condition_on_previous_text=False,
+                hotwords=" ".join(options.vocabulary) or None,
+            )
+            text = " ".join(filter(None, (segment.text.strip() for segment in segments)))
+        except EngineError:
+            raise
+        except Exception as exc:
+            raise EngineError(OUT_OF_MEMORY if is_oom(exc) else ASR_FAILED, f"falha no ditado: {exc}") from exc
+        return DictationResult(text=text, language=info.language, duration_s=len(audio) / SAMPLE_RATE)
 
     # -- pipeline ---------------------------------------------------------------------------
 
@@ -252,7 +321,15 @@ class WhisperXLocalEngine:
             requested = DEFAULT_COMPUTE_TYPE
         return [requested, *(c for c in COMPUTE_TYPE_FALLBACKS if c != requested)]
 
-    def _load_asr(self, whisperx: Any, model: str, compute_types: list[str], language: str | None) -> tuple[Any, str]:  # noqa: ANN401
+    def _load_asr(
+        self,
+        whisperx: Any,  # noqa: ANN401
+        model: str,
+        compute_types: list[str],
+        language: str | None,
+        *,
+        evict_stage: bool = True,
+    ) -> tuple[Any, str]:
         last_error: Exception | None = None
         for compute_type in compute_types:
             try:
@@ -260,6 +337,7 @@ class WhisperXLocalEngine:
                     ("asr", model, compute_type, language),
                     lambda ct=compute_type: whisperx.load_model(model, self.device, compute_type=ct, language=language),
                     model,
+                    evict_stage=evict_stage,
                 )
             except ValueError as exc:  # CTranslate2 refuses the compute type with ValueError
                 logger.warning("compute_type %s unavailable: %s", compute_type, exc)

@@ -17,6 +17,9 @@ _PART_PATH = re.compile(r"/api/v1/uploads/[^/]+/parts/[^/]+")
 # The Agent attachment: the file ceiling (`agent_files.MAX_INPUT_BYTES`) plus the multipart envelope.
 _AGENT_FILE_PATH = re.compile(r"/api/v1/agent/sessions/[^/]+/files")
 AGENT_FILE_LIMIT = 10 * 1024 * 1024 + 64 * 1024
+# The dictation clip, sent as the body.
+_DICTATION_PATH = "/api/v1/dictation/transcriptions"
+DICTATION_AUDIO_LIMIT = 4 * 1024 * 1024
 
 
 class _BodyTooLargeError(Exception):
@@ -27,7 +30,7 @@ class BodyLimitMiddleware:
     """Refuse with 413 `payload_too_large` a body above the route's ceiling.
 
     Public credentials accept 64 KiB, the upload part up to `part_size` (the route checks the exact
-    size) and the rest 1 MiB. Refuses by `Content-Length` without reading and, without the header,
+    size), the dictation clip 4 MiB and the rest 1 MiB. Refuses by `Content-Length` without reading and, without the header,
     counts the received bytes: past the ceiling, discards what the app would answer and returns 413.
     """
 
@@ -44,6 +47,8 @@ class BodyLimitMiddleware:
             return max(self.part_size, DEFAULT_LIMIT)
         if _AGENT_FILE_PATH.fullmatch(path):
             return AGENT_FILE_LIMIT
+        if path == _DICTATION_PATH:
+            return DICTATION_AUDIO_LIMIT
         return DEFAULT_LIMIT
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

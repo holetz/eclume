@@ -74,6 +74,15 @@ def test_credential_redis_gpu_only_on_its_keys() -> None:
     keys = {rule for rule in rules if rule.startswith(("~", "%"))}
     assert keys == {"~arq:*", "~eclume:gpu*", "~eclume:default", "~eclume:progress:*", "%R~eclume:cancel:*"}
     assert {"-@dangerous", "-@admin"} <= set(rules)
+    # Pub/sub only for dictation: no channel by default, one pattern and the three commands after the removal.
+    assert [rule for rule in rules if rule.startswith("&") or rule.endswith("channels")] == [
+        "resetchannels",
+        "&eclume:gpu:dictation*",
+    ]
+    assert rules.index("-@pubsub") < min(
+        rules.index(f"+{command}") for command in ("subscribe", "unsubscribe", "publish")
+    )
+    assert not {"+psubscribe", "+pubsub", "+@pubsub"} & set(rules)
 
 
 def test_credential_minio_gpu_neither_deletes_nor_lists() -> None:

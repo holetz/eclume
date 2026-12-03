@@ -372,6 +372,8 @@ configs:
   # `default` keeps every permission while `off`: Redis 7.4 replays the AOF's MULTI/EXEC under
   # `default` and, without the grant, refuses them (NOPERM) and stops on `Bad file format`. An `off`
   # user cannot authenticate, so the grant is unreachable from a connection (#398).
+  # `eclume-gpu` gets pub/sub only on the dictation channels: audio and text travel there because a
+  # published message, unlike a key or a job, never reaches the AOF (docs/standards/api/dictation.md).
   redis-conf:
     content: |
       appendonly yes
@@ -379,7 +381,7 @@ configs:
       maxmemory-policy noeviction
       user default off ~* &* +@all
       user eclume-server on >${ECLUME_REDIS_SERVER_PASSWORD} ~* &* +@all -@dangerous +info
-      user eclume-gpu on >${ECLUME_REDIS_GPU_PASSWORD} resetchannels ~arq:* ~eclume:gpu* ~eclume:default ~eclume:progress:* %R~eclume:cancel:* +@all -@dangerous -@admin -@pubsub +info
+      user eclume-gpu on >${ECLUME_REDIS_GPU_PASSWORD} resetchannels ~arq:* ~eclume:gpu* ~eclume:default ~eclume:progress:* %R~eclume:cancel:* &eclume:gpu:dictation* +@all -@dangerous -@admin -@pubsub +subscribe +unsubscribe +publish +info
   # Bucket, users and policies on every deploy (idempotent): `user add` on an existing user only
   # swaps the password for the env one; the policy is recreated on top, without deleting the user.
   # The MinIO image has neither grep nor sed: only sh and mc.

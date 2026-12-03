@@ -268,6 +268,7 @@ const admin = {
       fields: 'Field filling',
       chat: 'Summary chat',
       agenda_detection: 'Agenda type detection',
+      dictation: 'Dictation rewrite',
     },
     providerKind: {
       ollama: { hint: 'Runs only with the GPU queue empty; needs the address.' },

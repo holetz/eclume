@@ -104,8 +104,20 @@ class FakeWhisperX:
         self.calls.append(("load_model", (model, device, compute_type, language)))
         fake = self
 
+        class Model:
+            """The `faster_whisper.WhisperModel` under the pipeline, which dictation calls."""
+
+            def transcribe(self, audio: Any, **kw: Any) -> tuple[Any, Any]:
+                fake.calls.append(("dictation", kw))
+                if model in fake.oom_models:
+                    msg = "CUDA failed with error out of memory"
+                    raise RuntimeError(msg)
+                segments = [types.SimpleNamespace(text=" Olá, tudo bem? "), types.SimpleNamespace(text=" ")]
+                return iter(segments), types.SimpleNamespace(language=kw["language"] or "en")
+
         class Pipeline:
             options = FakeAsrOptions()
+            model = Model()
 
             def transcribe(self, audio: Any, *, batch_size: int, language: str | None, progress_callback: Any) -> dict:
                 fake.calls.append(("transcribe", (model, batch_size, language)))
@@ -611,3 +623,48 @@ def test_hotwords_go_back_to_normal_when_the_asr_runs_out_of_memory(monkeypatch:
 def test_job_options_carry_the_vocabulary():
     assert EngineOptions.from_mapping({"vocabulary": ["Ana", " ", "Bia"]}).vocabulary == ("Ana", "Bia")
     assert EngineOptions.from_mapping({}).vocabulary == ()
+
+
+# -- dictation ----------------------------------------------------------------------------------
+
+
+def test_dictation_runs_only_the_asr_and_returns_the_plain_text(fake: FakeWhisperX):
+    result = engine().dictate(AUDIO, EngineOptions(language="pt", vocabulary=("Eclume", "Holetz")))
+
+    assert fake.names() == ["load_audio", "load_model", "dictation"]
+    assert result.text == "Olá, tudo bem?"
+    assert result.language == "pt"
+    assert result.duration_s == 90.0
+    kw = dict(fake.calls)["dictation"]
+    assert kw["language"] == "pt"
+    assert kw["hotwords"] == "Eclume Holetz"
+    assert kw["vad_filter"] is True
+
+
+def test_dictation_reuses_the_asr_a_meeting_loaded_in_another_language(fake: FakeWhisperX):
+    whisper = engine()
+    whisper.transcribe(AUDIO, EngineOptions(language="pt", diarize=False))
+
+    result = whisper.dictate(AUDIO, EngineOptions(language=None))
+
+    assert fake.names().count("load_model") == 1
+    assert result.language == "en"
+    assert dict(fake.calls)["dictation"]["hotwords"] is None
+
+
+def test_dictation_loading_the_asr_leaves_the_stage_in_use_alone(fake: FakeWhisperX):
+    whisper = engine()
+    whisper._load(("align", "pt"), object, "aligner")
+
+    whisper.dictate(AUDIO, EngineOptions())
+
+    assert sorted(m["kind"] for m in whisper.loaded_models()) == ["alignment", "asr"]
+
+
+def test_dictation_out_of_memory_is_an_engine_error(fake: FakeWhisperX):
+    fake.oom_models = {"large-v3-turbo"}
+
+    with pytest.raises(EngineError) as raised:
+        engine().dictate(AUDIO, EngineOptions())
+
+    assert raised.value.code == "out_of_memory"

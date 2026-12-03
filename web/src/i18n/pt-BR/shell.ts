@@ -103,6 +103,7 @@ const shell: Catalog<typeof en> = {
       fields: 'Campos',
       chat: 'Chat',
       agenda_detection: 'Detecção do tipo de agenda',
+      dictation: 'Reescrita de ditados',
     },
     location: {
       server: 'Neste servidor',

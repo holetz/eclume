@@ -271,6 +271,7 @@ const admin: Catalog<typeof en> = {
       fields: 'Preenchimento de campos',
       chat: 'Chat do resumo',
       agenda_detection: 'Detecção do tipo de agenda',
+      dictation: 'Reescrita de ditados',
     },
     providerKind: {
       ollama: { hint: 'Roda só com a fila da GPU vazia; exige o endereço.' },

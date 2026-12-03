@@ -41,6 +41,9 @@ v1) has its own line and each entry cites it.
 - Split a recording after the fact on the web: **Split…** cuts it at a marker or at the player's
   position into two recordings, each transcribed and summarized on its own, or keeps only the part
   before the cut; a failed split leaves the recording as it was (contract 2.31.0, #402).
+- Dictation on the server: a short clip (up to 120 s) comes back as text in the same request,
+  without waiting for the meeting queue, optionally rewritten by one of the account's templates (two seeded by
+  default); neither the audio nor the text is stored (contract 2.32.0, #433).
 
 ### Fixed
 
@@ -132,6 +135,13 @@ v1) has its own line and each entry cites it.
 - **Migration** `036_recording_splits`, not destructive: adds the `recording_splits` table. The
   server image now installs Debian's `ffmpeg`, which the CPU worker runs to cut a split
   recording's audio; no new variable. Contract 2.31.0 (#402).
+- **Migration** `037_dictation`, not destructive: adds the `dictation_templates` table and
+  `users.dictation_seeded_at`, and gives the new `dictation` provider purpose to the provider that
+  holds `summaries`. The compose's Redis ACL lets the `eclume-gpu` user publish and subscribe on
+  `eclume:gpu:dictation*`, so Redis, the server and the GPU worker deploy together. No variable to
+  set: the server reads `ECLUME_DICTATION_REQUESTS_PER_MINUTE` (30),
+  `ECLUME_DICTATION_ASR_TIMEOUT_S` (45) and `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60), which the
+  production compose leaves at their defaults. Contract 2.32.0; existing apps keep working (#433).
 
 ## [0.2.0] - 2026-10-03
 

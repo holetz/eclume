@@ -16,7 +16,8 @@
       "used_for": [
         "summaries",
         "fields",
-        "chat"
+        "chat",
+        "dictation"
       ]
     },
     {

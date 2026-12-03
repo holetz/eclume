@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.31.0
+  version: 2.32.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -24,16 +24,18 @@ info:
     \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
     \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
     \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
-    \  labelled as an estimate and whether the processor is up.\n- Each user has their own isolated account;\
-    \ there is no organization. The admin panel uses\n  its own account and session (`adminSessionCookie`),\
-    \ which only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The client ignores properties\
-    \ it does not know and tolerates\n  new enum values in responses. 2.0.0 is the only break under `/api/v1`\
-    \ (end of the\n  organization); the next incompatible change becomes `/api/v2`.\n- **MCP server at\
-    \ `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n  HTTP Model Context\
-    \ Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…` (personal or device\
-    \ PAT); each tool requires the scopes of\n  the equivalent operation of this API, and a scope refusal\
-    \ comes back as a tool error that\n  names the scope. Without a valid credential, 401 `unauthorized`.\
-    \ Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
+    \  labelled as an estimate and whether the processor is up.\n- **Dictation** (since 2.32.0): `/dictation/*`\
+    \ turns a short clip into text synchronously and\n  rewrites it with the user's templates; nothing\
+    \ becomes a recording and neither the audio nor\n  the text is stored.\n- Each user has their own\
+    \ isolated account; there is no organization. The admin panel uses\n  its own account and session\
+    \ (`adminSessionCookie`), which only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The\
+    \ client ignores properties it does not know and tolerates\n  new enum values in responses. 2.0.0\
+    \ is the only break under `/api/v1` (end of the\n  organization); the next incompatible change becomes\
+    \ `/api/v2`.\n- **MCP server at `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n\
+    \  HTTP Model Context Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…`\
+    \ (personal or device PAT); each tool requires the scopes of\n  the equivalent operation of this API,\
+    \ and a scope refusal comes back as a tool error that\n  names the scope. Without a valid credential,\
+    \ 401 `unauthorized`. Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
   license:
     name: GNU General Public License v3.0 or later
     identifier: GPL-3.0-or-later
@@ -86,6 +88,9 @@ tags:
   description: 'The Agent: per-user stored conversations, input attachments (extracted text) and files
     the agent generates to download. Since 2.24.0, the person''s skills (reusable instructions) and the
     actions on the environment, which the agent only proposes and the person confirms.'
+- name: dictation
+  description: Since 2.32.0. Synchronous transcription of short clips and the per-user templates that
+    rewrite dictated text. Nothing here is stored besides the templates.
 - name: admin
   description: Admin account, platform settings and secrets, users and health. Admin session only (`adminSessionCookie`);
     no user credential reaches these routes.
@@ -4934,6 +4939,282 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+  /api/v1/dictation/transcriptions:
+    post:
+      tags:
+      - dictation
+      operationId: createDictationTranscription
+      summary: Transcribe a short clip and answer with the text
+      description: 'Since 2.32.0. The body is the audio itself (WAV, Ogg, WebM, MP4, MP3, AAC or FLAC),
+        at most
+
+        4 MiB and 120 s. The server answers synchronously, without creating a recording, and does not
+
+        wait behind meeting jobs. It uses the account''s transcription language (`/me/transcription`,
+
+        then the server default; `auto` detects) and vocabulary. With `template_id`, the text is also
+
+        rewritten by that template; if only the rewrite fails, the answer is still 200, with the raw
+
+        text and `rewrite_error`. Neither the audio nor the text is stored.
+
+
+        Limits: a per-account number of requests per minute (429 `rate_limited`); an account out of
+
+        its 24 h GPU minutes gets 403 `quota_exceeded` (dictation does not add to them); with
+
+        `template_id`, the request counts toward the 24 h quota of Agent requests. A clip that does
+
+        not open is 415 `unsupported_media_type`; a longer one, 422 `audio_too_long`; without a GPU
+
+        worker to answer, 503 `dictation_unavailable`.
+
+        '
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      - name: template_id
+        in: query
+        required: false
+        description: Dictation template that rewrites the transcribed text.
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          audio/*:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The text of the clip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationTranscription'
+              examples:
+                comTemplate:
+                  $ref: '#/components/examples/DictationTranscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: 'No GPU worker answered in time (`code: dictation_unavailable`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dictation/templates:
+    get:
+      tags:
+      - dictation
+      operationId: listDictationTemplates
+      summary: The user's dictation templates
+      description: Since 2.32.0. In their `position` order, all in one page. The first read seeds two
+        templates, in the account's locale (corporate e-mail and prompt for an LLM); deleting them does
+        not bring them back.
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:read
+      responses:
+        '200':
+          description: The templates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationTemplatePage'
+              examples:
+                padroes:
+                  $ref: '#/components/examples/DictationTemplatePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - dictation
+      operationId: createDictationTemplate
+      summary: Create a dictation template
+      description: Since 2.32.0. Without `position`, the template goes last. A `shortcut` another template
+        holds is 409 `shortcut_taken`; an account holds at most 50 templates (409 `conflict`).
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DictationTemplateCreate'
+            examples:
+              ata:
+                $ref: '#/components/examples/DictationTemplateCreateRequest'
+      responses:
+        '201':
+          description: Template created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationTemplate'
+              examples:
+                email:
+                  $ref: '#/components/examples/DictationTemplate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /api/v1/dictation/templates/{template_id}:
+    parameters:
+    - $ref: '#/components/parameters/DictationTemplateId'
+    patch:
+      tags:
+      - dictation
+      operationId: updateDictationTemplate
+      summary: Change a dictation template
+      description: Since 2.32.0. The fields sent change; a null `shortcut` frees the slot. A slot another
+        template holds is 409 `shortcut_taken`.
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DictationTemplatePatch'
+      responses:
+        '200':
+          description: Template changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationTemplate'
+              examples:
+                email:
+                  $ref: '#/components/examples/DictationTemplate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags:
+      - dictation
+      operationId: deleteDictationTemplate
+      summary: Delete a dictation template
+      description: Since 2.32.0.
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/dictation/rewrite:
+    post:
+      tags:
+      - dictation
+      operationId: rewriteDictation
+      summary: Rewrite a dictated text with a template
+      description: 'Since 2.32.0. The agent provider the admin gave the `dictation` purpose rewrites the
+        text
+
+        according to the template, in the text''s language unless the template says otherwise. The
+
+        text is not stored. Each request counts toward the 24 h quota of Agent requests (403
+
+        `quota_exceeded`) and the per-minute dictation limit (429). Without a provider or the process
+
+        that calls it, 503 `rewrite_unavailable`; a provider that fails, 502 `rewrite_failed`.
+
+        '
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DictationRewriteRequest'
+            examples:
+              email:
+                $ref: '#/components/examples/DictationRewriteRequest'
+      responses:
+        '200':
+          description: The rewritten text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationRewrite'
+              examples:
+                email:
+                  $ref: '#/components/examples/DictationRewrite'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          description: 'The provider failed (`code: rewrite_failed`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: 'No provider has the purpose, or nobody answered in time (`code: rewrite_unavailable`).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/admin/auth/login:
     post:
       tags:
@@ -5772,6 +6053,13 @@ components:
       schema:
         type: string
         format: uuid
+    DictationTemplateId:
+      name: template_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     ProviderId:
       name: provider_id
       in: path
@@ -5893,13 +6181,14 @@ components:
         - `payload_too_large`, `upload_completing`, `internal_error` (2.14.0)\n- `quota_exceeded` (2.15.0)\n\
         - `invalid_reset_link` (2.18.0)\n- `unsupported_media_type` (2.23.0)\n- `audio_deleted` (2.29.0)\n\
         - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being\n  transcribed,\
-        \ or at another point while a split of it is open\n- catalogued in 2.30.0, already emitted before:\
-        \ `method_not_allowed` (an HTTP method the\n  route does not accept), `error` (any other HTTP\
-        \ error with no specific code),\n  `tag_exists`, `skill_exists`, `builtin_field` (title and tags\
-        \ cannot be deleted),\n  `fallback_agenda_type` (the fallback agenda type cannot be deleted),\
-        \ `not_auto` (the\n  field has no automatic value to accept), `too_many_files` (the Agent conversation's\n\
-        \  attachment limit), `action_not_proposed`, `action_expired`, `action_cancelled` (an Agent\n\
-        \  action that is no longer `proposed`)\n"
+        \ or at another point while a split of it is open\n- `audio_too_long`, `dictation_unavailable`,\
+        \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- catalogued\
+        \ in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the\n  route does not\
+        \ accept), `error` (any other HTTP error with no specific code),\n  `tag_exists`, `skill_exists`,\
+        \ `builtin_field` (title and tags cannot be deleted),\n  `fallback_agenda_type` (the fallback\
+        \ agenda type cannot be deleted), `not_auto` (the\n  field has no automatic value to accept),\
+        \ `too_many_files` (the Agent conversation's\n  attachment limit), `action_not_proposed`, `action_expired`,\
+        \ `action_cancelled` (an Agent\n  action that is no longer `proposed`)\n"
       type: string
       enum:
       - unauthorized
@@ -5939,6 +6228,11 @@ components:
       - action_not_proposed
       - action_expired
       - action_cancelled
+      - audio_too_long
+      - dictation_unavailable
+      - rewrite_unavailable
+      - rewrite_failed
+      - shortcut_taken
       - error
     Problem:
       description: RFC 9457 error. The client decides by `code`, never by `title`.
@@ -5984,6 +6278,7 @@ components:
           - file_bytes
           - open_uploads
           - agent_requests_24h
+          - gpu_minutes_24h
         used:
           description: With `quota_exceeded`, the usage the request would lead to (bytes, open uploads
             or requests in 24 h; for `file_bytes`, the file size) (since 2.15.0).
@@ -6832,7 +7127,7 @@ components:
             $ref: '#/components/schemas/DataDestination'
     DataPurpose:
       description: '`transcription` is audio becoming text; the others are the agent purposes (summaries,
-        fields, chat and agenda type detection).'
+        fields, chat, agenda type detection and, since 2.32.0, the rewrite of dictations).'
       type: string
       enum:
       - transcription
@@ -6840,6 +7135,7 @@ components:
       - fields
       - chat
       - agenda_detection
+      - dictation
     DataDestination:
       type: object
       required:
@@ -10080,9 +10376,11 @@ components:
     AgentPurpose:
       description: 'What the provider is for: `summaries` (summaries), `fields` (field filling),
 
-        `chat` (summary adjustment) and `agenda_detection` (agenda type detection). Each
+        `chat` (summary adjustment), `agenda_detection` (agenda type detection) and, since 2.32.0,
 
-        purpose has at most one provider: declaring it on one provider removes it from the others.
+        `dictation` (rewrite of dictated text with a template). Each purpose has at most one
+
+        provider: declaring it on one provider removes it from the others.
 
         '
       type: string
@@ -10091,6 +10389,7 @@ components:
       - fields
       - chat
       - agenda_detection
+      - dictation
     AgentProviderRef:
       type: object
       required:
@@ -11094,6 +11393,173 @@ components:
             $ref: '#/components/schemas/AgentProvider'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
+    DictationTranscription:
+      description: Since 2.32.0. The text of a clip, and its rewrite when a template was asked.
+      type: object
+      required:
+      - text
+      - language
+      - duration_ms
+      - processing_ms
+      - template_id
+      - rewritten_text
+      - rewrite_error
+      properties:
+        text:
+          description: The transcribed text; empty when the clip has no speech.
+          type: string
+        language:
+          description: The language transcribed (the one asked, or the detected one).
+          type: string
+        duration_ms:
+          type: integer
+          minimum: 0
+        processing_ms:
+          description: Time the server took, from the received body to the transcribed text.
+          type: integer
+          minimum: 0
+        template_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        rewritten_text:
+          description: The rewrite; `null` without a template, without speech or when it failed.
+          type:
+          - string
+          - 'null'
+        rewrite_error:
+          description: With a template whose rewrite failed, the `ProblemCode` of the failure (`rewrite_unavailable`,
+            `rewrite_failed` or `quota_exceeded`).
+          type:
+          - string
+          - 'null'
+    DictationTemplate:
+      description: Since 2.32.0. An instruction that rewrites dictated text.
+      type: object
+      required:
+      - id
+      - name
+      - instruction
+      - shortcut
+      - position
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        shortcut:
+          description: Shortcut slot of the desktop app, unique in the account; `null` is none.
+          type:
+          - integer
+          - 'null'
+          minimum: 2
+          maximum: 9
+        position:
+          description: Order in the list, ascending.
+          type: integer
+          minimum: 0
+          maximum: 10000
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DictationTemplatePage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DictationTemplate'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    DictationTemplateCreate:
+      type: object
+      required:
+      - name
+      - instruction
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        shortcut:
+          type:
+          - integer
+          - 'null'
+          minimum: 2
+          maximum: 9
+        position:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    DictationTemplatePatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        shortcut:
+          type:
+          - integer
+          - 'null'
+          minimum: 2
+          maximum: 9
+        position:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    DictationRewriteRequest:
+      type: object
+      required:
+      - template_id
+      - text
+      additionalProperties: false
+      properties:
+        template_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+    DictationRewrite:
+      type: object
+      required:
+      - template_id
+      - text
+      properties:
+        template_id:
+          type: string
+          format: uuid
+        text:
+          type: string
     SecretList:
       type: object
       required:
@@ -11977,6 +12443,9 @@ components:
         - purpose: agenda_detection
           location: disabled
           processor: null
+        - purpose: dictation
+          location: external
+          processor: Anthropic
     DeviceLoginRequest:
       summary: Laptop signing in with e-mail and password
       value:
@@ -15386,6 +15855,7 @@ components:
           - summaries
           - fields
           - chat
+          - dictation
         - id: 01928f3a-1c00-7a00-8000-000000000b02
           name: DeepSeek
           kind: openai-compatible
@@ -15414,6 +15884,76 @@ components:
           context_window: 64000
         used_for:
         - agenda_detection
+    DictationTranscription:
+      summary: A dictation rewritten as an e-mail
+      value:
+        text: manda pro time que a reunião de sexta passou para as dez
+        language: pt
+        duration_ms: 4200
+        processing_ms: 1380
+        template_id: 01928f3a-1c00-7a00-8000-000000000d01
+        rewritten_text: 'Prezados,
+
+
+          A reunião de sexta-feira foi transferida para as 10h.
+
+
+          Atenciosamente,'
+        rewrite_error: null
+    DictationTemplate:
+      summary: The corporate e-mail template
+      value:
+        id: 01928f3a-1c00-7a00-8000-000000000d01
+        name: E-mail corporativo
+        instruction: 'Reescreva como um e-mail corporativo: saudação, texto claro e cordial e despedida.
+          Não invente fatos.'
+        shortcut: 2
+        position: 0
+        created_at: '2026-12-03T12:00:00Z'
+        updated_at: '2026-12-03T12:00:00Z'
+    DictationTemplatePage:
+      summary: The two seeded templates
+      value:
+        items:
+        - id: 01928f3a-1c00-7a00-8000-000000000d01
+          name: E-mail corporativo
+          instruction: 'Reescreva como um e-mail corporativo: saudação, texto claro e cordial e despedida.
+            Não invente fatos.'
+          shortcut: 2
+          position: 0
+          created_at: '2026-12-03T12:00:00Z'
+          updated_at: '2026-12-03T12:00:00Z'
+        - id: 01928f3a-1c00-7a00-8000-000000000d02
+          name: Prompt para uma LLM
+          instruction: 'Reescreva como um prompt claro para um modelo de linguagem: objetivo, contexto,
+            restrições e formato esperado. Não invente requisitos.'
+          shortcut: 3
+          position: 1
+          created_at: '2026-12-03T12:00:00Z'
+          updated_at: '2026-12-03T12:00:00Z'
+        next_cursor: null
+    DictationTemplateCreateRequest:
+      summary: A template for meeting minutes
+      value:
+        name: Ata curta
+        instruction: Resuma o que foi dito em tópicos, com as decisões primeiro.
+        shortcut: 4
+    DictationRewriteRequest:
+      summary: Rewrite a text as an e-mail
+      value:
+        template_id: 01928f3a-1c00-7a00-8000-000000000d01
+        text: manda pro time que a reunião de sexta passou para as dez
+    DictationRewrite:
+      summary: The rewritten e-mail
+      value:
+        template_id: 01928f3a-1c00-7a00-8000-000000000d01
+        text: 'Prezados,
+
+
+          A reunião de sexta-feira foi transferida para as 10h.
+
+
+          Atenciosamente,'
     SecretList:
       summary: Hugging Face token stored
       value:

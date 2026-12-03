@@ -58,6 +58,11 @@ CODES: dict[str, str] = {
     "action_not_proposed": "Action not proposed",
     "action_expired": "Action expired",
     "action_cancelled": "Action cancelled",
+    "audio_too_long": "Audio too long",
+    "dictation_unavailable": "Dictation unavailable",
+    "rewrite_unavailable": "Rewrite unavailable",
+    "rewrite_failed": "Rewrite failed",
+    "shortcut_taken": "Shortcut already taken",
     "error": "HTTP error",
 }
 
