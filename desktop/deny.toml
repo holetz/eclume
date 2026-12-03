@@ -15,4 +15,7 @@ ignore = [
   { id = "RUSTSEC-2026-0367", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
   { id = "RUSTSEC-2026-0368", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
   { id = "RUSTSEC-2026-0369", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
+  # chrono is unmaintained with no patched release (informational, no vulnerability); it is a direct
+  # dependency of eclume-sync (crates/sync). Port eclume-sync to jiff before the deadline (holetz/eclume#425).
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fixed release; port eclume-sync to jiff · deadline 2027-02-28" },
 ]
