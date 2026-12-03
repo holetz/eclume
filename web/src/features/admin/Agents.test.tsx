@@ -32,7 +32,7 @@ describe('Agentes', () => {
     expect(await screen.findByText('Claude (servidor)')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Agentes' })).toBeInTheDocument()
     const claude = row('Claude (servidor)')
-    expect(within(claude).getByText('Claude Code do servidor · resumos, preenchimento de campos, chat do resumo')).toBeInTheDocument()
+    expect(within(claude).getByText('Claude Code do servidor · resumos, preenchimento de campos, chat do resumo, reescrita de ditados')).toBeInTheDocument()
     expect(within(claude).getByText('Habilitado')).toBeInTheDocument()
     // The claude-cli without a stored token.
     expect(within(claude).getByText('Sem token')).toHaveClass('badge-warning')
@@ -54,7 +54,7 @@ describe('Agentes', () => {
     renderApp('/admin/agentes')
     expect(
       await screen.findByText(
-        'Sem provider para: resumos, preenchimento de campos, chat do resumo, detecção do tipo de agenda.',
+        'Sem provider para: resumos, preenchimento de campos, chat do resumo, detecção do tipo de agenda, reescrita de ditados.',
       ),
     ).toBeInTheDocument()
     expect(within(row('Claude (servidor)')).getByText(/· sem uso$/)).toBeInTheDocument()

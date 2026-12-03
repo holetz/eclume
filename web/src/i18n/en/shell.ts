@@ -100,6 +100,7 @@ const shell = {
       fields: 'Fields',
       chat: 'Chat',
       agenda_detection: 'Agenda type detection',
+      dictation: 'Dictation rewrite',
     },
     location: {
       server: 'On this server',

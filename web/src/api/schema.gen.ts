@@ -2293,6 +2293,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dictation/transcriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transcribe a short clip and answer with the text
+         * @description Since 2.32.0. The body is the audio itself (WAV, Ogg, WebM, MP4, MP3, AAC or FLAC), at most
+         *     4 MiB and 120 s. The server answers synchronously, without creating a recording, and does not
+         *     wait behind meeting jobs. It uses the account's transcription language (`/me/transcription`,
+         *     then the server default; `auto` detects) and vocabulary. With `template_id`, the text is also
+         *     rewritten by that template; if only the rewrite fails, the answer is still 200, with the raw
+         *     text and `rewrite_error`. Neither the audio nor the text is stored.
+         *
+         *     Limits: a per-account number of requests per minute (429 `rate_limited`); an account out of
+         *     its 24 h GPU minutes gets 403 `quota_exceeded` (dictation does not add to them); with
+         *     `template_id`, the request counts toward the 24 h quota of Agent requests. A clip that does
+         *     not open is 415 `unsupported_media_type`; a longer one, 422 `audio_too_long`; without a GPU
+         *     worker to answer, 503 `dictation_unavailable`.
+         */
+        post: operations["createDictationTranscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictation/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The user's dictation templates
+         * @description Since 2.32.0. In their `position` order, all in one page. The first read seeds two templates, in the account's locale (corporate e-mail and prompt for an LLM); deleting them does not bring them back.
+         */
+        get: operations["listDictationTemplates"];
+        put?: never;
+        /**
+         * Create a dictation template
+         * @description Since 2.32.0. Without `position`, the template goes last. A `shortcut` another template holds is 409 `shortcut_taken`; an account holds at most 50 templates (409 `conflict`).
+         */
+        post: operations["createDictationTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dictation/templates/{template_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: components["parameters"]["DictationTemplateId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a dictation template
+         * @description Since 2.32.0.
+         */
+        delete: operations["deleteDictationTemplate"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a dictation template
+         * @description Since 2.32.0. The fields sent change; a null `shortcut` frees the slot. A slot another template holds is 409 `shortcut_taken`.
+         */
+        patch: operations["updateDictationTemplate"];
+        trace?: never;
+    };
+    "/api/v1/dictation/rewrite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rewrite a dictated text with a template
+         * @description Since 2.32.0. The agent provider the admin gave the `dictation` purpose rewrites the text
+         *     according to the template, in the text's language unless the template says otherwise. The
+         *     text is not stored. Each request counts toward the 24 h quota of Agent requests (403
+         *     `quota_exceeded`) and the per-minute dictation limit (429). Without a provider or the process
+         *     that calls it, 503 `rewrite_unavailable`; a provider that fails, 502 `rewrite_failed`.
+         */
+        post: operations["rewriteDictation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/auth/login": {
         parameters: {
             query?: never;
@@ -2620,6 +2725,8 @@ export interface components {
          *     - `audio_deleted` (2.29.0)
          *     - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being
          *       transcribed, or at another point while a split of it is open
+         *     - `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`, `rewrite_failed`,
+         *       `shortcut_taken` (2.32.0): dictation
          *     - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
          *       route does not accept), `error` (any other HTTP error with no specific code),
          *       `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -2629,7 +2736,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -2651,7 +2758,7 @@ export interface components {
              * @description With `quota_exceeded`, the exceeded quota (since 2.15.0).
              * @enum {string}
              */
-            quota?: "storage_bytes" | "file_bytes" | "open_uploads" | "agent_requests_24h";
+            quota?: "storage_bytes" | "file_bytes" | "open_uploads" | "agent_requests_24h" | "gpu_minutes_24h";
             /** @description With `quota_exceeded`, the usage the request would lead to (bytes, open uploads or requests in 24 h; for `file_bytes`, the file size) (since 2.15.0). */
             used?: number;
             /**
@@ -2991,10 +3098,10 @@ export interface components {
             destinations: components["schemas"]["DataDestination"][];
         };
         /**
-         * @description `transcription` is audio becoming text; the others are the agent purposes (summaries, fields, chat and agenda type detection).
+         * @description `transcription` is audio becoming text; the others are the agent purposes (summaries, fields, chat, agenda type detection and, since 2.32.0, the rewrite of dictations).
          * @enum {string}
          */
-        DataPurpose: "transcription" | "summaries" | "fields" | "chat" | "agenda_detection";
+        DataPurpose: "transcription" | "summaries" | "fields" | "chat" | "agenda_detection" | "dictation";
         DataDestination: {
             purpose: components["schemas"]["DataPurpose"];
             /**
@@ -4311,11 +4418,12 @@ export interface components {
         AgentProviderKind: "ollama" | "openai-compatible" | "anthropic" | "claude-cli";
         /**
          * @description What the provider is for: `summaries` (summaries), `fields` (field filling),
-         *     `chat` (summary adjustment) and `agenda_detection` (agenda type detection). Each
-         *     purpose has at most one provider: declaring it on one provider removes it from the others.
+         *     `chat` (summary adjustment), `agenda_detection` (agenda type detection) and, since 2.32.0,
+         *     `dictation` (rewrite of dictated text with a template). Each purpose has at most one
+         *     provider: declaring it on one provider removes it from the others.
          * @enum {string}
          */
-        AgentPurpose: "summaries" | "fields" | "chat" | "agenda_detection";
+        AgentPurpose: "summaries" | "fields" | "chat" | "agenda_detection" | "dictation";
         AgentProviderRef: {
             /** Format: uuid */
             id: string;
@@ -4742,6 +4850,63 @@ export interface components {
             items: components["schemas"]["AgentProvider"][];
             next_cursor: components["schemas"]["NextCursor"];
         };
+        /** @description Since 2.32.0. The text of a clip, and its rewrite when a template was asked. */
+        DictationTranscription: {
+            /** @description The transcribed text; empty when the clip has no speech. */
+            text: string;
+            /** @description The language transcribed (the one asked, or the detected one). */
+            language: string;
+            duration_ms: number;
+            /** @description Time the server took, from the received body to the transcribed text. */
+            processing_ms: number;
+            /** Format: uuid */
+            template_id: string | null;
+            /** @description The rewrite; `null` without a template, without speech or when it failed. */
+            rewritten_text: string | null;
+            /** @description With a template whose rewrite failed, the `ProblemCode` of the failure (`rewrite_unavailable`, `rewrite_failed` or `quota_exceeded`). */
+            rewrite_error: string | null;
+        };
+        /** @description Since 2.32.0. An instruction that rewrites dictated text. */
+        DictationTemplate: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            instruction: string;
+            /** @description Shortcut slot of the desktop app, unique in the account; `null` is none. */
+            shortcut: number | null;
+            /** @description Order in the list, ascending. */
+            position: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        DictationTemplatePage: {
+            items: components["schemas"]["DictationTemplate"][];
+            next_cursor: components["schemas"]["NextCursor"];
+        };
+        DictationTemplateCreate: {
+            name: string;
+            instruction: string;
+            shortcut?: number | null;
+            position?: number;
+        };
+        DictationTemplatePatch: {
+            name?: string;
+            instruction?: string;
+            shortcut?: number | null;
+            position?: number;
+        };
+        DictationRewriteRequest: {
+            /** Format: uuid */
+            template_id: string;
+            text: string;
+        };
+        DictationRewrite: {
+            /** Format: uuid */
+            template_id: string;
+            text: string;
+        };
         SecretList: {
             items: {
                 name: string;
@@ -5147,6 +5312,7 @@ export interface components {
         CollectionId: string;
         TagId: string;
         UserId: string;
+        DictationTemplateId: string;
         ProviderId: string;
     };
     requestBodies: never;
@@ -8988,6 +9154,215 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createDictationTranscription: {
+        parameters: {
+            query?: {
+                /** @description Dictation template that rewrites the transcribed text. */
+                template_id?: string;
+            };
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "audio/*": string;
+            };
+        };
+        responses: {
+            /** @description The text of the clip. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationTranscription"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["TooManyRequests"];
+            /** @description No GPU worker answered in time (`code: dictation_unavailable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listDictationTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The templates. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationTemplatePage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createDictationTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationTemplateCreate"];
+            };
+        };
+        responses: {
+            /** @description Template created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationTemplate"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    deleteDictationTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                template_id: components["parameters"]["DictationTemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateDictationTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                template_id: components["parameters"]["DictationTemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationTemplatePatch"];
+            };
+        };
+        responses: {
+            /** @description Template changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationTemplate"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    rewriteDictation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationRewriteRequest"];
+            };
+        };
+        responses: {
+            /** @description The rewritten text. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationRewrite"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["TooManyRequests"];
+            /** @description The provider failed (`code: rewrite_failed`). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No provider has the purpose, or nobody answered in time (`code: rewrite_unavailable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     adminLogin: {

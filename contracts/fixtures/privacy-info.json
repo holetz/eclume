@@ -4,6 +4,7 @@
     {"purpose": "summaries", "location": "external", "processor": "Anthropic"},
     {"purpose": "fields", "location": "local_network", "processor": null},
     {"purpose": "chat", "location": "external", "processor": "Anthropic"},
-    {"purpose": "agenda_detection", "location": "disabled", "processor": null}
+    {"purpose": "agenda_detection", "location": "disabled", "processor": null},
+    {"purpose": "dictation", "location": "external", "processor": "Anthropic"}
   ]
 }

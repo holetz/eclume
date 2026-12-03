@@ -55,6 +55,7 @@ export const PURPOSES: readonly Option[] = [
   option('fields', () => i18n.t('admin:option.purpose.fields')),
   option('chat', () => i18n.t('admin:option.purpose.chat')),
   option('agenda_detection', () => i18n.t('admin:option.purpose.agenda_detection')),
+  option('dictation', () => i18n.t('admin:option.purpose.dictation')),
 ]
 
 /** The first is the type preselected on creation: one that runs in-house, never the proprietary CLI. */
