@@ -1,4 +1,4 @@
-"""Migration 038 (compact silence): the platform's preprocessing gains the enabled `compact_silence` step."""
+"""Migration 039 (compact silence): the platform's preprocessing gains the enabled `compact_silence` step."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ if TYPE_CHECKING:
 
     from eclume_server_testing.harness import Services
 
-PREVIOUS = "037_dictation"
-VERSION = "038_compact_silence"
+# The version just before this one (holetz/eclume#438); `until` compares versions as text, so this
+# also holds on a tree that does not carry it yet.
+PREVIOUS = "038_transcription_job_charge"
+VERSION = "039_compact_silence"
 COMPACT = {"enabled": True, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5}
 # An admin had already tuned the trim: the migration keeps every existing step as it was.
 TUNED_TRIM = {"enabled": False, "min_silence_s": 5, "threshold_db": -45}
@@ -28,7 +30,7 @@ TUNED_TRIM = {"enabled": False, "min_silence_s": 5, "threshold_db": -45}
 @pytest.fixture(scope="module")
 def url(services: Services) -> Iterator[str]:
     del services  # only for the test services check
-    database = f"eclume_mig038_{secrets.token_hex(4)}"
+    database = f"eclume_mig039_{secrets.token_hex(4)}"
     target = DATABASE_URL.rsplit("/", 1)[0] + f"/{database}"
 
     async def admin(statement: str) -> None:

@@ -1,4 +1,4 @@
--- 038_compact_silence — preprocessing step that compacts the long silences inside the audio (holetz/eclume#439).
+-- 039_compact_silence — preprocessing step that compacts the long silences inside the audio (holetz/eclume#439).
 --
 -- `platform_settings.preprocessing.compact_silence` runs after `trim_silence` on the GPU worker: every
 -- silence of at least `min_silence_s` below `threshold_db` (measured after loudnorm) is cut down to
