@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Recording in the desktop app
-description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard and the extension points; the crates are shared with the mobile app.
+description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
 timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401
 maintainer: holetz
 ---
 
@@ -157,7 +157,10 @@ erased the system audio after the first pause (holetz/eclume#28).
   the drop (the position in the audio minus the time out), and the return marks "microfone de
   volta". On the phone, also "silenciado pelo sistema" ([mobile-app.md](mobile-app.md)). The
   [forgotten-recording guard](#forgotten-recording-guard) marks "meeting ended" and "no voice
-  since here" (in the app language) where its condition began.
+  since here" (in the app language) where its condition began. A detected meeting change marks
+  "possible meeting change: <title>" at the audio position of the change, and a meeting recording
+  that starts with a known meeting title gets "Meeting: <title>" at 0 ms ([Split
+  recording](#split-recording)).
 - Markers go up **with the upload** (`UploadCreate.markers`), idempotent by `client_id`:
   resumption and the deduplicated upload resend the same ones, and the server merges them without
   duplicating (holetz/eclume#34).
@@ -201,6 +204,31 @@ voice and whether a meeting is detected now.
   max_hours }`, on by default (also for a file from an earlier version) with 3 min, 15 min and
   4 h; `null` in a threshold means Never. `validate` accepts 1–120 min, 1–240 min and 1–24 h.
   The desktop app never pauses a meeting recording, so the guard ignores pause.
+
+## Split recording
+
+Back-to-back meetings in the same app hold the mic the whole time, so one recording would carry
+both. `AppState::split_recording(open)` closes the current **meeting** recording and opens the next
+one as a new queue row, with the same origin (manual stays manual, automatic keeps its app and
+`capture.meeting_app`) and the sources opened again by `open`. It is close then open: no overlap,
+and the gap is the time it takes to open the devices. A voice note, or a recording starting or
+stopping, is `Busy`; with nothing recording it is an error.
+
+- **Who splits.** The person, through "Dividir gravação" (Split recording): the window button
+  beside the marker, the tray item (only while a meeting is recorded) and the global shortcut
+  (`Ctrl+Alt+S`, `⌘⇧D` on macOS because `⌘⇧S` is Save As everywhere; `--split-recording` on the
+  command line). And detection, by the `on_change` policy
+  ([desktop-deteccao-e-sync.md](desktop-deteccao-e-sync.md#policies-and-automatic-recording)):
+  automatic recordings split, manual ones ask "Dividir a gravação?" (Split / Keep) by default.
+- **Markers.** Every detected change marks "possible meeting change: <title>" (without the title
+  when none is known) in the meeting recording at `position_ms()` of the change, whatever the
+  policy does, so the web can split there later. The next recording gets "Meeting: <title>" at
+  0 ms when the meeting has a known title. Both are in the account's locale (`i18n.rs`).
+- **The pending question** goes away when the meeting ends, at the next change, when the
+  recording stops, or when the policy changes to split or ignore. A late "Split" after the
+  recording stopped splits nothing.
+- The forgotten-recording guard of the closed recording ends with it; the next one gets a fresh
+  guard.
 
 ## Files and queue
 
@@ -274,8 +302,9 @@ Implemented by `holetz/eclume#13`; the detail is in
   in its own row and does not hold the queue during the upload. The implementation is the
   `eclume-sync` crate's `HttpUploader`, which keeps the upload in progress in the shared queue
   (`AppState::shared_queue()`).
-- `MeetingDetector::poll() -> Option<MeetingEvent>` (`Started { app }` / `Ended`), polled every
-  second; the implementation is the `eclume-detect` crate's `DebouncedDetector`. The recording it
+- `MeetingDetector::poll() -> Option<MeetingEvent>` (`Started { app, title }` /
+  `Changed { app, title }` / `Ended`, the title being the meeting's identity when the OS shows
+  one), polled every second; the implementation is the `eclume-detect` crate's `DebouncedDetector`. The recording it
   starts uses `AppState::start_recording_as` with the origin (manual or detection, and the app),
   and the manual one still goes through `start_recording`.
 - `AppState::set_syncing(bool)` turns on the "Sincronizando" (Syncing) state the tray shows.
@@ -286,9 +315,9 @@ Implemented by `holetz/eclume#13`; the detail is in
   (AppIndicator on Linux, menu bar on macOS, notification area on Windows). On Linux the click
   only opens the menu, so every action lives in it, like the DS "Tray menu" frame: the status
   line, "Iniciar gravação" or "Parar gravação", "Nova nota", "Adicionar marcador" (only while
-  recording), "Importar arquivo…", "Abrir o eclume", "Abrir a biblioteca na web" and "Sair" (which
+  recording), "Dividir gravação" (only while recording a meeting), "Importar arquivo…", "Abrir o eclume", "Abrir a biblioteca na web" and "Sair" (which
   closes the recording in progress first), with the shortcuts as accelerators. The meeting
-  question comes in as two items. The window's UI is in
+  question comes in as two items, and so does the split question (Dividir, Manter). The window's UI is in
   [desktop-interface.md](desktop-interface.md).
 - **Recent items in the menu** (holetz/eclume#147): between "Importar arquivo…" and "Abrir o
   eclume", so as not to move "Iniciar gravação", the Recentes section with the last

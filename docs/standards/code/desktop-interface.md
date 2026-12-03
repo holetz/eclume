@@ -7,7 +7,7 @@ tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
 timestamp: 2026-12-02
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401
 maintainer: holetz
 ---
 
@@ -78,10 +78,10 @@ In the order of `index.html`:
 
 | View | DS frame | What it shows |
 |---|---|---|
-| `home` | Main window, Voice note, Automatic recording, After an update | the Recentes panel at the top, status line, record, "Nova nota" and "Importar arquivo…", meter and markers, per-app policy, meeting question, the forgotten-recording question (`#guard`: "Still recording?", the reason and the minutes left, with Keep recording and Stop now, from `status.pending_guard` and the `answer_guard` command), upload queue and account |
+| `home` | Main window, Voice note, Automatic recording, After an update | the Recentes panel at the top, status line, record, "Nova nota" and "Importar arquivo…", meter and markers, per-app policy, meeting question, the forgotten-recording question (`#guard`: "Still recording?", the reason and the minutes left, with Keep recording and Stop now, from `status.pending_guard` and the `answer_guard` command), Split recording (`#split`, beside the marker while a meeting — never a voice note — is recorded, with its shortcut, calling `split_recording`), the meeting change question (`#split-question`: "Parece outra reunião", the new meeting's title and "Dividir a gravação?", with Dividir and Manter, from `status.pending_split` and the `answer_split` command), upload queue and account |
 | `first-run` | First run | known servers, fingerprint check, e-mail and password, and under "Avançado" the pairing code and the address |
 | `import` | Import file | the date read from the chosen file with its origin and the conversion progress; the drop area takes a dragged file or opens the picker again |
-| `settings` | Settings · Meetings, Audio, Storage, Server | the six tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop, and the "Stop forgotten recordings" `.switch` with three `.seg` groups — after the meeting ends 3/5/10 min, without voice 10/15/30 min, longer than 2/4/8 h, each with Never — hidden while it is off), Áudio, Armazenamento, Pasta and Servidor; `app.go("settings", { tab })` opens another |
+| `settings` | Settings · Meetings, Audio, Storage, Server | the six tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop, "When the meeting changes" — a `.seg` with Pela origem, Dividir, Perguntar and Ignorar saved as `on_change`, with a hint for the chosen one — and the "Stop forgotten recordings" `.switch` with three `.seg` groups — after the meeting ends 3/5/10 min, without voice 10/15/30 min, longer than 2/4/8 h, each with Never — hidden while it is off), Áudio, Armazenamento, Pasta and Servidor; `app.go("settings", { tab })` opens another |
 | `shortcuts` | — (help menu) | the sheet with the global shortcuts and the window ones |
 
 - **Theme.** "Aparência", in the Geral tab, chooses Sistema (the default), Claro or Escuro
@@ -124,18 +124,20 @@ In the order of `index.html`:
 ## Shortcuts
 
 - **Global**, registered in Rust (`shortcuts.rs`, without JS permission): toggle recording,
-  new note (which also stops the note in progress) and marker (only with an active recording).
+  new note (which also stops the note in progress), marker (only with an active recording) and
+  split recording (only while a meeting is recorded).
 
-| OS | Record | New note | Marker |
-|---|---|---|---|
-| Windows and Linux | `Ctrl+Alt+R` | `Ctrl+Alt+N` | `Ctrl+Alt+M` |
-| macOS | `⌘⇧R` | `⌘⇧N` | `⌘⇧K` |
+| OS | Record | New note | Marker | Split recording |
+|---|---|---|---|---|
+| Windows and Linux | `Ctrl+Alt+R` | `Ctrl+Alt+N` | `Ctrl+Alt+M` | `Ctrl+Alt+S` |
+| macOS | `⌘⇧R` | `⌘⇧N` | `⌘⇧K` | `⌘⇧D` |
 
   The DS's `Ctrl+Shift` would steal everyday shortcuts, because the registration captures the key
   system-wide: `Ctrl+Shift+M` is Teams mute, `Ctrl+Shift+N` Chrome's incognito window and
   `Ctrl+Shift+R` reload without cache. On ABNT2, AltGr (`Ctrl+Alt`) does not use R, N or M. On the
-  Mac, `⌘⇧M` is Teams mute.
-- The shortcuts live in `config.json` (`shortcuts: {record, note, marker}`) and change under Áudio →
+  Mac, `⌘⇧M` is Teams mute, and `⌘⇧S` is Save As in every app, so Split is `⌘⇧D`.
+- The shortcuts live in `config.json` (`shortcuts: {record, note, marker, split}`; a file from
+  before Split gets its default) and change under Áudio →
   "Alterar", which captures the next combination in the window. The text is validated by
   `Shortcut::from_str` on save.
 - **Three modes per session**, which the Áudio tab explains in one line (`ShortcutMode` in the
@@ -144,8 +146,8 @@ In the order of `index.html`:
 | Mode | When | How the shortcut arrives |
 |---|---|---|
 | `global` | X11, Windows, macOS | `tauri-plugin-global-shortcut`; a registration failure becomes "Em uso por outro app" (another app holds the combination) or "Indisponível nesta sessão" (the plugin did not start) |
-| `portal` | Wayland with `org.freedesktop.portal.GlobalShortcuts` (KDE, GNOME 48+) | `ashpd`: one session with the three shortcuts, the preferred trigger in the XDG format (`CTRL+ALT+r`) and the `Activated` signal; the system may ask for confirmation. Registering again closes the previous session |
-| `system` | Wayland without the portal (GNOME 46) | the shortcut belongs to the system and calls `eclume-desktop --alternar-gravacao`, `--nova-nota` or `--marcador`; the single instance (`tauri-plugin-single-instance`) hands the flag to the open instance, and with no instance the app opens and performs the action. On GNOME, "Criar atalhos no GNOME" writes custom-keybindings at `…/custom-keybindings/eclume-<ação>/` (name "eclume · …", combination in the GTK format, `<Control><Alt>n`); creating again only rewrites them, removing does not touch the person's own shortcuts, and once they are created each registration rewrites them with the current combinations and executable (the AppImage, when it runs from one). Outside GNOME, the tab shows the command for each action. Without the system shortcut, the line says "Crie o atalho no sistema" |
+| `portal` | Wayland with `org.freedesktop.portal.GlobalShortcuts` (KDE, GNOME 48+) | `ashpd`: one session with the four shortcuts, the preferred trigger in the XDG format (`CTRL+ALT+r`) and the `Activated` signal; the system may ask for confirmation. Registering again closes the previous session |
+| `system` | Wayland without the portal (GNOME 46) | the shortcut belongs to the system and calls `eclume-desktop --alternar-gravacao`, `--nova-nota`, `--marcador` or `--split-recording`; the single instance (`tauri-plugin-single-instance`) hands the flag to the open instance, and with no instance the app opens and performs the action. On GNOME, "Criar atalhos no GNOME" writes custom-keybindings at `…/custom-keybindings/eclume-<ação>/` (name "eclume · …", combination in the GTK format, `<Control><Alt>n`); creating again only rewrites them, removing does not touch the person's own shortcuts, and once they are created each registration rewrites them with the current combinations and executable (the AppImage, when it runs from one). Outside GNOME, the tab shows the command for each action. Without the system shortcut, the line says "Crie o atalho no sistema" |
 
   In a Wayland session the app starts in `system` and moves to `portal` when the portal answers.
   The button and the tray work in every mode.
@@ -195,7 +197,7 @@ In the order of `index.html`:
 - **Playwright** (`desktop/ui-tests`, in the CI `desktop` job and on the host): the test itself
   serves `desktop/ui`, aborts and records every outside request and injects `mock-tauri.js`, which
   simulates `window.__TAURI__` with scenarios (`window.__mock.scenario(name)`: idle, isRecording, note,
-  markers, prompt, queue, titles, wait, recent, updated, wayland, shortcutInUse, empty, pat,
+  markers, guard, split, prompt, queue, titles, wait, recent, updated, wayland, shortcutInUse, empty, pat,
   firstRun, noServer, caChanged) and records each command in `__mock.calls`. `recent` answers in
   every scenario (empty outside `recent`), and `copy_summary` writes the Markdown to
   `__mock.state.clipboard`.
