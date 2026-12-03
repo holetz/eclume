@@ -1,0 +1,8 @@
+{
+  "uuid": "dictation@eclume.holetz.github.io",
+  "name": "eclume dictation",
+  "description": "Hold-to-talk dictation for the eclume desktop app on GNOME Wayland: key press and release, paste into the focused window, a panel indicator and the dictation window placement. No network access.",
+  "shell-version": ["46", "47", "48"],
+  "url": "https://github.com/holetz/eclume",
+  "version": 1
+}
