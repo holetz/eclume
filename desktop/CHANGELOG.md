@@ -8,6 +8,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- Push-to-talk dictation: hold `Ctrl+Alt+1` and speak to paste the raw text into the app in focus,
+  or `Ctrl+Alt+2` to `Ctrl+Alt+9` to rewrite it with the dictation template on that slot first
+  (a failed rewrite pastes the raw text). `Ctrl+Alt+0` opens a small always-on-top window with the
+  local history (copy, paste again, apply another template) and the templates. Settings → Dictation
+  turns it off and changes the shortcuts, the paste key and the history size. On Wayland the app
+  copies the text and tells you to paste it. Needs the dictation API of the server (holetz/eclume#434).
+
 ## [0.7.0] - 2026-12-02
 
 ### Adicionado
