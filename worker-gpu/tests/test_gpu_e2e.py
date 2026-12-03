@@ -83,11 +83,12 @@ def test_transcribes_the_two_voice_dialogue():
         "embeddings": True,
         "min_speakers": 2,
         "max_speakers": 2,
-        # The platform default: RNNoise, loudness and trimming the silence at the ends.
+        # The platform default: RNNoise, loudness, trimming the silence at the ends and compacting it inside.
         "preprocess": {
             "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.6},
             "loudnorm": {"enabled": True, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
             "trim_silence": {"enabled": True, "min_silence_s": 3, "threshold_db": -50},
+            "compact_silence": {"enabled": True, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5},
             "split_channels": {"enabled": False},
         },
     }
@@ -107,6 +108,8 @@ def test_transcribes_the_two_voice_dialogue():
     # The image ships the RNNoise model: the chain runs whole, with no fallback to format-only.
     assert (steps["denoise"]["state"], steps["denoise"]["params"]["method"]) == ("done", "rnnoise")
     assert steps["loudnorm"]["state"] == "done"
+    assert steps["compact_silence"]["state"] in {"done", "skipped"}
+    assert pre["processed_ms"] > 0
     assert pre["fallback"] is False
     assert "rnnoise_model_missing" not in info["warnings"]
 

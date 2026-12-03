@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
+from eclume_worker.preprocess import to_original
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -49,9 +51,9 @@ def _segment_speakers(result: EngineResult, mapping: dict[str | None, str]) -> l
     return ids
 
 
-def _word(word: Word, offset_ms: int) -> dict[str, Any]:
-    start = None if word.start is None else _ms(word.start) + offset_ms
-    end = None if word.end is None else _ms(word.end) + offset_ms
+def _word(word: Word, pieces: list[tuple[int, int]]) -> dict[str, Any]:
+    start = None if word.start is None else to_original(pieces, _ms(word.start))
+    end = None if word.end is None else to_original(pieces, _ms(word.end))
     if start is not None and end is not None:
         end = max(end, start)
     out: dict[str, Any] = {"text": word.text, "start_ms": start, "end_ms": end}
@@ -68,23 +70,26 @@ def build_transcript(  # noqa: PLR0913 — all keyword-only: the job metadata
     content_hash: str,
     language: str,
     now: datetime,
-    offset_ms: int = 0,
+    time_map: list[tuple[int, int]] | None = None,
     duration_ms: int | None = None,
 ) -> dict[str, Any]:
     """Transcript in the contract schema, with `Locutor N` speakers and `person: null`.
 
-    `offset_ms` is the silence preprocessing trimmed from the start: added to every segment and word
-    time, the marks go back to those of the original audio, the one the user hears.
-    `duration_ms` is the duration of that original; without it, the processed audio's plus the
-    offset (the silence trimmed from the end is left out).
+    `time_map` is preprocessing's `(processed_start_ms, original_start_ms)` pieces (the silence
+    trimmed from the start and the interior silences cut): every segment and word time goes through
+    it back to the original audio, the one the user hears. Without it, the times are already the
+    original's. A segment spanning a cut keeps its original-time end, so it includes the removed
+    silence. `duration_ms` is the duration of that original; without it, the processed audio's end
+    mapped back (the silence trimmed from the end is left out).
     """
+    pieces = time_map or [(0, 0)]
     mapping = speaker_map(result)
     speaker_ids = _segment_speakers(result, mapping)
     talk_ms = dict.fromkeys(mapping.values(), 0)
     segments: list[dict[str, Any]] = []
     for index, (segment, speaker_id) in enumerate(zip(result.segments, speaker_ids, strict=True), start=1):
-        start_ms = _ms(segment.start) + offset_ms
-        end_ms = max(_ms(segment.end) + offset_ms, start_ms)
+        start_ms = to_original(pieces, _ms(segment.start))
+        end_ms = max(to_original(pieces, _ms(segment.end)), start_ms)
         talk_ms[speaker_id] += end_ms - start_ms
         out: dict[str, Any] = {
             "id": f"seg-{index:04d}",
@@ -96,7 +101,7 @@ def build_transcript(  # noqa: PLR0913 — all keyword-only: the job metadata
         if segment.confidence is not None:
             out["confidence"] = round(min(1.0, max(0.0, segment.confidence)), 4)
         if segment.words:
-            out["words"] = [_word(w, offset_ms) for w in segment.words]
+            out["words"] = [_word(w, pieces) for w in segment.words]
         segments.append(out)
 
     speakers = [
@@ -111,7 +116,7 @@ def build_transcript(  # noqa: PLR0913 — all keyword-only: the job metadata
         "title": f"Gravação {recording_id}",
         "language": language,
         "recorded_at": timestamp,
-        "duration_ms": duration_ms if duration_ms is not None else _ms(result.duration_s) + offset_ms,
+        "duration_ms": duration_ms if duration_ms is not None else to_original(pieces, _ms(result.duration_s)),
         "source": PROVISIONAL_SOURCE,
         "content_hash": content_hash,
         "revision": revision,
