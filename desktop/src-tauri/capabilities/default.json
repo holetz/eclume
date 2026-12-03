@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions of the main window.",
-  "windows": ["main"],
+  "description": "Permissions of the main window and the dictation window.",
+  "windows": ["main", "dictation"],
   "permissions": ["core:default"]
 }

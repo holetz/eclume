@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>eclume · dictation</title>
+    <link rel="stylesheet" href="fonts.css" />
+    <link rel="stylesheet" href="eclume.css" />
+    <link rel="stylesheet" href="app.css" />
+    <script type="module" src="js/dictation.js"></script>
+  </head>
+  <body>
+    <main class="tray tray-window dictation-window" aria-label="Dictation" data-i18n-aria-label="dictation.window.title">
+      <div class="tray-section">
+        <div class="row row-between">
+          <h4 class="flush" data-i18n="dictation.window.title">Dictation</h4>
+          <button type="button" class="btn btn-ghost btn-sm" id="dictation-close" data-i18n="dictation.window.close">Close</button>
+        </div>
+        <p class="small" id="dictation-state" role="status" data-phase="idle"></p>
+        <button type="button" class="btn btn-secondary btn-sm" id="dictation-cancel" hidden data-i18n="dictation.window.cancel">Cancel</button>
+        <p class="text-muted small" id="dictation-error" role="alert" hidden></p>
+      </div>
+      <div class="tray-section">
+        <div class="row row-between">
+          <span class="kicker" data-i18n="dictation.window.history">History</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="dictation-clear" data-i18n="dictation.window.clear">Clear history</button>
+        </div>
+        <div class="list" id="dictation-history"></div>
+        <p class="text-muted small" id="dictation-empty" data-i18n="dictation.window.empty">Nothing dictated yet.</p>
+      </div>
+      <div class="tray-section">
+        <div class="row row-between">
+          <span class="kicker" data-i18n="dictation.window.templates">Templates</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="template-new" data-i18n="dictation.window.new">New template</button>
+        </div>
+        <div class="list" id="dictation-templates"></div>
+        <p class="text-muted small" id="templates-empty" data-i18n="dictation.window.noTemplates" hidden>No templates yet.</p>
+        <form id="template-form" hidden>
+          <div class="field">
+            <label for="template-name" data-i18n="dictation.window.name">Name</label>
+            <input class="input" id="template-name" required maxlength="60" />
+          </div>
+          <div class="field">
+            <label for="template-instruction" data-i18n="dictation.window.instruction">Instruction</label>
+            <textarea class="input" id="template-instruction" rows="3" required></textarea>
+          </div>
+          <div class="field">
+            <label for="template-slot" data-i18n="dictation.window.slotNone">No slot</label>
+            <select class="input" id="template-slot"></select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="dictation.window.save">Save</button>
+        </form>
+      </div>
+    </main>
+  </body>
+</html>

@@ -119,6 +119,25 @@
           ["marker", "Adicionar marcador", "Ctrl+Alt+M"],
         ].map(([action, label, keys]) => ({ action, label, keys, registration: "registered", problem: null })),
         shortcut_mode: { mode: "global" },
+        dictation: {
+          enabled: true,
+          paste_key: "shift_insert",
+          history_size: 20,
+          shortcuts: [
+            ["dictate-raw", "Ctrl+Alt+1"],
+            ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`dictate-${n}`, `Ctrl+Alt+${n}`]),
+            ["dictate-window", "Ctrl+Alt+0"],
+          ].map(([action, keys]) => ({ action, label: action, keys, registration: "registered", problem: null })),
+        },
+        dictation_status: { phase: "idle", slot: null, hold: false },
+        dictation_history: [
+          { id: 2, raw: "oi tudo bem", rewritten: "Oi, tudo bem?", template_id: "t1", template_name: "Mensagem" },
+          { id: 1, raw: "lembrar de ligar", rewritten: null, template_id: null, template_name: null },
+        ],
+        dictation_templates: [
+          { id: "t1", name: "Mensagem", instruction: "Reescreva como mensagem", shortcut: 2, position: 0 },
+          { id: "t2", name: "E-mail", instruction: "Reescreva como e-mail", shortcut: null, position: 1 },
+        ],
         mic: null,
         system_source: "follow",
         language: null,
@@ -502,6 +521,15 @@
         mirror_transcripts: input.mirror_transcripts ?? e.settings.mirror_transcripts,
         guard,
         on_change: input.on_change ?? e.settings.on_change,
+        dictation: input.dictation
+          ? {
+              ...e.settings.dictation,
+              ...Object.fromEntries(Object.entries(input.dictation).filter(([key]) => key !== "shortcuts")),
+              shortcuts: input.dictation.shortcuts
+                ? e.settings.dictation.shortcuts.map((a) => ({ ...a, keys: input.dictation.shortcuts[a.action] ?? a.keys }))
+                : e.settings.dictation.shortcuts,
+            }
+          : e.settings.dictation,
         shortcuts: input.shortcuts
           ? e.settings.shortcuts.map((a) => ({ ...a, keys: input.shortcuts[a.action] }))
           : e.settings.shortcuts,
@@ -521,6 +549,35 @@
       }
       return e.settings;
     },
+    dictation_status: (e) => e.settings.dictation_status,
+    dictation_history: (e) => e.settings.dictation_history,
+    dictation_templates: (e) => e.settings.dictation_templates,
+    dictation_clear_history(e) {
+      e.settings.dictation_history = [];
+      return null;
+    },
+    dictation_apply(e, { entry, templateId }) {
+      const found = e.settings.dictation_history.find((item) => item.id === entry);
+      const template = e.settings.dictation_templates.find((item) => item.id === templateId);
+      Object.assign(found, { rewritten: `[${template.name}] ${found.raw}`, template_id: templateId, template_name: template.name });
+      return found;
+    },
+    dictation_save_template(e, { id, name, instruction, shortcut }) {
+      const list = e.settings.dictation_templates;
+      const found = list.find((item) => item.id === id);
+      if (found) Object.assign(found, { name, instruction, shortcut });
+      else list.push({ id: `t${list.length + 1}`, name, instruction, shortcut, position: list.length });
+      return found ?? list.at(-1);
+    },
+    dictation_delete_template(e, { id }) {
+      e.settings.dictation_templates = e.settings.dictation_templates.filter((item) => item.id !== id);
+      return null;
+    },
+    dictation_copy: () => null,
+    dictation_paste: () => true,
+    dictation_cancel: () => null,
+    dictation_close_window: () => null,
+    dictation_open_window: () => null,
     storage_info: (e) => e.storage,
     open_help: () => null,
     dismiss_update_notice(e) {

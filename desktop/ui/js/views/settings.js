@@ -259,9 +259,56 @@ export function mount(section, app) {
     );
   }
 
+  /** The label of a dictation shortcut (`dictate-raw`, `dictate-2`..`dictate-9`, `dictate-window`). */
+  function dictationLabel(action) {
+    if (action === "dictate-raw") return t("dictation.settings.raw");
+    if (action === "dictate-window") return t("dictation.settings.window");
+    return t("dictation.settings.slot", { n: action.replace("dictate-", "") });
+  }
+
+  function dictationRow(shortcut) {
+    const isCapturing = capturing === shortcut.action;
+    const registration = ["in_use", "unavailable", "system"].includes(shortcut.registration)
+      ? t(`settings.registration.${shortcut.registration}`) : shortcut.problem;
+    return el(
+      "div",
+      { class: "list-row", dataset: { shortcut: shortcut.action } },
+      el("span", { class: "list-row-title" }, dictationLabel(shortcut.action)),
+      el("span", { class: "list-row-sub", "data-problem": Boolean(registration) }, registration ?? ""),
+      el(
+        "span",
+        { class: "list-row-actions" },
+        el(
+          "kbd",
+          { class: "code-block kbd-shortcut", "data-capturing": isCapturing },
+          isCapturing ? t("settings.capture") : keys(shortcut.keys),
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-secondary btn-sm",
+            on: { click: () => capture(isCapturing ? null : shortcut.action) },
+          },
+          isCapturing ? t("settings.cancel") : t("settings.change"),
+        ),
+      ),
+    );
+  }
+
+  function drawDictation() {
+    const dictation = config?.dictation;
+    if (!dictation) return;
+    $("#dictation-enabled", section).checked = dictation.enabled;
+    $("#dictation-paste-key", section).value = dictation.paste_key;
+    $("#dictation-history-size", section).value = String(dictation.history_size);
+    replace($("#dictation-shortcuts", section), dictation.shortcuts.map(dictationRow));
+  }
+
   function capture(action) {
     capturing = action;
     drawShortcuts();
+    drawDictation();
   }
 
   function drawShortcuts() {
@@ -310,8 +357,14 @@ export function mount(section, app) {
       showNotice(t("settings.modifierRequired"));
       return;
     }
-    const currentSettings = Object.fromEntries(config.shortcuts.map((a) => [a.action, a.keys]));
     const action = capturing;
+    if (action.startsWith("dictate-")) {
+      capturing = null;
+      const current = Object.fromEntries(config.dictation.shortcuts.map((a) => [a.action, a.keys]));
+      save({ dictation: { shortcuts: { ...current, [action]: newKeys } } });
+      return;
+    }
+    const currentSettings = Object.fromEntries(config.shortcuts.map((a) => [a.action, a.keys]));
     capturing = null;
     save({ shortcuts: { ...currentSettings, [action]: newKeys } });
   }
@@ -428,6 +481,7 @@ export function mount(section, app) {
     const silence = String(config.note_silence_s ?? 0);
     for (const option of section.querySelectorAll('input[name="silence"]')) option.checked = option.value === silence;
     drawShortcuts();
+    drawDictation();
     $("#detect", section).checked = config.detection_enabled;
     drawOnChange();
     drawGuard();
@@ -555,6 +609,15 @@ export function mount(section, app) {
   }
   for (const button of testButtons) button.addEventListener("click", () => testSource(button.dataset.source));
   $("#shortcuts-gnome", section).addEventListener("click", gnomeShortcuts);
+  $("#dictation-enabled", section).addEventListener("change", (event) =>
+    save({ dictation: { enabled: event.target.checked } }),
+  );
+  $("#dictation-paste-key", section).addEventListener("change", (event) =>
+    save({ dictation: { paste_key: event.target.value } }),
+  );
+  $("#dictation-history-size", section).addEventListener("change", (event) =>
+    save({ dictation: { history_size: Number(event.target.value) } }),
+  );
   $("#config-back", section).addEventListener("click", () => app.back());
 
   $("#detect", section).addEventListener("change", (event) => save({ detection_enabled: event.target.checked }));
