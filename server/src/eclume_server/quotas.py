@@ -2,7 +2,8 @@
 
 The default quotas live in `platform_settings.quotas`; `users.quotas` keeps only the fields the
 account overrides. `null` is "no limit". GPU minutes and agent requests count over a rolling 24 h
-window: the minutes by the duration of the dispatched recordings (`transcription_jobs.dispatched_at`),
+window: the minutes by the charge of the dispatched jobs (`transcription_jobs.dispatched_at`; the
+settled `charged_ms`, else the recording's duration),
 the requests in a per-account sorted set in Redis (`eclume:quota:agent:{owner}`), trimmed on every
 read. Contract in docs/standards/code/server-nucleo.md (`§Upload e áudio`) and server-agentes.md.
 """
@@ -82,12 +83,16 @@ async def storage_used(conn: AsyncConnection, owner_id: UUID) -> tuple[int, int]
 
 
 async def gpu_minutes_used(conn: AsyncConnection, owner_id: UUID) -> int:
-    """Minutes of audio dispatched to the GPU in the last 24 h (rounded up)."""
+    """Minutes charged for the jobs dispatched to the GPU in the last 24 h (rounded up).
+
+    A closed job charges its settled `charged_ms` (speech on success, 0 on failure); an open or
+    cancelled one, the recording's full duration as the estimate.
+    """
     jobs, recordings = t.transcription_jobs.c, t.recordings.c
     since = datetime.now(UTC) - timedelta(seconds=WINDOW_S)
     total_ms = (
         await conn.execute(
-            select(func.coalesce(func.sum(func.coalesce(recordings.duration_ms, 0)), 0))
+            select(func.coalesce(func.sum(func.coalesce(jobs.charged_ms, recordings.duration_ms, 0)), 0))
             .select_from(t.transcription_jobs.join(t.recordings, recordings.id == jobs.recording_id))
             .where(jobs.owner_id == owner_id, jobs.dispatched_at >= since)
         )
