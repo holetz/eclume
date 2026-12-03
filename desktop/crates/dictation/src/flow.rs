@@ -1,7 +1,8 @@
 //! From a clip to the focused app: transcribe, put the raw text on the clipboard first (a slow
 //! rewrite never loses the dictation), rewrite when a template was asked for, replace the
-//! clipboard with the result and paste. The network and the system are traits so the order is
-//! tested without either.
+//! clipboard with the result and paste. After a paste that was sent, the clipboard text from before
+//! the dictation can be put back, so the dictation is pasted without staying on the clipboard. The
+//! network and the system are traits so the order is tested without either.
 
 use anyhow::Result;
 
@@ -22,6 +23,11 @@ pub trait Delivery {
     fn set_text(&self, text: &str) -> Result<()>;
     /// Sends the paste key to the focused app; `false` when it could not be injected.
     fn paste(&self, key: PasteKey) -> bool;
+    /// The text on the clipboard now; `None` when it holds no text or cannot be read.
+    fn get_text(&self) -> Option<String>;
+    /// Puts `previous` back on the clipboard once the focused app had time to read `delivered`,
+    /// unless the clipboard no longer holds `delivered` by then.
+    fn restore(&self, previous: &str, delivered: &str);
 }
 
 /// A template picked by a shortcut slot.
@@ -49,15 +55,19 @@ pub struct Delivered {
     pub text: String,
     /// The paste key was injected (`false`: the text only waits on the clipboard).
     pub pasted: bool,
+    /// The clipboard text from before the dictation is being put back.
+    pub restored: bool,
     /// The rewrite failed and the raw text was delivered instead.
     pub rewrite_failed: bool,
 }
 
-/// Runs one dictation.
+/// Runs one dictation. `restore` puts the clipboard text from before back after a sent paste.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     wav: Vec<u8>,
     template: Option<&Template>,
     paste: PasteKey,
+    restore: bool,
     transcriber: &dyn Transcriber,
     delivery: &dyn Delivery,
     history: &mut History,
@@ -72,6 +82,12 @@ pub fn run(
         &raw,
         template.map(|template| (template.id.as_str(), template.name.as_str())),
     )?;
+    // Read before the first write: afterwards the clipboard holds the dictation.
+    let previous = if restore && paste.injects() {
+        delivery.get_text()
+    } else {
+        None
+    };
     delivery.set_text(&raw)?;
     let mut rewritten = None;
     let mut rewrite_failed = false;
@@ -95,12 +111,20 @@ pub fn run(
     }
     let text = rewritten.clone().unwrap_or_else(|| raw.clone());
     let pasted = paste.injects() && delivery.paste(paste);
+    let restored = match previous {
+        Some(previous) if pasted && previous != text => {
+            delivery.restore(&previous, &text);
+            true
+        }
+        _ => false,
+    };
     Ok(Outcome::Delivered(Delivered {
         entry,
         raw,
         rewritten,
         text,
         pasted,
+        restored,
         rewrite_failed,
     }))
 }
@@ -117,6 +141,7 @@ mod tests {
         rewrite: Option<Result<String, String>>,
         log: RefCell<Vec<String>>,
         can_paste: bool,
+        clipboard: Option<String>,
     }
 
     impl Transcriber for Fake {
@@ -146,6 +171,17 @@ mod tests {
             self.log.borrow_mut().push(format!("paste {}", key.id()));
             self.can_paste
         }
+
+        fn get_text(&self) -> Option<String> {
+            self.log.borrow_mut().push("get".into());
+            self.clipboard.clone()
+        }
+
+        fn restore(&self, previous: &str, delivered: &str) {
+            self.log
+                .borrow_mut()
+                .push(format!("restore {previous} over {delivered}"));
+        }
     }
 
     fn history(name: &str) -> (History, std::path::PathBuf) {
@@ -173,6 +209,7 @@ mod tests {
             vec![],
             None,
             PasteKey::ShiftInsert,
+            false,
             &fake,
             &fake,
             &mut history,
@@ -206,6 +243,7 @@ mod tests {
             vec![],
             Some(&template),
             PasteKey::CtrlV,
+            false,
             &fake,
             &fake,
             &mut history,
@@ -246,6 +284,7 @@ mod tests {
             vec![],
             Some(&template),
             PasteKey::ShiftInsert,
+            false,
             &fake,
             &fake,
             &mut history,
@@ -272,6 +311,7 @@ mod tests {
                 vec![],
                 None,
                 PasteKey::ShiftInsert,
+                false,
                 &quiet,
                 &quiet,
                 &mut history,
@@ -288,9 +328,17 @@ mod tests {
             can_paste: true,
             ..Fake::default()
         };
-        let Outcome::Delivered(done) =
-            run(vec![], None, PasteKey::None, &copy, &copy, &mut history, 2).unwrap()
-        else {
+        let Outcome::Delivered(done) = run(
+            vec![],
+            None,
+            PasteKey::None,
+            false,
+            &copy,
+            &copy,
+            &mut history,
+            2,
+        )
+        .unwrap() else {
             panic!()
         };
         assert!(!done.pasted);
@@ -310,6 +358,7 @@ mod tests {
             vec![],
             None,
             PasteKey::ShiftInsert,
+            false,
             &fake,
             &fake,
             &mut history,
@@ -321,5 +370,92 @@ mod tests {
         assert!(!done.pasted);
         assert_eq!(done.text, "oi");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn restoring(name: &str, fake: &Fake, key: PasteKey, restore: bool) -> Delivered {
+        let (mut history, dir) = history(name);
+        let Outcome::Delivered(done) =
+            run(vec![], None, key, restore, fake, fake, &mut history, 1).unwrap()
+        else {
+            panic!("expected a delivery")
+        };
+        std::fs::remove_dir_all(dir).ok();
+        done
+    }
+
+    #[test]
+    fn a_sent_paste_puts_the_previous_clipboard_text_back() {
+        let fake = Fake {
+            text: "oi time".into(),
+            can_paste: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let done = restoring("restore", &fake, PasteKey::CtrlV, true);
+        assert!(done.pasted && done.restored);
+        assert_eq!(
+            *fake.log.borrow(),
+            [
+                "transcribe",
+                "get",
+                "set oi time",
+                "paste ctrl-v",
+                "restore antes over oi time"
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_restored_without_a_sent_paste_a_previous_text_or_the_option() {
+        let unsent = Fake {
+            text: "oi".into(),
+            can_paste: false,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let done = restoring("unsent", &unsent, PasteKey::ShiftInsert, true);
+        assert!(!done.pasted && !done.restored);
+        assert!(!unsent
+            .log
+            .borrow()
+            .iter()
+            .any(|line| line.starts_with("restore")));
+
+        let empty = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            clipboard: None,
+            ..Fake::default()
+        };
+        let done = restoring("empty", &empty, PasteKey::ShiftInsert, true);
+        assert!(done.pasted && !done.restored);
+        assert!(!empty
+            .log
+            .borrow()
+            .iter()
+            .any(|line| line.starts_with("restore")));
+
+        let off = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let done = restoring("off", &off, PasteKey::ShiftInsert, false);
+        assert!(done.pasted && !done.restored);
+        assert_eq!(
+            *off.log.borrow(),
+            ["transcribe", "set oi", "paste shift-insert"]
+        );
+
+        let copy_only = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let done = restoring("copyonly", &copy_only, PasteKey::None, true);
+        assert!(!done.pasted && !done.restored);
+        assert_eq!(*copy_only.log.borrow(), ["transcribe", "set oi"]);
     }
 }

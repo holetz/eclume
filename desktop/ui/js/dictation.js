@@ -51,12 +51,12 @@ function entryRow(entry) {
   });
   return el(
     "div",
-    { class: "list-row", dataset: { entry: String(entry.id) } },
-    el("span", { class: "list-row-title dictation-text" }, text),
-    el("span", { class: "list-row-sub" }, entry.template_name ?? t("dictation.window.raw")),
+    { class: "dictation-entry", dataset: { entry: String(entry.id) } },
+    el("p", { class: "dictation-text" }, text),
+    el("span", { class: "dictation-entry-sub" }, entry.template_name ?? t("dictation.window.raw")),
     el(
       "span",
-      { class: "list-row-actions" },
+      { class: "dictation-entry-actions" },
       el("button", { type: "button", class: "btn btn-secondary btn-sm", dataset: { role: "copy" },
         on: { click: () => run("dictation_copy", { text }) } }, t("dictation.window.copy")),
       el("button", { type: "button", class: "btn btn-secondary btn-sm", dataset: { role: "paste" },

@@ -318,7 +318,23 @@ Implemented by `holetz/eclume#13`; the detail is in
 - **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
-  `shift_insert` (default), `ctrl_v`, `ctrl_shift_v`, `none`; macOS always sends Cmd+V.
+  `shift-insert` (default), `ctrl-v`, `ctrl-shift-v`, `none` (the config ids and the Settings
+  values are the same kebab-case strings); macOS always sends Cmd+V.
+- **Restore.** With `restore_clipboard` on (the default), the CLIPBOARD text is read before the
+  first copy and, once the paste key was really sent, put back 800 ms later — only while the
+  clipboard still holds the delivered text, so a copy the person made in between wins. Nothing is
+  restored when the key was not sent (the text must wait there), when the clipboard held no text
+  before (an image or files are not restored), or for PRIMARY. The dictation stays in the history.
+- **Pasted, never typed.** The text always travels through the clipboard: it is the only path that
+  carries any Unicode text on every platform. Typing it key by key was measured on GNOME Shell
+  50.1 (a test extension calling `notify_keyval` with `Clutter.unicode_to_keysym`): Mutter's
+  virtual keyboard drops every character outside the active keymap — "Ação" arrives as "Ao" on
+  `us` and `us+alt-intl` and as "Aço" on `br` — and the dead-key characters (tilde, circumflex,
+  grave accent) come out scrambled; the RemoteDesktop portal goes through the same Mutter path.
+- **Notices.** Every delivered dictation raises one notice: "Texto copiado — cole com …" when the
+  key was not sent (always shown: the person still has to paste), or "Ditado colado" when it was,
+  saying whether the clipboard was restored or also holds the text (shown when `notify_ready` is
+  on, the default). A failed rewrite has its own notice.
 - **Injection** uses `enigo` on X11, Windows and macOS. On GNOME Wayland the app asks the Shell
   extension to type the key (`Paste` on its session bus name, see
   [desktop-interface.md](desktop-interface.md#gnome-shell-extension)), and the extension also

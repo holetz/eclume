@@ -161,9 +161,12 @@ In the order of `index.html`:
 - **Slots.** `Ctrl+Alt+1` dictates the raw text; `Ctrl+Alt+2` to `Ctrl+Alt+9` dictate and apply the
   server template whose `shortcut` is that number (the desktop keeps no slot map);
   `Ctrl+Alt+0` opens the dictation window. The combinations live in `config.json`
-  (`dictation: {enabled, paste_key, history_size, shortcuts}`; `shortcuts` holds only the
-  combinations the person changed, a file from before dictation gets every default) and change in
-  Settings · Ditado, with the same capture as the meeting ones. A combination that repeats another
+  (`dictation: {enabled, paste_key, history_size, restore_clipboard, notify_ready, shortcuts}`;
+  `shortcuts` holds only the combinations the person changed, a file from before dictation gets
+  every default, and one from before the two booleans gets both `true`) and change in Settings ·
+  Ditado, with the same capture as the meeting ones; the tab also carries the "Restaurar a área de
+  transferência" and "Avisar quando o ditado ficar pronto" switches
+  ([desktop-gravacao.md](desktop-gravacao.md#dictation)). A combination that repeats another
   one, meeting shortcuts included, is refused on save.
 - **Hold to talk.** In `global` mode the plugin's `Pressed` starts and `Released` stops; the portal
   does the same with `Activated` and `Deactivated`. A hold shorter than 400 ms is a tap and the
@@ -176,7 +179,10 @@ In the order of `index.html`:
   name (below).
 - **Window.** A second Tauri window labelled `dictation` (frameless, always on top, 420 × 520, near
   the clock), with the session state, the local history (copy, paste again, apply another template
-  to the raw text), and the template list and editor. `Esc` cancels a capture or closes it.
+  to the raw text), and the template list and editor. `Esc` cancels a capture or closes it. A
+  history entry is a block of text, not a settings row (`.dictation-entry`): the text spans the
+  window in the body font at regular weight and wraps by word, with the template label and the
+  actions below it — the settings `.list-row` grid would squeeze it beside the actions.
 
 ### GNOME Shell extension
 
