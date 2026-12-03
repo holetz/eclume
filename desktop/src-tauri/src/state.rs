@@ -3041,7 +3041,8 @@ mod tests {
             [
                 None,
                 Some("Em uso por outro app"),
-                Some("Indisponível nesta sessão")
+                Some("Indisponível nesta sessão"),
+                None
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
