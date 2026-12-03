@@ -7,7 +7,7 @@ tags: [api, contrato, openapi, pat, upload, evolucao]
 timestamp: 2026-10-05
 audience: both
 authority: current
-source: holetz/eclume#3, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#41, holetz/eclume#100, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#121, holetz/eclume#101, holetz/eclume#127, holetz/eclume#128, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145
+source: holetz/eclume#3, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#41, holetz/eclume#100, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#121, holetz/eclume#101, holetz/eclume#127, holetz/eclume#128, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#433
 maintainer: holetz
 ---
 
@@ -153,6 +153,13 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   unknown duration. The same `at_ms` and `discard_after` while a split of the recording is open
   answers it with 200; another point is 409 `split_in_progress`. `ProblemCode` gains
   `recording_busy` and `split_in_progress`. All additive. Minor.
+- **Dictation (2.32.0, `dictation`):** `POST /dictation/transcriptions` (raw `audio/*` body, answered
+  in the same request), `GET`/`POST /dictation/templates`, `PATCH`/`DELETE
+  /dictation/templates/{template_id}` and `POST /dictation/rewrite`, with the scopes
+  `recordings:read` and `recordings:write`. `AgentPurpose` and `DataPurpose` gain `dictation`,
+  `ProblemCode` gains `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`,
+  `rewrite_failed` and `shortcut_taken`, and `Problem.quota` gains `gpu_minutes_24h`
+  ([dictation.md](dictation.md)). All additive. Minor.
 - **Chat over the base (2.7.0, `base-chat`):** `POST /base-chat` (202, with the question and up to
   10 history messages, which the client keeps) and `GET /base-chat/{chat_id}` (poll until `done` or
   `failed`), both with `summaries:read`. The state lives 1 h in Redis; another account's is 404;
