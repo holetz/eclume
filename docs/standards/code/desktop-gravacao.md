@@ -4,10 +4,10 @@ title: Recording in the desktop app
 description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-02
+timestamp: 2026-12-03
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
 maintainer: holetz
 ---
 
@@ -319,8 +319,12 @@ Implemented by `holetz/eclume#13`; the detail is in
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
   `shift_insert` (default), `ctrl_v`, `ctrl_shift_v`, `none`; macOS always sends Cmd+V.
-- **Injection** uses `enigo` on X11, Windows and macOS. On Wayland the app cannot send keys, so it
-  leaves the text on the clipboard and shows "Texto copiado — cole com …".
+- **Injection** uses `enigo` on X11, Windows and macOS. On GNOME Wayland the app asks the Shell
+  extension to type the key (`Paste` on its session bus name, see
+  [desktop-interface.md](desktop-interface.md#gnome-shell-extension)), and the extension also
+  drives press and release through `--dictate-start` and `--dictate-stop`, so the hold works. On
+  Wayland without the extension the app cannot send keys, so it leaves the text on the clipboard
+  and shows "Texto copiado — cole com …".
 - **History** is a local file in the app data folder, newest first, trimmed to `history_size`
   (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
 - The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus
