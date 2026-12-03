@@ -152,7 +152,8 @@ async def _resumes_at(conn: AsyncConnection, owner_id: UUID, limit: int) -> str 
     since = datetime.now(UTC) - timedelta(seconds=WINDOW_S)
     rows = (
         await conn.execute(
-            select(jobs.dispatched_at, func.coalesce(recordings.duration_ms, 0))
+            # The same charge as `quotas.gpu_minutes_used`: settled, else the duration as the estimate.
+            select(jobs.dispatched_at, func.coalesce(jobs.charged_ms, recordings.duration_ms, 0))
             .select_from(t.transcription_jobs.join(t.recordings, recordings.id == jobs.recording_id))
             .where(jobs.owner_id == owner_id, jobs.dispatched_at >= since)
             .order_by(jobs.dispatched_at)

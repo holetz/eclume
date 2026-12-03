@@ -136,3 +136,24 @@ def test_minutes_window_tells_when_it_frees_up(
     # Within the quota, there is no window to wait for.
     owner = api.get("/api/v1/me").json()["user"]["id"]
     assert run(services.sql(lambda conn: _resumes_at(conn, owner, 4))) is None
+
+
+def test_resumes_at_sums_the_settled_charge(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    override_quotas(services, api, {"gpu_minutes_24h": 2})
+    recording = _upload(api, "fala", duration_ms=150_000)
+    owner = api.get("/api/v1/me").json()["user"]["id"]
+
+    # Open job: charged its full duration, 2.5 min over a 2 min limit.
+    assert run(services.sql(lambda conn: _resumes_at(conn, owner, 2))) is not None
+
+    async def settle(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(
+            text("UPDATE transcription_jobs SET charged_ms = 30000 WHERE recording_id = :r"), {"r": recording["id"]}
+        )
+
+    # Settled at 30 s of speech: the same charge as the dispatch, so nothing to wait for.
+    run(services.sql(settle))
+    assert run(services.sql(lambda conn: _resumes_at(conn, owner, 2))) is None
