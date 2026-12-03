@@ -8,6 +8,25 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
+### Adicionado
+
+- A dictation that was pasted no longer stays on the clipboard: once the paste reaches the app in
+  focus, the clipboard goes back to the text it held before (a copy you made in the meantime wins,
+  and the dictation stays in the history). Settings → Dictation → "Restaurar a área de
+  transferência" turns it off (holetz/eclume#452).
+- Every pasted dictation raises a "Ditado colado" notice saying whether the clipboard was restored;
+  Settings → Dictation → "Avisar quando o ditado ficar pronto" turns it off. The "Texto copiado"
+  notice, when the text could only be copied, still always shows (holetz/eclume#452).
+
+### Corrigido
+
+- The dictation window history shows each dictation as readable text across the window, in the
+  regular font, with its actions below, instead of huge bold letters squeezed one per line on the
+  left (holetz/eclume#452).
+- Settings → Dictation shows the chosen paste key and saves a new one again (holetz/eclume#452).
+
 ## [0.8.0] - 2026-12-03
 
 ### Adicionado
