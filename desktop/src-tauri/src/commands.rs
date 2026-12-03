@@ -257,6 +257,18 @@ pub fn answer_guard(app: AppHandle, keep: bool) {
     crate::answer_guard(&app, keep);
 }
 
+/// The window's Split button: closes the meeting recording and opens the next one.
+#[tauri::command]
+pub fn split_recording(app: AppHandle) {
+    crate::spawn_split_recording(&app);
+}
+
+/// The window's answer to the split question: split, or keep recording.
+#[tauri::command]
+pub fn answer_split(app: AppHandle, split: bool) {
+    crate::answer_split(&app, split);
+}
+
 /// System microphones for the Audio tab.
 #[derive(serde::Serialize)]
 pub struct MicDevices {

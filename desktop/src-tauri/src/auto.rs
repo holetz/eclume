@@ -1,5 +1,5 @@
 //! Meeting detection loop: polls the detector every second and executes what the automatic
-//! recording state machine decides — start, stop or ask.
+//! recording state machine decides — start, stop, ask or split.
 //!
 //! Never records without a visible indicator: automatic recording only starts with the tray
 //! present, and its start also appears in a notification.
@@ -77,10 +77,29 @@ pub fn execute(app: &AppHandle, action: Action) {
             crate::sync::nudge(app);
         }
         Action::Ask(key) => crate::notify::ask(app, key),
+        // A detector split announces itself: the person did not ask for it.
+        Action::Split(_) => crate::split_recording(app, true),
+        Action::AskSplit(_) => {
+            let title = app
+                .state::<AppState>()
+                .view()
+                .ok()
+                .and_then(|view| view.pending_split)
+                .and_then(|question| question.title);
+            crate::notify::ask_split(app, title.as_deref());
+        }
         // The prompt disappears from the tray and window on the refresh below.
         Action::Dismiss => {}
     }
     crate::refresh_ui(app);
+}
+
+/// Executes the action of an answered split question: the person chose, so no notice.
+pub fn execute_answer(app: &AppHandle, action: Action) {
+    match action {
+        Action::Split(_) => crate::split_recording(app, false),
+        _ => crate::refresh_ui(app),
+    }
 }
 
 fn start(app: &AppHandle, key: AppKey) {

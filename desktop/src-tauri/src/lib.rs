@@ -139,6 +139,44 @@ pub(crate) fn answer_guard(app: &AppHandle, keep: bool) {
     });
 }
 
+/// "Split recording" from the window, tray or shortcut: closes the meeting recording and opens the
+/// next one. Opening devices can take seconds: runs off the caller's thread.
+pub(crate) fn spawn_split_recording(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || split_recording(&app, false));
+}
+
+/// Splits the current meeting recording; `announce` shows "New meeting · recording split" (an
+/// automatic split the person did not ask for).
+pub(crate) fn split_recording(app: &AppHandle, announce: bool) {
+    let state = app.state::<AppState>();
+    let result = state
+        .audio_choice()
+        .and_then(|choice| state.split_recording(|| capture::open_sources(&choice)));
+    match result {
+        Ok(closed) => {
+            log::info!("recording {} split", closed.id);
+            if announce {
+                notify::show(notify::Notice::Split);
+            }
+        }
+        Err(err) if err.is::<Busy>() => log::warn!("split ignored: {err:#}"),
+        Err(err) => log::error!("failed to split the recording: {err:#}"),
+    }
+    sync::nudge(app);
+    refresh_ui(app);
+}
+
+/// Answer to the split question, from the notification, tray or window: split, or keep
+/// recording. Splitting can take seconds: runs off the caller's thread.
+pub(crate) fn answer_split(app: &AppHandle, split: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || match app.state::<AppState>().answer_split(split) {
+        Ok(action) => auto::execute_answer(&app, action),
+        Err(err) => log::error!("failed to answer the split question: {err:#}"),
+    });
+}
+
 /// Marker from tray or shortcut: opens nothing and sends no notice to avoid disrupting the meeting.
 pub(crate) fn add_marker(app: &AppHandle) {
     match app.state::<AppState>().add_marker(None) {
@@ -455,6 +493,8 @@ pub fn run() {
             commands::report_system_locale,
             commands::answer_meeting,
             commands::answer_guard,
+            commands::split_recording,
+            commands::answer_split,
             commands::sync_now,
             commands::recent,
             commands::recent_refresh,
