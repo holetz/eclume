@@ -222,6 +222,8 @@ transcription_jobs = Table(
     _ts("started_at"),
     _ts("finished_at"),
     _ts("dispatched_at"),
+    # 038_transcription_job_charge
+    Column("charged_ms", BigInteger),
 )
 
 transcripts = Table(

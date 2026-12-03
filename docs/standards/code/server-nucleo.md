@@ -356,9 +356,15 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   counting the new one) and the storage (`storage_bytes` = `recordings.size_bytes` + the
   open uploads + the new one; transcript artifacts are left out); when exceeded, **403**
   `quota_exceeded` with `quota`, `limit` and `used`. Dedup and resume do not go through the quota. The
-  audio minutes (`gpu_minutes_24h`) never refuse: the sum of `recordings.duration_ms` of the jobs
-  dispatched in the last 24 h decides the [dispatch](../api/jobs-transcricao.md#queues), and the
-  recording waits, held. `GET /me/usage` returns `{usage, quotas}` to any credential.
+  audio minutes (`gpu_minutes_24h`) never refuse: the charge of the jobs dispatched in the last
+  24 h decides the [dispatch](../api/jobs-transcricao.md#queues), and the recording waits, held.
+  The charge is settled in `transcription_jobs.charged_ms` when the job closes: a `succeeded` job
+  charges its **speech**, the union of the ingested segments' `[start_ms, end_ms)` intervals
+  (overlapping speakers once, no segments = 0); a `failed` one (`transcription_failed` or the
+  reaper) charges 0. An open or `cancelled` job keeps `charged_ms` NULL and charges
+  `recordings.duration_ms` as the estimate, so the charge only shrinks when the job closes. The usage
+  sums `COALESCE(charged_ms, duration_ms, 0)` (`quotas.gpu_minutes_used`), rounded up to the minute.
+  `GET /me/usage` returns `{usage, quotas}` to any credential.
 
 - **The part URL is the API's own `PUT /api/v1/uploads/{id}/parts/{n}`**, signed like an
   S3 presigned one (`?expires=&sig=`, HMAC-SHA256 of `ECLUME_SECRET_KEY`, 1 h, never beyond the

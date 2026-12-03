@@ -95,6 +95,19 @@ def normalize_raw(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[
     return speakers, segments, mapping
 
 
+def speech_ms(segments: list[dict[str, Any]]) -> int:
+    """The union of the segments' `[start_ms, end_ms)` intervals: overlapping speakers count once."""
+    total, start, end = 0, None, None
+    for segment in sorted(segments, key=lambda s: s["start_ms"]):
+        if end is None or segment["start_ms"] > end:
+            if end is not None:
+                total += end - start
+            start, end = segment["start_ms"], segment["end_ms"]
+        else:
+            end = max(end, segment["end_ms"])
+    return total + (end - start if end is not None else 0)
+
+
 def _embeddings(document: Any, mapping: dict[str, str]) -> tuple[str, dict[str, list[float]]]:  # noqa: ANN401
     """`(model, {S<n>: vector})` from `speaker_embeddings.json`.
 
@@ -308,6 +321,8 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
             finished_at=now,
             attempts=job["attempts"] + 1,
             engine_info=engine_info,
+            # The GPU minutes quota charges the speech the person got, not the audio's length.
+            charged_ms=speech_ms(segments),
         )
     )
     await record_gpu_steps(conn, job, engine_info, now)
@@ -364,6 +379,8 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
             started_at=started,
             finished_at=now,
             attempts=job["attempts"] + 1,
+            # Nothing usable came out: the GPU minutes quota charges nothing.
+            charged_ms=0,
         )
     )
     await conn.execute(

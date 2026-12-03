@@ -60,6 +60,11 @@ v1) has its own line and each entry cites it.
   and the ceiling disappeared (#216).
 - A split cancelled by the worker's timeout or shutdown is now `failed` and its uploaded parts
   deleted; before, it stayed `running` for 30 minutes and the web kept polling it (#417).
+- The 24 h GPU minutes quota charges the speech of a transcribed recording (the union of its
+  segments) instead of the audio's full length, and nothing for a failed transcription; a job still
+  open is charged its full duration until it closes. A long, mostly silent recording no longer
+  holds the account's next recordings for a day, and the held recording's "resumes at" follows the
+  same charge (#438).
 
 ### Changed
 
@@ -147,6 +152,9 @@ v1) has its own line and each entry cites it.
   set: the server reads `ECLUME_DICTATION_REQUESTS_PER_MINUTE` (30),
   `ECLUME_DICTATION_ASR_TIMEOUT_S` (45) and `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60), which the
   production compose leaves at their defaults. Contract 2.32.0; existing apps keep working (#433).
+- **Migration** `038_transcription_job_charge`, not destructive: adds the nullable
+  `transcription_jobs.charged_ms`, written when a job closes; no backfill, and no variable to set
+  (#438).
 - **Migration** `039_compact_silence`, not destructive: adds the enabled `compact_silence` step
   (−40 dB, 3 s, 0.5 s kept) to `platform_settings.preprocessing` and to its column default, leaving
   every existing step as the admin set it. No variable; the server and the GPU worker deploy

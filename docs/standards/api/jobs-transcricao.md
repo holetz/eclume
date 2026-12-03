@@ -40,7 +40,9 @@ each account has at most one `transcribe` in `eclume:gpu`. The job is born `queu
 `transcription_jobs.dispatched_at` — held in the database — and `dispatch.next_for(owner)`
 dispatches it: in a transaction with the account's `pg_advisory_xact_lock`, if it has no open
 dispatched job and is within the 24 h audio minutes (`quotas.gpu_minutes_24h`, the sum of
-`recordings.duration_ms` of the jobs dispatched in the window), it stamps `dispatched_at` on the
+the charges of the jobs dispatched in the window: a closed job's `charged_ms` — speech on success, 0
+on failure — and an open or cancelled one's `recordings.duration_ms`; the rule is in
+[server-nucleo.md](../code/server-nucleo.md)), it stamps `dispatched_at` on the
 oldest held job and enqueues it after the commit, with the `_job_id`
 `transcribe:{recording_id}:{revision}`. With one job per account in arq's FIFO queue, the rotation
 between accounts comes for free: ten files from one person do not delay another person's first.
