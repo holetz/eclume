@@ -38,6 +38,9 @@ v1) has its own line and each entry cites it.
   (its frame, search and topic names) in English and Portuguese (#251).
 - The help center articles and frequently asked questions in English and Portuguese: the center
   and the drawer show the active locale's articles, with English slugs (#252).
+- Split a recording after the fact on the web: **Split…** cuts it at a marker or at the player's
+  position into two recordings, each transcribed and summarized on its own, or keeps only the part
+  before the cut; a failed split leaves the recording as it was (contract 2.31.0, #402).
 
 ### Fixed
 
@@ -121,6 +124,9 @@ v1) has its own line and each entry cites it.
   account and platform retention settings and makes `recordings.audio_key` nullable).
 - **Migration** `035_account_locale`, not destructive: adds `users.locale` and sets every existing
   account to `pt-BR`; accounts created afterwards take the browser's language (#248).
+- **Migration** `036_recording_splits`, not destructive: adds the `recording_splits` table. The
+  server image now installs Debian's `ffmpeg`, which the CPU worker runs to cut a split
+  recording's audio; no new variable. Contract 2.31.0 (#402).
 
 ## [0.2.0] - 2026-10-03
 

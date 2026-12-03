@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.30.0
+  version: 2.31.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -1731,6 +1731,107 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /api/v1/recordings/{recording_id}/split:
+    parameters:
+      - $ref: "#/components/parameters/RecordingId"
+    post:
+      tags: [recordings]
+      operationId: splitRecording
+      summary: Split the recording in two at an instant
+      description: |
+        Since 2.31.0. Cuts the recording's audio at `at_ms` into two new recordings, each transcribed
+        and summarized on its own; with `discard_after`, only the part before the cut is kept. The
+        work runs in the background: the answer is the `RecordingSplit`, polled at
+        `GET /recording-splits/{split_id}` until `done` (with the new `recording_ids`) or `failed`.
+        The original recording is deleted only when the parts exist; a failed split leaves it
+        untouched.
+
+        The parts keep the original's owner, kind, source, language, tags, collections, metadata and
+        capture; `recorded_at` is the original's and the original's plus `at_ms`; the markers go to
+        the part they fall in (rebased on the second). The agenda type, transcript, speakers, field
+        values and summaries are not copied.
+
+        Limits: 409 `recording_busy` while a transcription job is queued or running, 409
+        `audio_deleted` when retention erased the audio, 422 `validation_failed` on `at_ms` with
+        less than 30 s on either side or with an unknown duration. Idempotent: the same `at_ms` and
+        `discard_after` while a split of the recording is open answer that split with 200; another
+        point while one is open is 409 `split_in_progress`.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:write", "recordings:delete"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordingSplitRequest"
+            examples:
+              noMarcador:
+                $ref: "#/components/examples/RecordingSplitRequest"
+      responses:
+        "200":
+          description: The same split was already open; it is returned as is.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingSplit"
+        "202":
+          description: Split queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingSplit"
+              examples:
+                naFila:
+                  $ref: "#/components/examples/RecordingSplitQueued"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /api/v1/recording-splits/{split_id}:
+    parameters:
+      - name: split_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [recordings]
+      operationId: getRecordingSplit
+      summary: State of a recording split
+      description: |
+        Since 2.31.0. Poll until `state` is `done` or `failed`. The split outlives the original
+        recording, which is deleted when the split is `done`. Another account's split is 404.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:read"]
+      responses:
+        "200":
+          description: The split.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingSplit"
+              examples:
+                concluida:
+                  $ref: "#/components/examples/RecordingSplitDone"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/v1/recordings/{recording_id}/summary:
     parameters:
@@ -5372,6 +5473,8 @@ components:
         - `invalid_reset_link` (2.18.0)
         - `unsupported_media_type` (2.23.0)
         - `audio_deleted` (2.29.0)
+        - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being
+          transcribed, or at another point while a split of it is open
         - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
           route does not accept), `error` (any other HTTP error with no specific code),
           `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -5407,6 +5510,8 @@ components:
         - internal_error
         - quota_exceeded
         - audio_deleted
+        - recording_busy
+        - split_in_progress
         - tag_exists
         - skill_exists
         - builtin_field
@@ -6935,6 +7040,76 @@ components:
           type: integer
           minimum: 1
           maximum: 30
+
+    RecordingSplitRequest:
+      description: Since 2.31.0. Where to split the recording, and whether to keep the part after the cut.
+      type: object
+      required: [at_ms]
+      properties:
+        at_ms:
+          description: |
+            The cut, in milliseconds from the start of the audio. Each side keeps at least 30 s
+            (`at_ms` ≥ 30000 and `duration_ms` − `at_ms` ≥ 30000); outside that, 422.
+          type: integer
+          minimum: 0
+        discard_after:
+          description: |
+            `true` keeps only the part before the cut (a recording left running after the meeting);
+            the audio and markers after `at_ms` are deleted with the original. Default `false`.
+          type: boolean
+          default: false
+
+    RecordingSplit:
+      description: |
+        Since 2.31.0. A split of a recording, run in the background. `state` is an open enum:
+        `queued` and `running` are in progress, `done` carries the parts in `recording_ids`, and
+        `failed` carries `error`, with the original recording untouched.
+      type: object
+      required: [id, recording_id, at_ms, discard_after, state, recording_ids, error, created_at, finished_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        recording_id:
+          description: The original recording; kept after it is deleted by the split.
+          type: string
+          format: uuid
+        at_ms:
+          type: integer
+          minimum: 0
+        discard_after:
+          type: boolean
+        state:
+          type: string
+          enum: [queued, running, done, failed]
+        recording_ids:
+          description: |
+            The new recordings, in time order: two, or one with `discard_after`. Empty until `done`.
+          type: array
+          items:
+            type: string
+            format: uuid
+        error:
+          description: |
+            Why the split failed, or `null`. `code` is one of `audio_cut_failed` (the audio could not
+            be cut), `recording_changed` (a transcription started or the audio was deleted
+            meanwhile), `recording_gone` (the recording was deleted meanwhile) and `storage_failed`
+            (the storage failed, or the split stalled); an open set.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [code, message]
+              properties:
+                code:
+                  type: string
+                message:
+                  type: string
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: [string, "null"]
+          format: date-time
 
     TranscriptSummary:
       description: Listing summary of a transcript (without segments).
@@ -9831,6 +10006,15 @@ components:
     RecordingTranscribed:
       summary: Transcribed recording
       externalValue: ./fixtures/recording-transcribed.json
+    RecordingSplitRequest:
+      summary: Split at the "possible meeting change" marker
+      externalValue: ./fixtures/recording-split-request.json
+    RecordingSplitQueued:
+      summary: Split queued
+      externalValue: ./fixtures/recording-split-queued.json
+    RecordingSplitDone:
+      summary: Split done, with the two new recordings
+      externalValue: ./fixtures/recording-split-done.json
     RecordingPage:
       summary: One transcribed recording and one in processing
       externalValue: ./fixtures/recording-page.json

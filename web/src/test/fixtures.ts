@@ -30,6 +30,8 @@ import privacyInfo from '../../../contracts/fixtures/privacy-info.json'
 import recordingFieldValues from '../../../contracts/fixtures/recording-field-values.json'
 import recordingPage from '../../../contracts/fixtures/recording-page.json'
 import recordingQueued from '../../../contracts/fixtures/recording-queued.json'
+import recordingSplitDone from '../../../contracts/fixtures/recording-split-done.json'
+import recordingSplitQueued from '../../../contracts/fixtures/recording-split-queued.json'
 import recordingTranscribed from '../../../contracts/fixtures/recording-transcribed.json'
 import recordingWeekPage from '../../../contracts/fixtures/recording-week-page.json'
 import searchPage from '../../../contracts/fixtures/search-page.json'
@@ -75,6 +77,8 @@ export const fixtures = {
   recordingPage: fresh<Schemas['RecordingPage']>(recordingPage),
   recordingQueued: fresh<Schemas['Recording']>(recordingQueued),
   recordingTranscribed: fresh<Schemas['Recording']>(recordingTranscribed),
+  recordingSplitQueued: fresh<Schemas['RecordingSplit']>(recordingSplitQueued),
+  recordingSplitDone: fresh<Schemas['RecordingSplit']>(recordingSplitDone),
   recordingWeekPage: fresh<Schemas['RecordingPage']>(recordingWeekPage),
   recordingFieldValues: fresh<Schemas['RecordingFieldValues']>(recordingFieldValues),
   fieldPage: fresh<Schemas['FieldPage']>(fieldPage),

@@ -872,6 +872,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recordings/{recording_id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Split the recording in two at an instant
+         * @description Since 2.31.0. Cuts the recording's audio at `at_ms` into two new recordings, each transcribed
+         *     and summarized on its own; with `discard_after`, only the part before the cut is kept. The
+         *     work runs in the background: the answer is the `RecordingSplit`, polled at
+         *     `GET /recording-splits/{split_id}` until `done` (with the new `recording_ids`) or `failed`.
+         *     The original recording is deleted only when the parts exist; a failed split leaves it
+         *     untouched.
+         *
+         *     The parts keep the original's owner, kind, source, language, tags, collections, metadata and
+         *     capture; `recorded_at` is the original's and the original's plus `at_ms`; the markers go to
+         *     the part they fall in (rebased on the second). The agenda type, transcript, speakers, field
+         *     values and summaries are not copied.
+         *
+         *     Limits: 409 `recording_busy` while a transcription job is queued or running, 409
+         *     `audio_deleted` when retention erased the audio, 422 `validation_failed` on `at_ms` with
+         *     less than 30 s on either side or with an unknown duration. Idempotent: the same `at_ms` and
+         *     `discard_after` while a split of the recording is open answer that split with 200; another
+         *     point while one is open is 409 `split_in_progress`.
+         */
+        post: operations["splitRecording"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recording-splits/{split_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * State of a recording split
+         * @description Since 2.31.0. Poll until `state` is `done` or `failed`. The split outlives the original
+         *     recording, which is deleted when the split is `done`. Another account's split is 404.
+         */
+        get: operations["getRecordingSplit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/recordings/{recording_id}/summary": {
         parameters: {
             query?: never;
@@ -2557,6 +2618,8 @@ export interface components {
          *     - `invalid_reset_link` (2.18.0)
          *     - `unsupported_media_type` (2.23.0)
          *     - `audio_deleted` (2.29.0)
+         *     - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being
+         *       transcribed, or at another point while a split of it is open
          *     - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
          *       route does not accept), `error` (any other HTTP error with no specific code),
          *       `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -2566,7 +2629,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -3371,6 +3434,54 @@ export interface components {
              *     `min_speakers`). A voice note (`kind: note`) without this field uses 1 speaker.
              */
             max_speakers?: number;
+        };
+        /** @description Since 2.31.0. Where to split the recording, and whether to keep the part after the cut. */
+        RecordingSplitRequest: {
+            /**
+             * @description The cut, in milliseconds from the start of the audio. Each side keeps at least 30 s
+             *     (`at_ms` ≥ 30000 and `duration_ms` − `at_ms` ≥ 30000); outside that, 422.
+             */
+            at_ms: number;
+            /**
+             * @description `true` keeps only the part before the cut (a recording left running after the meeting);
+             *     the audio and markers after `at_ms` are deleted with the original. Default `false`.
+             * @default false
+             */
+            discard_after: boolean;
+        };
+        /**
+         * @description Since 2.31.0. A split of a recording, run in the background. `state` is an open enum:
+         *     `queued` and `running` are in progress, `done` carries the parts in `recording_ids`, and
+         *     `failed` carries `error`, with the original recording untouched.
+         */
+        RecordingSplit: {
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The original recording; kept after it is deleted by the split.
+             */
+            recording_id: string;
+            at_ms: number;
+            discard_after: boolean;
+            /** @enum {string} */
+            state: "queued" | "running" | "done" | "failed";
+            /** @description The new recordings, in time order: two, or one with `discard_after`. Empty until `done`. */
+            recording_ids: string[];
+            /**
+             * @description Why the split failed, or `null`. `code` is one of `audio_cut_failed` (the audio could not
+             *     be cut), `recording_changed` (a transcription started or the audio was deleted
+             *     meanwhile), `recording_gone` (the recording was deleted meanwhile) and `storage_failed`
+             *     (the storage failed, or the split stalled); an open set.
+             */
+            error: null | {
+                code: string;
+                message: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at: string | null;
         };
         /** @description Listing summary of a transcript (without segments). */
         TranscriptSummary: {
@@ -6379,6 +6490,74 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    splitRecording: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingSplitRequest"];
+            };
+        };
+        responses: {
+            /** @description The same split was already open; it is returned as is. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSplit"];
+                };
+            };
+            /** @description Split queued. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSplit"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getRecordingSplit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The split. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSplit"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     getRecordingSummary: {
