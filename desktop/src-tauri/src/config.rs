@@ -138,7 +138,7 @@ pub struct Config {
     /// PEM with the extra trusted CA (Caddy internal CA, `tls internal`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_path: Option<PathBuf>,
-    /// Meeting detection and per-app policies.
+    /// Meeting detection, per-app policies and what a meeting change does.
     #[serde(default)]
     pub detection: DetectionConfig,
     /// Forgotten-recording guard for meeting recordings: on by default, also for config from an
@@ -152,7 +152,7 @@ pub struct Config {
     /// Silence that ends a voice note, in seconds; `null` means "Never".
     #[serde(default = "default_note_silence")]
     pub note_silence_s: Option<u32>,
-    /// Global shortcuts for recording, new voice note, and marker.
+    /// Global shortcuts for recording, new voice note, marker and split.
     #[serde(default)]
     pub shortcuts: Shortcuts,
     /// Transcription language (`pt`, `es`, `en` or `auto`, detect); `null` uses the account
@@ -521,6 +521,7 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eclume_detect::ChangePolicy;
 
     #[test]
     fn autostart_defaults_to_enabled_and_remembers_disabling() {
@@ -799,6 +800,7 @@ mod tests {
         assert_eq!(config.web_url, "https://eclume.local");
         assert_eq!(config.api_url, None);
         assert!(config.detection.enabled);
+        assert_eq!(config.detection.on_change, ChangePolicy::ByOrigin);
         assert_eq!(config.retention_days, Some(DEFAULT_RETENTION_DAYS));
         assert_eq!(config.note_silence_s, Some(DEFAULT_NOTE_SILENCE_S));
         assert_eq!(config.shortcuts, Shortcuts::default());
@@ -890,6 +892,9 @@ mod tests {
         config.note_silence_s = None;
         config.validate().unwrap();
         config.shortcuts.marker = config.shortcuts.note.clone();
+        assert!(config.validate().is_err());
+        config.shortcuts = Shortcuts::default();
+        config.shortcuts.split = config.shortcuts.record.clone();
         assert!(config.validate().is_err());
         config.shortcuts = Shortcuts::default();
         config.mic = Some(SOURCE_NONE.into());

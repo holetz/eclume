@@ -1,4 +1,4 @@
-//! Global shortcuts: record, new voice note and marker, registered in Rust through
+//! Global shortcuts: record, new voice note, marker and split, registered in Rust through
 //! `tauri-plugin-global-shortcut` (the window has no permission for them).
 //!
 //! On Windows and Linux, use `Ctrl+Alt`: the DS's `Ctrl+Shift` would take everyday shortcuts
@@ -26,16 +26,19 @@ pub enum ShortcutAction {
     Note,
     /// Mark the current recording time.
     Marker,
+    /// Close the current meeting recording and open the next one.
+    Split,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 3] = [Self::Record, Self::Note, Self::Marker];
+    pub const ALL: [Self; 4] = [Self::Record, Self::Note, Self::Marker, Self::Split];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Record => "Iniciar ou parar a gravação",
             Self::Note => "Nova nota",
             Self::Marker => "Adicionar marcador",
+            Self::Split => "Dividir a gravação",
         }
     }
 
@@ -45,6 +48,7 @@ impl ShortcutAction {
             Self::Record => "record",
             Self::Note => "note",
             Self::Marker => "marker",
+            Self::Split => "split",
         }
     }
 
@@ -55,6 +59,7 @@ impl ShortcutAction {
             Self::Record => "--alternar-gravacao",
             Self::Note => "--nova-nota",
             Self::Marker => "--marcador",
+            Self::Split => "--split-recording",
         }
     }
 }
@@ -68,26 +73,29 @@ pub fn action_from_args<S: AsRef<str>>(args: &[S]) -> Option<ShortcutAction> {
     })
 }
 
-/// The three shortcut combinations, in `global-hotkey` format (`Ctrl+Alt+R`, `Cmd+Shift+N`).
+/// The shortcut combinations, in `global-hotkey` format (`Ctrl+Alt+R`, `Cmd+Shift+N`). Split is
+/// `⌘⇧D` on macOS because `⌘⇧S` is Save As in every app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shortcuts {
     pub record: String,
     pub note: String,
     pub marker: String,
+    pub split: String,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        let (record, note, marker) = if cfg!(target_os = "macos") {
-            ("Cmd+Shift+R", "Cmd+Shift+N", "Cmd+Shift+K")
+        let (record, note, marker, split) = if cfg!(target_os = "macos") {
+            ("Cmd+Shift+R", "Cmd+Shift+N", "Cmd+Shift+K", "Cmd+Shift+D")
         } else {
-            ("Ctrl+Alt+R", "Ctrl+Alt+N", "Ctrl+Alt+M")
+            ("Ctrl+Alt+R", "Ctrl+Alt+N", "Ctrl+Alt+M", "Ctrl+Alt+S")
         };
         Self {
             record: record.into(),
             note: note.into(),
             marker: marker.into(),
+            split: split.into(),
         }
     }
 }
@@ -98,6 +106,7 @@ impl Shortcuts {
             ShortcutAction::Record => &self.record,
             ShortcutAction::Note => &self.note,
             ShortcutAction::Marker => &self.marker,
+            ShortcutAction::Split => &self.split,
         }
     }
 
@@ -291,7 +300,7 @@ fn system_mode(shortcuts: &Shortcuts) -> (ShortcutMode, Registrations) {
     (ShortcutMode::System { gnome, commands }, registrations)
 }
 
-/// Create GNOME shortcuts: save the three system shortcuts with the config combinations.
+/// Create GNOME shortcuts: save the system shortcuts with the config combinations.
 pub fn install_system(shortcuts: &Shortcuts) -> Result<()> {
     if !gnome::available() {
         bail!("os atalhos só podem ser criados sozinhos no GNOME; use os comandos da aba");
@@ -377,6 +386,7 @@ pub(crate) fn run(app: &AppHandle, action: ShortcutAction) {
             });
         }
         ShortcutAction::Marker => crate::add_marker(app),
+        ShortcutAction::Split => crate::spawn_split_recording(app),
     }
 }
 
@@ -621,13 +631,16 @@ mod tests {
         let marker = parse(&shortcuts.marker).unwrap();
         assert_eq!(record.key, Code::KeyR);
         assert_eq!(parse(&shortcuts.note).unwrap().key, Code::KeyN);
+        let split = parse(&shortcuts.split).unwrap();
         if cfg!(target_os = "macos") {
             assert_eq!(record.mods, Modifiers::SUPER | Modifiers::SHIFT);
             assert_eq!(marker.key, Code::KeyK);
+            assert_eq!(split.key, Code::KeyD);
         } else {
             assert_eq!(shortcuts.record, "Ctrl+Alt+R");
             assert_eq!(record.mods, Modifiers::CONTROL | Modifiers::ALT);
             assert_eq!(marker.key, Code::KeyM);
+            assert_eq!(split.key, Code::KeyS);
         }
     }
 
@@ -660,6 +673,8 @@ mod tests {
         let shortcuts: Shortcuts = serde_json::from_str(r#"{"note": "Ctrl+Alt+J"}"#).unwrap();
         assert_eq!(shortcuts.note, "Ctrl+Alt+J");
         assert_eq!(shortcuts.record, Shortcuts::default().record);
+        // A config from before the split shortcut gets its default.
+        assert_eq!(shortcuts.split, Shortcuts::default().split);
     }
 
     #[test]
@@ -730,7 +745,7 @@ mod tests {
         );
         assert_eq!(xdg_trigger("Ctrl+Alt+"), None);
         let ids: Vec<_> = ShortcutAction::ALL.iter().map(|a| a.id()).collect();
-        assert_eq!(ids, ["record", "note", "marker"]);
+        assert_eq!(ids, ["record", "note", "marker", "split"]);
     }
 
     #[test]
@@ -746,6 +761,10 @@ mod tests {
         assert_eq!(
             action_from_args(&["eclume-desktop", "--alternar-gravacao"]),
             Some(ShortcutAction::Record)
+        );
+        assert_eq!(
+            action_from_args(&["eclume-desktop", "--split-recording"]),
+            Some(ShortcutAction::Split)
         );
         // The executable never counts; without a known flag, the instance only shows the window.
         assert_eq!(action_from_args(&["--nova-nota"]), None);

@@ -304,6 +304,16 @@ pub struct Texts {
     pub guard_marker_meeting_over: &'static str,
     pub guard_marker_no_voice: &'static str,
     pub err_guard: &'static str,
+    pub split_recording: &'static str,
+    pub split_title: &'static str,
+    pub split_question: &'static str,
+    pub split_do: &'static str,
+    pub split_keep: &'static str,
+    pub split_done_title: &'static str,
+    pub split_done_body: &'static str,
+    pub marker_meeting: &'static str,
+    pub marker_change: &'static str,
+    pub marker_change_titled: &'static str,
 }
 
 pub const EN: Texts = Texts {
@@ -476,6 +486,16 @@ pub const EN: Texts = Texts {
     guard_marker_meeting_over: "meeting ended",
     guard_marker_no_voice: "no voice since here",
     err_guard: "stop forgotten recordings: use 1 to 120 min after the meeting, 1 to 240 min without voice and 1 to 24 h, or Never",
+    split_recording: "Split recording",
+    split_title: "Looks like a different meeting",
+    split_question: "Split the recording?",
+    split_do: "Split",
+    split_keep: "Keep",
+    split_done_title: "New meeting",
+    split_done_body: "recording split",
+    marker_meeting: "Meeting: {title}",
+    marker_change: "possible meeting change",
+    marker_change_titled: "possible meeting change: {title}",
 };
 
 pub const PT_BR: Texts = Texts {
@@ -649,6 +669,16 @@ pub const PT_BR: Texts = Texts {
     guard_marker_meeting_over: "reunião terminou",
     guard_marker_no_voice: "sem voz a partir daqui",
     err_guard: "parar gravações esquecidas: use de 1 a 120 min após a reunião, de 1 a 240 min sem voz e de 1 a 24 h, ou Nunca",
+    split_recording: "Dividir gravação",
+    split_title: "Parece outra reunião",
+    split_question: "Dividir a gravação?",
+    split_do: "Dividir",
+    split_keep: "Manter",
+    split_done_title: "Nova reunião",
+    split_done_body: "gravação dividida",
+    marker_meeting: "Reunião: {title}",
+    marker_change: "possível troca de reunião",
+    marker_change_titled: "possível troca de reunião: {title}",
 };
 
 impl Locale {
@@ -693,6 +723,29 @@ impl Locale {
                 ("minutes", &(ANSWER_WITHIN.as_secs() / 60).to_string()),
             ],
         )
+    }
+
+    /// The automatic marker at a detected meeting change, with the new meeting's title.
+    pub fn change_marker(self, title: Option<&str>) -> String {
+        let texts = self.texts();
+        match title {
+            Some(title) => fill(texts.marker_change_titled, &[("title", title)]),
+            None => texts.marker_change.to_string(),
+        }
+    }
+
+    /// The marker at 0 ms of a recording that starts with a known meeting title.
+    pub fn meeting_marker(self, title: &str) -> String {
+        fill(self.texts().marker_meeting, &[("title", title)])
+    }
+
+    /// The split question's body: the new meeting's title, when known, and the question.
+    pub fn split_body(self, title: Option<&str>) -> String {
+        let question = self.texts().split_question;
+        match title {
+            Some(title) => format!("{title} · {question}"),
+            None => question.to_string(),
+        }
     }
 
     /// The automatic marker at the instant a guard condition began; too long has none.
@@ -1146,6 +1199,44 @@ mod catalog_tests {
             [|t| t.guard_body, |t| t.guard_no_voice, |t| t.guard_too_long];
         for pick in picks {
             assert_eq!(placeholders(pick(&EN)), placeholders(pick(&PT_BR)));
+        }
+    }
+
+    #[test]
+    fn split_texts_and_markers() {
+        assert_eq!(
+            Locale::En.change_marker(Some("Budget review")),
+            "possible meeting change: Budget review"
+        );
+        assert_eq!(
+            Locale::PtBr.change_marker(None),
+            "possível troca de reunião"
+        );
+        assert_eq!(
+            Locale::En.meeting_marker("Weekly sync"),
+            "Meeting: Weekly sync"
+        );
+        assert_eq!(
+            Locale::PtBr.split_body(Some("Planejamento")),
+            "Planejamento · Dividir a gravação?"
+        );
+        assert_eq!(Locale::En.split_body(None), "Split the recording?");
+        let picks: [fn(&Texts) -> &'static str; 2] =
+            [|t| t.marker_meeting, |t| t.marker_change_titled];
+        for pick in picks {
+            assert_eq!(placeholders(pick(&EN)), placeholders(pick(&PT_BR)));
+        }
+        for texts in [&EN, &PT_BR] {
+            for text in [
+                texts.split_recording,
+                texts.split_title,
+                texts.split_do,
+                texts.split_keep,
+                texts.split_done_title,
+                texts.split_done_body,
+            ] {
+                assert!(!text.is_empty());
+            }
         }
     }
 
