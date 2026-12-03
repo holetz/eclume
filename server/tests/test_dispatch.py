@@ -146,3 +146,33 @@ def test_retranscribe_and_retry_go_through_dispatch(
     run_gpu(services.settings)
     run_cpu(services.settings)
     assert _gpu_queue(services) == [transcribe_job_id(first["id"], 2)]
+
+
+def _charged_ms(services: Services, recording: dict[str, Any]) -> list[int | None]:
+    async def read(conn: Any) -> list[int | None]:  # noqa: ANN401
+        rows = await conn.execute(
+            text("SELECT charged_ms FROM transcription_jobs WHERE recording_id = :r ORDER BY revision"),
+            {"r": recording["id"]},
+        )
+        return list(rows.scalars())
+
+    return run(services.sql(read))
+
+
+def test_quota_charges_the_settled_charge_and_the_duration_while_open(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = _upload(api, "aberta", duration_ms=150_000)
+    # Dispatched and still open: the full duration is the estimate.
+    assert _charged_ms(services, recording) == [None]
+    assert api.get("/api/v1/me/usage").json()["usage"]["gpu_minutes_24h"] == 3
+
+    async def settle(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(
+            text("UPDATE transcription_jobs SET charged_ms = 30000 WHERE recording_id = :r"), {"r": recording["id"]}
+        )
+
+    # Once settled, the charge replaces the duration.
+    run(services.sql(settle))
+    assert api.get("/api/v1/me/usage").json()["usage"]["gpu_minutes_24h"] == 1
