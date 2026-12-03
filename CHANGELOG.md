@@ -118,6 +118,9 @@ v1) has its own line and each entry cites it.
   undici 8.12.4 and zod 4.6.7. torch stays at 2.8 because WhisperX 3.8.6 pins `torch~=2.8.0`.
 - OpenTelemetry bumped past CVE-2026-126360: `opentelemetry-api` and `opentelemetry-sdk` 1.45.3,
   pulled in through FastAPI, the MCP SDK and pyannote-audio (#406).
+- react-router bumped to 8.5.1 in the web, past GHSA-2rq8-3rm6-2w8f (denial of service through
+  route-manifest path expansion) and GHSA-qhgm-jj2j-75wj (prototype pollution in the turbo-stream
+  deserializer) (#419).
 
 ### For those who host
 
