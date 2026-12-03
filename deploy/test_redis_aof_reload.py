@@ -134,3 +134,20 @@ def test_aof_transaction_survives_restart_under_the_acl(redis: tuple[str, str]) 
     assert "NOPERM" not in logs.stdout + logs.stderr
     assert "NOAUTH" in _cli(name, cli, "PING")
     assert "WRONGPASS" in _cli(name, cli, "AUTH", "default", "anything")
+    _assert_dictation_channels(name, cli)
+
+
+def _assert_dictation_channels(name: str, cli: str) -> None:
+    """`eclume-gpu` publishes and subscribes on the dictation channels only, and nothing published is on disk."""
+    gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
+    secret = f"dictated-{uuid.uuid4().hex}"
+    assert _cli(name, cli, *gpu, "PUBLISH", "eclume:gpu:dictation:reply:1", secret).strip() == "0"
+    assert "NOPERM" in _cli(name, cli, *gpu, "PUBLISH", "eclume:rewrite", secret)
+    assert "NOPERM" in _cli(name, cli, *gpu, "PUBSUB", "CHANNELS")
+    listening = _docker("exec", name, "timeout", "2", cli, *gpu, "SUBSCRIBE", "eclume:gpu:dictation")
+    assert "NOPERM" not in listening.stdout + listening.stderr
+    assert "subscribe" in listening.stdout
+    refused = _docker("exec", name, "timeout", "2", cli, *gpu, "SUBSCRIBE", "eclume:rewrite")
+    assert "NOPERM" in refused.stdout + refused.stderr
+    assert _docker("exec", name, "grep", "-r", "aof-value", "/data").returncode == 0
+    assert _docker("exec", name, "grep", "-r", secret, "/data").returncode == 1
