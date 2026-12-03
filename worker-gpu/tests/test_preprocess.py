@@ -9,6 +9,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import wave
+from array import array
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -224,7 +225,7 @@ def test_compacts_the_interior_silence_and_maps_back_to_the_original(tmp_path: P
 
 
 @needs_ffmpeg
-def test_split_channels_cut_only_where_every_channel_is_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_split_channels_cut_only_where_every_channel_is_silent(tmp_path: Path):
     # Left: tone, 10 s of silence, tone. Right: tone, 4 s silence, tone, 4 s silence, tone.
     graph = (
         "sine=f=300:r=44100:d=2[l1];anullsrc=r=44100:cl=mono:d=10[l2];sine=f=300:r=44100:d=2[l3];"
@@ -234,8 +235,6 @@ def test_split_channels_cut_only_where_every_channel_is_silent(tmp_path: Path, m
         "[r1][r2][r3][r4][r5]concat=n=5:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo"
     )
     src = _make(tmp_path / "stereo.ogg", graph)
-    # The filter script path, as for a recording with very many cuts.
-    monkeypatch.setattr(module, "_INLINE_PIECES", 1)
     result = preprocess(src, tmp_path, COMPACT, None)
     assert result.split is True
     step = _steps(result)["compact_silence"]
@@ -245,7 +244,7 @@ def test_split_channels_cut_only_where_every_channel_is_silent(tmp_path: Path, m
     assert durations[0] == pytest.approx(8.0, abs=0.3)
     assert len({round(d, 2) for d in durations}) == 1
     assert len(result.time_map) == 3
-    assert not list(tmp_path.glob("compact.af"))
+    assert not list(tmp_path.glob("*.compact.wav"))
 
 
 @needs_ffmpeg
@@ -257,17 +256,16 @@ def test_compaction_that_fails_on_one_channel_compacts_none(tmp_path: Path, monk
         "[r1][r2][r3]concat=n=3:v=0:a=1[r];[l][r]join=inputs=2:channel_layout=stereo"
     )
     src = _make(tmp_path / "stereo.ogg", graph)
-    real_run = module._run
-    compactions: list[str] = []
+    real_copy = module._copy_frames
+    compactions: list[Path] = []
 
-    def second_compaction_fails(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if any("aselect" in arg for arg in args):
-            compactions.append(args[-1])
-            if len(compactions) == 2:
-                return subprocess.CompletedProcess(args, 1, "", "simulated failure")
-        return real_run(*args, **kwargs)
+    def second_compaction_fails(source: Path, target: Path, kept: list[tuple[int, int]]) -> None:
+        compactions.append(target)
+        real_copy(source, target, kept)
+        if len(compactions) == 2:
+            raise OSError("simulated failure")
 
-    monkeypatch.setattr(module, "_run", second_compaction_fails)
+    monkeypatch.setattr(module, "_copy_frames", second_compaction_fails)
     result = preprocess(src, tmp_path, COMPACT, None)
     assert len(compactions) == 2
     step = _steps(result)["compact_silence"]
@@ -275,6 +273,58 @@ def test_compaction_that_fails_on_one_channel_compacts_none(tmp_path: Path, monk
     assert result.time_map == []
     # Both channels stay whole (14 s), and no temporary is left.
     assert [round(_wav(path)[2]) for path in result.paths] == [14, 14]
+    assert not list(tmp_path.glob("*.compact.wav"))
+
+
+def _indexed_wav(path: Path, samples: int) -> Path:
+    """A 16 kHz mono pcm_s16le WAV whose sample `i` holds `i` (wrapped to int16): its position."""
+    data = array("h", ((i + 32_768) % 65_536 - 32_768 for i in range(samples)))
+    with wave.open(str(path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16_000)
+        audio.writeframes(data.tobytes())
+    return path
+
+
+def _samples(path: Path) -> array[int]:
+    with wave.open(str(path)) as audio:
+        assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16_000)
+        return array("h", audio.readframes(audio.getnframes()))
+
+
+def test_keep_only_copies_exactly_the_kept_frames_over_a_thousand_cuts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Regression: hundreds of cuts made the ffmpeg `aselect` graph run out of memory. 1200 cuts over
+    # two channels, a file whose last frame is short, and a small chunk so every range spans chunks.
+    frames, last = 6000, 70
+    samples = (frames - 1) * module._FRAME_SAMPLES + last
+    kept = [(5 * n, 5 * n + 3) for n in range(frames // 5 - 1)] + [(frames - 4, frames)]
+    paths = [_indexed_wav(tmp_path / f"pre.{n}.wav", samples) for n in range(2)]
+    original = _samples(paths[0])
+    monkeypatch.setattr(module, "_COPY_CHUNK_SAMPLES", 100)
+
+    assert len(kept) - 1 >= 1000  # cuts are the gaps between kept ranges
+    assert module._keep_only(paths, kept) is None
+
+    expected = array("h")
+    for first, end in kept:
+        expected.extend(original[first * module._FRAME_SAMPLES : end * module._FRAME_SAMPLES])
+    kept_frames = sum(end - first for first, end in kept)
+    assert len(expected) == (kept_frames - 1) * module._FRAME_SAMPLES + last
+    for path in paths:
+        with wave.open(str(path)) as audio:
+            assert audio.getnframes() == len(expected)
+        assert _samples(path) == expected
+    assert not list(tmp_path.glob("*.compact.wav"))
+
+
+def test_keep_only_that_fails_leaves_the_originals_and_no_temporary(tmp_path: Path):
+    paths = [_indexed_wav(tmp_path / "pre.0.wav", 1600), tmp_path / "pre.1.wav"]
+    paths[1].write_bytes(b"not a wav")
+    error = module._keep_only(paths, [(0, 5)])
+    assert error
+    assert len(_samples(paths[0])) == 1600
+    assert paths[1].read_bytes() == b"not a wav"
     assert not list(tmp_path.glob("*.compact.wav"))
 
 
