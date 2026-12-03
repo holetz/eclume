@@ -44,6 +44,11 @@ v1) has its own line and each entry cites it.
 - Dictation on the server: a short clip (up to 120 s) comes back as text in the same request,
   without waiting for the meeting queue, optionally rewritten by one of the account's templates (two seeded by
   default); neither the audio nor the text is stored (contract 2.32.0, #433).
+- Silence compaction before transcription: the GPU worker cuts every silence of 3 s or more inside
+  the audio (below −40 dB after loudness normalization, where every channel is silent) down to
+  0.5 s on each side, so long recordings with pauses transcribe faster; segment and word times
+  still match the original audio. The admin tunes or turns it off at Admin › Audio, and
+  `engine_info.preprocess` records the cuts and the time removed (contract 2.33.0, #439).
 
 ### Fixed
 
@@ -142,6 +147,10 @@ v1) has its own line and each entry cites it.
   set: the server reads `ECLUME_DICTATION_REQUESTS_PER_MINUTE` (30),
   `ECLUME_DICTATION_ASR_TIMEOUT_S` (45) and `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60), which the
   production compose leaves at their defaults. Contract 2.32.0; existing apps keep working (#433).
+- **Migration** `039_compact_silence`, not destructive: adds the enabled `compact_silence` step
+  (−40 dB, 3 s, 0.5 s kept) to `platform_settings.preprocessing` and to its column default, leaving
+  every existing step as the admin set it. No variable; the server and the GPU worker deploy
+  together. Contract 2.33.0 (#439).
 
 ## [0.2.0] - 2026-10-03
 
