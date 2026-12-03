@@ -302,6 +302,8 @@ export function mount(section, app) {
     $("#dictation-enabled", section).checked = dictation.enabled;
     $("#dictation-paste-key", section).value = dictation.paste_key;
     $("#dictation-history-size", section).value = String(dictation.history_size);
+    $("#dictation-restore", section).checked = dictation.restore_clipboard;
+    $("#dictation-notify", section).checked = dictation.notify_ready;
     replace($("#dictation-shortcuts", section), dictation.shortcuts.map(dictationRow));
   }
 
@@ -617,6 +619,12 @@ export function mount(section, app) {
   );
   $("#dictation-history-size", section).addEventListener("change", (event) =>
     save({ dictation: { history_size: Number(event.target.value) } }),
+  );
+  $("#dictation-restore", section).addEventListener("change", (event) =>
+    save({ dictation: { restore_clipboard: event.target.checked } }),
+  );
+  $("#dictation-notify", section).addEventListener("change", (event) =>
+    save({ dictation: { notify_ready: event.target.checked } }),
   );
   $("#config-back", section).addEventListener("click", () => app.back());
 

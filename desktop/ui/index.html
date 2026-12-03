@@ -468,9 +468,9 @@
               <span class="list-row-sub" data-i18n="dictation.settings.pasteKeyHint">What eclume presses to paste. Shift+Insert works in terminals too.</span>
               <span class="list-row-actions">
                 <select class="input" id="dictation-paste-key">
-                  <option value="shift_insert">Shift+Insert</option>
-                  <option value="ctrl_v">Ctrl+V</option>
-                  <option value="ctrl_shift_v">Ctrl+Shift+V</option>
+                  <option value="shift-insert">Shift+Insert</option>
+                  <option value="ctrl-v">Ctrl+V</option>
+                  <option value="ctrl-shift-v">Ctrl+Shift+V</option>
                   <option value="none" data-i18n="dictation.settings.pasteNone">Only copy</option>
                 </select>
               </span>
@@ -483,6 +483,14 @@
               </span>
             </div>
           </div>
+          <label class="switch"
+            ><input type="checkbox" id="dictation-restore" /><span class="track"></span><span data-i18n="dictation.settings.restore">Restore the clipboard</span></label
+          >
+          <span class="text-muted small" data-i18n="dictation.settings.restoreHint">After pasting, the clipboard goes back to what it held before. The dictation stays in the history.</span>
+          <label class="switch"
+            ><input type="checkbox" id="dictation-notify" /><span class="track"></span><span data-i18n="dictation.settings.notify">Notify when the dictation is ready</span></label
+          >
+          <span class="text-muted small" data-i18n="dictation.settings.notifyHint">When the text could only be copied, the notice always shows.</span>
         </div>
         <div class="tray-section">
           <span class="kicker" data-i18n="dictation.settings.shortcuts">Dictation shortcuts</span>

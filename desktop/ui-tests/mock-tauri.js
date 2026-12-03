@@ -121,8 +121,10 @@
         shortcut_mode: { mode: "global" },
         dictation: {
           enabled: true,
-          paste_key: "shift_insert",
+          paste_key: "shift-insert",
           history_size: 20,
+          restore_clipboard: true,
+          notify_ready: true,
           shortcuts: [
             ["dictate-raw", "Ctrl+Alt+1"],
             ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`dictate-${n}`, `Ctrl+Alt+${n}`]),
