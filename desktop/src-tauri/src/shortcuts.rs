@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::config::DictationConfig;
 use crate::state::AppState;
 
 /// What a global shortcut does.
@@ -72,6 +73,208 @@ pub fn action_from_args<S: AsRef<str>>(args: &[S]) -> Option<ShortcutAction> {
             .find(|action| action.cli_flag() == arg.as_ref())
     })
 }
+
+/// What a dictation shortcut does: the raw text (slot 1), a template slot (2 to 9) or the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DictationAction {
+    Raw,
+    Slot(u8),
+    Window,
+}
+
+/// The template slots, as on the server (`shortcut` 2 to 9 of a dictation template).
+pub const TEMPLATE_SLOTS: std::ops::RangeInclusive<u8> = 2..=9;
+
+impl DictationAction {
+    /// Every dictation shortcut: raw, slots 2 to 9 and the window.
+    pub fn all() -> Vec<Self> {
+        std::iter::once(Self::Raw)
+            .chain(TEMPLATE_SLOTS.map(Self::Slot))
+            .chain(std::iter::once(Self::Window))
+            .collect()
+    }
+
+    /// The stable id (config, portal and GNOME): `dictate-raw`, `dictate-2`, `dictate-window`.
+    pub fn id(self) -> String {
+        match self {
+            Self::Raw => "dictate-raw".into(),
+            Self::Slot(slot) => format!("dictate-{slot}"),
+            Self::Window => "dictate-window".into(),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::all().into_iter().find(|action| action.id() == id)
+    }
+
+    /// The number a client passes on the command line: 1 is the raw text, 2 to 9 a template.
+    pub fn from_slot(slot: u8) -> Option<Self> {
+        match slot {
+            1 => Some(Self::Raw),
+            slot if TEMPLATE_SLOTS.contains(&slot) => Some(Self::Slot(slot)),
+            _ => None,
+        }
+    }
+
+    pub fn slot(self) -> Option<u8> {
+        match self {
+            Self::Raw => Some(1),
+            Self::Slot(slot) => Some(slot),
+            Self::Window => None,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Raw => "Ditar (texto bruto)".into(),
+            Self::Slot(slot) => format!("Ditar com o modelo {slot}"),
+            Self::Window => "Abrir a janela de ditado".into(),
+        }
+    }
+
+    /// `Ctrl+Alt+1` for the raw text, `Ctrl+Alt+2` to `9` for the slots and `Ctrl+Alt+0` for the
+    /// window.
+    pub fn default_keys(self) -> String {
+        format!("Ctrl+Alt+{}", self.slot().unwrap_or(0))
+    }
+
+    /// The CLI arguments a system shortcut runs: `--dictate-toggle 2`, `--dictate-window`.
+    pub fn cli_args(self) -> String {
+        match self.slot() {
+            Some(slot) => format!("--dictate-toggle {slot}"),
+            None => "--dictate-window".into(),
+        }
+    }
+}
+
+impl Serialize for DictationAction {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.id())
+    }
+}
+
+/// The dictation combinations the person changed, by action id; the rest keep the default. An
+/// empty map is every default, so a config from before dictation reads fine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DictationShortcuts(BTreeMap<String, String>);
+
+impl DictationShortcuts {
+    pub fn get(&self, action: DictationAction) -> String {
+        self.0
+            .get(&action.id())
+            .map_or_else(|| action.default_keys(), |keys| keys.trim().to_string())
+    }
+
+    /// The same shortcuts with each combination trimmed and the defaults left out.
+    pub fn normalized(&self) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|(id, keys)| (id.clone(), keys.trim().to_string()))
+                .filter(|(id, keys)| {
+                    DictationAction::from_id(id).is_none_or(|action| *keys != action.default_keys())
+                })
+                .collect(),
+        )
+    }
+
+    /// Each combination is valid, none repeats another, and none takes a meeting shortcut.
+    pub fn validate(&self, meeting: &Shortcuts) -> Result<()> {
+        if let Some(unknown) = self
+            .0
+            .keys()
+            .find(|id| DictationAction::from_id(id).is_none())
+        {
+            bail!("atalho de ditado desconhecido: {unknown}");
+        }
+        let mut seen: Vec<(Shortcut, String)> = ShortcutAction::ALL
+            .into_iter()
+            .filter_map(|action| Some((parse(meeting.get(action)).ok()?, action.label().into())))
+            .collect();
+        for action in DictationAction::all() {
+            let shortcut = parse(&self.get(action))
+                .map_err(|err| anyhow!("atalho de \"{}\": {err}", action.label()))?;
+            if let Some((_, other)) = seen.iter().find(|(s, _)| *s == shortcut) {
+                bail!("\"{other}\" e \"{}\" usam o mesmo atalho", action.label());
+            }
+            seen.push((shortcut, action.label()));
+        }
+        Ok(())
+    }
+}
+
+/// An instruction for dictation, from a shortcut, a system command or the extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictationEvent {
+    /// The key went down: start capturing (hold-to-talk).
+    Press(DictationAction),
+    /// The key came up: stop and deliver. `None` stops whichever dictation is capturing.
+    Release(Option<DictationAction>),
+    /// A shortcut that cannot tell release: start, or stop when already capturing.
+    Toggle(DictationAction),
+    /// Discard what was captured.
+    Cancel,
+    OpenWindow,
+}
+
+/// The dictation instruction on the command line (the first argument is the executable):
+/// `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`, `--dictate-cancel` and
+/// `--dictate-window`. Slot 1 is the raw text, 2 to 9 a template. This is the control surface the
+/// GNOME Shell extension calls through the single-instance hand-off.
+pub fn dictation_event_from_args<S: AsRef<str>>(args: &[S]) -> Option<DictationEvent> {
+    let mut args = args.iter().skip(1).map(AsRef::as_ref);
+    while let Some(arg) = args.next() {
+        let slot = |next: Option<&str>| {
+            next?
+                .parse::<u8>()
+                .ok()
+                .and_then(DictationAction::from_slot)
+        };
+        match arg {
+            "--dictate-start" => return slot(args.next()).map(DictationEvent::Press),
+            "--dictate-toggle" => return slot(args.next()).map(DictationEvent::Toggle),
+            "--dictate-stop" => return Some(DictationEvent::Release(None)),
+            "--dictate-cancel" => return Some(DictationEvent::Cancel),
+            "--dictate-window" => return Some(DictationEvent::OpenWindow),
+            _ => {}
+        }
+    }
+    None
+}
+
+type DictationHandler = Box<dyn Fn(&AppHandle, DictationEvent) + Send + Sync>;
+
+static DICTATION_HANDLER: std::sync::OnceLock<DictationHandler> = std::sync::OnceLock::new();
+
+/// Where the dictation session listens; set once when the app opens.
+pub fn set_dictation_handler(handler: impl Fn(&AppHandle, DictationEvent) + Send + Sync + 'static) {
+    let _ = DICTATION_HANDLER.set(Box::new(handler));
+}
+
+/// Hands an instruction to the dictation session.
+pub(crate) fn dispatch_dictation(app: &AppHandle, event: DictationEvent) {
+    match DICTATION_HANDLER.get() {
+        Some(handler) => handler(app, event),
+        None => log::warn!("dictation is not available yet: {event:?}"),
+    }
+}
+
+/// A dictation key going down or up becomes an instruction; the window shortcut only acts on press.
+fn dictation_key(app: &AppHandle, action: DictationAction, pressed: bool) {
+    match (action, pressed) {
+        (DictationAction::Window, true) => dispatch_dictation(app, DictationEvent::OpenWindow),
+        (DictationAction::Window, false) => {}
+        (action, true) => dispatch_dictation(app, DictationEvent::Press(action)),
+        (action, false) => dispatch_dictation(app, DictationEvent::Release(Some(action))),
+    }
+}
+
+/// The registration of each dictation shortcut, by action id.
+pub type DictationRegistrations = BTreeMap<String, Registration>;
 
 /// The shortcut combinations, in `global-hotkey` format (`Ctrl+Alt+R`, `Cmd+Shift+N`). Split is
 /// `⌘⇧D` on macOS because `⌘⇧S` is Save As in every app.
@@ -178,6 +381,8 @@ pub enum ShortcutMode {
     System {
         gnome: bool,
         commands: Vec<ShortcutCommand>,
+        /// The dictation shortcuts' commands; empty while dictation is off.
+        dictation_commands: Vec<DictationCommandLine>,
     },
 }
 
@@ -185,6 +390,13 @@ pub enum ShortcutMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShortcutCommand {
     pub action: ShortcutAction,
+    pub command: String,
+}
+
+/// The command a system shortcut runs for a dictation action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DictationCommandLine {
+    pub action: DictationAction,
     pub command: String,
 }
 
@@ -246,50 +458,82 @@ pub fn register(app: &AppHandle) {
             return;
         }
     };
+    let dictation = match state.dictation_shortcuts() {
+        Ok(dictation) => dictation,
+        Err(err) => {
+            log::error!("{err:#}");
+            return;
+        }
+    };
     let wayland = is_wayland();
-    let (mode, registrations) = if wayland {
-        system_mode(&shortcuts)
+    let (mode, registrations, dictation_registrations) = if wayland {
+        let (mode, registrations, dictation_registrations) = system_mode(&shortcuts, &dictation);
+        (mode, registrations, dictation_registrations)
     } else {
-        let registrations = match app.try_state::<GlobalShortcut<Wry>>() {
-            Some(_) => register_with_plugin(app, &shortcuts),
-            None => all(Registration::Unavailable),
-        };
-        (ShortcutMode::Global, registrations)
+        match app.try_state::<GlobalShortcut<Wry>>() {
+            Some(_) => {
+                let (registrations, dictation_registrations) =
+                    register_with_plugin(app, &shortcuts, &dictation);
+                (ShortcutMode::Global, registrations, dictation_registrations)
+            }
+            None => (
+                ShortcutMode::Global,
+                all(Registration::Unavailable),
+                dictation_all(&dictation, Registration::Unavailable),
+            ),
+        }
     };
     if let Err(err) = state.set_shortcuts_state(mode, registrations) {
+        log::error!("{err:#}");
+    }
+    if let Err(err) = state.set_dictation_registrations(dictation_registrations) {
         log::error!("{err:#}");
     }
     // The portal responds later (and may ask the person to confirm); use system mode until then.
     #[cfg(target_os = "linux")]
     if wayland {
-        portal::spawn(app.clone(), shortcuts);
+        portal::spawn(app.clone(), shortcuts, dictation);
     }
 }
 
 /// System mode: each shortcut works if its GNOME shortcut exists. If eclume shortcuts are already
 /// in GNOME, rewrite them with the current combinations and executable.
-fn system_mode(shortcuts: &Shortcuts) -> (ShortcutMode, Registrations) {
+fn system_mode(
+    shortcuts: &Shortcuts,
+    dictation: &DictationConfig,
+) -> (ShortcutMode, Registrations, DictationRegistrations) {
     let exe = launcher();
     let gnome = gnome::available();
+    let entries = gnome::entries(shortcuts, dictation.enabled.then_some(dictation), &exe);
     if gnome && gnome::any_installed() {
-        if let Err(err) = gnome::install(shortcuts, &exe) {
+        if let Err(err) = gnome::install(&entries) {
             log::warn!("failed to update GNOME shortcuts: {err:#}");
         }
     }
+    let state_of = |id: &str| {
+        let ok = gnome
+            && entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .is_some_and(gnome::installed);
+        if ok {
+            Registration::Registered
+        } else {
+            Registration::System
+        }
+    };
     let registrations = ShortcutAction::ALL
         .into_iter()
-        .map(|action| {
-            let ok = gnome && gnome::installed(action, shortcuts.get(action), &exe);
-            (
-                action,
-                if ok {
-                    Registration::Registered
-                } else {
-                    Registration::System
-                },
-            )
-        })
+        .map(|action| (action, state_of(action.id())))
         .collect();
+    let dictation_registrations = if dictation.enabled {
+        DictationAction::all()
+            .into_iter()
+            .map(|action| (action.id(), state_of(&action.id())))
+            .collect()
+    } else {
+        DictationRegistrations::new()
+    };
     let commands = ShortcutAction::ALL
         .into_iter()
         .map(|action| ShortcutCommand {
@@ -297,7 +541,26 @@ fn system_mode(shortcuts: &Shortcuts) -> (ShortcutMode, Registrations) {
             command: command_line(&exe, action),
         })
         .collect();
-    (ShortcutMode::System { gnome, commands }, registrations)
+    let dictation_commands = if dictation.enabled {
+        DictationAction::all()
+            .into_iter()
+            .map(|action| DictationCommandLine {
+                action,
+                command: command_with(&exe, &action.cli_args()),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (
+        ShortcutMode::System {
+            gnome,
+            commands,
+            dictation_commands,
+        },
+        registrations,
+        dictation_registrations,
+    )
 }
 
 /// Create GNOME shortcuts: save the system shortcuts with the config combinations.
@@ -305,7 +568,7 @@ pub fn install_system(shortcuts: &Shortcuts) -> Result<()> {
     if !gnome::available() {
         bail!("os atalhos só podem ser criados sozinhos no GNOME; use os comandos da aba");
     }
-    gnome::install(shortcuts, &launcher())
+    gnome::install(&gnome::entries(shortcuts, None, &launcher()))
 }
 
 /// Remove the GNOME shortcuts created by eclume.
@@ -328,6 +591,11 @@ fn launcher() -> String {
 
 /// The command line for an action, quoting the executable when needed.
 fn command_line(exe: &str, action: ShortcutAction) -> String {
+    command_with(exe, action.cli_flag())
+}
+
+/// The executable (quoted when needed) followed by the CLI arguments.
+fn command_with(exe: &str, args: &str) -> String {
     let safe = exe
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
@@ -336,7 +604,7 @@ fn command_line(exe: &str, action: ShortcutAction) -> String {
     } else {
         format!("'{}'", exe.replace('\'', "'\\''"))
     };
-    format!("{exe} {}", action.cli_flag())
+    format!("{exe} {args}")
 }
 
 fn all(registration: Registration) -> Registrations {
@@ -346,12 +614,53 @@ fn all(registration: Registration) -> Registrations {
         .collect()
 }
 
-fn register_with_plugin(app: &AppHandle, shortcuts: &Shortcuts) -> Registrations {
+fn dictation_all(
+    dictation: &DictationConfig,
+    registration: Registration,
+) -> DictationRegistrations {
+    if !dictation.enabled {
+        return DictationRegistrations::new();
+    }
+    DictationAction::all()
+        .into_iter()
+        .map(|action| (action.id(), registration))
+        .collect()
+}
+
+fn register_with_plugin(
+    app: &AppHandle,
+    shortcuts: &Shortcuts,
+    dictation: &DictationConfig,
+) -> (Registrations, DictationRegistrations) {
     let plugin = app.global_shortcut();
     if let Err(err) = plugin.unregister_all() {
         log::warn!("failed to release previous shortcuts: {err}");
     }
-    ShortcutAction::ALL
+    let dictation_registrations: DictationRegistrations = if dictation.enabled {
+        DictationAction::all()
+            .into_iter()
+            .map(|action| {
+                let text = dictation.shortcuts.get(action);
+                let registration = match parse(&text).and_then(|shortcut| {
+                    plugin
+                        .on_shortcut(shortcut, move |app, _, event| {
+                            dictation_key(app, action, event.state == ShortcutState::Pressed);
+                        })
+                        .map_err(|err| anyhow!("{err}"))
+                }) {
+                    Ok(()) => Registration::Registered,
+                    Err(err) => {
+                        log::warn!("shortcut {text} not registered: {err:#}");
+                        Registration::InUse
+                    }
+                };
+                (action.id(), registration)
+            })
+            .collect()
+    } else {
+        DictationRegistrations::new()
+    };
+    let registrations = ShortcutAction::ALL
         .into_iter()
         .map(|action| {
             let text = shortcuts.get(action);
@@ -372,7 +681,8 @@ fn register_with_plugin(app: &AppHandle, shortcuts: &Shortcuts) -> Registrations
             };
             (action, registration)
         })
-        .collect()
+        .collect();
+    (registrations, dictation_registrations)
 }
 
 pub(crate) fn run(app: &AppHandle, action: ShortcutAction) {
@@ -397,19 +707,56 @@ mod gnome {
 
     use anyhow::{bail, Context, Result};
 
-    use super::{command_line, parse, ShortcutAction, Shortcuts};
+    use super::{
+        command_line, command_with, parse, DictationAction, DictationConfig, ShortcutAction,
+        Shortcuts,
+    };
+
+    /// One GNOME shortcut: the meeting ones and, with dictation on, the dictation ones.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Entry {
+        pub id: String,
+        pub label: String,
+        pub keys: String,
+        pub command: String,
+    }
+
+    pub fn entries(
+        shortcuts: &Shortcuts,
+        dictation: Option<&DictationConfig>,
+        exe: &str,
+    ) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = ShortcutAction::ALL
+            .into_iter()
+            .map(|action| Entry {
+                id: action.id().to_string(),
+                label: action.label().to_string(),
+                keys: shortcuts.get(action).to_string(),
+                command: command_line(exe, action),
+            })
+            .collect();
+        if let Some(dictation) = dictation {
+            entries.extend(DictationAction::all().into_iter().map(|action| Entry {
+                id: action.id(),
+                label: action.label(),
+                keys: dictation.shortcuts.get(action),
+                command: command_with(exe, &action.cli_args()),
+            }));
+        }
+        entries
+    }
 
     const LIST_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
     const LIST_KEY: &str = "custom-keybindings";
     const ITEM_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
     const BASE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/";
 
-    fn path(action: ShortcutAction) -> String {
-        format!("{BASE}eclume-{}/", action.id())
+    fn path(id: &str) -> String {
+        format!("{BASE}eclume-{id}/")
     }
 
-    fn item(action: ShortcutAction) -> String {
-        format!("{ITEM_SCHEMA}:{}", path(action))
+    fn item(id: &str) -> String {
+        format!("{ITEM_SCHEMA}:{}", path(id))
     }
 
     fn gsettings(args: &[&str]) -> Result<String> {
@@ -484,55 +831,81 @@ mod gnome {
         Ok(parse_strv(&gsettings(&["get", LIST_SCHEMA, LIST_KEY])?))
     }
 
+    /// The shortcut ids eclume created in GNOME, from their paths (`…/eclume-<id>/`).
+    fn ours(paths: &[String]) -> Vec<String> {
+        paths
+            .iter()
+            .filter_map(|p| p.strip_prefix(&format!("{BASE}eclume-")))
+            .filter_map(|id| id.strip_suffix('/'))
+            .map(str::to_string)
+            .collect()
+    }
+
     pub fn any_installed() -> bool {
-        list().is_ok_and(|paths| {
-            ShortcutAction::ALL
-                .into_iter()
-                .any(|action| paths.contains(&path(action)))
-        })
+        list().is_ok_and(|paths| !ours(&paths).is_empty())
     }
 
-    pub fn installed(action: ShortcutAction, keys: &str, exe: &str) -> bool {
+    pub fn installed(entry: &Entry) -> bool {
         let Ok(paths) = list() else { return false };
-        let get = |key: &str| gsettings(&["get", &item(action), key]).ok();
-        paths.contains(&path(action))
-            && accelerator(keys).is_some_and(|accel| get("binding") == Some(quote(&accel)))
-            && get("command") == Some(quote(&command_line(exe, action)))
+        let get = |key: &str| gsettings(&["get", &item(&entry.id), key]).ok();
+        paths.contains(&path(&entry.id))
+            && accelerator(&entry.keys).is_some_and(|accel| get("binding") == Some(quote(&accel)))
+            && get("command") == Some(quote(&entry.command))
     }
 
-    pub fn install(shortcuts: &Shortcuts, exe: &str) -> Result<()> {
-        for action in ShortcutAction::ALL {
-            let keys = shortcuts.get(action);
-            let accel = accelerator(keys)
-                .with_context(|| format!("\"{keys}\" não vira atalho do GNOME"))?;
-            let item = item(action);
+    /// Writes every entry and drops the eclume ones no longer wanted (dictation turned off).
+    pub fn install(entries: &[Entry]) -> Result<()> {
+        for entry in entries {
+            let accel = accelerator(&entry.keys)
+                .with_context(|| format!("\"{}\" não vira atalho do GNOME", entry.keys))?;
+            let item = item(&entry.id);
             gsettings(&[
                 "set",
                 &item,
                 "name",
-                &quote(&format!("eclume · {}", action.label())),
+                &quote(&format!("eclume · {}", entry.label)),
             ])?;
-            gsettings(&["set", &item, "command", &quote(&command_line(exe, action))])?;
+            gsettings(&["set", &item, "command", &quote(&entry.command)])?;
             gsettings(&["set", &item, "binding", &quote(&accel)])?;
         }
-        let mut paths = list()?;
-        for action in ShortcutAction::ALL {
-            if !paths.contains(&path(action)) {
-                paths.push(path(action));
+        let current = list()?;
+        let stale: Vec<String> = ours(&current)
+            .into_iter()
+            .filter(|id| !entries.iter().any(|entry| entry.id == *id))
+            .collect();
+        let mut paths: Vec<String> = current
+            .into_iter()
+            .filter(|p| !stale.iter().any(|id| *p == path(id)))
+            .collect();
+        for entry in entries {
+            if !paths.contains(&path(&entry.id)) {
+                paths.push(path(&entry.id));
             }
         }
         gsettings(&["set", LIST_SCHEMA, LIST_KEY, &format_strv(&paths)])?;
+        for id in &stale {
+            reset(id)?;
+        }
+        Ok(())
+    }
+
+    fn reset(id: &str) -> Result<()> {
+        for key in ["name", "command", "binding"] {
+            gsettings(&["reset", &item(id), key])?;
+        }
         Ok(())
     }
 
     pub fn remove() -> Result<()> {
-        let ours: Vec<String> = ShortcutAction::ALL.into_iter().map(path).collect();
-        let paths: Vec<String> = list()?.into_iter().filter(|p| !ours.contains(p)).collect();
+        let current = list()?;
+        let ids = ours(&current);
+        let paths: Vec<String> = current
+            .into_iter()
+            .filter(|p| !ids.iter().any(|id| *p == path(id)))
+            .collect();
         gsettings(&["set", LIST_SCHEMA, LIST_KEY, &format_strv(&paths)])?;
-        for action in ShortcutAction::ALL {
-            for key in ["name", "command", "binding"] {
-                gsettings(&["reset", &item(action), key])?;
-            }
+        for id in &ids {
+            reset(id)?;
         }
         Ok(())
     }
@@ -551,20 +924,23 @@ mod portal {
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot;
 
-    use super::{all, run, xdg_trigger, Registration, ShortcutAction, ShortcutMode, Shortcuts};
+    use super::{
+        all, dictation_all, dictation_key, run, xdg_trigger, DictationAction, DictationConfig,
+        Registration, ShortcutAction, ShortcutMode, Shortcuts,
+    };
     use crate::state::AppState;
 
     /// Stop the current listener: it closes its session before the new one takes over.
     static STOP: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 
-    pub fn spawn(app: AppHandle, shortcuts: Shortcuts) {
+    pub fn spawn(app: AppHandle, shortcuts: Shortcuts, dictation: DictationConfig) {
         let (stop, stopped) = oneshot::channel();
         let previous = STOP.lock().ok().and_then(|mut slot| slot.replace(stop));
         if let Some(previous) = previous {
             let _ = previous.send(());
         }
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = listen(&app, &shortcuts, stopped).await {
+            if let Err(err) = listen(&app, &shortcuts, &dictation, stopped).await {
                 log::info!("global shortcuts portal unavailable: {err:#}");
             }
         });
@@ -573,6 +949,7 @@ mod portal {
     async fn listen(
         app: &AppHandle,
         shortcuts: &Shortcuts,
+        dictation: &DictationConfig,
         mut stopped: oneshot::Receiver<()>,
     ) -> Result<()> {
         let proxy = GlobalShortcuts::new().await?;
@@ -583,20 +960,31 @@ mod portal {
             .iter()
             .map(|action| xdg_trigger(shortcuts.get(*action)))
             .collect();
-        let wanted: Vec<NewShortcut> = ShortcutAction::ALL
+        let mut wanted: Vec<NewShortcut> = ShortcutAction::ALL
             .iter()
             .zip(&triggers)
             .map(|(action, trigger)| {
                 NewShortcut::new(action.id(), action.label()).preferred_trigger(trigger.as_deref())
             })
             .collect();
+        let dictation_actions: Vec<DictationAction> = if dictation.enabled {
+            DictationAction::all()
+        } else {
+            Vec::new()
+        };
+        wanted.extend(dictation_actions.iter().map(|action| {
+            let trigger = xdg_trigger(&dictation.shortcuts.get(*action));
+            NewShortcut::new(action.id(), action.label()).preferred_trigger(trigger.as_deref())
+        }));
         proxy
             .bind_shortcuts(&session, &wanted, None, BindShortcutsOptions::default())
             .await?
             .response()?;
         let mut activated = proxy.receive_activated().await?;
-        app.state::<AppState>()
-            .set_shortcuts_state(ShortcutMode::Portal, all(Registration::Registered))?;
+        let mut deactivated = proxy.receive_deactivated().await?;
+        let state = app.state::<AppState>();
+        state.set_shortcuts_state(ShortcutMode::Portal, all(Registration::Registered))?;
+        state.set_dictation_registrations(dictation_all(dictation, Registration::Registered))?;
         crate::refresh_ui(app);
         loop {
             tokio::select! {
@@ -608,6 +996,14 @@ mod portal {
                         .find(|action| action.id() == event.shortcut_id())
                     {
                         run(app, action);
+                    } else if let Some(action) = DictationAction::from_id(event.shortcut_id()) {
+                        dictation_key(app, action, true);
+                    }
+                }
+                event = deactivated.next() => {
+                    let Some(event) = event else { break };
+                    if let Some(action) = DictationAction::from_id(event.shortcut_id()) {
+                        dictation_key(app, action, false);
                     }
                 }
             }
@@ -778,5 +1174,132 @@ mod tests {
         assert!(!wayland_session(Some("x11"), false, true));
         assert!(!wayland_session(None, true, true));
         assert!(!wayland_session(None, false, false));
+    }
+    #[test]
+    fn dictation_actions_have_stable_ids_slots_and_default_keys() {
+        let all = DictationAction::all();
+        assert_eq!(all.len(), 10);
+        assert_eq!(all[0].id(), "dictate-raw");
+        assert_eq!(all[1].id(), "dictate-2");
+        assert_eq!(all[9].id(), "dictate-window");
+        assert_eq!(
+            DictationAction::from_id("dictate-7"),
+            Some(DictationAction::Slot(7))
+        );
+        assert_eq!(DictationAction::from_id("dictate-1"), None);
+        assert_eq!(DictationAction::from_slot(1), Some(DictationAction::Raw));
+        assert_eq!(DictationAction::from_slot(0), None);
+        assert_eq!(DictationAction::from_slot(10), None);
+        assert_eq!(DictationAction::Raw.default_keys(), "Ctrl+Alt+1");
+        assert_eq!(DictationAction::Slot(9).default_keys(), "Ctrl+Alt+9");
+        assert_eq!(DictationAction::Window.default_keys(), "Ctrl+Alt+0");
+        assert_eq!(
+            serde_json::to_string(&DictationAction::Slot(3)).unwrap(),
+            "\"dictate-3\""
+        );
+        for action in all {
+            assert!(parse(&action.default_keys()).is_ok(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn dictation_shortcuts_default_validate_and_reject_clashes() {
+        let meeting = Shortcuts::default();
+        let defaults = DictationShortcuts::default();
+        defaults.validate(&meeting).unwrap();
+        assert_eq!(defaults.get(DictationAction::Slot(2)), "Ctrl+Alt+2");
+
+        let from_config: DictationShortcuts =
+            serde_json::from_str(r#"{"dictate-raw": " Ctrl+Alt+F1 "}"#).unwrap();
+        assert_eq!(from_config.get(DictationAction::Raw), "Ctrl+Alt+F1");
+        assert_eq!(from_config.get(DictationAction::Window), "Ctrl+Alt+0");
+        from_config.validate(&meeting).unwrap();
+        // A change back to the default is not stored.
+        let same: DictationShortcuts =
+            serde_json::from_str(r#"{"dictate-raw": " Ctrl+Alt+1 "}"#).unwrap();
+        assert_eq!(same.normalized(), DictationShortcuts::default());
+
+        let clash: DictationShortcuts =
+            serde_json::from_str(r#"{"dictate-2": "Ctrl+Alt+3"}"#).unwrap();
+        let err = clash.validate(&meeting).unwrap_err();
+        assert!(err.to_string().contains("mesmo atalho"), "{err}");
+
+        let on_meeting_key: DictationShortcuts =
+            serde_json::from_str(&format!(r#"{{"dictate-raw": "{}"}}"#, meeting.record)).unwrap();
+        let err = on_meeting_key.validate(&meeting).unwrap_err();
+        assert!(err.to_string().contains("Iniciar ou parar"), "{err}");
+
+        let unknown: DictationShortcuts =
+            serde_json::from_str(r#"{"dictate-12": "Ctrl+Alt+Q"}"#).unwrap();
+        assert!(unknown.validate(&meeting).is_err());
+        let bare: DictationShortcuts = serde_json::from_str(r#"{"dictate-raw": "F1"}"#).unwrap();
+        assert!(bare.validate(&meeting).is_err());
+    }
+
+    #[test]
+    fn dictation_command_line_is_the_control_surface_for_the_extension() {
+        use DictationAction::{Raw, Slot};
+        let event = |args: &[&str]| dictation_event_from_args(args);
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-start", "2"]),
+            Some(DictationEvent::Press(Slot(2)))
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-start", "1"]),
+            Some(DictationEvent::Press(Raw))
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-toggle", "9"]),
+            Some(DictationEvent::Toggle(Slot(9)))
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-stop"]),
+            Some(DictationEvent::Release(None))
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-cancel"]),
+            Some(DictationEvent::Cancel)
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-window"]),
+            Some(DictationEvent::OpenWindow)
+        );
+        // An unknown, missing or out-of-range slot is ignored, never guessed.
+        assert_eq!(event(&["eclume-desktop", "--dictate-start", "10"]), None);
+        assert_eq!(event(&["eclume-desktop", "--dictate-start", "x"]), None);
+        assert_eq!(event(&["eclume-desktop", "--dictate-start"]), None);
+        // The executable never counts, and a meeting flag is not a dictation instruction.
+        assert_eq!(event(&["--dictate-stop"]), None);
+        assert_eq!(event(&["eclume-desktop", "--nova-nota"]), None);
+        assert_eq!(
+            action_from_args(&["eclume-desktop", "--dictate-stop"]),
+            None
+        );
+    }
+
+    #[test]
+    fn gnome_entries_carry_dictation_only_when_it_is_on() {
+        let meeting = Shortcuts::default();
+        let off = gnome::entries(&meeting, None, "/usr/bin/eclume-desktop");
+        assert_eq!(off.len(), 4);
+        let dictation = DictationConfig::default();
+        let on = gnome::entries(&meeting, Some(&dictation), "/usr/bin/eclume-desktop");
+        assert_eq!(on.len(), 14);
+        let raw = on.iter().find(|entry| entry.id == "dictate-raw").unwrap();
+        assert_eq!(raw.command, "/usr/bin/eclume-desktop --dictate-toggle 1");
+        assert_eq!(raw.keys, "Ctrl+Alt+1");
+        let window = on
+            .iter()
+            .find(|entry| entry.id == "dictate-window")
+            .unwrap();
+        assert_eq!(window.command, "/usr/bin/eclume-desktop --dictate-window");
+        assert_eq!(
+            gnome::accelerator(&window.keys).as_deref(),
+            Some("<Control><Alt>0")
+        );
+        assert_eq!(
+            command_with("/home/ana/Apps/eclume 0.3.AppImage", "--dictate-window"),
+            "'/home/ana/Apps/eclume 0.3.AppImage' --dictate-window"
+        );
     }
 }

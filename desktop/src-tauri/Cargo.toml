@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 eclume-audio-capture = { path = "../crates/audio-capture" }
 eclume-detect = { path = "../crates/detect" }
+eclume-dictation = { path = "../crates/dictation" }
 eclume-import = { path = "../crates/import" }
 eclume-recorder = { path = "../crates/recorder" }
 eclume-mirror = { path = "../crates/mirror" }

@@ -1391,6 +1391,7 @@ dependencies = [
  "ashpd",
  "eclume-audio-capture",
  "eclume-detect",
+ "eclume-dictation",
  "eclume-import",
  "eclume-mirror",
  "eclume-recorder",

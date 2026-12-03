@@ -388,7 +388,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             match shortcuts::action_from_args(&argv) {
                 Some(action) => shortcuts::run(app, action),
-                None => show_window(app),
+                None => match shortcuts::dictation_event_from_args(&argv) {
+                    Some(event) => shortcuts::dispatch_dictation(app, event),
+                    None => show_window(app),
+                },
             }
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -431,6 +434,10 @@ pub fn run() {
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())
             {
                 shortcuts::run(app.handle(), action);
+            } else if let Some(event) =
+                shortcuts::dictation_event_from_args(&std::env::args().collect::<Vec<_>>())
+            {
+                shortcuts::dispatch_dictation(app.handle(), event);
             }
             // On macOS, the app lives in the menu bar, with no Dock icon.
             #[cfg(target_os = "macos")]

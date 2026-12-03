@@ -8,7 +8,11 @@ use eclume_detect::{DetectionConfig, GuardConfig};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n::Msg;
-use crate::shortcuts::Shortcuts;
+use crate::shortcuts::{DictationShortcuts, Shortcuts};
+use eclume_dictation::history::{
+    DEFAULT_SIZE as DEFAULT_HISTORY_SIZE, MAX_SIZE as MAX_HISTORY_SIZE,
+};
+use eclume_dictation::paste::PasteKey;
 
 /// Environment variable that overrides `web_url` without changing the file.
 pub const WEB_URL_ENV: &str = "ECLUME_WEB_URL";
@@ -155,6 +159,9 @@ pub struct Config {
     /// Global shortcuts for recording, new voice note, marker and split.
     #[serde(default)]
     pub shortcuts: Shortcuts,
+    /// Push-to-talk dictation: shortcuts, paste key and local history.
+    #[serde(default)]
+    pub dictation: DictationConfig,
     /// Transcription language (`pt`, `es`, `en` or `auto`, detect); `null` uses the account
     /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +318,7 @@ impl Default for Config {
             retention_days: default_retention_days(),
             note_silence_s: default_note_silence(),
             shortcuts: Shortcuts::default(),
+            dictation: DictationConfig::default(),
             language: None,
             theme: default_theme(),
             notify_summary: true,
@@ -491,7 +499,42 @@ impl Config {
         if self.mic.as_deref() == Some(SOURCE_NONE) && self.system_source == SOURCE_NONE {
             bail!(Msg::new(|t| t.err_choose_source));
         }
-        self.shortcuts.validate()
+        self.shortcuts.validate()?;
+        self.dictation.validate(&self.shortcuts)
+    }
+}
+
+/// Push-to-talk dictation settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictationConfig {
+    /// Registers the dictation shortcuts (on by default).
+    pub enabled: bool,
+    /// The key the app sends to paste into the focused app.
+    pub paste_key: PasteKey,
+    /// How many dictations the local history keeps.
+    pub history_size: usize,
+    /// The combinations the person changed; the rest keep `Ctrl+Alt+<n>`.
+    pub shortcuts: DictationShortcuts,
+}
+
+impl Default for DictationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            paste_key: PasteKey::default(),
+            history_size: DEFAULT_HISTORY_SIZE,
+            shortcuts: DictationShortcuts::default(),
+        }
+    }
+}
+
+impl DictationConfig {
+    pub fn validate(&self, meeting: &Shortcuts) -> Result<()> {
+        if !(1..=MAX_HISTORY_SIZE).contains(&self.history_size) {
+            bail!("o histórico de ditados guarda de 1 a {MAX_HISTORY_SIZE}");
+        }
+        self.shortcuts.validate(meeting)
     }
 }
 
@@ -804,6 +847,9 @@ mod tests {
         assert_eq!(config.retention_days, Some(DEFAULT_RETENTION_DAYS));
         assert_eq!(config.note_silence_s, Some(DEFAULT_NOTE_SILENCE_S));
         assert_eq!(config.shortcuts, Shortcuts::default());
+        // A config from before dictation turns it on with every default.
+        assert_eq!(config.dictation, DictationConfig::default());
+        assert!(config.dictation.enabled);
         assert_eq!(config.mic, None);
         assert_eq!(config.system_source, SYSTEM_FOLLOW);
         let keep: Config =
