@@ -8,6 +8,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- A meeting recording that looks forgotten asks "Still recording?" — when the meeting ended, nobody
+  has spoken for a while, or it passed a ceiling — in a notification, the tray and the window, with
+  Keep recording and Stop now. With no answer in 2 minutes it stops, drops the silent end and marks
+  where the meeting ended or the voice stopped. On by default (3 min after the meeting, 15 min
+  without voice, 4 h); Settings → Meetings → "Stop forgotten recordings" turns it off or changes
+  each threshold (holetz/eclume#400).
+
 ## [0.6.0] - 2026-11-06
 
 ### Adicionado
