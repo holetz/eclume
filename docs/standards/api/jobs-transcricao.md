@@ -155,10 +155,12 @@ thread. The order is fixed:
 5. **Compact silence** (on; holetz/eclume#439): `silencedetect=noise=<threshold_db>dB:d=<min_silence_s>`
    on the trimmed, normalized file(s); with split channels, only the intersection of the channels'
    silences counts, so the files stay aligned. Each silence `[s, e)` at least `min_silence_s` long
-   loses `[s + keep_s, e − keep_s)`, snapped to a 10 ms grid (`asetnsamples=n=160`, then
-   `aselect='between(n,a,b)+…',asetpts=N/SR/TB`, the expression in a `-filter_script:a` file above
-   500 kept pieces). Each channel is rewritten into a temporary file and swapped only when all are
-   out; a failure leaves the files as they were and the step `failed` (the job goes on). No
+   loses `[s + keep_s, e − keep_s)`, snapped to a 10 ms grid of 160 samples. The kept frames are
+   copied sample for sample with Python's `wave` module (the files are the 16 kHz mono `pcm_s16le`
+   WAVs this step wrote), streamed in bounded chunks, so memory does not grow with the number of
+   cuts (holetz/eclume#448: an ffmpeg `aselect` expression with hundreds of terms ran out of memory
+   on a 494 min recording). Each channel is rewritten into a temporary file and swapped only when
+   all are out; a failure leaves the files as they were and the step `failed` (the job goes on). No
    qualifying silence is `skipped` (`no_silence`). The defaults (−40 dB, 3 s, 0.5 s) come from a
    494 min recording where `loudnorm` lifted the room noise well above −50 dB.
 6. **Failure:** the chain with a code ≠ 0 falls back to the format only (`aresample=16000`, mono),
