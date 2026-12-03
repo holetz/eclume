@@ -293,6 +293,7 @@
           <button type="button" class="tab" role="tab" data-tab="general" aria-selected="true" data-i18n="settings.tabs.general">General</button>
           <button type="button" class="tab" role="tab" data-tab="meetings" aria-selected="false" data-i18n="settings.tabs.meetings">Meetings</button>
           <button type="button" class="tab" role="tab" data-tab="audio" aria-selected="false" data-i18n="settings.tabs.audio">Audio</button>
+          <button type="button" class="tab" role="tab" data-tab="dictation" aria-selected="false" data-i18n="settings.tabs.dictation">Dictation</button>
           <button type="button" class="tab" role="tab" data-tab="storage" aria-selected="false" data-i18n="settings.tabs.storage">Storage</button>
           <button type="button" class="tab" role="tab" data-tab="folder" aria-selected="false" data-i18n="settings.tabs.folder">Folder</button>
           <button type="button" class="tab" role="tab" data-tab="server" aria-selected="false" data-i18n="settings.tabs.server">Server</button>
@@ -451,6 +452,41 @@
               </span>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div data-panel="dictation" hidden>
+        <div class="tray-section">
+          <span class="kicker" data-i18n="dictation.settings.title">Dictation</span>
+          <label class="switch"
+            ><input type="checkbox" id="dictation-enabled" /><span class="track"></span><span data-i18n="dictation.settings.enabled">Dictate with shortcuts</span></label
+          >
+          <span class="text-muted small" data-i18n="dictation.settings.hint">Hold a shortcut, speak, let go: the text is pasted into the app you are using. Slot 1 pastes the raw text; slots 2 to 9 apply the template with that number.</span>
+          <div class="list">
+            <div class="list-row">
+              <label class="list-row-title" for="dictation-paste-key" data-i18n="dictation.settings.pasteKey">Paste key</label>
+              <span class="list-row-sub" data-i18n="dictation.settings.pasteKeyHint">What eclume presses to paste. Shift+Insert works in terminals too.</span>
+              <span class="list-row-actions">
+                <select class="input" id="dictation-paste-key">
+                  <option value="shift_insert">Shift+Insert</option>
+                  <option value="ctrl_v">Ctrl+V</option>
+                  <option value="ctrl_shift_v">Ctrl+Shift+V</option>
+                  <option value="none" data-i18n="dictation.settings.pasteNone">Only copy</option>
+                </select>
+              </span>
+            </div>
+            <div class="list-row">
+              <label class="list-row-title" for="dictation-history-size" data-i18n="dictation.settings.history">History</label>
+              <span class="list-row-sub" data-i18n="dictation.settings.historyHint">How many dictations stay on this computer</span>
+              <span class="list-row-actions">
+                <input class="input" type="number" id="dictation-history-size" min="1" max="100" />
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="tray-section">
+          <span class="kicker" data-i18n="dictation.settings.shortcuts">Dictation shortcuts</span>
+          <div class="list" id="dictation-shortcuts"></div>
         </div>
       </div>
 

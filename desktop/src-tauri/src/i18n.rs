@@ -208,6 +208,17 @@ pub struct Texts {
     pub recent_attention: &'static str,
     pub recent_state: &'static str,
     pub note_failed: &'static str,
+    pub dictation_recording: &'static str,
+    pub dictation_hold: &'static str,
+    pub dictation_toggle: &'static str,
+    pub dictation_copied: &'static str,
+    pub dictation_copied_body: &'static str,
+    pub dictation_failed: &'static str,
+    pub dictation_no_speech: &'static str,
+    pub dictation_rewrite_failed: &'static str,
+    pub dictation_no_template: &'static str,
+    pub dictation_sign_in: &'static str,
+    pub dictation_busy: &'static str,
     pub updated: &'static str,
     pub update_notes: &'static str,
     pub tooltip: &'static str,
@@ -390,6 +401,17 @@ pub const EN: Texts = Texts {
     recent_attention: "{title} · {attention} ({state})",
     recent_state: "{title} · {state}",
     note_failed: "Could not record the note",
+    dictation_recording: "Dictating…",
+    dictation_hold: "Release the shortcut to paste. Esc in the dictation window cancels.",
+    dictation_toggle: "Press the shortcut again to paste.",
+    dictation_copied: "Text copied",
+    dictation_copied_body: "Paste it with {key}.",
+    dictation_failed: "Could not dictate",
+    dictation_no_speech: "No speech heard",
+    dictation_rewrite_failed: "Template not applied; the raw text was used",
+    dictation_no_template: "No template on slot {slot}; the raw text was used",
+    dictation_sign_in: "Sign in to eclume to dictate",
+    dictation_busy: "Another dictation is still in progress",
     updated: "eclume updated to {version}",
     update_notes: "See what is new in the eclume window.",
     tooltip: "{app} — {status}",
@@ -572,6 +594,17 @@ pub const PT_BR: Texts = Texts {
     recent_attention: "{title} · {attention} ({state})",
     recent_state: "{title} · {state}",
     note_failed: "Não deu para gravar a nota",
+    dictation_recording: "Ditando…",
+    dictation_hold: "Solte o atalho para colar. Esc na janela de ditado cancela.",
+    dictation_toggle: "Aperte o atalho de novo para colar.",
+    dictation_copied: "Texto copiado",
+    dictation_copied_body: "Cole com {key}.",
+    dictation_failed: "Não deu para ditar",
+    dictation_no_speech: "Não ouvi fala",
+    dictation_rewrite_failed: "Não deu para aplicar o modelo; usei o texto bruto",
+    dictation_no_template: "Nenhum modelo no atalho {slot}; usei o texto bruto",
+    dictation_sign_in: "Entre na conta do eclume para ditar",
+    dictation_busy: "Outro ditado ainda está em andamento",
     updated: "eclume atualizado para {version}",
     update_notes: "Veja as novidades na janela do eclume.",
     tooltip: "{app} — {status}",
@@ -1109,6 +1142,25 @@ mod catalog_tests {
             assert!(!texts.recent_attention.is_empty(), "recent_attention");
             assert!(!texts.recent_state.is_empty(), "recent_state");
             assert!(!texts.note_failed.is_empty(), "note_failed");
+            assert!(!texts.dictation_recording.is_empty(), "dictation_recording");
+            assert!(!texts.dictation_hold.is_empty(), "dictation_hold");
+            assert!(!texts.dictation_toggle.is_empty(), "dictation_toggle");
+            assert!(
+                texts.dictation_copied_body.contains("{key}"),
+                "dictation_copied_body"
+            );
+            assert!(!texts.dictation_failed.is_empty(), "dictation_failed");
+            assert!(!texts.dictation_no_speech.is_empty(), "dictation_no_speech");
+            assert!(
+                !texts.dictation_rewrite_failed.is_empty(),
+                "dictation_rewrite_failed"
+            );
+            assert!(
+                texts.dictation_no_template.contains("{slot}"),
+                "dictation_no_template"
+            );
+            assert!(!texts.dictation_sign_in.is_empty(), "dictation_sign_in");
+            assert!(!texts.dictation_busy.is_empty(), "dictation_busy");
             assert!(!texts.updated.is_empty(), "updated");
             assert!(!texts.update_notes.is_empty(), "update_notes");
             assert!(!texts.tooltip.is_empty(), "tooltip");

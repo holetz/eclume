@@ -1,0 +1,17 @@
+[package]
+name = "eclume-dictation"
+description = "Push-to-talk dictation for the eclume desktop app: clip capture, WAV encoding, paste key, local history and the delivery flow."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+eclume-audio-capture = { path = "../audio-capture", default-features = false }
+anyhow = "1"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]

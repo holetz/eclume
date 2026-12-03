@@ -257,6 +257,49 @@ export default {
     },
     "noAudio": "{name} não tem áudio."
   },
+  "dictation": {
+    "settings": {
+      "title": "Ditado",
+      "enabled": "Ditar com atalhos",
+      "hint": "Segure um atalho, fale e solte: o texto é colado no app que você está usando. O atalho 1 cola o texto bruto; do 2 ao 9 aplicam o modelo com esse número.",
+      "pasteKey": "Tecla de colar",
+      "pasteKeyHint": "O que o eclume aperta para colar. Shift+Insert funciona também em terminais.",
+      "pasteNone": "Só copiar",
+      "history": "Histórico",
+      "historyHint": "Quantos ditados ficam neste computador",
+      "shortcuts": "Atalhos de ditado",
+      "raw": "Ditar (texto bruto)",
+      "slot": "Ditar com o modelo {n}",
+      "window": "Abrir a janela de ditado"
+    },
+    "window": {
+      "title": "Ditado",
+      "idle": "Aperte um atalho de ditado para começar.",
+      "recording": "Ouvindo…",
+      "working": "Escrevendo…",
+      "hold": "Solte o atalho para colar.",
+      "toggle": "Aperte o atalho de novo para colar.",
+      "cancel": "Cancelar",
+      "close": "Fechar",
+      "history": "Histórico",
+      "empty": "Nada ditado ainda.",
+      "copy": "Copiar",
+      "paste": "Colar de novo",
+      "clear": "Limpar histórico",
+      "raw": "Texto bruto",
+      "template": "Aplicar modelo",
+      "templates": "Modelos",
+      "noTemplates": "Nenhum modelo ainda.",
+      "slotNone": "Sem atalho",
+      "slotN": "Atalho {n}",
+      "name": "Nome",
+      "instruction": "Instrução",
+      "save": "Salvar",
+      "new": "Novo modelo",
+      "delete": "Excluir",
+      "failed": "Não deu para concluir a ação."
+    }
+  },
   "settings": {
     "title": "Configurações",
     "back": "Voltar",
@@ -264,6 +307,7 @@ export default {
       "general": "Geral",
       "meetings": "Reuniões",
       "audio": "Áudio",
+      "dictation": "Ditado",
       "storage": "Armazenamento",
       "folder": "Pasta",
       "server": "Servidor"

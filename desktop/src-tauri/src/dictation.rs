@@ -1,0 +1,817 @@
+//! Push-to-talk dictation: hold a shortcut, speak, let go, and the text lands in the focused app.
+//!
+//! The shortcut layer ([`crate::shortcuts`]) hands this module [`DictationEvent`]s; the session
+//! captures a short clip from the microphone, sends it to the server's dictation endpoint, copies
+//! the raw text first (a slow rewrite never loses it), rewrites with the slot's template and pastes
+//! the result with the configured key. The order of those steps lives in `eclume_dictation::flow`;
+//! here are the pieces that need the system: the microphone, the clipboard, the injected key, the
+//! notices, the small window and the commands it calls.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, Result};
+use eclume_audio_capture::AudioSource;
+use eclume_dictation::clip::{self, Clip, Control, Ended, MAX_CLIP};
+use eclume_dictation::flow::{self, Delivery, Outcome, Template, Transcriber};
+use eclume_dictation::history::{Entry, History};
+use eclume_dictation::paste::PasteKey;
+use eclume_sync::api::{DictationTemplate, DictationTemplateInput};
+use eclume_sync::Client;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::i18n::{self, Locale, Texts};
+use crate::notify;
+use crate::shortcuts::{self, DictationAction, DictationEvent};
+use crate::state::AppState;
+
+/// The label of the small dictation window.
+pub const WINDOW: &str = "dictation";
+/// The event the window listens to: the session's [`Status`].
+const CHANGED: &str = "dictation-changed";
+/// A hold shorter than this is a tap: the shortcut then works as start/stop.
+const TAP: Duration = Duration::from_millis(400);
+/// After the window hides, how long focus takes to return to the app that had it.
+const FOCUS_RETURN: Duration = Duration::from_millis(250);
+
+/// What the session is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Idle,
+    /// The microphone is open and the shortcut is held (or toggled on).
+    Recording,
+    /// Transcribing, rewriting or pasting: one dictation at a time.
+    Working,
+}
+
+/// What the window shows of the session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub phase: Phase,
+    /// 1 is the raw text, 2 to 9 a template slot.
+    pub slot: Option<u8>,
+    /// The shortcut is being held (it stops on release) rather than toggled.
+    pub hold: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    phase: Phase,
+    control: Option<Control>,
+    hold: bool,
+    started: Option<Instant>,
+    slot: Option<u8>,
+}
+
+/// The session, managed by the app.
+#[derive(Default)]
+pub struct Dictation {
+    inner: Mutex<Inner>,
+    /// Kept alive: on X11 the copied text is served by the process that owns the selection.
+    clipboard: Mutex<Option<arboard::Clipboard>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a release does to a capture that started `held` ago.
+#[derive(Debug, PartialEq, Eq)]
+enum Release {
+    /// Stop capturing and deliver.
+    Stop,
+    /// A tap: keep capturing until the shortcut is pressed again.
+    BecomeToggle,
+}
+
+fn on_release(hold: bool, held_for: Duration) -> Release {
+    if hold && held_for < TAP {
+        Release::BecomeToggle
+    } else {
+        Release::Stop
+    }
+}
+
+/// The template a slot picks: the account's template whose `shortcut` is the slot.
+fn template_for_slot(templates: &[DictationTemplate], slot: u8) -> Option<Template> {
+    templates
+        .iter()
+        .find(|template| template.shortcut == Some(slot))
+        .map(|template| Template {
+            id: template.id.clone(),
+            name: template.name.clone(),
+        })
+}
+
+/// A key of the paste combination, independent of the library that sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chord {
+    Control,
+    Shift,
+    Meta,
+}
+
+/// The modifiers and the key (`'v'`, or `None` for Insert) a paste key sends. macOS has no
+/// Shift+Insert: every paste key becomes Cmd+V there (plus Shift for Ctrl+Shift+V).
+fn chord(key: PasteKey, macos: bool) -> Option<(Vec<Chord>, Option<char>)> {
+    let combo = match key {
+        PasteKey::None => return None,
+        PasteKey::ShiftInsert if !macos => (vec![Chord::Shift], None),
+        PasteKey::CtrlV | PasteKey::ShiftInsert if !macos => (vec![Chord::Control], Some('v')),
+        PasteKey::CtrlShiftV if !macos => (vec![Chord::Control, Chord::Shift], Some('v')),
+        PasteKey::CtrlShiftV => (vec![Chord::Meta, Chord::Shift], Some('v')),
+        PasteKey::ShiftInsert | PasteKey::CtrlV => (vec![Chord::Meta], Some('v')),
+    };
+    Some(combo)
+}
+
+/// Whether the system lets the app send keys to other apps: not on Wayland, where only the
+/// GNOME Shell extension can.
+fn can_inject() -> bool {
+    !(cfg!(target_os = "linux") && shortcuts::is_wayland())
+}
+
+fn inject(key: PasteKey) -> Result<()> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+
+    let Some((modifiers, letter)) = chord(key, cfg!(target_os = "macos")) else {
+        return Ok(());
+    };
+    let to_key = |chord: Chord| match chord {
+        Chord::Control => Key::Control,
+        Chord::Shift => Key::Shift,
+        Chord::Meta => Key::Meta,
+    };
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|err| anyhow!("{err}"))?;
+    // The shortcut's own modifiers may still be down: let go of them so the focused app sees
+    // exactly the paste combination.
+    for held in [Key::Control, Key::Alt, Key::Shift, Key::Meta] {
+        let _ = enigo.key(held, Direction::Release);
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    for modifier in &modifiers {
+        enigo
+            .key(to_key(*modifier), Direction::Press)
+            .map_err(|err| anyhow!("{err}"))?;
+    }
+    let pressed = enigo.key(letter.map_or(Key::Insert, Key::Unicode), Direction::Click);
+    for modifier in modifiers.iter().rev() {
+        let _ = enigo.key(to_key(*modifier), Direction::Release);
+    }
+    pressed.map_err(|err| anyhow!("{err}"))
+}
+
+impl Dictation {
+    /// CLIPBOARD, and PRIMARY where there is one, so Shift+Insert and middle-click agree.
+    fn set_clipboard(&self, app: &AppHandle, text: &str) -> Result<()> {
+        let mut guard = locked(&self.clipboard);
+        let copied = (|| -> Result<()> {
+            if guard.is_none() {
+                *guard = Some(arboard::Clipboard::new()?);
+            }
+            let clipboard = guard.as_mut().ok_or_else(|| anyhow!("no clipboard"))?;
+            clipboard.set_text(text)?;
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                use arboard::{LinuxClipboardKind, SetExtLinux};
+                if let Err(err) = clipboard
+                    .set()
+                    .clipboard(LinuxClipboardKind::Primary)
+                    .text(text.to_string())
+                {
+                    log::debug!("primary selection not set: {err}");
+                }
+            }
+            Ok(())
+        })();
+        if let Err(err) = copied {
+            log::warn!("clipboard through arboard failed: {err:#}");
+            *guard = None;
+            use tauri_plugin_clipboard_manager::ClipboardExt;
+            app.clipboard()
+                .write_text(text.to_string())
+                .map_err(|err| anyhow!("{err}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The text goes to the clipboard, and the paste key is sent to whatever has focus now.
+struct System<'a> {
+    app: &'a AppHandle,
+}
+
+impl Delivery for System<'_> {
+    fn set_text(&self, text: &str) -> Result<()> {
+        self.app.state::<Dictation>().set_clipboard(self.app, text)
+    }
+
+    fn paste(&self, key: PasteKey) -> bool {
+        if !can_inject() {
+            return false;
+        }
+        match inject(key) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("could not send the paste key: {err:#}");
+                false
+            }
+        }
+    }
+}
+
+/// The server side of a dictation.
+struct Server {
+    client: Client,
+}
+
+impl Transcriber for Server {
+    fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
+        Ok(self.client.dictate(wav, "audio/wav", None)?.text)
+    }
+
+    fn rewrite(&self, template_id: &str, text: &str) -> Result<String> {
+        self.client.rewrite(template_id, text)
+    }
+}
+
+fn texts(app: &AppHandle) -> &'static Texts {
+    app.state::<AppState>()
+        .locale()
+        .unwrap_or(Locale::En)
+        .texts()
+}
+
+/// A client for the account, or the notice-ready reason there is none.
+fn client(app: &AppHandle) -> Result<Client> {
+    let state = app.state::<AppState>();
+    let config = state
+        .uploader_config()?
+        .ok_or_else(|| anyhow!(texts(app).dictation_sign_in))?;
+    Client::for_dictation(&config)
+}
+
+fn status(app: &AppHandle) -> Status {
+    let dictation = app.state::<Dictation>();
+    let inner = locked(&dictation.inner);
+    Status {
+        phase: inner.phase,
+        slot: inner.slot,
+        hold: inner.hold,
+    }
+}
+
+fn emit_status(app: &AppHandle) {
+    let _ = app.emit(CHANGED, status(app));
+}
+
+fn set_idle(app: &AppHandle) {
+    {
+        let dictation = app.state::<Dictation>();
+        *locked(&dictation.inner) = Inner::default();
+    }
+    emit_status(app);
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn history(app: &AppHandle) -> Result<History> {
+    let dir = app.path().app_data_dir()?;
+    let size = app.state::<AppState>().dictation_shortcuts()?.history_size;
+    Ok(History::open(&dir, size))
+}
+
+/// Registers the session and its handler for the shortcut layer; called during setup, before
+/// shortcuts register and before a command line instruction is handled.
+pub fn init(app: &AppHandle) {
+    app.manage(Dictation::default());
+    shortcuts::set_dictation_handler(handle);
+}
+
+fn handle(app: &AppHandle, event: DictationEvent) {
+    match event {
+        DictationEvent::Press(action) => start(app, action, true),
+        DictationEvent::Release(action) => release(app, action),
+        DictationEvent::Toggle(action) => toggle(app, action),
+        DictationEvent::Cancel => cancel(app),
+        DictationEvent::OpenWindow => open_window(app),
+    }
+}
+
+fn enabled(app: &AppHandle) -> bool {
+    app.state::<AppState>()
+        .dictation_shortcuts()
+        .is_ok_and(|config| config.enabled)
+}
+
+/// Starts capturing for the action's slot; `hold` is a shortcut whose release is known.
+fn start(app: &AppHandle, action: DictationAction, hold: bool) {
+    let Some(slot) = action.slot() else { return };
+    if !enabled(app) {
+        return;
+    }
+    let control = Control::default();
+    {
+        let dictation = app.state::<Dictation>();
+        let mut inner = locked(&dictation.inner);
+        match inner.phase {
+            // Key auto-repeat sends the press again while it is held.
+            Phase::Recording => return,
+            Phase::Working => {
+                drop(inner);
+                notify::info(texts(app).dictation_busy, "");
+                return;
+            }
+            Phase::Idle => {}
+        }
+        *inner = Inner {
+            phase: Phase::Recording,
+            control: Some(control.clone()),
+            hold,
+            started: Some(Instant::now()),
+            slot: Some(slot),
+        };
+    }
+    emit_status(app);
+    let app = app.clone();
+    std::thread::spawn(move || capture(&app, slot, hold, &control));
+}
+
+fn release(app: &AppHandle, action: Option<DictationAction>) {
+    let dictation = app.state::<Dictation>();
+    let mut inner = locked(&dictation.inner);
+    if inner.phase != Phase::Recording {
+        return;
+    }
+    if let Some(action) = action {
+        if action.slot() != inner.slot {
+            return;
+        }
+    }
+    let held_for = inner
+        .started
+        .map_or(Duration::MAX, |started| started.elapsed());
+    match on_release(inner.hold, held_for) {
+        Release::Stop => {
+            if let Some(control) = &inner.control {
+                control.stop();
+            }
+        }
+        Release::BecomeToggle => {
+            inner.hold = false;
+            drop(inner);
+            notify::info(texts(app).dictation_recording, texts(app).dictation_toggle);
+            emit_status(app);
+        }
+    }
+}
+
+fn toggle(app: &AppHandle, action: DictationAction) {
+    let phase = locked(&app.state::<Dictation>().inner).phase;
+    match phase {
+        Phase::Recording => release_now(app),
+        Phase::Idle => start(app, action, false),
+        Phase::Working => notify::info(texts(app).dictation_busy, ""),
+    }
+}
+
+/// Stops the capture whatever the hold state.
+fn release_now(app: &AppHandle) {
+    let dictation = app.state::<Dictation>();
+    let control = locked(&dictation.inner).control.clone();
+    if let Some(control) = control {
+        control.stop();
+    }
+}
+
+/// Esc in the window or `--dictate-cancel`: discard what is being captured.
+fn cancel(app: &AppHandle) {
+    let dictation = app.state::<Dictation>();
+    let control = locked(&dictation.inner).control.clone();
+    if let Some(control) = control {
+        control.cancel();
+    }
+}
+
+fn open_mic(app: &AppHandle) -> Result<Box<dyn AudioSource>> {
+    let state = app.state::<AppState>();
+    let choice = state.audio_choice()?;
+    // A meeting recording may be running: the platforms' audio servers let both open the
+    // microphone, and a refusal here is reported without touching the meeting.
+    let mut opened = crate::capture::open_mic(&choice)?;
+    opened
+        .sources
+        .pop()
+        .ok_or_else(|| anyhow!(texts(app).dictation_failed))
+}
+
+type Templates = JoinHandle<Result<Vec<DictationTemplate>>>;
+
+/// While the person speaks, fetch the account's templates, so a slot costs no extra wait.
+fn prefetch_templates(app: &AppHandle, slot: u8) -> Option<Templates> {
+    if slot < 2 {
+        return None;
+    }
+    let client = client(app).ok()?;
+    Some(std::thread::spawn(move || client.dictation_templates()))
+}
+
+fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
+    let mut source = match open_mic(app) {
+        Ok(source) => source,
+        Err(err) => {
+            log::warn!("dictation could not open the microphone: {err:#}");
+            notify::info(
+                texts(app).dictation_failed,
+                &i18n::render(&err, locale(app)),
+            );
+            set_idle(app);
+            return;
+        }
+    };
+    let templates = prefetch_templates(app, slot);
+    if app
+        .get_webview_window(WINDOW)
+        .is_none_or(|window| !window.is_visible().unwrap_or(false))
+    {
+        let texts = texts(app);
+        notify::info(
+            texts.dictation_recording,
+            if hold {
+                texts.dictation_hold
+            } else {
+                texts.dictation_toggle
+            },
+        );
+    }
+    let clip = clip::record(&mut *source, control, MAX_CLIP);
+    drop(source);
+    finish(app, slot, clip, templates);
+}
+
+fn locale(app: &AppHandle) -> Locale {
+    app.state::<AppState>().locale().unwrap_or(Locale::En)
+}
+
+fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
+    if !clip.is_usable() {
+        if clip.ended != Ended::Cancelled {
+            log::info!(
+                "dictation clip too short ({} ms), discarded",
+                clip.duration_ms()
+            );
+        }
+        set_idle(app);
+        return;
+    }
+    {
+        let dictation = app.state::<Dictation>();
+        let mut inner = locked(&dictation.inner);
+        inner.phase = Phase::Working;
+        inner.control = None;
+    }
+    emit_status(app);
+    let result = deliver(app, slot, &clip, templates);
+    set_idle(app);
+    let texts = texts(app);
+    match result {
+        Ok(Outcome::NoSpeech) => notify::info(texts.dictation_no_speech, ""),
+        Ok(Outcome::Delivered(done)) => {
+            let paste_key = app
+                .state::<AppState>()
+                .dictation_shortcuts()
+                .map_or(PasteKey::default(), |config| config.paste_key);
+            if done.rewrite_failed {
+                notify::info(texts.dictation_rewrite_failed, "");
+            }
+            if !done.pasted {
+                let body = i18n::fill(texts.dictation_copied_body, &[("key", paste_key.label())]);
+                notify::info(texts.dictation_copied, &body);
+            }
+        }
+        Err(err) => {
+            log::warn!("dictation failed: {err:#}");
+            notify::info(texts.dictation_failed, &format!("{err:#}"));
+        }
+    }
+    let _ = app.emit("dictation-history-changed", ());
+}
+
+fn deliver(
+    app: &AppHandle,
+    slot: u8,
+    clip: &Clip,
+    templates: Option<Templates>,
+) -> Result<Outcome> {
+    let server = Server {
+        client: client(app)?,
+    };
+    let config = app.state::<AppState>().dictation_shortcuts()?;
+    let template = match templates {
+        None => None,
+        Some(handle) => {
+            let listed = handle
+                .join()
+                .map_err(|_| anyhow!("the template lookup panicked"))
+                .and_then(|result| result);
+            match listed {
+                Ok(templates) => {
+                    let found = template_for_slot(&templates, slot);
+                    if found.is_none() {
+                        notify::info(
+                            &i18n::fill(
+                                texts(app).dictation_no_template,
+                                &[("slot", &slot.to_string())],
+                            ),
+                            "",
+                        );
+                    }
+                    found
+                }
+                Err(err) => {
+                    log::warn!("could not list the dictation templates: {err:#}");
+                    None
+                }
+            }
+        }
+    };
+    let mut history = history(app)?;
+    flow::run(
+        clip.to_wav(),
+        template.as_ref(),
+        config.paste_key,
+        &server,
+        &System { app },
+        &mut history,
+        now_ms(),
+    )
+}
+
+/// Shows the small window, near the clock where the system lets an app place it.
+pub fn open_window(app: &AppHandle) {
+    let window = match app.get_webview_window(WINDOW) {
+        Some(window) => window,
+        None => {
+            let built = tauri::WebviewWindowBuilder::new(
+                app,
+                WINDOW,
+                tauri::WebviewUrl::App("dictation.html".into()),
+            )
+            .title("eclume · ditado")
+            .inner_size(420.0, 520.0)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .build();
+            match built {
+                Ok(window) => window,
+                Err(err) => {
+                    log::error!("could not open the dictation window: {err}");
+                    return;
+                }
+            }
+        }
+    };
+    place_near_clock(app, &window);
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Top-right of the primary screen (where the clock and tray are on GNOME and macOS), bottom-right
+/// on Windows. Wayland ignores the position; the GNOME Shell extension anchors it there.
+fn place_near_clock(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = app.primary_monitor() else {
+        return;
+    };
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let margin = (12.0 * scale) as i32;
+    let x = monitor.position().x + monitor.size().width as i32 - size.width as i32 - margin;
+    let y = if cfg!(target_os = "windows") {
+        monitor.position().y + monitor.size().height as i32
+            - size.height as i32
+            - (56.0 * scale) as i32
+    } else {
+        monitor.position().y + (40.0 * scale) as i32
+    };
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+fn to_js<T>(result: Result<T>) -> Result<T, String> {
+    result.map_err(|err| format!("{err:#}"))
+}
+
+#[tauri::command]
+pub fn dictation_status(app: AppHandle) -> Status {
+    status(&app)
+}
+
+#[tauri::command]
+pub fn dictation_history(app: AppHandle) -> Result<Vec<Entry>, String> {
+    to_js(history(&app).map(|history| history.entries().to_vec()))
+}
+
+#[tauri::command]
+pub fn dictation_clear_history(app: AppHandle) -> Result<(), String> {
+    to_js(history(&app).and_then(|mut history| history.clear()))
+}
+
+#[tauri::command(async)]
+pub fn dictation_templates(app: AppHandle) -> Result<Vec<DictationTemplate>, String> {
+    to_js(client(&app).and_then(|client| client.dictation_templates()))
+}
+
+/// Creates a template, or saves `id`; the slot (`shortcut`) is the server's to keep unique.
+#[tauri::command(async)]
+pub fn dictation_save_template(
+    app: AppHandle,
+    id: Option<String>,
+    name: String,
+    instruction: String,
+    shortcut: Option<u8>,
+) -> Result<DictationTemplate, String> {
+    let input = DictationTemplateInput {
+        name,
+        instruction,
+        shortcut,
+    };
+    to_js(client(&app).and_then(|client| match id {
+        Some(id) => client.update_dictation_template(&id, &input),
+        None => client.create_dictation_template(&input),
+    }))
+}
+
+#[tauri::command(async)]
+pub fn dictation_delete_template(app: AppHandle, id: String) -> Result<(), String> {
+    to_js(client(&app).and_then(|client| client.delete_dictation_template(&id)))
+}
+
+/// Rewrites a history entry's raw text with another template.
+#[tauri::command(async)]
+pub fn dictation_apply(app: AppHandle, entry: u64, template_id: String) -> Result<Entry, String> {
+    to_js((|| {
+        let mut history = history(&app)?;
+        let raw = history
+            .get(entry)
+            .map(|found| found.raw.clone())
+            .ok_or_else(|| anyhow!("ditado não encontrado"))?;
+        let client = client(&app)?;
+        let name = client
+            .dictation_templates()?
+            .into_iter()
+            .find(|template| template.id == template_id)
+            .map(|template| template.name)
+            .ok_or_else(|| anyhow!("modelo não encontrado"))?;
+        let text = client.rewrite(&template_id, &raw)?;
+        history.set_result(entry, Some(&text), Some((&template_id, &name)))?;
+        history
+            .get(entry)
+            .cloned()
+            .ok_or_else(|| anyhow!("ditado não encontrado"))
+    })())
+}
+
+#[tauri::command(async)]
+pub fn dictation_copy(
+    app: AppHandle,
+    dictation: State<'_, Dictation>,
+    text: String,
+) -> Result<(), String> {
+    to_js(dictation.set_clipboard(&app, &text))
+}
+
+/// "Paste again": hides the window so focus returns to the app behind it, copies and pastes.
+#[tauri::command(async)]
+pub fn dictation_paste(
+    app: AppHandle,
+    dictation: State<'_, Dictation>,
+    text: String,
+) -> Result<bool, String> {
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.hide();
+        std::thread::sleep(FOCUS_RETURN);
+    }
+    let key = app
+        .state::<AppState>()
+        .dictation_shortcuts()
+        .map_or(PasteKey::default(), |config| config.paste_key);
+    to_js(dictation.set_clipboard(&app, &text))?;
+    Ok(System { app: &app }.paste(key))
+}
+
+#[tauri::command]
+pub fn dictation_cancel(app: AppHandle) {
+    cancel(&app);
+}
+
+#[tauri::command]
+pub fn dictation_open_window(app: AppHandle) {
+    open_window(&app);
+}
+
+#[tauri::command]
+pub fn dictation_close_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(id: &str, shortcut: Option<u8>) -> DictationTemplate {
+        DictationTemplate {
+            id: id.into(),
+            name: format!("modelo {id}"),
+            instruction: "Reescreva".into(),
+            shortcut,
+            position: 0,
+        }
+    }
+
+    #[test]
+    fn dictation_a_tap_becomes_a_toggle_and_a_hold_stops() {
+        assert_eq!(
+            on_release(true, Duration::from_millis(120)),
+            Release::BecomeToggle
+        );
+        assert_eq!(on_release(true, Duration::from_millis(400)), Release::Stop);
+        assert_eq!(on_release(true, Duration::from_secs(5)), Release::Stop);
+        // A toggled capture (no release known) never converts again.
+        assert_eq!(on_release(false, Duration::from_millis(10)), Release::Stop);
+    }
+
+    #[test]
+    fn dictation_slot_picks_the_template_with_that_shortcut() {
+        let templates = [
+            template("a", Some(2)),
+            template("b", None),
+            template("c", Some(5)),
+        ];
+        let picked = template_for_slot(&templates, 5).unwrap();
+        assert_eq!(
+            (picked.id.as_str(), picked.name.as_str()),
+            ("c", "modelo c")
+        );
+        assert_eq!(template_for_slot(&templates, 3), None);
+        assert_eq!(template_for_slot(&[], 2), None);
+    }
+
+    #[test]
+    fn dictation_paste_keys_map_to_the_chord_sent() {
+        assert_eq!(
+            chord(PasteKey::ShiftInsert, false),
+            Some((vec![Chord::Shift], None))
+        );
+        assert_eq!(
+            chord(PasteKey::CtrlV, false),
+            Some((vec![Chord::Control], Some('v')))
+        );
+        assert_eq!(
+            chord(PasteKey::CtrlShiftV, false),
+            Some((vec![Chord::Control, Chord::Shift], Some('v')))
+        );
+        assert_eq!(chord(PasteKey::None, false), None);
+        // macOS has no Shift+Insert: every paste key is a Cmd chord.
+        assert_eq!(
+            chord(PasteKey::ShiftInsert, true),
+            Some((vec![Chord::Meta], Some('v')))
+        );
+        assert_eq!(
+            chord(PasteKey::CtrlShiftV, true),
+            Some((vec![Chord::Meta, Chord::Shift], Some('v')))
+        );
+        assert_eq!(chord(PasteKey::None, true), None);
+    }
+
+    #[test]
+    fn dictation_status_is_what_the_window_reads() {
+        let status = Status {
+            phase: Phase::Recording,
+            slot: Some(2),
+            hold: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({"phase": "recording", "slot": 2, "hold": true})
+        );
+        assert_eq!(Phase::default(), Phase::Idle);
+        assert_eq!(
+            serde_json::to_value(Phase::Working).unwrap(),
+            serde_json::json!("working")
+        );
+    }
+}

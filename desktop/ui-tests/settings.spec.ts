@@ -11,7 +11,7 @@ test("Ctrl+, opens General with Appearance, Startup and Notifications; Meetings 
   const page = await open()
   await page.keyboard.press('Control+,')
   await expect(page.locator('[data-view="settings"]')).toBeVisible()
-  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Armazenamento', 'Pasta', 'Servidor'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Servidor'])
   await expect(page.locator('[data-tab="general"]')).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('[data-panel="general"] .kicker')).toHaveText(['Aparência', 'Início', 'Avisos'])
   await expect(page.locator('[data-panel="meetings"]')).toBeHidden()
@@ -475,7 +475,7 @@ test("General: language changes immediately and Automatic restores the resolved 
   await page.evaluate(() => { document.documentElement.dataset.localeTest = 'same-document' })
   await page.locator('#locale .seg-opt', { has: english }).click()
   await expect(english).toBeChecked()
-  await expect(page.locator('[role="tab"]')).toHaveText(['General', 'Meetings', 'Audio', 'Storage', 'Folder', 'Server'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['General', 'Meetings', 'Audio', 'Dictation', 'Storage', 'Folder', 'Server'])
   expect((await calls(page)).filter((c) => c.command === 'set_locale')).toEqual([
     { command: 'set_locale', args: { choice: 'en' } },
   ])
@@ -488,7 +488,7 @@ test("General: language changes immediately and Automatic restores the resolved 
   await expect(english).toBeChecked()
   await page.locator('#locale .seg-opt', { has: automatic }).click()
   await expect(automatic).toBeChecked()
-  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Armazenamento', 'Pasta', 'Servidor'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Servidor'])
   await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR')
   await expect(page.locator('html')).toHaveAttribute('data-locale-test', 'same-document')
   expect((await calls(page)).filter((c) => c.command === 'set_locale')).toEqual([
@@ -539,4 +539,29 @@ test("Audio: shortcut labels and registration codes follow locale changes while 
   await page.locator('#open-settings').click()
   await page.locator('[data-tab="audio"]').click()
   await expect(rows.nth(1).locator('.list-row-sub')).toHaveText('Backend detail')
+})
+
+test("Dictation tab shows the shortcuts and saves the paste key, history size and switch", async ({ open }) => {
+  const page = await open()
+  await page.keyboard.press('Control+,')
+  await page.locator('[data-tab="dictation"]').click()
+  await expect(page.locator('#dictation-enabled')).toBeChecked()
+  await expect(page.locator('#dictation-shortcuts .list-row')).toHaveCount(10)
+  await expect(page.locator('#dictation-paste-key')).toHaveValue('shift_insert')
+  await page.locator('#dictation-paste-key').selectOption('ctrl_shift_v')
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ paste_key: 'ctrl_shift_v' })
+  await page.locator('#dictation-history-size').fill('5')
+  await page.locator('#dictation-history-size').press('Tab')
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ history_size: 5 })
+  await page.locator('label.switch', { has: page.locator('#dictation-enabled') }).click()
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ enabled: false })
+})
+
+test("Dictation tab captures a new combination for a slot", async ({ open }) => {
+  const page = await open()
+  await page.keyboard.press('Control+,')
+  await page.locator('[data-tab="dictation"]').click()
+  await page.locator('[data-shortcut="dictate-raw"] button').click()
+  await page.keyboard.press('Control+Alt+KeyJ')
+  await expect(page.locator('[data-shortcut="dictate-raw"] kbd')).toHaveText('Ctrl+Alt+J')
 })

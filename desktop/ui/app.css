@@ -282,3 +282,17 @@
 .recent-copy svg {
   margin-right: 4px;
 }
+
+/* The dictation window: always on top, frameless, one column. */
+.dictation-window {
+  min-height: 100vh;
+}
+
+#dictation-state[data-phase="recording"] {
+  color: var(--color-accent);
+}
+
+.dictation-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

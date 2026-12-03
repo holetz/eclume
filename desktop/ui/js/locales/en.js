@@ -257,6 +257,49 @@ export default {
     },
     "noAudio": "{name} has no audio."
   },
+  "dictation": {
+    "settings": {
+      "title": "Dictation",
+      "enabled": "Dictate with shortcuts",
+      "hint": "Hold a shortcut, speak, let go: the text is pasted into the app you are using. Slot 1 pastes the raw text; slots 2 to 9 apply the template with that number.",
+      "pasteKey": "Paste key",
+      "pasteKeyHint": "What eclume presses to paste. Shift+Insert works in terminals too.",
+      "pasteNone": "Only copy",
+      "history": "History",
+      "historyHint": "How many dictations stay on this computer",
+      "shortcuts": "Dictation shortcuts",
+      "raw": "Dictate (raw text)",
+      "slot": "Dictate with template {n}",
+      "window": "Open the dictation window"
+    },
+    "window": {
+      "title": "Dictation",
+      "idle": "Press a dictation shortcut to start.",
+      "recording": "Listening…",
+      "working": "Writing…",
+      "hold": "Release the shortcut to paste.",
+      "toggle": "Press the shortcut again to paste.",
+      "cancel": "Cancel",
+      "close": "Close",
+      "history": "History",
+      "empty": "Nothing dictated yet.",
+      "copy": "Copy",
+      "paste": "Paste again",
+      "clear": "Clear history",
+      "raw": "Raw text",
+      "template": "Apply template",
+      "templates": "Templates",
+      "noTemplates": "No templates yet.",
+      "slotNone": "No slot",
+      "slotN": "Slot {n}",
+      "name": "Name",
+      "instruction": "Instruction",
+      "save": "Save",
+      "new": "New template",
+      "delete": "Delete",
+      "failed": "Could not complete the action."
+    }
+  },
   "settings": {
     "title": "Settings",
     "back": "Back",
@@ -264,6 +307,7 @@ export default {
       "general": "General",
       "meetings": "Meetings",
       "audio": "Audio",
+      "dictation": "Dictation",
       "storage": "Storage",
       "folder": "Folder",
       "server": "Server"

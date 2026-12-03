@@ -7,6 +7,7 @@ mod auto;
 pub mod capture;
 mod commands;
 pub mod config;
+mod dictation;
 pub mod i18n;
 mod import;
 mod mirror_sync;
@@ -388,7 +389,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             match shortcuts::action_from_args(&argv) {
                 Some(action) => shortcuts::run(app, action),
-                None => show_window(app),
+                None => match shortcuts::dictation_event_from_args(&argv) {
+                    Some(event) => shortcuts::dispatch_dictation(app, event),
+                    None => show_window(app),
+                },
             }
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -426,11 +430,16 @@ pub fn run() {
                 );
             }
             reconcile_autostart(app.handle());
+            dictation::init(app.handle());
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())
             {
                 shortcuts::run(app.handle(), action);
+            } else if let Some(event) =
+                shortcuts::dictation_event_from_args(&std::env::args().collect::<Vec<_>>())
+            {
+                shortcuts::dispatch_dictation(app.handle(), event);
             }
             // On macOS, the app lives in the menu bar, with no Dock icon.
             #[cfg(target_os = "macos")]
@@ -521,6 +530,18 @@ pub fn run() {
             commands::mirror_status,
             commands::account_language,
             commands::mirror_sync_now,
+            dictation::dictation_status,
+            dictation::dictation_history,
+            dictation::dictation_clear_history,
+            dictation::dictation_templates,
+            dictation::dictation_save_template,
+            dictation::dictation_delete_template,
+            dictation::dictation_apply,
+            dictation::dictation_copy,
+            dictation::dictation_paste,
+            dictation::dictation_cancel,
+            dictation::dictation_open_window,
+            dictation::dictation_close_window,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the eclume desktop app");

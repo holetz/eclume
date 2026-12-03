@@ -24,9 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::{self, Login, Net, PreparedServer, SignedIn};
 use crate::capture::{AudioChoice, OpenedSources};
-use crate::config::{self, Account, Config, Connection, PendingUpdate};
+use crate::config::{self, Account, Config, Connection, DictationConfig, PendingUpdate};
 use crate::i18n::{self, Locale, Msg};
-use crate::shortcuts::{Registration, Registrations, ShortcutAction, ShortcutMode, Shortcuts};
+use crate::shortcuts::{
+    DictationAction, DictationRegistrations, DictationShortcuts, Registration, Registrations,
+    ShortcutAction, ShortcutMode, Shortcuts,
+};
+use eclume_dictation::paste::PasteKey;
 
 /// Version of this build.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -276,6 +280,38 @@ pub struct ShortcutView {
     pub problem: Option<&'static str>,
 }
 
+/// A dictation shortcut as shown in the Dictation tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DictationShortcutView {
+    pub action: DictationAction,
+    pub label: String,
+    pub keys: String,
+    pub registration: Option<Registration>,
+    pub problem: Option<&'static str>,
+}
+
+/// The Dictation tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DictationView {
+    pub enabled: bool,
+    pub paste_key: PasteKey,
+    pub history_size: usize,
+    pub shortcuts: Vec<DictationShortcutView>,
+}
+
+/// What the Dictation tab saves; a missing field keeps the current value.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DictationInput {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub paste_key: Option<PasteKey>,
+    #[serde(default)]
+    pub history_size: Option<usize>,
+    #[serde(default)]
+    pub shortcuts: Option<DictationShortcuts>,
+}
+
 /// What settings shows. The PAT never returns to the window: only its source does.
 #[derive(Clone, Debug, Serialize)]
 pub struct SettingsView {
@@ -291,6 +327,7 @@ pub struct SettingsView {
     pub shortcuts: Vec<ShortcutView>,
     /// Global, portal, or system (with CLI commands).
     pub shortcut_mode: ShortcutMode,
+    pub dictation: DictationView,
     /// Selected microphone; `None` means system default and `"none"` means none.
     pub mic: Option<String>,
     /// `"follow"`, an output id, or `"none"`.
@@ -342,6 +379,9 @@ pub struct SettingsInput {
     /// New shortcuts; missing keeps the current ones.
     #[serde(default)]
     pub shortcuts: Option<Shortcuts>,
+    /// Dictation settings; missing keeps the current ones.
+    #[serde(default)]
+    pub dictation: Option<DictationInput>,
     /// Microphone by name, `""` for system default and `"none"` for none; missing keeps the
     /// current one.
     #[serde(default)]
@@ -440,6 +480,8 @@ struct Inner {
     mirror: MirrorStatus,
     /// Registration result for each global shortcut.
     shortcut_registrations: Registrations,
+    /// Registration result for each dictation shortcut, by action id.
+    dictation_registrations: DictationRegistrations,
     /// How shortcuts reach the app in this session.
     shortcut_mode: ShortcutMode,
     /// Cancellation request for the current import, if any.
@@ -666,6 +708,7 @@ impl AppState {
                 queue_waits: BTreeMap::new(),
                 mirror: MirrorStatus::default(),
                 shortcut_registrations: Registrations::new(),
+                dictation_registrations: DictationRegistrations::new(),
                 shortcut_mode: ShortcutMode::default(),
                 importing: None,
                 source_test: None,
@@ -1481,6 +1524,17 @@ impl AppState {
         Ok(self.inner()?.config.shortcuts.clone())
     }
 
+    /// The dictation settings from config.
+    pub fn dictation_shortcuts(&self) -> Result<DictationConfig> {
+        Ok(self.inner()?.config.dictation.clone())
+    }
+
+    /// Stores each dictation shortcut's registration result, for the Dictation tab.
+    pub fn set_dictation_registrations(&self, registrations: DictationRegistrations) -> Result<()> {
+        self.inner()?.dictation_registrations = registrations;
+        Ok(())
+    }
+
     /// Stores shortcut mode and each registration result, for the Audio tab.
     pub fn set_shortcuts_state(
         &self,
@@ -1639,6 +1693,24 @@ impl AppState {
             guard: config.guard,
             on_change: config.detection.on_change,
             shortcut_mode: inner.shortcut_mode.clone(),
+            dictation: DictationView {
+                enabled: config.dictation.enabled,
+                paste_key: config.dictation.paste_key,
+                history_size: config.dictation.history_size,
+                shortcuts: DictationAction::all()
+                    .into_iter()
+                    .map(|action| {
+                        let registration = inner.dictation_registrations.get(&action.id()).copied();
+                        DictationShortcutView {
+                            action,
+                            label: action.label(),
+                            keys: config.dictation.shortcuts.get(action),
+                            registration,
+                            problem: registration.and_then(Registration::label),
+                        }
+                    })
+                    .collect(),
+            },
             shortcuts: ShortcutAction::ALL
                 .into_iter()
                 .map(|action| {
@@ -1715,6 +1787,20 @@ impl AppState {
                 marker: shortcuts.marker.trim().to_string(),
                 split: shortcuts.split.trim().to_string(),
             };
+        }
+        if let Some(dictation) = input.dictation {
+            if let Some(enabled) = dictation.enabled {
+                next.dictation.enabled = enabled;
+            }
+            if let Some(paste_key) = dictation.paste_key {
+                next.dictation.paste_key = paste_key;
+            }
+            if let Some(size) = dictation.history_size {
+                next.dictation.history_size = size;
+            }
+            if let Some(shortcuts) = dictation.shortcuts {
+                next.dictation.shortcuts = shortcuts.normalized();
+            }
         }
         next.validate()?;
         let moved = {
@@ -2229,6 +2315,7 @@ mod tests {
             pat: None,
             clear_pat: false,
             shortcuts: None,
+            dictation: None,
             mic: None,
             system_source: None,
             language: None,
@@ -2987,6 +3074,69 @@ mod tests {
         bad.tray_recent_count = Some(11);
         assert!(state.save_settings(bad).is_err());
         assert_eq!(state.tray_recent_count().unwrap(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_show_and_change_dictation() {
+        let (state, dir) = state("ditado");
+        let view = state.settings().unwrap();
+        assert!(view.dictation.enabled);
+        assert_eq!(view.dictation.paste_key, PasteKey::ShiftInsert);
+        assert_eq!(view.dictation.history_size, 20);
+        assert_eq!(view.dictation.shortcuts.len(), 10);
+        assert_eq!(view.dictation.shortcuts[0].keys, "Ctrl+Alt+1");
+        assert_eq!(view.dictation.shortcuts[0].registration, None);
+        state
+            .set_dictation_registrations([("dictate-raw".to_string(), Registration::InUse)].into())
+            .unwrap();
+        let view = state.settings().unwrap();
+        assert_eq!(
+            view.dictation.shortcuts[0].problem,
+            Some("Em uso por outro app")
+        );
+
+        let mut input = settings_input(&state);
+        input.dictation = Some(DictationInput {
+            paste_key: Some(PasteKey::CtrlShiftV),
+            history_size: Some(5),
+            shortcuts: Some(
+                serde_json::from_str(
+                    r#"{"dictate-raw": " Ctrl+Alt+F1 ", "dictate-2": "Ctrl+Alt+2"}"#,
+                )
+                .unwrap(),
+            ),
+            ..DictationInput::default()
+        });
+        state.save_settings(input).unwrap();
+        let saved = Config::load(&dir.join("config.json")).dictation;
+        assert_eq!(saved.paste_key, PasteKey::CtrlShiftV);
+        assert_eq!(saved.history_size, 5);
+        assert!(saved.enabled);
+        assert_eq!(saved.shortcuts.get(DictationAction::Raw), "Ctrl+Alt+F1");
+        assert_eq!(
+            saved.shortcuts,
+            state.dictation_shortcuts().unwrap().shortcuts
+        );
+
+        let mut repeated = settings_input(&state);
+        repeated.dictation = Some(DictationInput {
+            shortcuts: Some(
+                serde_json::from_str(
+                    r#"{"dictate-raw": "Ctrl+Alt+F1", "dictate-3": "Ctrl+Alt+F1"}"#,
+                )
+                .unwrap(),
+            ),
+            ..DictationInput::default()
+        });
+        assert!(state.save_settings(repeated).is_err());
+        let mut too_many = settings_input(&state);
+        too_many.dictation = Some(DictationInput {
+            history_size: Some(0),
+            ..DictationInput::default()
+        });
+        assert!(state.save_settings(too_many).is_err());
+        assert_eq!(state.dictation_shortcuts().unwrap().history_size, 5);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
