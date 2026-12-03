@@ -111,6 +111,8 @@ v1) has its own line and each entry cites it.
 - Dependencies bumped past open Dependabot advisories: DOMPurify 3.4.17 (through Redoc, in the API
   reference page), nltk 3.10.4 and, in the web and phone app toolchains, Vite 8.3.6, Vitest 5.1.0,
   undici 8.12.4 and zod 4.6.7. torch stays at 2.8 because WhisperX 3.8.6 pins `torch~=2.8.0`.
+- OpenTelemetry bumped past CVE-2026-126360: `opentelemetry-api` and `opentelemetry-sdk` 1.45.3,
+  pulled in through FastAPI, the MCP SDK and pyannote-audio (#406).
 
 ### For those who host
 
