@@ -3,7 +3,7 @@
 //! | OS | Mic users | Window titles |
 //! |---|---|---|
 //! | Linux | Pulse/PipeWire-Pulse source-outputs not reading a monitor | — (blocked by Wayland) |
-//! | Windows | `ConsentStore\microphone` with `LastUsedTimeStop == 0` | `EnumWindows` |
+//! | Windows | `ConsentStore\microphone` with `LastUsedTimeStop == 0` | `EnumWindows`, while a browser or Teams holds the mic |
 //! | macOS | Core Audio input (14+); else `DeviceIsRunningSomewhere` | — (permission needed) |
 //!
 //! macOS window titles require Screen Recording permission.

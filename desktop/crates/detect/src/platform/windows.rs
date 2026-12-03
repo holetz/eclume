@@ -3,6 +3,9 @@
 //! has the mic open. Packaged apps live in subkeys named after the package
 //! (`MSTeams_8wekyb3d8bbwe`); others in `NonPackaged`, with the executable path and `#`
 //! in place of `\`.
+//!
+//! The registry gives no pid, so window titles come from every visible top-level window, read only
+//! while a browser or native Teams holds the mic; `classify` picks the meeting's from them.
 
 use anyhow::{Context as _, Result};
 use windows_sys::core::BOOL;
