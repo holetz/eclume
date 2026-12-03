@@ -13,6 +13,7 @@ from sqlalchemy import text
 from eclume_server.db.session import make_engine
 from eclume_server.dispatch import dispatch_waiting
 from eclume_server.queue import GPU_QUEUE, transcribe_job_id
+from eclume_server.transcripts import speech_ms
 from eclume_server_testing.api import audio_bytes, override_quotas, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu
 from eclume_server_testing.harness import run
@@ -176,3 +177,52 @@ def test_quota_charges_the_settled_charge_and_the_duration_while_open(
     # Once settled, the charge replaces the duration.
     run(services.sql(settle))
     assert api.get("/api/v1/me/usage").json()["usage"]["gpu_minutes_24h"] == 1
+
+
+def test_speech_ms_is_the_union_of_the_segments():
+    segments = [
+        {"start_ms": 5_000, "end_ms": 9_000},
+        {"start_ms": 0, "end_ms": 2_000},
+        # Overlapping speakers count once; a gap is not charged.
+        {"start_ms": 1_000, "end_ms": 3_000},
+        {"start_ms": 7_000, "end_ms": 8_000},
+        {"start_ms": 9_000, "end_ms": 10_000},
+    ]
+    assert speech_ms(segments) == 3_000 + 5_000
+    # An all-silence transcript charges nothing.
+    assert speech_ms([]) == 0
+
+
+def test_a_succeeded_job_charges_its_speech_and_a_held_job_dispatches(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    override_quotas(services, api, {"gpu_minutes_24h": 4})
+    # Ten minutes of audio, of which the transcript holds 153.95 s of speech.
+    first = _upload(api, "silenciosa", duration_ms=600_000)
+    waiting = _upload(api, "segura", duration_ms=60_000)
+    assert api.get("/api/v1/me/usage").json()["usage"]["gpu_minutes_24h"] == 10
+    assert _job(waiting) not in _gpu_queue(services)
+
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert _charged_ms(services, first) == [153_950]
+    # The smaller charge brings the account under the limit: ingestion dispatches the held one.
+    assert _job(waiting) in _gpu_queue(services)
+    # 153.95 s charged plus the dispatched one's minute as its estimate.
+    assert api.get("/api/v1/me/usage").json()["usage"]["gpu_minutes_24h"] == 4
+
+
+def test_a_failed_job_charges_nothing(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    override_quotas(services, api, {"gpu_minutes_24h": 4})
+    first = _upload(api, "falha", duration_ms=600_000)
+    waiting = _upload(api, "depois")
+    assert _job(waiting) not in _gpu_queue(services)
+
+    run_gpu(services.settings, fail=True)
+    run_cpu(services.settings)
+    assert _charged_ms(services, first) == [0]
+    assert _job(waiting) in _gpu_queue(services)
