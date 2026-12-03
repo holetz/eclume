@@ -8,6 +8,7 @@ pub mod capture;
 mod commands;
 pub mod config;
 mod dictation;
+mod gnome_extension;
 pub mod i18n;
 mod import;
 mod mirror_sync;
@@ -431,6 +432,7 @@ pub fn run() {
             }
             reconcile_autostart(app.handle());
             dictation::init(app.handle());
+            gnome_extension::enable_in_background();
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())

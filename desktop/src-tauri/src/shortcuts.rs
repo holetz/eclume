@@ -504,7 +504,14 @@ fn system_mode(
 ) -> (ShortcutMode, Registrations, DictationRegistrations) {
     let exe = launcher();
     let gnome = gnome::available();
-    let entries = gnome::entries(shortcuts, dictation.enabled.then_some(dictation), &exe);
+    // With the Shell extension the dictation keys are the extension's (it hears them go up as
+    // well as down): a system shortcut on the same key would start a second capture.
+    let extension = dictation.enabled && crate::gnome_extension::present();
+    let entries = gnome::entries(
+        shortcuts,
+        (dictation.enabled && !extension).then_some(dictation),
+        &exe,
+    );
     if gnome && gnome::any_installed() {
         if let Err(err) = gnome::install(&entries) {
             log::warn!("failed to update GNOME shortcuts: {err:#}");
@@ -529,7 +536,15 @@ fn system_mode(
     let dictation_registrations = if dictation.enabled {
         DictationAction::all()
             .into_iter()
-            .map(|action| (action.id(), state_of(&action.id())))
+            .map(|action| {
+                let id = action.id();
+                let registration = if extension {
+                    Registration::Registered
+                } else {
+                    state_of(&id)
+                };
+                (id, registration)
+            })
             .collect()
     } else {
         DictationRegistrations::new()
