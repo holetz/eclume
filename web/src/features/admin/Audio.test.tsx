@@ -25,7 +25,7 @@ function mockAudioApi(extra: Parameters<typeof mockFetch>[0] = {}) {
 const sentBody = (http: ReturnType<typeof mockFetch>) => http.requests('PATCH /api/v1/admin/settings')[0].json()
 
 describe('Audio preprocessing', () => {
-  it('shows the five steps in worker order, with 16 kHz mono always on', async () => {
+  it('shows the six steps in worker order, with 16 kHz mono always on', async () => {
     mockAudioApi()
     renderApp('/admin/audio')
     const list = await screen.findByRole('list', { name: 'Etapas do pré-processamento' })
@@ -37,13 +37,16 @@ describe('Audio preprocessing', () => {
       'Normalização de loudness',
       'Converter para 16 kHz mono',
       'Cortar silêncio',
+      'Compactar silêncio',
     ])
-    expect(items.map((item) => item.querySelector('.order-num')!.textContent)).toEqual(['01', '02', '03', '04', '05'])
+    expect(items.map((item) => item.querySelector('.order-num')!.textContent)).toEqual(['01', '02', '03', '04', '05', '06'])
     expect(within(items[3]).getByText('Sempre ligada')).toBeInTheDocument()
     expect(within(items[3]).queryByRole('switch')).not.toBeInTheDocument()
     expect(within(items[1]).getByText('RNNoise · força 0,6')).toBeInTheDocument()
     expect(within(items[2]).getByText('Alvo -16 LUFS')).toBeInTheDocument()
     expect(within(items[4]).getByText('Mais de 3 s no início e no fim')).toBeInTheDocument()
+    expect(within(items[5]).getByText('Mais de 3 s no meio, reduzidos a 0,5 s de cada lado')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Compactar silêncio' })).toBeChecked()
     expect(screen.getByRole('switch', { name: 'Separar canais estéreo' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: 'Redução de ruído' })).toBeChecked()
     // The order is fixed: no drag handle.
@@ -66,6 +69,11 @@ describe('Audio preprocessing', () => {
     const target = screen.getByLabelText('Alvo (LUFS)')
     await userEvent.clear(target)
     await userEvent.type(target, '-18')
+    await userEvent.click(screen.getByRole('button', { name: 'Ajustes de compactar silêncio' }))
+    const keep = screen.getByLabelText('Mantido de cada lado (s)')
+    await userEvent.clear(keep)
+    await userEvent.type(keep, '1')
+    expect(screen.getByText('Mais de 3 s no meio, reduzidos a 1 s de cada lado')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Salvar' }))
     expect(await screen.findByText('Configuração salva.')).toBeInTheDocument()
 
@@ -76,6 +84,7 @@ describe('Audio preprocessing', () => {
       denoise: { enabled: true, method: 'afftdn', strength: 0.35 },
       loudnorm: { enabled: true, target_lufs: -18, true_peak_db: -1.5, lra: 11 },
       trim_silence: { enabled: true, min_silence_s: 3, threshold_db: -50 },
+      compact_silence: { enabled: true, threshold_db: -40, min_silence_s: 3, keep_s: 1 },
     })
   })
 
@@ -88,6 +97,18 @@ describe('Audio preprocessing', () => {
     await userEvent.type(threshold, '-10')
     expect(threshold).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText('Entre -80 e -20.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Salvar' })).toBeDisabled()
+  })
+
+  it('refuses a compaction window outside the contract', async () => {
+    mockAudioApi()
+    renderApp('/admin/audio')
+    await userEvent.click(await screen.findByRole('button', { name: 'Ajustes de compactar silêncio' }))
+    const minimum = screen.getByLabelText('Silêncio mínimo (s)')
+    await userEvent.clear(minimum)
+    await userEvent.type(minimum, '61')
+    expect(minimum).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('Entre 1 e 60.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Salvar' })).toBeDisabled()
   })
 
