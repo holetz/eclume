@@ -3,9 +3,10 @@
 //! The shortcut layer ([`crate::shortcuts`]) hands this module [`DictationEvent`]s; the session
 //! captures a short clip from the microphone, sends it to the server's dictation endpoint, copies
 //! the raw text first (a slow rewrite never loses it), rewrites with the slot's template and pastes
-//! the result with the configured key. The order of those steps lives in `eclume_dictation::flow`;
-//! here are the pieces that need the system: the microphone, the clipboard, the injected key, the
-//! notices, the small window and the commands it calls.
+//! the result with the configured key, then puts the clipboard text from before back. The order of
+//! those steps lives in `eclume_dictation::flow`; here are the pieces that need the system: the
+//! microphone, the clipboard, the injected key, the notices, the small window and the commands it
+//! calls.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -36,6 +37,9 @@ const CHANGED: &str = "dictation-changed";
 const TAP: Duration = Duration::from_millis(400);
 /// After the window hides, how long focus takes to return to the app that had it.
 const FOCUS_RETURN: Duration = Duration::from_millis(250);
+/// How long the focused app has to read the pasted text before the previous clipboard text comes
+/// back. The app reads the selection asynchronously; 0 to 600 ms all worked in the GNOME study.
+const RESTORE_AFTER: Duration = Duration::from_millis(800);
 
 /// What the session is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -199,6 +203,31 @@ impl Dictation {
         }
         Ok(())
     }
+
+    /// The CLIPBOARD text, when it holds text.
+    fn clipboard_text(&self) -> Option<String> {
+        let mut guard = locked(&self.clipboard);
+        if guard.is_none() {
+            *guard = arboard::Clipboard::new().ok();
+        }
+        guard.as_mut()?.get_text().ok()
+    }
+
+    /// Puts `previous` back on CLIPBOARD while it still holds `delivered`: a copy made since wins.
+    fn restore_clipboard(&self, previous: &str, delivered: &str) {
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard.get_text() {
+            Ok(current) if current == delivered => {
+                if let Err(err) = clipboard.set_text(previous) {
+                    log::warn!("could not restore the clipboard: {err}");
+                }
+            }
+            _ => log::debug!("the clipboard changed after the dictation; not restored"),
+        }
+    }
 }
 
 /// The text goes to the clipboard, and the paste key is sent to whatever has focus now.
@@ -230,6 +259,20 @@ impl Delivery for System<'_> {
                 false
             }
         }
+    }
+
+    fn get_text(&self) -> Option<String> {
+        self.app.state::<Dictation>().clipboard_text()
+    }
+
+    fn restore(&self, previous: &str, delivered: &str) {
+        let app = self.app.clone();
+        let (previous, delivered) = (previous.to_string(), delivered.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(RESTORE_AFTER);
+            app.state::<Dictation>()
+                .restore_clipboard(&previous, &delivered);
+        });
     }
 }
 
@@ -500,16 +543,27 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     match result {
         Ok(Outcome::NoSpeech) => notify::info(texts.dictation_no_speech, ""),
         Ok(Outcome::Delivered(done)) => {
-            let paste_key = app
+            let config = app
                 .state::<AppState>()
                 .dictation_shortcuts()
-                .map_or(PasteKey::default(), |config| config.paste_key);
+                .unwrap_or_default();
             if done.rewrite_failed {
                 notify::info(texts.dictation_rewrite_failed, "");
             }
             if !done.pasted {
-                let body = i18n::fill(texts.dictation_copied_body, &[("key", paste_key.label())]);
+                // The person still has to paste: this notice is never turned off.
+                let body = i18n::fill(
+                    texts.dictation_copied_body,
+                    &[("key", config.paste_key.label())],
+                );
                 notify::info(texts.dictation_copied, &body);
+            } else if config.notify_ready {
+                let body = if done.restored {
+                    texts.dictation_pasted_restored
+                } else {
+                    texts.dictation_pasted_kept
+                };
+                notify::info(texts.dictation_pasted, body);
             }
         }
         Err(err) => {
@@ -563,6 +617,7 @@ fn deliver(
         clip.to_wav(),
         template.as_ref(),
         config.paste_key,
+        config.restore_clipboard,
         &server,
         &System { app },
         &mut history,

@@ -213,6 +213,9 @@ pub struct Texts {
     pub dictation_toggle: &'static str,
     pub dictation_copied: &'static str,
     pub dictation_copied_body: &'static str,
+    pub dictation_pasted: &'static str,
+    pub dictation_pasted_restored: &'static str,
+    pub dictation_pasted_kept: &'static str,
     pub dictation_failed: &'static str,
     pub dictation_no_speech: &'static str,
     pub dictation_rewrite_failed: &'static str,
@@ -406,6 +409,9 @@ pub const EN: Texts = Texts {
     dictation_toggle: "Press the shortcut again to paste.",
     dictation_copied: "Text copied",
     dictation_copied_body: "Paste it with {key}.",
+    dictation_pasted: "Dictation pasted",
+    dictation_pasted_restored: "The clipboard is back to what it held before.",
+    dictation_pasted_kept: "The text is also on the clipboard.",
     dictation_failed: "Could not dictate",
     dictation_no_speech: "No speech heard",
     dictation_rewrite_failed: "Template not applied; the raw text was used",
@@ -599,6 +605,9 @@ pub const PT_BR: Texts = Texts {
     dictation_toggle: "Aperte o atalho de novo para colar.",
     dictation_copied: "Texto copiado",
     dictation_copied_body: "Cole com {key}.",
+    dictation_pasted: "Ditado colado",
+    dictation_pasted_restored: "A área de transferência voltou ao que tinha antes.",
+    dictation_pasted_kept: "O texto também ficou na área de transferência.",
     dictation_failed: "Não deu para ditar",
     dictation_no_speech: "Não ouvi fala",
     dictation_rewrite_failed: "Não deu para aplicar o modelo; usei o texto bruto",
@@ -1148,6 +1157,15 @@ mod catalog_tests {
             assert!(
                 texts.dictation_copied_body.contains("{key}"),
                 "dictation_copied_body"
+            );
+            assert!(!texts.dictation_pasted.is_empty(), "dictation_pasted");
+            assert!(
+                !texts.dictation_pasted_restored.is_empty(),
+                "dictation_pasted_restored"
+            );
+            assert!(
+                !texts.dictation_pasted_kept.is_empty(),
+                "dictation_pasted_kept"
             );
             assert!(!texts.dictation_failed.is_empty(), "dictation_failed");
             assert!(!texts.dictation_no_speech.is_empty(), "dictation_no_speech");
