@@ -35,6 +35,12 @@ Ainda não publicada.
 - O APK passa a ser assinado por uma chave nova, com o titular `CN=eclume, O=Israel Holetz, C=BR`
   (SHA-256 do certificado em `mobile/certificado-release.sha256`).
 
+### Security
+
+- The recording queue's bundled SQLite moves to 3.54 (rusqlite 0.41), past CVE-2026-119375
+  (RUSTSEC-2026-0459), and the `cookie` and `url` libraries to their fixed releases
+  (RUSTSEC-2026-0594, RUSTSEC-2026-0592) (holetz/eclume#425).
+
 ## [0.1.0] - 2026-09-27
 
 Ainda não publicada.
