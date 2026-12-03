@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import pytest
 import redis
 from sqlalchemy import text
 
 from eclume_server.audio_cut import AudioCutError
+from eclume_server.db.session import make_engine
+from eclume_server.splits import run_split
 from eclume_server.storage import Storage, audio_key
 from eclume_server_testing.api import audio_bytes, upload_file
-from eclume_server_testing.fakes import run_cpu
+from eclume_server_testing.fakes import fake_cut, run_cpu
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from arq import ArqRedis
+
+    from eclume_server.config import Settings
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
 
@@ -286,3 +293,50 @@ def test_a_recording_deleted_meanwhile_fails_the_split(
     run_cpu(services.settings)
     failed = api.get(f"/api/v1/recording-splits/{split['id']}").json()
     assert (failed["state"], failed["error"]["code"]) == ("failed", "recording_gone")
+
+
+class _StuckStorage(Storage):
+    """Uploads the first part, then hangs on the next until the job is cancelled."""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self.uploaded: list[str] = []
+        self.stuck = asyncio.Event()
+
+    async def upload_from(self, path: Path, key: str, content_type: str) -> None:
+        if self.uploaded:
+            self.stuck.set()
+            await asyncio.Event().wait()
+        await super().upload_from(path, key, content_type)
+        self.uploaded.append(key)
+
+
+def test_a_cancelled_split_is_failed_and_its_parts_deleted(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    """The timeout and a worker shutdown cancel the job in arq: the split does not stay `running`."""
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    split = _split(api, recording["id"]).json()
+
+    async def go() -> list[str]:
+        engine = make_engine(services.settings.database_url)
+        storage = _StuckStorage(services.settings)
+        redis_pool: ArqRedis = None  # type: ignore[assignment]  # only used after a split is done
+        try:
+            job = asyncio.create_task(run_split(engine, storage, redis_pool, split["id"], fake_cut))
+            await storage.stuck.wait()
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            return storage.uploaded
+        finally:
+            await engine.dispose()
+
+    uploaded = run(go())
+    assert len(uploaded) == 1
+    failed = api.get(f"/api/v1/recording-splits/{split['id']}").json()
+    assert (failed["state"], failed["error"]["code"]) == ("failed", "storage_failed")
+    assert failed["finished_at"] is not None
+    assert not _exists(services, uploaded[0])
+    assert api.get(f"/api/v1/recordings/{recording['id']}").json()["status"] == "transcribed"

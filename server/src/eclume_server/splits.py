@@ -258,6 +258,27 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     )
 
 
+async def _abandon(engine: AsyncEngine, storage: Storage, split_id: str, keys: list[str]) -> None:
+    """Fail a cancelled split still `running` and delete its parts; a split the commit already closed keeps them."""
+    s = t.recording_splits.c
+    async with system_tx(engine) as conn:
+        failed = (
+            await conn.execute(
+                update(t.recording_splits)
+                .where(s.id == split_id, s.state == "running")
+                .values(
+                    state="failed",
+                    error_code=STORAGE_FAILED,
+                    error_message="The split was cancelled (timeout or worker shutdown).",
+                    finished_at=datetime.now(UTC),
+                )
+                .returning(s.id)
+            )
+        ).first()
+    if failed is not None:
+        await storage.delete_keys(keys)
+
+
 async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, split_id: str, cutter: Cutter = cut) -> str:
     """The `split_recording` job: cut, upload, then swap the original for its parts in one transaction."""
     async with system_tx(engine) as conn:
@@ -282,6 +303,14 @@ async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, spli
                 await storage.upload_from(path, key, PART_CONTENT_TYPE)
             async with system_tx(engine) as conn:
                 await _commit_parts(conn, split, parts)
+    except asyncio.CancelledError:
+        # arq's timeout or a worker shutdown: not an `Exception`, so it is cleaned up here and re-raised.
+        log.warning("split %s cancelled", split_id)
+        try:
+            await asyncio.shield(_abandon(engine, storage, split_id, keys))
+        except Exception:
+            log.exception("split %s: the cleanup after the cancellation failed", split_id)
+        raise
     except Exception as exc:
         # Every failure leaves the original as it was and fails the split.
         code = getattr(exc, "code", None)

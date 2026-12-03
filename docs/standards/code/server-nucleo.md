@@ -470,7 +470,12 @@ meetings recorded back to back or a recording left running; contract in
   revision-1 job (`insert_job`), deletes the original (the trigger queues its audio and artifacts
   for the bucket) and marks the split `done`. After the commit, `next_for` dispatches the account's
   queue. On any failure the split is `failed`, the uploaded parts are deleted and the original is
-  untouched.
+  untouched. A cancellation counts as a failure: arq's timeout and a worker shutdown raise
+  `asyncio.CancelledError` (not an `Exception`), which `run_split` catches to fail the split with
+  `storage_failed` and delete the parts, shielded from a second cancellation, before re-raising it.
+  Only a split still `running` is failed, so a cancellation that lands after the swap commit never
+  deletes the parts of a split already `done`. A worker killed outright runs no handler; the
+  30-minute stale rule of the request is the backstop.
 - **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
   collections (with their origin), metadata and capture are copied. `recorded_at` is the
   original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and

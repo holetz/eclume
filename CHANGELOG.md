@@ -50,6 +50,8 @@ v1) has its own line and each entry cites it.
 - Re-transcribing with only the minimum or only the maximum number of speakers filled in keeps the
   platform limit on the empty side, as the help text promises; before, the whole pair was replaced
   and the ceiling disappeared (#216).
+- A split cancelled by the worker's timeout or shutdown is now `failed` and its uploaded parts
+  deleted; before, it stayed `running` for 30 minutes and the web kept polling it (#417).
 
 ### Changed
 
