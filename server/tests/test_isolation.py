@@ -44,6 +44,7 @@ CONTENT_TABLES = (
     "markers",
     "voice_samples",
     "speaker_suggestions",
+    "dictation_templates",
 )
 
 
@@ -116,6 +117,7 @@ def scenario(
     assert recording["status"] == "transcribed"
     person = apis["alice"].post("/api/v1/people", json={"name": "Rafael Lima"}).json()
     apis["alice"].post("/api/v1/collections", json={"name": "Cliente X"})
+    apis["alice"].get("/api/v1/dictation/templates")
     _seed_voice(services, recording["transcript_id"], person["id"])
     # An upload in progress, a summary, an adjustment request and a marker, so every content table
     # has a row of Alice's (the upload title is already a field value).

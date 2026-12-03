@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from eclume_server.limits import CREDENTIAL_LIMIT, DEFAULT_LIMIT, BodyLimitMiddleware
+from eclume_server.limits import CREDENTIAL_LIMIT, DEFAULT_LIMIT, DICTATION_AUDIO_LIMIT, BodyLimitMiddleware
 from eclume_server.problems import PROBLEM_JSON, install_handlers
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ def _app() -> FastAPI:
     @app.post("/api/v1/auth/login")
     @app.post("/api/v1/recordings")
     @app.put("/api/v1/uploads/{upload_id}/parts/{n}")
+    @app.post("/api/v1/dictation/transcriptions")
     async def echo(request: Request) -> dict[str, int]:
         return {"size": len(await request.body())}
 
@@ -56,6 +57,7 @@ def _chunks(size: int) -> Iterator[bytes]:
         ("POST", "/api/v1/auth/login", CREDENTIAL_LIMIT),
         ("POST", "/api/v1/recordings", DEFAULT_LIMIT),
         ("PUT", "/api/v1/uploads/abc/parts/1", PART_SIZE),
+        ("POST", "/api/v1/dictation/transcriptions", DICTATION_AUDIO_LIMIT),
     ],
 )
 def test_per_route_ceiling_accepts_the_limit_and_refuses_one_byte_more(

@@ -12,7 +12,8 @@ abandoned and the chat reply no job will finish (`reap_stalled_jobs`), and relau
 step or the summary that never reached the queue (`resume_pipelines`). The `eclume:agents` one
 (`ECLUME_AGENT_MAX_JOBS` slots) runs the pipeline's agent steps (`detect_agenda_type`,
 `fill_fields` and the automatic summary), generates the summaries (`summarize`), and answers the
-chats and the previews: ingestion never waits behind an agent call. Contract in
+chats and the previews: ingestion never waits behind an agent call. Beside its slots, it rewrites
+dictations asked over Redis pub/sub (`dictation.py`). Contract in
 docs/standards/api/jobs-transcricao.md and docs/standards/code/processamento-automatico.md.
 """
 
@@ -41,6 +42,7 @@ from eclume_server.base_chat import run_base_chat_job
 from eclume_server.config import Settings, get_settings
 from eclume_server.db import tables as t
 from eclume_server.db.session import make_runtime_engine, system_tx
+from eclume_server.dictation import RewriteListener
 from eclume_server.dispatch import dispatch_waiting, next_for_recording
 from eclume_server.fields import run_fill_fields
 from eclume_server.pipeline import GONE, STALE, current_revision, set_step
@@ -112,6 +114,23 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     """Close the database pool, if this worker opened it."""
     if ctx.get("engine_owned"):
         await ctx["engine"].dispose()
+
+
+async def agent_startup(ctx: dict[str, Any]) -> None:
+    """`startup`, plus the dictation rewrites answered beside the agent slots (`dictation.py`).
+
+    `ctx["rewrite_listener"] = False` leaves them out (the suite's burst workers).
+    """
+    await startup(ctx)
+    if ctx.get("rewrite_listener", True):
+        ctx["rewrites"] = RewriteListener(ctx)
+
+
+async def agent_shutdown(ctx: dict[str, Any]) -> None:
+    """Finish the rewrites in flight and then `shutdown`."""
+    if listener := ctx.pop("rewrites", None):
+        await listener.close()
+    await shutdown(ctx)
 
 
 async def job_start(ctx: dict[str, Any]) -> None:
@@ -545,8 +564,8 @@ def agent_worker_settings(settings: Settings) -> dict[str, Any]:
         # `eclume:agents:health-check`, the second key of the Health `cpu_worker` probe.
         "health_check_interval": 15,
         "redis_settings": RedisSettings.from_dsn(settings.redis_url),
-        "on_startup": startup,
-        "on_shutdown": shutdown,
+        "on_startup": agent_startup,
+        "on_shutdown": agent_shutdown,
         "on_job_start": job_start,
         "ctx": {"settings": settings},
         "job_deserializer": desserializar,

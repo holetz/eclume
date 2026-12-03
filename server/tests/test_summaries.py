@@ -105,7 +105,7 @@ def test_provider_registration_encrypts_the_key(team: dict[str, Any], services: 
     claude = claude.json()
     assert (claude["api_key_set"], claude["base_url"], claude["enabled"]) == (False, None, True)
     # The first enabled provider takes the purposes nobody declares.
-    assert claude["used_for"] == ["summaries", "fields", "chat", "agenda_detection"]
+    assert claude["used_for"] == ["summaries", "fields", "chat", "agenda_detection", "dictation"]
 
     invalid = [
         {"name": "x", "kind": "openai-compatible", "model": "m"},
@@ -160,7 +160,7 @@ def test_rls_of_providers_and_settings(team: dict[str, Any], services: Services)
 
     assert run(services.sql(lambda conn: as_app(conn, "SELECT name FROM agent_providers"))) == [("Claude (servidor)",)]
     assert run(services.sql(lambda conn: as_app(conn, "SELECT used_for FROM agent_providers"))) == [
-        (["summaries", "fields", "chat", "agenda_detection"],)
+        (["summaries", "fields", "chat", "agenda_detection", "dictation"],)
     ]
     assert len(run(services.sql(lambda conn: as_app(conn, "SELECT preprocessing FROM platform_settings")))) == 1
     for statement in (
@@ -424,17 +424,26 @@ def test_each_purpose_has_a_single_provider(team: dict[str, Any], services: Serv
         },
     ).json()
     assert ollama["used_for"] == ["agenda_detection"]
-    assert _used_for(services) == {"Claude (servidor)": ["chat", "fields", "summaries"], "Ollama": ["agenda_detection"]}
+    assert _used_for(services) == {
+        "Claude (servidor)": ["chat", "dictation", "fields", "summaries"],
+        "Ollama": ["agenda_detection"],
+    }
 
     moved = admin.patch(f"{url}/{ollama['id']}", json={"used_for": ["summaries", "agenda_detection"]})
     assert moved.json()["used_for"] == ["summaries", "agenda_detection"]
-    assert _used_for(services) == {"Claude (servidor)": ["chat", "fields"], "Ollama": ["agenda_detection", "summaries"]}
+    assert _used_for(services) == {
+        "Claude (servidor)": ["chat", "dictation", "fields"],
+        "Ollama": ["agenda_detection", "summaries"],
+    }
     assert admin.patch(f"{url}/{claude['id']}", json={"used_for": ["resumos"]}).status_code == 422
     assert admin.patch(f"{url}/{claude['id']}", json={"used_for": None}).status_code == 422
     # The database refuses a purpose on two providers, even outside the routes (concurrent write).
     with pytest.raises(IntegrityError):
         _sql(services, "UPDATE agent_providers SET used_for = '{summaries,chat}' WHERE name = 'Ollama'")
-    assert _used_for(services) == {"Claude (servidor)": ["chat", "fields"], "Ollama": ["agenda_detection", "summaries"]}
+    assert _used_for(services) == {
+        "Claude (servidor)": ["chat", "dictation", "fields"],
+        "Ollama": ["agenda_detection", "summaries"],
+    }
 
     # A summary without `provider_id` uses the `summaries` provider; once disabled, there is none.
     owner: Api = team["member"]

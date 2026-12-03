@@ -65,6 +65,8 @@ users = Table(
     Column("require_speaker_naming", Boolean, server_default=FetchedValue()),
     # 035_account_locale
     Column("locale", Text),
+    # 037_dictation
+    _ts("dictation_seeded_at"),
 )
 
 sessions = Table(
@@ -666,4 +668,17 @@ agent_actions = Table(
     _ts("created_at", server_default=FetchedValue()),
     _ts("decided_at"),
     _ts("finished_at"),
+)
+
+dictation_templates = Table(
+    "dictation_templates",
+    metadata,
+    _pk(),
+    _uuid("owner_id"),
+    Column("name", Text),
+    Column("instruction", Text),
+    Column("shortcut", Integer),
+    Column("position", Integer),
+    _ts("created_at", server_default=FetchedValue()),
+    _ts("updated_at", server_default=FetchedValue()),
 )

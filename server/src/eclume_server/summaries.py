@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 
 # Columns of `agent_providers` that `eclume_app` reads: the API key is for the connection role only.
 PROVIDER_PUBLIC = [column for column in t.agent_providers.c if column.name != "api_key_encrypted"]
-PURPOSES = ("summaries", "fields", "chat", "agenda_detection")
+PURPOSES = ("summaries", "fields", "chat", "agenda_detection", "dictation")
 
 
 async def provider_for(conn: AsyncConnection, purpose: str) -> Row | None:

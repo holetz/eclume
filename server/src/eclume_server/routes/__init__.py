@@ -21,6 +21,7 @@ from eclume_server.routes import (
     base_chat,
     collections,
     devices,
+    dictation,
     exports,
     fields,
     locale,
@@ -86,6 +87,7 @@ def include_routes(app: FastAPI) -> None:
         locale,
         audio_retention,
         speaker_naming,
+        dictation,
     ):
         app.include_router(module.router, prefix=PREFIX)
     # Signed media URLs: outside /api/v1, opaque to the client.
