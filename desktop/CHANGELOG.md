@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Adicionado
 
 - A meeting recording that looks forgotten asks "Still recording?" — when the meeting ended, nobody
