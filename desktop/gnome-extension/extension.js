@@ -1,0 +1,295 @@
+// eclume dictation: hold-to-talk for the eclume desktop app on GNOME Shell 46+ (Wayland).
+//
+// What the Shell lets an extension do and an app cannot: grab a key combination for the whole
+// session and watch it come back up, type into another app's window, and place that window. The
+// app side is documented in docs/standards/code/desktop-interface.md (GNOME Shell extension).
+//
+// - key down  -> `eclume-desktop --dictate-start <slot>`; key up -> `--dictate-stop`; Esc ->
+//   `--dictate-cancel`; the window key -> `--dictate-window` (the app's single-instance hand-off)
+// - the app calls back on the session bus (`io.github.holetz.eclume.Shell`): `Paste` types the
+//   paste key through a virtual keyboard, `SetState` drives the panel indicator
+// - no network, and no key is read other than the bindings and, while one is held, its release.
+import Clutter from "gi://Clutter";
+import Gio from "gi://Gio";
+import GLib from "gi://GLib";
+import GObject from "gi://GObject";
+import Meta from "gi://Meta";
+import St from "gi://St";
+import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
+
+import { CANCEL_ARGUMENTS, STOP_ARGUMENTS, configPath, parseBindings, pressArguments } from "./lib/config.js";
+import { HoldTracker } from "./lib/hold.js";
+import { pasteEvents } from "./lib/paste.js";
+
+const APP_COMMAND = "eclume-desktop";
+const BUS_NAME = "io.github.holetz.eclume.Shell";
+const OBJECT_PATH = "/io/github/holetz/eclume/Shell";
+const INTERFACE_XML = `
+<node>
+  <interface name="${BUS_NAME}">
+    <method name="Paste">
+      <arg type="s" direction="in" name="key"/>
+      <arg type="b" direction="out" name="sent"/>
+    </method>
+    <method name="SetState">
+      <arg type="s" direction="in" name="state"/>
+    </method>
+    <property name="Version" type="u" access="read"/>
+  </interface>
+</node>`;
+const WINDOW_TITLE = "eclume · ditado";
+const POLL_MS = 50;
+const RELOAD_DEBOUNCE_MS = 300;
+const STATES = ["idle", "recording", "working"];
+
+const Indicator = GObject.registerClass(
+  class EclumeIndicator extends PanelMenu.Button {
+    _init(openWindow, cancel) {
+      super._init(0.0, "eclume dictation", false);
+      this.add_style_class_name("eclume-indicator");
+      this._icon = new St.Icon({ icon_name: "audio-input-microphone-symbolic", style_class: "system-status-icon" });
+      this.add_child(this._icon);
+      this.menu.addAction("Abrir a janela de ditado", openWindow);
+      this.menu.addAction("Cancelar o ditado", cancel);
+    }
+
+    setState(state) {
+      for (const name of STATES) this.remove_style_class_name(`eclume-${name}`);
+      this.add_style_class_name(`eclume-${state}`);
+    }
+  },
+);
+
+export default class EclumeDictation extends Extension {
+  enable() {
+    this._hold = new HoldTracker();
+    this._grabs = new Map();
+    this._grab = null;
+    this._pollId = 0;
+    this._reloadId = 0;
+    this._virtualKeyboard = null;
+
+    this._indicator = new Indicator(
+      () => this._run(["--dictate-window"]),
+      () => this._run(CANCEL_ARGUMENTS),
+    );
+    Main.panel.addToStatusArea(this.uuid, this._indicator, 0, "right");
+
+    this._acceleratorId = global.display.connect("accelerator-activated", (_display, action) =>
+      this._onAccelerator(action),
+    );
+    this._loadBindings();
+    this._watchConfig();
+
+    this._mapId = global.window_manager.connect("map", (_wm, actor) => this._anchor(actor.meta_window));
+
+    this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE_XML, this);
+    this._exported.export(Gio.DBus.session, OBJECT_PATH);
+    this._nameId = Gio.DBus.own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, null, null, null);
+  }
+
+  disable() {
+    if (this._nameId) Gio.DBus.unown_name(this._nameId);
+    this._nameId = 0;
+    this._exported?.unexport();
+    this._exported = null;
+
+    if (this._mapId) global.window_manager.disconnect(this._mapId);
+    this._mapId = 0;
+
+    this._endGrab();
+    this._hold = null;
+    if (this._reloadId) GLib.source_remove(this._reloadId);
+    this._reloadId = 0;
+    this._monitor?.cancel();
+    this._monitor = null;
+    this._ungrabAll();
+    if (this._acceleratorId) global.display.disconnect(this._acceleratorId);
+    this._acceleratorId = 0;
+
+    this._virtualKeyboard?.run_dispose();
+    this._virtualKeyboard = null;
+    this._indicator?.destroy();
+    this._indicator = null;
+  }
+
+  // ---- the app calls these on the session bus -------------------------------------------------
+
+  Paste(key) {
+    const events = pasteEvents(key);
+    if (!events) return new GLib.Variant("(b)", [false]);
+    try {
+      if (!this._virtualKeyboard) {
+        const seat = Clutter.get_default_backend().get_default_seat();
+        this._virtualKeyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+      }
+      let time = GLib.get_monotonic_time();
+      for (const { keyval, pressed } of events) {
+        const state = pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED;
+        this._virtualKeyboard.notify_keyval(time, keyval, state);
+        time += 1000;
+      }
+      return new GLib.Variant("(b)", [true]);
+    } catch (error) {
+      console.error(`eclume dictation: could not send the paste key: ${error}`);
+      return new GLib.Variant("(b)", [false]);
+    }
+  }
+
+  SetState(state) {
+    if (STATES.includes(state)) this._indicator?.setState(state);
+  }
+
+  get Version() {
+    return 1;
+  }
+
+  // ---- bindings -------------------------------------------------------------------------------
+
+  _loadBindings() {
+    this._ungrabAll();
+    let text = "";
+    try {
+      const [, contents] = this._configFile().load_contents(null);
+      text = new TextDecoder().decode(contents);
+    } catch {
+      // No config yet: the app's defaults.
+    }
+    for (const binding of parseBindings(text).bindings) {
+      const action = global.display.grab_accelerator(binding.accelerator, Meta.KeyBindingFlags.NONE);
+      if (action === Meta.KeyBindingAction.NONE) {
+        console.warn(`eclume dictation: ${binding.accelerator} is taken by something else`);
+        continue;
+      }
+      this._grabs.set(action, binding);
+    }
+  }
+
+  _configFile() {
+    const env = { HOME: GLib.get_home_dir(), XDG_CONFIG_HOME: GLib.getenv("XDG_CONFIG_HOME") };
+    return Gio.File.new_for_path(configPath(env));
+  }
+
+  _ungrabAll() {
+    for (const action of this._grabs?.keys() ?? []) global.display.ungrab_accelerator(action);
+    this._grabs?.clear();
+  }
+
+  _watchConfig() {
+    try {
+      this._monitor = this._configFile().monitor_file(Gio.FileMonitorFlags.NONE, null);
+    } catch (error) {
+      console.warn(`eclume dictation: not watching the app config: ${error}`);
+      return;
+    }
+    this._monitor.connect("changed", () => {
+      if (this._reloadId) GLib.source_remove(this._reloadId);
+      this._reloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RELOAD_DEBOUNCE_MS, () => {
+        this._reloadId = 0;
+        if (!this._hold?.holding) this._loadBindings();
+        return GLib.SOURCE_REMOVE;
+      });
+    });
+  }
+
+  _onAccelerator(action) {
+    const binding = this._grabs.get(action);
+    if (binding) this._apply(this._hold.press(binding, GLib.get_monotonic_time() / 1000));
+  }
+
+  // ---- hold -----------------------------------------------------------------------------------
+
+  _apply(effects) {
+    for (const effect of effects) {
+      switch (effect.type) {
+        case "start":
+          this._run(pressArguments(effect.binding));
+          this._beginGrab();
+          break;
+        case "stop":
+          this._endGrab();
+          this._run(STOP_ARGUMENTS);
+          break;
+        case "cancel":
+          this._endGrab();
+          this._run(CANCEL_ARGUMENTS);
+          break;
+        case "window":
+          this._run(["--dictate-window"]);
+          break;
+      }
+    }
+  }
+
+  /**
+   * A key combination reports its press only. While it is held the Shell takes the keyboard, so
+   * the key coming up reaches this actor; polling the modifier mask is the second witness, and the
+   * hold's own watchdog (in the tracker) is the last one: the grab never outlives a dictation.
+   */
+  _beginGrab() {
+    this._grabActor = new St.Widget({ reactive: true, can_focus: true, width: 0, height: 0 });
+    Main.uiGroup.add_child(this._grabActor);
+    try {
+      this._grab = Main.pushModal(this._grabActor);
+    } catch (error) {
+      console.warn(`eclume dictation: no keyboard grab, polling the modifiers only: ${error}`);
+      this._grab = null;
+    }
+    this._grabActor.grab_key_focus();
+    this._grabActor.connect("key-release-event", (_actor, event) => {
+      this._apply(this._hold.keyRelease(Clutter.keyval_name(event.get_key_symbol())));
+      return Clutter.EVENT_STOP;
+    });
+    this._grabActor.connect("key-press-event", (_actor, event) => {
+      this._apply(this._hold.keyPress(Clutter.keyval_name(event.get_key_symbol())));
+      return Clutter.EVENT_STOP;
+    });
+    this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => {
+      const [, , mask] = global.get_pointer();
+      this._apply(
+        this._hold.modifiers({
+          ctrl: Boolean(mask & Clutter.ModifierType.CONTROL_MASK),
+          alt: Boolean(mask & Clutter.ModifierType.MOD1_MASK),
+          shift: Boolean(mask & Clutter.ModifierType.SHIFT_MASK),
+          super: Boolean(mask & Clutter.ModifierType.MOD4_MASK),
+        }),
+      );
+      this._apply(this._hold.tick(GLib.get_monotonic_time() / 1000));
+      return this._hold.holding ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+    });
+  }
+
+  _endGrab() {
+    if (this._pollId) GLib.source_remove(this._pollId);
+    this._pollId = 0;
+    if (this._grab) Main.popModal(this._grab);
+    this._grab = null;
+    this._grabActor?.destroy();
+    this._grabActor = null;
+  }
+
+  // ---- the app ----------------------------------------------------------------------------------
+
+  _run(args) {
+    try {
+      Gio.Subprocess.new([APP_COMMAND, ...args], Gio.SubprocessFlags.NONE);
+    } catch (error) {
+      console.error(`eclume dictation: could not run ${APP_COMMAND} ${args.join(" ")}: ${error}`);
+    }
+  }
+
+  /** The dictation window opens at the top right, under the panel, near the clock. */
+  _anchor(window) {
+    if (!window || window.get_title() !== WINDOW_TITLE) return;
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      const monitor = Main.layoutManager.primaryMonitor;
+      if (!monitor) return GLib.SOURCE_REMOVE;
+      const area = window.get_work_area_for_monitor(monitor.index);
+      const frame = window.get_frame_rect();
+      window.move_frame(true, area.x + area.width - frame.width - 12, area.y + 8);
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+}

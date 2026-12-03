@@ -86,6 +86,12 @@ AppIndicator: no GNOME, instale a extensão "AppIndicator and KStatusNotifierIte
 sudo apt install ./eclume_<versão>_amd64.deb
 ```
 
+#### Ditado com segurar-para-falar no GNOME (Wayland)
+
+No GNOME 46 ou mais novo em Wayland, o sistema não avisa o app quando você solta uma tecla, não deixa o app digitar em outra janela e não deixa o app posicionar a própria janela. O `.deb` instala por isso uma extensão do GNOME Shell (`dictation@eclume.holetz.github.io`) que cuida das teclas `Ctrl+Alt+1` a `Ctrl+Alt+9` e `Ctrl+Alt+0`: ao segurar a tecla o app grava, ao soltar ele transcreve e cola o texto na janela em foco (`Esc` durante a gravação cancela). Ela também mostra o estado do ditado no painel, perto do relógio, e abre a janela de ditado no canto superior direito.
+
+O Wayland só carrega uma extensão nova depois de **sair da sessão e entrar de novo** (uma vez, após instalar). O app tenta ativá-la sozinho; se não ficar ativa, rode `gnome-extensions enable dictation@eclume.holetz.github.io`. As combinações mudam em Configurações · Ditado e a extensão acompanha sem nova sessão. Sem a extensão, o mesmo atalho liga e desliga a gravação e o texto fica na área de transferência.
+
 ## Atualizações
 
 O app confere a cada 6 horas (e 30 segundos depois de abrir) se há versão nova no servidor

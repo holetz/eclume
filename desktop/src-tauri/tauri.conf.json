@@ -61,6 +61,9 @@
     },
     "linux": {
       "deb": {
+        "files": {
+          "/usr/share/gnome-shell/extensions/dictation@eclume.holetz.github.io": "../gnome-extension"
+        },
         "depends": [
           "libasound2t64 | libasound2",
           "libpulse0",

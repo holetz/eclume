@@ -16,6 +16,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   local history (copy, paste again, apply another template) and the templates. Settings → Dictation
   turns it off and changes the shortcuts, the paste key and the history size. On Wayland the app
   copies the text and tells you to paste it. Needs the dictation API of the server (holetz/eclume#434).
+- GNOME Shell extension for dictation on GNOME 46 or newer in Wayland, installed by the `.deb`: it
+  makes `Ctrl+Alt+1` to `Ctrl+Alt+9` true hold-to-talk (release stops and delivers, `Esc` cancels),
+  pastes the text into the focused window with the virtual keyboard, shows the dictation state in
+  the panel near the clock and opens the dictation window at the top right. Wayland loads it after
+  one log-out and in (`gnome-extensions enable dictation@eclume.holetz.github.io` if the app could
+  not); without it the shortcut still toggles and the text stays on the clipboard
+  (holetz/eclume#435).
 
 ## [0.7.0] - 2026-12-02
 

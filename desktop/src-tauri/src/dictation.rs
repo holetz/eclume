@@ -22,6 +22,7 @@ use eclume_sync::Client;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::gnome_extension;
 use crate::i18n::{self, Locale, Texts};
 use crate::notify;
 use crate::shortcuts::{self, DictationAction, DictationEvent};
@@ -211,6 +212,14 @@ impl Delivery for System<'_> {
     }
 
     fn paste(&self, key: PasteKey) -> bool {
+        // On GNOME Wayland the Shell extension types the key; otherwise the app does, where the
+        // system allows it.
+        if gnome_extension::applies() {
+            match gnome_extension::paste(key) {
+                Ok(sent) => return sent,
+                Err(err) => log::debug!("the GNOME extension could not paste: {err:#}"),
+            }
+        }
         if !can_inject() {
             return false;
         }
@@ -266,7 +275,13 @@ fn status(app: &AppHandle) -> Status {
 }
 
 fn emit_status(app: &AppHandle) {
-    let _ = app.emit(CHANGED, status(app));
+    let status = status(app);
+    gnome_extension::set_state(match status.phase {
+        Phase::Idle => "idle",
+        Phase::Recording => "recording",
+        Phase::Working => "working",
+    });
+    let _ = app.emit(CHANGED, status);
 }
 
 fn set_idle(app: &AppHandle) {

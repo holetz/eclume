@@ -2,12 +2,12 @@
 type: standard
 title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
-resource: desktop/ui/**, desktop/ui-tests/**, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
+resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
-timestamp: 2026-12-02
+timestamp: 2026-12-03
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
 maintainer: holetz
 ---
 
@@ -171,11 +171,49 @@ In the order of `index.html`:
 - **Control surface** (`system` mode, and the GNOME Shell extension of spec 435): the single
   instance takes `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`,
   `--dictate-cancel` and `--dictate-window`; slot 1 is the raw text. GNOME shortcuts are written as
-  `eclume-dictate-…` custom keybindings calling `--dictate-toggle`. There is no D-Bus name. Holding
-  and injecting on GNOME 46 belong to the extension.
+  `eclume-dictate-…` custom keybindings calling `--dictate-toggle`. There is no D-Bus name on the
+  app: the extension calls it through this command line, and it answers the extension's own bus
+  name (below).
 - **Window.** A second Tauri window labelled `dictation` (frameless, always on top, 420 × 520, near
   the clock), with the session state, the local history (copy, paste again, apply another template
   to the raw text), and the template list and editor. `Esc` cancels a capture or closes it.
+
+### GNOME Shell extension
+
+On GNOME 46 or newer in Wayland an app hears no key release, cannot type into another window and
+cannot place its own, so `desktop/gnome-extension/` (uuid `dictation@eclume.holetz.github.io`,
+`shell-version` 46 to 48, no network) does it inside the Shell. The `.deb` installs it under
+`/usr/share/gnome-shell/extensions/`; the app runs `gnome-extensions enable` at start, and Wayland
+only loads it after one log-out and in. The AppImage does not carry it.
+
+- **Bindings.** The extension reads `dictation.enabled` and `dictation.shortcuts` from the app's
+  `config.json` (`$XDG_CONFIG_HOME/io.github.holetz.eclume/`), with the app's defaults
+  (`Ctrl+Alt+1` raw, `2` to `9` templates, `0` window), and watches the file, so a changed
+  combination applies without a new session. Each one is taken with the Shell's accelerator grab
+  (`global.display.grab_accelerator`); a combination another component owns is skipped with a
+  warning. An invalid combination is left out, never replaced by another key.
+- **Hold to talk.** Key down runs `eclume-desktop --dictate-start <slot>`; key up runs
+  `--dictate-stop`; `Esc` during the hold runs `--dictate-cancel`; the window key runs
+  `--dictate-window` (spawned without a shell). Release is not reported to a binding, so while one
+  is held the extension takes a modal grab and listens for the key coming up, polls the modifier
+  mask every 50 ms as the second witness, and a 105 s watchdog ends any hold: the grab never
+  outlives a dictation. The decisions are a pure state machine (`lib/hold.js`), proved in
+  `desktop/ui-tests/gnome-extension.spec.ts`. A tap shorter than 400 ms becomes a toggle in the
+  app, as for any hold.
+- **Interface for the app.** Session bus name `io.github.holetz.eclume.Shell`, path
+  `/io/github/holetz/eclume/Shell`, same interface name: `Paste(s key) -> b` types a paste key id
+  (`shift-insert`, `ctrl-v`, `ctrl-shift-v`) through a virtual keyboard into the focused window,
+  `SetState(s)` takes `idle`, `recording` or `working` for the panel indicator, and `Version` is
+  `1`. The app calls them with `gdbus` (`gnome_extension.rs`): `Paste` before its own injection,
+  `SetState` on every session change. The extension absent, or answering `false`, leaves the
+  text on the clipboard with the notice.
+- **Single owner of the keys.** With the extension present the app writes no dictation custom
+  keybindings in GNOME (the ones already written are dropped on the next registration) and the
+  Ditado tab reports the dictation shortcuts as registered.
+- **Indicator and window.** A panel button near the clock shows the state (recording red,
+  working amber) and offers "Abrir a janela de ditado" and "Cancelar o ditado". A window titled
+  `eclume · ditado` is moved under the panel at the top right of the primary monitor whenever it
+  is mapped.
 
 ## Window on Linux
 
