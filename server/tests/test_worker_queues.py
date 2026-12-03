@@ -36,7 +36,7 @@ def _names(params: dict[str, Any]) -> set[str]:
 def test_default_queue_no_longer_runs_agent_jobs():
     default = _names(worker_settings(Settings()))
     assert default.isdisjoint(AGENT_JOBS)
-    assert {"ingest_transcript", "transcription_failed", "purge_embedding_objects"} <= default
+    assert {"ingest_transcript", "transcription_failed", "purge_embedding_objects", "split_recording"} <= default
 
 
 def test_agents_queue_runs_only_agent_jobs_and_no_cron():

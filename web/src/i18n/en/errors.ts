@@ -30,6 +30,8 @@ const codes = {
   internal_error: 'The server did not answer. Try again in a moment.',
   quota_exceeded: 'Your account reached a usage limit. Contact the administration.',
   audio_deleted: 'The audio of this recording was deleted.',
+  recording_busy: 'The recording is being transcribed. Wait for the transcription to end.',
+  split_in_progress: 'This recording is already being split.',
   tag_exists: 'A tag with this name already exists.',
   skill_exists: 'A skill with this name already exists.',
   builtin_field: 'A built-in field cannot be changed this way.',

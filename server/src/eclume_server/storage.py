@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
     from uuid import UUID
 
     from eclume_server.config import Settings
@@ -255,6 +256,16 @@ class Storage:
     async def put_object(self, key: str, body: bytes, content_type: str) -> None:
         """Write a small object at once (the Agent's files)."""
         await run_in_threadpool(self._s3.put_object, Bucket=self.bucket, Key=key, Body=body, ContentType=content_type)
+
+    async def download_to(self, key: str, path: Path) -> None:
+        """Download the object into a local file (the split's source audio)."""
+        await run_in_threadpool(self._s3.download_file, self.bucket, key, str(path))
+
+    async def upload_from(self, path: Path, key: str, content_type: str) -> None:
+        """Upload a local file as the object (a split's part), multipart when large."""
+        await run_in_threadpool(
+            self._s3.upload_file, str(path), self.bucket, key, ExtraArgs={"ContentType": content_type}
+        )
 
     async def open_range(self, key: str, byte_range: str | None) -> ObjectRange:
         """Open the object (or a `bytes=a-b` slice) for streaming."""

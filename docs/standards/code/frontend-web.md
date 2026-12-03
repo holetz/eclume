@@ -506,6 +506,17 @@ moves down; below 56rem, the fields too):
   "Aguardando a vez na fila de transcrição.". The forecast is always labelled as an estimate; the
   library card keeps "Na fila". The texts are provisional until the visual reference of
   holetz/eclume#117 (task 1.1).
+- **Split** (`SplitRecording.tsx`, `split.ts`, holetz/eclume#402): **Dividir…** sits inside
+  `PlaybackProvider`, above the player, for a `transcribed` or `failed` recording with its audio
+  and a known duration. The `ConfirmDialog` offers as cut points the player's current position
+  (read from the clock when it opens) and each marker, with the first point that keeps 30 s on
+  both sides chosen; it shows both durations, warns and disables the confirmation under 30 s, and
+  offers **Descartar a parte depois do corte**, which renames the confirmation to "Manter a parte
+  1". The request (`POST /recordings/{id}/split`) is polled at `GET /recording-splits/{id}` every
+  1.5 s while `queued` or `running`; on `done` the library is reread and the page replaces itself
+  with the first new recording (`replace`, since the original no longer exists), and on `failed`
+  the alert says why from `error.code`. The component is keyed by the recording, so the dialog
+  closes when the page moves. Help article `split-a-recording`.
 - **Shared playback** (`PlaybackProvider`, `playback.ts`): a single `<audio>` links the
   compact player (play, track with `range` for the keyboard, one `.player-tick` per marker, the
   speed 1×–2×), the `.marker-bar` (a chip per marker, which plays from there, and "Marcado no

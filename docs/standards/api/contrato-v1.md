@@ -142,6 +142,17 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   an unknown code. `title` and `detail` become English and are informative only: clients localize
   by `code` ([i18n.md](../code/i18n.md)). Summaries and agent answers are generated in the owner's
   locale. All additive. Minor.
+- **Split a recording (2.31.0, `recording-split`):** `POST /recordings/{id}/split`
+  (`{at_ms, discard_after}`, `recordings:write` and `recordings:delete`) answers 202 with a
+  `RecordingSplit`, polled at `GET /recording-splits/{split_id}` (`recordings:read`) until `done`
+  (with the new `recording_ids`, two or one with `discard_after`) or `failed` (with `error.code`
+  `audio_cut_failed`, `recording_changed`, `recording_gone` or `storage_failed`, an open set).
+  The split outlives the original recording, which is deleted only when the parts exist; another
+  account's split is 404. Limits: 409 `recording_busy` while a transcription job is open, 409
+  `audio_deleted`, 422 `validation_failed` on `at_ms` with less than 30 s on either side or an
+  unknown duration. The same `at_ms` and `discard_after` while a split of the recording is open
+  answers it with 200; another point is 409 `split_in_progress`. `ProblemCode` gains
+  `recording_busy` and `split_in_progress`. All additive. Minor.
 - **Chat over the base (2.7.0, `base-chat`):** `POST /base-chat` (202, with the question and up to
   10 history messages, which the client keeps) and `GET /base-chat/{chat_id}` (poll until `done` or
   `failed`), both with `summaries:read`. The state lives 1 h in Redis; another account's is 404;
