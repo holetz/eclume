@@ -40,6 +40,8 @@ from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from eclume_server.config import Settings
     from eclume_server_testing.api import Api
 
@@ -270,7 +272,22 @@ class _FakeAgent:
 _CPU_ROUNDS = 20
 
 
-def run_cpu(settings: Settings, agents: FakeAgents | None = None) -> FakeAgents:
+def fake_cut(source: Path, at_ms: int, duration_ms: int, workdir: Path, *, keep_after: bool = True) -> list[Path]:
+    """`audio_cut.cut` without ffmpeg: the test audio is random bytes, split in proportion to `at_ms`."""
+    data = source.read_bytes()
+    middle = len(data) * at_ms // duration_ms
+    pieces = [data[:middle], data[middle:]] if keep_after else [data[:middle]]
+    parts = []
+    for index, piece in enumerate(pieces, start=1):
+        part = workdir / f"part{index}.ogg"
+        part.write_bytes(b"OggS" + piece)
+        parts.append(part)
+    return parts
+
+
+def run_cpu(
+    settings: Settings, agents: FakeAgents | None = None, cutter: Callable[..., list[Path]] = fake_cut
+) -> FakeAgents:
     """Drains `eclume:default` and `eclume:agents` with the real CPU workers of the server and fake agents.
 
     One queue enqueues into the other (the ingestion opens the agent chain), so both workers run
@@ -283,6 +300,7 @@ def run_cpu(settings: Settings, agents: FakeAgents | None = None) -> FakeAgents:
             # No wait between attempts: the worker in burst mode would wait for the postponement in real time.
             params["ctx"] = params["ctx"] | {
                 "provider_factory": agents,
+                "audio_cutter": cutter,
                 "retry_delays": (0, 0),
                 "gpu_retry_s": 0,
                 "ingest_retry_delays": (0, 0, 0),

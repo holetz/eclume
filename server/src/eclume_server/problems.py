@@ -47,6 +47,8 @@ CODES: dict[str, str] = {
     "internal_error": "Internal error",
     "quota_exceeded": "Quota exceeded",
     "audio_deleted": "Audio deleted",
+    "recording_busy": "Recording being transcribed",
+    "split_in_progress": "Split already in progress",
     "tag_exists": "Tag already exists",
     "skill_exists": "Skill already exists",
     "builtin_field": "Built-in field",

@@ -29,6 +29,8 @@ const errors: Catalog<typeof en> = {
     internal_error: 'O servidor não respondeu. Tente de novo em instantes.',
     quota_exceeded: 'Sua conta chegou a um limite de uso. Fale com a administração.',
     audio_deleted: 'O áudio desta gravação foi apagado.',
+    recording_busy: 'A gravação está sendo transcrita. Espere a transcrição terminar.',
+    split_in_progress: 'Esta gravação já está sendo dividida.',
     tag_exists: 'Já existe uma tag com este nome.',
     skill_exists: 'Já existe uma habilidade com este nome.',
     builtin_field: 'Um campo embutido não pode ser alterado assim.',

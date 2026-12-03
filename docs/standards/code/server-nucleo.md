@@ -439,6 +439,47 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   is accepted: the duration is only known after transcription. `Recording.marker_count` is a
   lateral subquery of `recording_select`. Scopes `recordings:read`/`recordings:write`.
 
+## Splitting a recording
+
+`POST /recordings/{id}/split` cuts a recording in two after the fact (holetz/eclume#402), for two
+meetings recorded back to back or a recording left running; contract in
+[contrato-v1.md](../api/contrato-v1.md) (2.31.0). The code is in `splits.py`.
+
+- **Request, under the recording's lock.** `request_split` takes `lock_recording` and checks, in
+  order: an open split of the recording (the same point and `discard_after` answer it with 200,
+  another point is 409 `split_in_progress`, and one open for more than 30 minutes is failed with
+  `storage_failed` and replaced); the status (`transcribed` or `failed` with no queued or running
+  job, else 409 `recording_busy`); the audio (`audio_deleted_at` → 409 `audio_deleted`); and the
+  duration (unknown, or under 30 s on either side → 422 on `at_ms`). The scopes are
+  `recordings:write` and `recordings:delete`, since the original is deleted.
+- **One row per split** (`recording_splits`, migration 036, RLS by owner). `recording_id` has no
+  FK: the row outlives the original and still answers `GET /recording-splits/{id}`. The parts' ids
+  are chosen at creation (`part_ids`), so their audio keys are known before the cut. A unique
+  partial index on `recording_id WHERE state IN ('queued', 'running')` keeps one open split per
+  recording.
+- **The cut runs on the CPU worker.** `split_recording(split_id)` on `eclume:default`
+  (`_job_id` `split:{split_id}`, one attempt, 25 min timeout, below the 30 min stale window) marks
+  the split `running`, downloads the audio and cuts it with `audio_cut.py`: the image's ffmpeg
+  (Debian's, in `deploy/server.Dockerfile`) with the GPU worker's hygiene — container from the
+  initial bytes in an allow list, explicit `-f`, `-protocol_whitelist file`, `file:` inputs and a
+  timeout per process — re-encoding each part to Ogg Opus mono 16 kHz 32 kbps, so the cut is exact
+  whatever came in. The parts are uploaded to `audio_key(owner, part_id)`.
+- **One commit swaps the original for its parts.** In a single transaction, the worker locks the
+  original and re-checks it (deleted → `recording_gone`; a job opened, the status changed or the
+  audio deleted → `recording_changed`), inserts the parts, moves the markers, creates each part's
+  revision-1 job (`insert_job`), deletes the original (the trigger queues its audio and artifacts
+  for the bucket) and marks the split `done`. After the commit, `next_for` dispatches the account's
+  queue. On any failure the split is `failed`, the uploaded parts are deleted and the original is
+  untouched.
+- **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
+  collections (with their origin), metadata and capture are copied. `recorded_at` is the
+  original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and
+  the rest. Titles are "<title> (1/2)" and "(2/2)", not marked edited, so the agenda type's
+  pattern may replace them; with `discard_after`, the single part keeps the title. Markers before
+  the cut go to the first part and the rest to the second, rebased by `-at_ms` (dropped with
+  `discard_after`). The agenda type, transcript, speakers, field values and summaries are not
+  copied: each part runs the whole pipeline.
+
 ## Library
 
 - `GET /recordings` is the library of the week, the month and the list: `from` (inclusive) and `to`

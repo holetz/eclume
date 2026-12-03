@@ -44,6 +44,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --package eclume-server --no-editable
 
 FROM python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e
+# ffmpeg cuts a recording's audio when it is split (the CPU worker's `split_recording`,
+# server/src/eclume_server/audio_cut.py). Before the venv, so a code change does not reinstall it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=claudecli /out/ /usr/local/bin/
 COPY --from=build /app/.venv /app/.venv
 # uid 1000 owns /srv/eclume on the host. The claude-cli credential does not come from the host: the

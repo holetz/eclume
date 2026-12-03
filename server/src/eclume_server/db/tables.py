@@ -445,6 +445,24 @@ markers = Table(
     _ts("updated_at", server_default=FetchedValue()),
 )
 
+# 036_recording_splits: a split of a recording after the fact; `recording_id` has no FK (it outlives it).
+recording_splits = Table(
+    "recording_splits",
+    metadata,
+    _pk(),
+    _uuid("owner_id"),
+    _uuid("recording_id"),
+    Column("at_ms", BigInteger),
+    Column("discard_after", Boolean),
+    Column("part_ids", ARRAY(UUID(as_uuid=True))),
+    Column("state", Text, server_default=FetchedValue()),
+    Column("error_code", Text),
+    Column("error_message", Text),
+    _ts("created_at", server_default=FetchedValue()),
+    _ts("started_at"),
+    _ts("finished_at"),
+)
+
 # --- people, collections and voiceprints (003_pessoas_e_busca) -----------------------------------
 
 # `embedding` (pgvector) is left out: the typed queries here never read it.

@@ -97,6 +97,15 @@
   max-width: 24rem;
 }
 
+.tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tools:empty {
+  display: none;
+}
+
 .pending {
   padding: var(--space-4) 0;
   color: var(--color-text-muted);

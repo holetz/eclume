@@ -23,8 +23,9 @@ Arq over Redis (`ECLUME_REDIS_URL`), with three queues (holetz/eclume#96):
 
 - `eclume:gpu`, consumed only by `worker-gpu` with `max_jobs=1`;
 - `eclume:default`, consumed by the CPU worker of the `server` package (`WorkerSettings`, explicit
-  `max_jobs`): `ingest_transcript`, `transcription_failed`, `purge_embedding_objects` and every
-  cron (reaper, resume, expired uploads);
+  `max_jobs`): `ingest_transcript`, `transcription_failed`, `purge_embedding_objects`,
+  `split_recording` (the cut of a recording split after the fact, with the image's ffmpeg;
+  [server-nucleo.md](../code/server-nucleo.md)) and every cron (reaper, resume, expired uploads);
 - `eclume:agents`, consumed by the agent worker (`AgentWorkerSettings`, service
   `worker`, `max_jobs = ECLUME_AGENT_MAX_JOBS`, default 4 in the code and 2 in the production compose): `detect_agenda_type`,
   `fill_fields`, `summarize`, `summary_chat`, `base_chat`, `agent_turn` (the Agent), `agent_action` (the Agent's
