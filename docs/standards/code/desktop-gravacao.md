@@ -309,6 +309,24 @@ Implemented by `holetz/eclume#13`; the detail is in
   and the manual one still goes through `start_recording`.
 - `AppState::set_syncing(bool)` turns on the "Sincronizando" (Syncing) state the tray shows.
 
+## Dictation
+
+- **Capture.** A dictation opens its own microphone stream (`MicSource::open_named`), so it
+  coexists with a meeting recording; if the device refuses, a notice says so and the meeting is
+  untouched. The clip is WAV 16 kHz mono 16-bit, capped at 100 s (the server limit is 120 s and
+  4 MiB); a clip with no usable audio is discarded silently.
+- **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
+  slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
+  failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
+  `shift_insert` (default), `ctrl_v`, `ctrl_shift_v`, `none`; macOS always sends Cmd+V.
+- **Injection** uses `enigo` on X11, Windows and macOS. On Wayland the app cannot send keys, so it
+  leaves the text on the clipboard and shows "Texto copiado — cole com …".
+- **History** is a local file in the app data folder, newest first, trimmed to `history_size`
+  (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
+- The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus
+  `src-tauri/src/dictation.rs` (session, clipboard, injection, window and commands); the server
+  contract is [dictation.md](../api/dictation.md).
+
 ## App and tray
 
 - The window is born hidden and closing it only hides it; the app lives in the tray

@@ -156,6 +156,27 @@ In the order of `index.html`:
   open the system file picker directly (`tauri-plugin-dialog`); once a file is chosen, the
   `importar` view opens with it, and cancelling leaves the window where it was.
 
+### Dictation shortcuts
+
+- **Slots.** `Ctrl+Alt+1` dictates the raw text; `Ctrl+Alt+2` to `Ctrl+Alt+9` dictate and apply the
+  server template whose `shortcut` is that number (the desktop keeps no slot map);
+  `Ctrl+Alt+0` opens the dictation window. The combinations live in `config.json`
+  (`dictation: {enabled, paste_key, history_size, shortcuts}`; `shortcuts` holds only the
+  combinations the person changed, a file from before dictation gets every default) and change in
+  Settings · Ditado, with the same capture as the meeting ones. A combination that repeats another
+  one, meeting shortcuts included, is refused on save.
+- **Hold to talk.** In `global` mode the plugin's `Pressed` starts and `Released` stops; the portal
+  does the same with `Activated` and `Deactivated`. A hold shorter than 400 ms is a tap and the
+  shortcut then works as start/stop. Key auto-repeat is ignored.
+- **Control surface** (`system` mode, and the GNOME Shell extension of spec 435): the single
+  instance takes `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`,
+  `--dictate-cancel` and `--dictate-window`; slot 1 is the raw text. GNOME shortcuts are written as
+  `eclume-dictate-…` custom keybindings calling `--dictate-toggle`. There is no D-Bus name. Holding
+  and injecting on GNOME 46 belong to the extension.
+- **Window.** A second Tauri window labelled `dictation` (frameless, always on top, 420 × 520, near
+  the clock), with the session state, the local history (copy, paste again, apply another template
+  to the raw text), and the template list and editor. `Esc` cancels a capture or closes it.
+
 ## Window on Linux
 
 - The title bar is the native one. On Wayland, tao up to 0.35 covered the GTK HeaderBar with an
