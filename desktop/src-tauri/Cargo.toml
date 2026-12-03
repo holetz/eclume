@@ -40,6 +40,10 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 # "Copy" in the summary ready notice: summary Markdown on the clipboard.
 tauri-plugin-clipboard-manager = "2"
+# Dictation: the text goes to CLIPBOARD and PRIMARY, then the paste key is injected (X11, Windows,
+# macOS). Without default features: the image support is not used.
+arboard = { version = "3", default-features = false }
+enigo = "0.6"
 # Minor pinned: `configure_client` exposes the plugin's `reqwest`, which may change in a minor.
 tauri-plugin-updater = "2.12"
 # The same `reqwest` as the updater (no features of its own): adds the extra CA to its client.

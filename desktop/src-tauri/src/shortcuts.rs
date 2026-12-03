@@ -430,7 +430,7 @@ fn wayland_session(session_type: Option<&str>, wayland_display: bool, display: b
     session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland")) || (wayland_display && !display)
 }
 
-fn is_wayland() -> bool {
+pub(crate) fn is_wayland() -> bool {
     cfg!(target_os = "linux")
         && wayland_session(
             std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
