@@ -514,6 +514,10 @@ pub struct DictationConfig {
     pub paste_key: PasteKey,
     /// How many dictations the local history keeps.
     pub history_size: usize,
+    /// After a sent paste, puts the clipboard text from before the dictation back (on by default).
+    pub restore_clipboard: bool,
+    /// Notifies every pasted dictation; the copied-only notice is shown regardless (on by default).
+    pub notify_ready: bool,
     /// The combinations the person changed; the rest keep `Ctrl+Alt+<n>`.
     pub shortcuts: DictationShortcuts,
 }
@@ -524,6 +528,8 @@ impl Default for DictationConfig {
             enabled: true,
             paste_key: PasteKey::default(),
             history_size: DEFAULT_HISTORY_SIZE,
+            restore_clipboard: true,
+            notify_ready: true,
             shortcuts: DictationShortcuts::default(),
         }
     }
@@ -646,6 +652,16 @@ mod tests {
         assert_eq!(config.mirror.dir, None);
         assert!(!serde_json::to_string(&config).unwrap().contains("\"dir\""));
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn a_dictation_block_from_before_the_clipboard_options_restores_and_notifies() {
+        let config: Config =
+            serde_json::from_str(r#"{"dictation": {"enabled": true, "paste_key": "ctrl-v"}}"#)
+                .unwrap();
+        assert!(config.dictation.restore_clipboard);
+        assert!(config.dictation.notify_ready);
+        assert_eq!(config.dictation.paste_key, PasteKey::CtrlV);
     }
 
     #[test]

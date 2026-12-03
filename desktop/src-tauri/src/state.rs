@@ -296,6 +296,8 @@ pub struct DictationView {
     pub enabled: bool,
     pub paste_key: PasteKey,
     pub history_size: usize,
+    pub restore_clipboard: bool,
+    pub notify_ready: bool,
     pub shortcuts: Vec<DictationShortcutView>,
 }
 
@@ -308,6 +310,10 @@ pub struct DictationInput {
     pub paste_key: Option<PasteKey>,
     #[serde(default)]
     pub history_size: Option<usize>,
+    #[serde(default)]
+    pub restore_clipboard: Option<bool>,
+    #[serde(default)]
+    pub notify_ready: Option<bool>,
     #[serde(default)]
     pub shortcuts: Option<DictationShortcuts>,
 }
@@ -1697,6 +1703,8 @@ impl AppState {
                 enabled: config.dictation.enabled,
                 paste_key: config.dictation.paste_key,
                 history_size: config.dictation.history_size,
+                restore_clipboard: config.dictation.restore_clipboard,
+                notify_ready: config.dictation.notify_ready,
                 shortcuts: DictationAction::all()
                     .into_iter()
                     .map(|action| {
@@ -1797,6 +1805,12 @@ impl AppState {
             }
             if let Some(size) = dictation.history_size {
                 next.dictation.history_size = size;
+            }
+            if let Some(restore) = dictation.restore_clipboard {
+                next.dictation.restore_clipboard = restore;
+            }
+            if let Some(notify) = dictation.notify_ready {
+                next.dictation.notify_ready = notify;
             }
             if let Some(shortcuts) = dictation.shortcuts {
                 next.dictation.shortcuts = shortcuts.normalized();
@@ -3084,6 +3098,7 @@ mod tests {
         assert!(view.dictation.enabled);
         assert_eq!(view.dictation.paste_key, PasteKey::ShiftInsert);
         assert_eq!(view.dictation.history_size, 20);
+        assert!(view.dictation.restore_clipboard && view.dictation.notify_ready);
         assert_eq!(view.dictation.shortcuts.len(), 10);
         assert_eq!(view.dictation.shortcuts[0].keys, "Ctrl+Alt+1");
         assert_eq!(view.dictation.shortcuts[0].registration, None);
@@ -3100,6 +3115,8 @@ mod tests {
         input.dictation = Some(DictationInput {
             paste_key: Some(PasteKey::CtrlShiftV),
             history_size: Some(5),
+            restore_clipboard: Some(false),
+            notify_ready: Some(false),
             shortcuts: Some(
                 serde_json::from_str(
                     r#"{"dictate-raw": " Ctrl+Alt+F1 ", "dictate-2": "Ctrl+Alt+2"}"#,
@@ -3112,6 +3129,7 @@ mod tests {
         let saved = Config::load(&dir.join("config.json")).dictation;
         assert_eq!(saved.paste_key, PasteKey::CtrlShiftV);
         assert_eq!(saved.history_size, 5);
+        assert!(!saved.restore_clipboard && !saved.notify_ready);
         assert!(saved.enabled);
         assert_eq!(saved.shortcuts.get(DictationAction::Raw), "Ctrl+Alt+F1");
         assert_eq!(
