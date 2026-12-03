@@ -25,6 +25,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   `⌘⇧D` on macOS); Settings → Meetings → "When the meeting changes" picks By origin, Split, Ask or
   Ignore (holetz/eclume#401).
 
+### Security
+
+- The recording queue's bundled SQLite moves to 3.54 (rusqlite 0.41), past CVE-2026-119375
+  (RUSTSEC-2026-0459), and the `cookie` and `url` libraries to their fixed releases
+  (RUSTSEC-2026-0594, RUSTSEC-2026-0592) (holetz/eclume#425).
+
 ## [0.6.0] - 2026-11-06
 
 ### Adicionado
