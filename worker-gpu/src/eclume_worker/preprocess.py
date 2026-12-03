@@ -38,12 +38,11 @@ _STDERR_TAIL = 600
 # Tolerance (s) for a silence to "start at the start" or "end at the end".
 _EDGE_S = 0.05
 # Compaction works on frames of this many samples (10 ms at 16 kHz): cuts land on that grid, so the
-# time map is exact and `aselect` picks whole frames by index.
+# time map is exact and the kept frames are copied whole by index.
 _FRAME_SAMPLES = 160
 _FRAME_MS = _FRAME_SAMPLES * 1000 // SAMPLE_RATE
-# Above this many kept pieces, the `aselect` expression goes to a filter script file instead of the
-# command line.
-_INLINE_PIECES = 500
+# The most samples the compaction reads at once (2 MB of pcm_s16le).
+_COPY_CHUNK_SAMPLES = 1 << 20
 
 _SILENCE_START = re.compile(r"silence_start: (-?[\d.]+)")
 _SILENCE_END = re.compile(r"silence_end: (-?[\d.]+)")
@@ -398,30 +397,41 @@ def _kept_frames(
     return kept, cuts
 
 
-def _select_filter(kept: list[tuple[int, int]]) -> str:
-    expr = "+".join(f"between(n,{first},{end - 1})" for first, end in kept)
-    return f"asetnsamples=n={_FRAME_SAMPLES}:p=0,aselect='{expr}',asetpts=N/SR/TB"
+def _copy_frames(source: Path, target: Path, kept: list[tuple[int, int]]) -> None:
+    """Copy the kept frame ranges of `source` into `target`, in order, with the same WAV params.
+
+    Frame `[first, end)` is sample `[first * _FRAME_SAMPLES, end * _FRAME_SAMPLES)`, clipped to the
+    file (its last frame may be short). Read in chunks of at most `_COPY_CHUNK_SAMPLES`, so memory is
+    bounded whatever the recording's length or number of cuts.
+    """
+    with wave.open(str(source), "rb") as reader, wave.open(str(target), "wb") as writer:
+        writer.setparams(reader.getparams())
+        total = reader.getnframes()
+        for first, end in kept:
+            position, stop = first * _FRAME_SAMPLES, min(end * _FRAME_SAMPLES, total)
+            if position >= stop:
+                continue
+            reader.setpos(position)
+            while position < stop:
+                count = min(_COPY_CHUNK_SAMPLES, stop - position)
+                writer.writeframesraw(reader.readframes(count))
+                position += count
 
 
-def _keep_only(paths: list[Path], kept: list[tuple[int, int]], timeout: float) -> str | None:
-    """Rewrite every file with only the kept frames; swap them all at the end, or none (the error)."""
-    graph = _select_filter(kept)
-    script = paths[0].with_name("compact.af")
-    if len(kept) > _INLINE_PIECES:
-        script.write_text(graph)
-        filter_args = ["-filter_script:a", str(script)]
-    else:
-        filter_args = ["-af", graph]
+def _keep_only(paths: list[Path], kept: list[tuple[int, int]]) -> str | None:
+    """Rewrite every file with only the kept frames; swap them all at the end, or none (the error).
+
+    The files are always the 16 kHz mono `pcm_s16le` WAVs this module wrote, so the frames are copied
+    sample for sample with `wave`: no filter graph whose size grows with the number of cuts.
+    """
     compacted = [path.with_name(path.stem + ".compact.wav") for path in paths]
     try:
         for path, target in zip(paths, compacted, strict=True):
-            result = _run("-y", *_input(path, _WAV), *filter_args, "-c:a", "pcm_s16le", str(target), timeout=timeout)
-            if result.returncode != 0:
-                for leftover in compacted:
-                    leftover.unlink(missing_ok=True)
-                return _tail(result.stderr)
-    finally:
-        script.unlink(missing_ok=True)
+            _copy_frames(path, target, kept)
+    except (OSError, wave.Error, EOFError) as error:
+        for leftover in compacted:
+            leftover.unlink(missing_ok=True)
+        return _tail(str(error) or type(error).__name__)
     for path, target in zip(paths, compacted, strict=True):
         target.replace(path)
     return None
@@ -453,7 +463,7 @@ def _compact(paths: list[Path], config: dict[str, Any], timeout: float) -> tuple
         return [], {"step": "compact_silence", "state": "skipped", "reason": "no_silence", "params": params}
     if not kept:
         return [], {"step": "compact_silence", "state": "skipped", "reason": "all_silence", "params": params}
-    error = _keep_only(paths, kept, timeout)
+    error = _keep_only(paths, kept)
     if error is not None:
         return [], {"step": "compact_silence", "state": "failed", "error": error, "params": params}
     removed = (total - sum(end - first for first, end in kept)) * _FRAME_MS

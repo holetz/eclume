@@ -65,6 +65,9 @@ v1) has its own line and each entry cites it.
   open is charged its full duration until it closes. A long, mostly silent recording no longer
   holds the account's next recordings for a day, and the held recording's "resumes at" follows the
   same charge (#438).
+- Silence compaction no longer fails with out-of-memory on long recordings with hundreds of
+  pauses: the GPU worker copies the kept audio directly instead of building one ffmpeg filter
+  expression per cut, so the recordings compaction exists for are now compacted (#448).
 
 ### Changed
 
