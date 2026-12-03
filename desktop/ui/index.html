@@ -75,6 +75,9 @@
               <span data-i18n="note.marker">Marker</span><kbd id="shortcut-marker"></kbd>
             </button>
             <span class="marker-count" id="count-markers"></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="split" hidden>
+              <span data-i18n="home.split">Split recording</span><kbd id="shortcut-split"></kbd>
+            </button>
           </div>
           <div class="field" id="note-marker" hidden>
             <label for="note-marker-text" id="note-marker-label"></label>
@@ -120,6 +123,17 @@
         <div class="row">
           <button type="button" class="btn btn-primary" id="guard-keep" data-i18n="home.guardKeep">Keep recording</button>
           <button type="button" class="btn btn-secondary" id="guard-stop" data-i18n="home.guardStop">Stop now</button>
+        </div>
+      </div>
+
+      <div class="tray-section" id="split-question" hidden>
+        <div class="alert alert-warning">
+          <span class="alert-title" data-i18n="home.splitTitle">Looks like a different meeting</span>
+          <span id="split-text"></span>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" id="split-do" data-i18n="home.splitDo">Split</button>
+          <button type="button" class="btn btn-secondary" id="split-keep" data-i18n="home.splitKeep">Keep</button>
         </div>
       </div>
 
@@ -377,6 +391,24 @@
           <div class="list" id="apps"></div>
           <span class="text-muted small"
             data-i18n="settings.meetingStopHint">Automatic recording stops when the meeting ends. A recording you start continues until you stop it.</span
+          >
+        </div>
+        <div class="tray-section tray-section-list" id="change-settings">
+          <div class="list">
+            <div class="list-row">
+              <span class="list-row-title" data-i18n="settings.onChange">When the meeting changes</span>
+              <span class="list-row-actions">
+                <span class="seg" role="radiogroup" aria-label="When the meeting changes" data-i18n-aria-label="settings.onChange" id="on-change">
+                  <label class="seg-opt"><input type="radio" name="on-change" value="by_origin" /><span data-i18n="settings.onChangeOption.by_origin">By origin</span></label>
+                  <label class="seg-opt"><input type="radio" name="on-change" value="split" /><span data-i18n="settings.onChangeOption.split">Split</span></label>
+                  <label class="seg-opt"><input type="radio" name="on-change" value="ask" /><span data-i18n="settings.onChangeOption.ask">Ask</span></label>
+                  <label class="seg-opt"><input type="radio" name="on-change" value="ignore" /><span data-i18n="settings.onChangeOption.ignore">Ignore</span></label>
+                </span>
+              </span>
+            </div>
+          </div>
+          <span class="text-muted small" id="on-change-hint"
+            data-i18n="settings.onChangeHint.by_origin">Automatic recordings split into one per meeting; a recording you started asks first. A marker always goes where the meeting changed.</span
           >
         </div>
         <div class="tray-section tray-section-list" id="guard-settings">

@@ -102,7 +102,8 @@ export default {
     "shortcut": {
       "record": "Iniciar ou parar a gravação",
       "note": "Nova nota",
-      "marker": "Adicionar marcador"
+      "marker": "Adicionar marcador",
+      "split": "Dividir a gravação"
     }
   },
   "home": {
@@ -123,6 +124,12 @@ export default {
     "guardText": "{reason} · para em {minutes} min",
     "guardKeep": "Continuar gravando",
     "guardStop": "Parar agora",
+    "split": "Dividir gravação",
+    "splitTitle": "Parece outra reunião",
+    "splitText": "Dividir a gravação?",
+    "splitTextTitled": "{title} · Dividir a gravação?",
+    "splitDo": "Dividir",
+    "splitKeep": "Manter",
     "uploadQueue": "Fila de envio",
     "today": "Hoje, {time}",
     "yesterday": "Ontem, {time}",
@@ -288,6 +295,19 @@ export default {
     "guardMeetingOver": "Depois que a reunião acaba",
     "guardSilence": "Sem voz",
     "guardMaxHours": "Mais longa que",
+    "onChange": "Quando a reunião muda",
+    "onChangeOption": {
+      "by_origin": "Pela origem",
+      "split": "Dividir",
+      "ask": "Perguntar",
+      "ignore": "Ignorar"
+    },
+    "onChangeHint": {
+      "by_origin": "Gravações automáticas viram uma por reunião; uma gravação que você iniciou pergunta antes. Um marcador sempre fica onde a reunião mudou.",
+      "split": "Sempre divide em uma gravação por reunião. Um marcador sempre fica onde a reunião mudou.",
+      "ask": "Sempre pergunta antes de dividir. Um marcador sempre fica onde a reunião mudou.",
+      "ignore": "Mantém uma gravação; só um marcador fica onde a reunião mudou."
+    },
     "sources": "Fontes",
     "microphone": "Microfone",
     "systemAudio": "Áudio do sistema",
@@ -471,7 +491,8 @@ export default {
     "shortcut": {
       "record": "Iniciar ou parar a gravação",
       "note": "Nova nota",
-      "marker": "Adicionar marcador"
+      "marker": "Adicionar marcador",
+      "split": "Dividir a gravação"
     },
     "registration": {
       "in_use": "Em uso por outro app",

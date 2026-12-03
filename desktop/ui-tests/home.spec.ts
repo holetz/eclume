@@ -84,6 +84,43 @@ test("Stop now on the forgotten-recording question stops the recording", async (
   expect(await calls(page)).toContainEqual({ command: 'answer_guard', args: { keep: false } })
 })
 
+test("Split recording sits beside the marker while recording a meeting, never a voice note", async ({ open }) => {
+  const page = await open('isRecording')
+  const split = page.locator('#split')
+  await expect(split).toBeVisible()
+  await expect(split).toContainText('Dividir gravação')
+  await expect(page.locator('#shortcut-split')).toHaveText('Ctrl+Alt+S')
+  await split.click()
+  await expect(page.locator('#record')).toHaveAttribute('aria-pressed', 'true')
+  expect(await calls(page)).toContainEqual({ command: 'split_recording', args: null })
+})
+
+test("a voice note has no Split recording", async ({ open }) => {
+  const page = await open('note')
+  await expect(page.locator('#record')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('#split')).toBeHidden()
+})
+
+test("the meeting change question offers Split and Keep", async ({ open }) => {
+  const page = await open('split')
+  const question = page.locator('#split-question')
+  await expect(question).toBeVisible()
+  await expect(question.locator('.alert-title')).toHaveText('Parece outra reunião')
+  await expect(page.locator('#split-text')).toHaveText('Budget review · Dividir a gravação?')
+  await expect(page.locator('#split-do')).toHaveText('Dividir')
+  await page.locator('#split-keep').click()
+  await expect(question).toBeHidden()
+  expect(await calls(page)).toContainEqual({ command: 'answer_split', args: { split: false } })
+})
+
+test("Split on the meeting change question splits and keeps recording", async ({ open }) => {
+  const page = await open('split')
+  await page.locator('#split-do').click()
+  await expect(page.locator('#split-question')).toBeHidden()
+  await expect(page.locator('#record')).toHaveAttribute('aria-pressed', 'true')
+  expect(await calls(page)).toContainEqual({ command: 'answer_split', args: { split: true } })
+})
+
 test("the queue shows vocabulary badges, voice note, import and visible error", async ({ open }) => {
   const page = await open('queue')
   const rows = page.locator('#queue li')

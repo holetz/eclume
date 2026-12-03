@@ -144,6 +144,20 @@ test("Meetings: Stop forgotten recordings starts on with 3 min, 15 min and 4 h, 
   expect((await lastInput(page)).guard).toEqual({ enabled: false, meeting_over_minutes: 3, silence_minutes: null, max_hours: 8 })
 })
 
+test("Meetings: When the meeting changes starts By origin and saves immediately", async ({ open }) => {
+  const page = await open()
+  await page.locator('#open-settings').click()
+  await page.locator('[data-tab="meetings"]').click()
+  await expect(page.locator('#on-change .seg-opt')).toHaveText(['Pela origem', 'Dividir', 'Perguntar', 'Ignorar'])
+  await expect(page.locator('input[name="on-change"][value="by_origin"]')).toBeChecked()
+  await expect(page.locator('#on-change-hint')).toContainText('Gravações automáticas viram uma por reunião')
+
+  await page.locator('#on-change .seg-opt', { hasText: 'Perguntar' }).click()
+  await expect(page.locator('input[name="on-change"][value="ask"]')).toBeChecked()
+  await expect.poll(async () => (await lastInput(page)).on_change).toBe('ask')
+  await expect(page.locator('#on-change-hint')).toHaveText('Sempre pergunta antes de dividir. Um marcador sempre fica onde a reunião mudou.')
+})
+
 test("Storage: three retention choices, local folder, space and retry", async ({ open }) => {
   const page = await open()
   await page.locator('#open-settings').click()

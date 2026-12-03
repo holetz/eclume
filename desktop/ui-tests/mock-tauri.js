@@ -79,6 +79,7 @@
         meeting: null,
         pending_ask: null,
         pending_guard: null,
+        pending_split: null,
         counts: { recording: 0, pending: 0, syncing: 0, synced: 3, failed: 0 },
         web_url: "https://192.0.2.10:8443",
         notice: null,
@@ -131,6 +132,7 @@
         mirror_transcripts: true,
         note_silence_s: 4,
         guard: { enabled: true, meeting_over_minutes: 3, silence_minutes: 15, max_hours: 4 },
+        on_change: "by_origin",
       },
       mirror: { running: false, last_sync_ms: null, last_error: null, last: null },
       recent: { items: [], fetched_at: now, error: null },
@@ -237,6 +239,11 @@
     guard(e) {
       scenarios.isRecording(e);
       e.status.pending_guard = { condition: "no_voice", reason: "no voice for 15 min", stops_in_ms: 95_000 };
+    },
+    split(e) {
+      scenarios.isRecording(e);
+      Object.assign(e.status, { recording_auto: false, recording_app: null, recording_kind: "meeting" });
+      e.status.pending_split = { app: { app: "teams", label: "Microsoft Teams" }, title: "Budget review" };
     },
     prompt(e) {
       e.status.meeting = { app: "zoom", label: "Zoom" };
@@ -387,6 +394,17 @@
       }
       return null;
     },
+    split_recording(e) {
+      if (e.status.status !== "recording" || e.status.recording_kind === "note") throw "Nenhuma gravação em andamento";
+      e.splits = (e.splits ?? 0) + 1;
+      Object.assign(e.status, { recording_id: `parte-${e.splits}`, recording_started_at: Date.now(), marker_count: 0, last_marker: null, pending_split: null });
+      return null;
+    },
+    answer_split(e, { split }) {
+      e.status.pending_split = null;
+      if (split) commands.split_recording(e);
+      return null;
+    },
     toggle_recording(e) {
       if (e.status.status === "recording") {
         Object.assign(e.status, { status: "idle", recording_id: null, recording_started_at: null, recording_auto: false, recording_app: null });
@@ -483,6 +501,7 @@
         mirror_dir: mirrorDir,
         mirror_transcripts: input.mirror_transcripts ?? e.settings.mirror_transcripts,
         guard,
+        on_change: input.on_change ?? e.settings.on_change,
         shortcuts: input.shortcuts
           ? e.settings.shortcuts.map((a) => ({ ...a, keys: input.shortcuts[a.action] }))
           : e.settings.shortcuts,
