@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Adicionado
 
 - Push-to-talk dictation: hold `Ctrl+Alt+1` and speak to paste the raw text into the app in focus,
