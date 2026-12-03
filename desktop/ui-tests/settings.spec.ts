@@ -120,6 +120,30 @@ test("policy changes, disabling detection and restoring defaults save immediatel
   })
 })
 
+test("Meetings: Stop forgotten recordings starts on with 3 min, 15 min and 4 h, and saves immediately", async ({ open }) => {
+  const page = await open()
+  await page.locator('#open-settings').click()
+  await page.locator('[data-tab="meetings"]').click()
+  await expect(page.locator('#guard-enabled')).toBeChecked()
+  const rows = page.locator('#guard-thresholds .list-row')
+  await expect(rows.locator('.list-row-title')).toHaveText(['Depois que a reunião acaba', 'Sem voz', 'Mais longa que'])
+  await expect(page.locator('#guard-meeting-over .seg-opt')).toHaveText(['3 min', '5 min', '10 min', 'Nunca'])
+  await expect(page.locator('input[name="guard-meeting-over"][value="3"]')).toBeChecked()
+  await expect(page.locator('input[name="guard-silence"][value="15"]')).toBeChecked()
+  await expect(page.locator('input[name="guard-max-hours"][value="4"]')).toBeChecked()
+
+  await page.locator('#guard-silence .seg-opt', { hasText: 'Nunca' }).click()
+  await expect(page.locator('input[name="guard-silence"][value="never"]')).toBeChecked()
+  expect((await lastInput(page)).guard).toEqual({ enabled: true, meeting_over_minutes: 3, silence_minutes: null, max_hours: 4 })
+  await page.locator('#guard-max-hours .seg-opt', { hasText: '8 h' }).click()
+  await expect.poll(async () => ((await lastInput(page)).guard as { max_hours: number }).max_hours).toBe(8)
+
+  await page.locator('.switch', { hasText: 'Parar gravações esquecidas' }).click()
+  await expect(page.locator('#guard-enabled')).not.toBeChecked()
+  await expect(page.locator('#guard-thresholds')).toBeHidden()
+  expect((await lastInput(page)).guard).toEqual({ enabled: false, meeting_over_minutes: 3, silence_minutes: null, max_hours: 8 })
+})
+
 test("Storage: three retention choices, local folder, space and retry", async ({ open }) => {
   const page = await open()
   await page.locator('#open-settings').click()

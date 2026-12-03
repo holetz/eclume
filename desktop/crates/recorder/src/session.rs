@@ -10,11 +10,12 @@
 //! (reopening it in the background would hit mobile restrictions), and audio time
 //! ([`Progress::position_ms`]) only advances while recording.
 //!
-//! A voice note passes mixed samples through [`SilenceDetector`]: the loop ends automatically
-//! after the configured silence, or when there was no speech, and [`Progress`] reports why.
+//! Mixed samples pass through [`SilenceDetector`]. A voice note ends automatically after the
+//! configured silence, or when there was no speech, and [`Progress`] reports why; a meeting never
+//! ends on it, and only reports the silence since the last voice ([`Progress::silence_ms`]).
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -122,6 +123,8 @@ pub struct Progress {
     reason: AtomicU8,
     /// Silence remaining before the voice note stops; `u64::MAX` when not counting.
     stops_in_ms: AtomicU64,
+    /// Audio time since the last sustained voice in the mix (since the start without any).
+    silence_ms: AtomicU64,
     meter: Mutex<[f32; METER_BARS]>,
     paused: AtomicBool,
     /// RMS level of the last mixed segment, as `f32` bits.
@@ -138,6 +141,7 @@ impl Default for Progress {
             samples: AtomicU64::new(0),
             reason: AtomicU8::new(0),
             stops_in_ms: AtomicU64::new(u64::MAX),
+            silence_ms: AtomicU64::new(0),
             meter: Mutex::new([0.0; METER_BARS]),
             paused: AtomicBool::new(false),
             level: AtomicU32::new(0),
@@ -164,7 +168,7 @@ impl Progress {
         f32::from_bits(self.level.load(Ordering::Acquire))
     }
 
-    /// The voice note's latest levels, from 0 to 1 (empty for a meeting).
+    /// The detector's latest levels, from 0 to 1 (the window shows them only for a voice note).
     pub fn meter(&self) -> [f32; METER_BARS] {
         self.meter.lock().map_or([0.0; METER_BARS], |meter| *meter)
     }
@@ -175,6 +179,12 @@ impl Progress {
             u64::MAX => None,
             ms => Some(ms),
         }
+    }
+
+    /// Audio time, in ms, since the last sustained voice in the mixed samples (the remote side
+    /// of a call included); since the start while there has been none.
+    pub fn silence_ms(&self) -> i64 {
+        i64::try_from(self.silence_ms.load(Ordering::Acquire)).unwrap_or(i64::MAX)
     }
 
     /// State of each lane, in source order: a lane in [`SourceState::Reconnecting`] delivers
@@ -231,6 +241,8 @@ impl Progress {
             self.set_level(rms(samples));
         }
         if let Some(detector) = detector {
+            self.silence_ms
+                .store(detector.silence_ms(), Ordering::Release);
             if let Ok(mut meter) = self.meter.lock() {
                 *meter = detector.meter();
             }
@@ -287,8 +299,12 @@ pub fn start(
 
     let stop = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(Progress::default());
-    let detector =
-        (options.kind == Kind::Note).then(|| SilenceDetector::new(options.stop_after_silence));
+    // A meeting runs the detector without a stop (`None` never emits an event), only to track
+    // the silence since the last voice.
+    let detector = Some(SilenceDetector::new(match options.kind {
+        Kind::Note => options.stop_after_silence,
+        _ => None,
+    }));
     let worker = {
         let stop = Arc::clone(&stop);
         let progress = Arc::clone(&progress);
@@ -418,6 +434,27 @@ pub struct Closed {
 impl Closed {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Drops the audio after `at_ms`, page-granular ([`crate::encode::truncate`]), for a
+    /// recording stopped long after its useful part ended: writes a separate file, re-reads it
+    /// and renames it over the recording. Keeps the original on any error, or when the cut falls
+    /// in the last page.
+    pub fn trim_to(mut self, at_ms: i64) -> Self {
+        match trim_file(&self.final_path, at_ms) {
+            Ok(Some((duration_ms, bytes))) => {
+                log::info!(
+                    "recording {} trimmed from {} ms to {duration_ms} ms",
+                    self.id,
+                    self.duration_ms
+                );
+                self.duration_ms = duration_ms;
+                self.bytes = bytes;
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("recording {} kept whole, trim failed: {err:#}", self.id),
+        }
+        self
     }
 
     /// Delivers the closed recording to the queue: `pending`, with `interrupted` if recording
@@ -559,6 +596,38 @@ pub fn recover_orphans(queue: &Queue, live: &[&str]) -> Result<Vec<QueuedRecordi
         log::warn!("recording {} recovered (interrupted)", rec.id);
     }
     Ok(recovered)
+}
+
+/// [`Closed::trim_to`] on disk: the trimmed copy goes to `<id>.ogg.trim`, is synced, re-read
+/// and renamed over `path`. Returns the new duration and size, or `None` when nothing was
+/// dropped; the copy never survives a failure.
+fn trim_file(path: &Path, at_ms: i64) -> Result<Option<(i64, i64)>> {
+    let temp = path.with_extension("ogg.trim");
+    let result = (|| -> Result<Option<(i64, i64)>> {
+        let input = BufReader::new(File::open(path)?);
+        let output = BufWriter::new(File::create(&temp)?);
+        let Some((duration_ms, output)) = crate::encode::truncate(input, output, at_ms)? else {
+            return Ok(None);
+        };
+        let file = output
+            .into_inner()
+            .map_err(|err| anyhow!("failed to flush the trimmed copy: {}", err.error()))?;
+        file.sync_all()?;
+        drop(file);
+        let reread = crate::encode::duration_ms(BufReader::new(File::open(&temp)?))?;
+        if reread != duration_ms {
+            return Err(anyhow!(
+                "the trimmed copy reads {reread} ms, expected {duration_ms} ms"
+            ));
+        }
+        rename_retrying(&temp, path)?;
+        let bytes = i64::try_from(std::fs::metadata(path)?.len())?;
+        Ok(Some((duration_ms, bytes)))
+    })();
+    if !matches!(result, Ok(Some(_))) {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Renames the `.part`, retrying while the OS refuses (see [`RENAME_ATTEMPTS`]).
@@ -1066,6 +1135,95 @@ mod tests {
         assert_eq!(active.progress().stop_reason(), Some(StopReason::NoSpeech));
         assert!(active.progress().meter().iter().all(|bar| *bar == 0.0));
         active.stop(&queue).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn meeting_reports_silence_since_last_voice_and_never_stops_on_it() {
+        let dir = temp_dir("reuniao-silencio");
+        let queue = Queue::open_in_memory().unwrap();
+        // Speech until 1 s (last burst until 0.9 s), then 5 s of digital silence.
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(1_000, 6_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let progress = active.progress();
+        assert_eq!(progress.stop_reason(), Some(StopReason::SourcesEnded));
+        let silence = progress.silence_ms();
+        assert!(
+            (4_900..=5_300).contains(&silence),
+            "{silence} ms of silence"
+        );
+        active.stop(&queue).unwrap();
+
+        // Voice up to the end: the silence stays short.
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(3_000, 3_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let silence = active.progress().silence_ms();
+        assert!(silence <= 300, "{silence} ms of silence");
+        active.stop(&queue).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closed_meeting_trims_its_silent_tail_before_delivery() {
+        let dir = temp_dir("reuniao-corte");
+        let queue = Queue::open_in_memory().unwrap();
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(1_000, 6_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let rec = active
+            .close()
+            .unwrap()
+            .trim_to(1_000)
+            .deliver(&queue)
+            .unwrap();
+        let duration = rec.duration_ms.unwrap();
+        assert!((1_000..=2_100).contains(&duration), "{duration} ms kept");
+        let on_disk = crate::encode::duration_ms(BufReader::new(File::open(&rec.path).unwrap()));
+        assert_eq!(on_disk.unwrap(), duration);
+        assert_eq!(
+            rec.bytes.unwrap(),
+            i64::try_from(std::fs::metadata(&rec.path).unwrap().len()).unwrap()
+        );
+        assert!(!rec.path.with_extension("ogg.trim").exists());
+
+        // A cut past the end keeps the recording whole.
+        let source: Vec<Box<dyn AudioSource>> = vec![Box::new(voice_then_silence(1_000, 3_000))];
+        let active = start(
+            &RecorderConfig::new(&dir),
+            &queue,
+            source,
+            StartOptions::MEETING,
+        )
+        .unwrap();
+        wait_finished(&active);
+        let rec = active
+            .close()
+            .unwrap()
+            .trim_to(60_000)
+            .deliver(&queue)
+            .unwrap();
+        let duration = rec.duration_ms.unwrap();
+        assert!((2_900..=3_100).contains(&duration), "{duration} ms kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -251,6 +251,12 @@ pub fn answer_meeting(app: AppHandle, record: bool) {
     crate::auto::answer(&app, record);
 }
 
+/// The window's answer to the forgotten-recording question: keep recording or stop now.
+#[tauri::command]
+pub fn answer_guard(app: AppHandle, keep: bool) {
+    crate::answer_guard(&app, keep);
+}
+
 /// System microphones for the Audio tab.
 #[derive(serde::Serialize)]
 pub struct MicDevices {

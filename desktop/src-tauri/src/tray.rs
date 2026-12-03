@@ -27,6 +27,8 @@ const MENU_MARKER: &str = "marker";
 const MENU_IMPORT: &str = "import";
 const MENU_ASK_RECORD: &str = "ask-record";
 const MENU_ASK_IGNORE: &str = "ask-ignore";
+const MENU_GUARD_KEEP: &str = "guard-keep";
+const MENU_GUARD_STOP: &str = "guard-stop";
 const MENU_OPEN_WEB: &str = "open-web";
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
@@ -46,6 +48,8 @@ struct MenuHandles {
     toggle: MenuItem<Wry>,
     /// The question currently shown in the menu.
     ask: Option<AppKey>,
+    /// The forgotten-recording question is shown in the menu.
+    guard: bool,
     /// The menu has the Add marker item (only while recording).
     recording: bool,
     /// The shortcuts shown as accelerators.
@@ -144,11 +148,13 @@ fn recent_lines(section: &TraySection, locale: Locale) -> Vec<MenuLine> {
 
 /// Menu lines, as in the DS "Tray menu" frame: status line, record, new voice note,
 /// marker (only while recording), import, Recent section (when enabled), open eclume, open the
-/// web library and quit. The detected meeting question adds two items just below the status.
-/// Recent stays below the actions to avoid moving Start recording.
+/// web library and quit. The detected meeting question adds two items just below the status, and
+/// so does the forgotten-recording question (`guard`: Keep recording, Stop now). Recent stays
+/// below the actions to avoid moving Start recording.
 pub fn menu_lines(
     ask: Option<AppKey>,
     recording: bool,
+    guard: bool,
     shortcuts: &Shortcuts,
     recent: Option<&TraySection>,
     locale: Locale,
@@ -168,6 +174,11 @@ pub fn menu_lines(
             None,
         ));
         lines.push(item(MENU_ASK_IGNORE, texts.ignore, None));
+    }
+    if guard && recording {
+        lines.push(MenuLine::Separator);
+        lines.push(item(MENU_GUARD_KEEP, texts.guard_keep, None));
+        lines.push(item(MENU_GUARD_STOP, texts.guard_stop, None));
     }
     lines.push(MenuLine::Separator);
     let status = if recording {
@@ -232,6 +243,7 @@ fn build_menu(
     app: &AppHandle,
     ask: Option<AppKey>,
     recording: bool,
+    guard: bool,
     shortcuts: &Shortcuts,
     recent: Option<TraySection>,
     locale: Locale,
@@ -239,7 +251,7 @@ fn build_menu(
     let menu = Menu::new(app)?;
     let mut status = None;
     let mut toggle = None;
-    for line in menu_lines(ask, recording, shortcuts, recent.as_ref(), locale) {
+    for line in menu_lines(ask, recording, guard, shortcuts, recent.as_ref(), locale) {
         match line {
             MenuLine::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
             MenuLine::Submenu { id, label, items } => {
@@ -269,6 +281,7 @@ fn build_menu(
             status: status.expect("the menu always has a status line"),
             toggle: toggle.expect("the menu always has record"),
             ask,
+            guard,
             recording,
             shortcuts: shortcuts.clone(),
             icon: None,
@@ -281,7 +294,7 @@ fn build_menu(
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let shortcuts = app.state::<AppState>().shortcuts().unwrap_or_default();
     let locale = app.state::<AppState>().locale().unwrap_or(Locale::En);
-    let (menu, handles) = build_menu(app, None, false, &shortcuts, None, locale)?;
+    let (menu, handles) = build_menu(app, None, false, false, &shortcuts, None, locale)?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(TrayIconState::Idle)?)
         .tooltip(crate::APP_NAME)
@@ -337,6 +350,8 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         MENU_IMPORT => crate::import::pick_from_tray(app),
         MENU_ASK_RECORD => crate::auto::answer(app, true),
         MENU_ASK_IGNORE => crate::auto::answer(app, false),
+        MENU_GUARD_KEEP => crate::answer_guard(app, true),
+        MENU_GUARD_STOP => crate::answer_guard(app, false),
         MENU_OPEN_WEB => {
             if let Err(err) = crate::open_web(app, &app.state::<AppState>()) {
                 log::error!("{err:#}");
@@ -430,6 +445,7 @@ fn apply(app: &AppHandle) {
     let line = status_line(&view, now);
     let ask = view.pending_ask.map(|a| a.app);
     let recording = view.status == AppStatus::Recording;
+    let guard = view.pending_guard.is_some();
     let shortcuts = app.state::<AppState>().shortcuts().unwrap_or_default();
     // The same local queue and panel snapshot; on failure, keep the section already in the menu.
     let recent = crate::recent::tray_section(app).unwrap_or_else(|err| {
@@ -438,13 +454,14 @@ fn apply(app: &AppHandle) {
     });
     let result = (|| -> tauri::Result<()> {
         if menu.ask != ask
+            || menu.guard != guard
             || menu.recording != recording
             || menu.shortcuts != shortcuts
             || menu.recent != recent
             || menu.locale != view.locale
         {
             let (next, next_handles) =
-                build_menu(app, ask, recording, &shortcuts, recent, view.locale)?;
+                build_menu(app, ask, recording, guard, &shortcuts, recent, view.locale)?;
             handles.tray.set_menu(Some(next))?;
             *menu = next_handles;
         }
@@ -502,8 +519,9 @@ pub fn note_title(view: &StatusView, now_ms: i64) -> Option<String> {
     ))
 }
 
-/// The menu status line: state, app and recording mode (or voice note time), the meeting
-/// awaiting a response and how many recordings still need to sync.
+/// The menu status line: state, app and recording mode (or voice note time), the
+/// forgotten-recording question, the meeting awaiting a response and how many recordings still
+/// need to sync.
 pub fn status_line(view: &StatusView, now_ms: i64) -> String {
     let texts = view.locale.texts();
     let mut parts = vec![view.status.label(view.locale).to_string()];
@@ -523,6 +541,9 @@ pub fn status_line(view: &StatusView, now_ms: i64) -> String {
             0 => {}
             1 => parts.push(fill(texts.markers_one, &[("count", "1")])),
             n => parts.push(fill(texts.markers_other, &[("count", &n.to_string())])),
+        }
+        if let Some(question) = &view.pending_guard {
+            parts.push(format!("{} {}", texts.guard_title, question.reason));
         }
     } else if let Some(ask) = view.pending_ask {
         parts.push(fill(texts.meeting_detected, &[("app", ask.label)]));
@@ -603,6 +624,7 @@ mod tests {
             connection: crate::config::Connection::Account,
             account: None,
             mic_lost: false,
+            pending_guard: None,
         }
     }
 
@@ -618,6 +640,7 @@ mod tests {
         );
         let lines = menu_lines(
             Some(AppKey::Zoom),
+            false,
             false,
             &Shortcuts::default(),
             None,
@@ -683,6 +706,36 @@ mod tests {
     }
 
     #[test]
+    fn tray_shows_the_guard_question() {
+        let mut asking = view(AppStatus::Recording, 0);
+        asking.locale = Locale::En;
+        asking.pending_guard = Some(crate::state::GuardQuestion {
+            condition: eclume_detect::Condition::NoVoice,
+            reason: "no voice for 15 min".into(),
+            stops_in_ms: 90_000,
+        });
+        assert_eq!(
+            status_line(&asking, 0),
+            "Recording · Still recording? no voice for 15 min"
+        );
+        let lines = menu_lines(None, true, true, &Shortcuts::default(), None, Locale::En);
+        assert_eq!(
+            labels(&lines)[..4],
+            ["Idle", "—", "Keep recording", "Stop now"]
+        );
+        // Without a recording the question never shows.
+        assert!(!labels(&menu_lines(
+            None,
+            false,
+            true,
+            &Shortcuts::default(),
+            None,
+            Locale::En
+        ))
+        .contains(&"Keep recording".to_string()));
+    }
+
+    #[test]
     fn tray_shows_voice_note_time() {
         let mut note = view(AppStatus::Recording, 0);
         note.recording_kind = Some(Kind::Note);
@@ -728,7 +781,14 @@ mod tests {
             marker: "Ctrl+Alt+M".into(),
         };
         assert_eq!(
-            labels(&menu_lines(None, false, &shortcuts, None, Locale::PtBr)),
+            labels(&menu_lines(
+                None,
+                false,
+                false,
+                &shortcuts,
+                None,
+                Locale::PtBr
+            )),
             [
                 "Ocioso",
                 "—",
@@ -742,7 +802,14 @@ mod tests {
                 "Sair [CmdOrCtrl+Q]",
             ]
         );
-        let recording = menu_lines(Some(AppKey::Zoom), true, &shortcuts, None, Locale::PtBr);
+        let recording = menu_lines(
+            Some(AppKey::Zoom),
+            true,
+            false,
+            &shortcuts,
+            None,
+            Locale::PtBr,
+        );
         assert_eq!(
             labels(&recording)[..8],
             [
@@ -799,7 +866,7 @@ mod tests {
                 },
             ],
         };
-        let lines = menu_lines(None, false, &shortcuts, Some(&section), Locale::PtBr);
+        let lines = menu_lines(None, false, false, &shortcuts, Some(&section), Locale::PtBr);
         assert_eq!(
             labels(&lines)[4..11],
             [
@@ -849,6 +916,7 @@ mod tests {
             labels(&menu_lines(
                 None,
                 false,
+                false,
                 &shortcuts,
                 Some(&empty),
                 Locale::PtBr
@@ -856,11 +924,16 @@ mod tests {
             ["—", "Recentes", "Nenhuma gravação recente"]
         );
         // With 0 in the config, the section disappears.
-        assert!(
-            !labels(&menu_lines(None, false, &shortcuts, None, Locale::PtBr))
-                .iter()
-                .any(|label| label.starts_with("Recentes"))
-        );
+        assert!(!labels(&menu_lines(
+            None,
+            false,
+            false,
+            &shortcuts,
+            None,
+            Locale::PtBr
+        ))
+        .iter()
+        .any(|label| label.starts_with("Recentes")));
     }
 
     #[test]

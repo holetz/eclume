@@ -29,7 +29,7 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::state::{AppState, Busy, MicChange, NoteToggle, Reaped};
+use crate::state::{AppState, Busy, GuardEvent, MicChange, NoteToggle, Reaped};
 
 /// Name shown in the window and system tray.
 pub const APP_NAME: &str = "eclume";
@@ -122,6 +122,21 @@ pub(crate) fn toggle_note(app: &AppHandle) -> anyhow::Result<()> {
     sync::nudge(app);
     refresh_ui(app);
     result.map(|_| ())
+}
+
+/// Answer to the forgotten-recording question, from the notification, tray or window: keep
+/// recording, or stop now. Closing a recording can take seconds: runs off the caller's thread.
+pub(crate) fn answer_guard(app: &AppHandle, keep: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || match app.state::<AppState>().answer_guard(keep) {
+        Ok(Some(recording)) => {
+            notify::show(notify::Notice::MeetingEnded(recording.duration_ms));
+            sync::nudge(&app);
+            refresh_ui(&app);
+        }
+        Ok(None) => refresh_ui(&app),
+        Err(err) => log::error!("failed to answer the guard question: {err:#}"),
+    });
 }
 
 /// Marker from tray or shortcut: opens nothing and sends no notice to avoid disrupting the meeting.
@@ -253,7 +268,8 @@ impl Write for Tee {
 
 /// Every second, closes recordings that ended on their own: lost sources, recording failures
 /// (with the "Recording stopped" notice) or a note that stopped on silence (a note without
-/// speech is discarded). Every minute, sweeps orphan recordings (`AppState::sweep_orphans`).
+/// speech is discarded), and ticks the forgotten-recording guard (ask, withdraw, or stop an
+/// unanswered meeting recording). Every minute, sweeps orphan recordings (`AppState::sweep_orphans`).
 fn spawn_reaper(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ticks: u64 = 0;
@@ -277,6 +293,27 @@ fn reap_once(app: &AppHandle, ticks: u64) {
         }
         Ok(None) => {}
         Err(err) => log::error!("failed to watch recording sources: {err:#}"),
+    }
+    match app
+        .state::<AppState>()
+        .watch_guard(std::time::Instant::now())
+    {
+        Ok(Some(event)) => {
+            match event {
+                GuardEvent::Asked(condition) => notify::ask_guard(app, condition),
+                GuardEvent::Withdrawn => {}
+                GuardEvent::Stopped {
+                    recording,
+                    condition,
+                } => {
+                    notify::guard_stopped(app, recording.duration_ms, condition);
+                    sync::nudge(app);
+                }
+            }
+            refresh_ui(app);
+        }
+        Ok(None) => {}
+        Err(err) => log::error!("failed to watch the forgotten-recording guard: {err:#}"),
     }
     match app.state::<AppState>().reap_finished() {
         Ok(Some(reaped)) => {
@@ -417,6 +454,7 @@ pub fn run() {
             commands::set_locale,
             commands::report_system_locale,
             commands::answer_meeting,
+            commands::answer_guard,
             commands::sync_now,
             commands::recent,
             commands::recent_refresh,
