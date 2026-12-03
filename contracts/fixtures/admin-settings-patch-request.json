@@ -8,6 +8,9 @@
     },
     "trim_silence": {
       "enabled": false
+    },
+    "compact_silence": {
+      "threshold_db": -45
     }
   },
   "retention": {

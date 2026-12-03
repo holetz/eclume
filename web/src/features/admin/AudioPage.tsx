@@ -11,7 +11,7 @@ import { Switch } from '../../shared/Switch'
 
 type Settings = Schemas['AdminSettings']
 type Preprocessing = Schemas['PreprocessingSettings']
-type Step = 'split_channels' | 'denoise' | 'loudnorm' | 'trim_silence'
+type Step = 'split_channels' | 'denoise' | 'loudnorm' | 'trim_silence' | 'compact_silence'
 
 const FORM_ID = 'admin-audio'
 const decimal = { format: (value: number) => numberFormat('decimal', { maximumFractionDigits: 2 }).format(value) }
@@ -24,17 +24,23 @@ const LIMITS = {
   'loudnorm.lra': { key: 'lra', min: 1, max: 20, step: 0.5 },
   'trim_silence.min_silence_s': { key: 'minSilence', min: 1, max: 30, step: 0.5 },
   'trim_silence.threshold_db': { key: 'threshold', min: -80, max: -20, step: 1 },
+  'compact_silence.threshold_db': { key: 'threshold', min: -80, max: -20, step: 1 },
+  'compact_silence.min_silence_s': { key: 'minSilence', min: 1, max: 60, step: 0.5 },
+  'compact_silence.keep_s': { key: 'keepSilence', min: 0, max: 5, step: 0.1 },
 } as const
 type NumberField = keyof typeof LIMITS
 
 function numbersOf(preprocessing: Preprocessing): Record<NumberField, string> {
-  const { loudnorm, trim_silence: trim } = preprocessing
+  const { loudnorm, trim_silence: trim, compact_silence: compact } = preprocessing
   return {
     'loudnorm.target_lufs': String(loudnorm.target_lufs),
     'loudnorm.true_peak_db': String(loudnorm.true_peak_db),
     'loudnorm.lra': String(loudnorm.lra),
     'trim_silence.min_silence_s': String(trim.min_silence_s),
     'trim_silence.threshold_db': String(trim.threshold_db),
+    'compact_silence.threshold_db': String(compact.threshold_db),
+    'compact_silence.min_silence_s': String(compact.min_silence_s),
+    'compact_silence.keep_s': String(compact.keep_s),
   }
 }
 
@@ -71,6 +77,7 @@ function AudioForm({ settings }: { settings: Settings }) {
     denoise: saved.denoise.enabled,
     loudnorm: saved.loudnorm.enabled,
     trim_silence: saved.trim_silence.enabled,
+    compact_silence: saved.compact_silence.enabled,
   })
   const [method, setMethod] = useState(saved.denoise.method)
   const [strength, setStrength] = useState(saved.denoise.strength)
@@ -94,10 +101,16 @@ function AudioForm({ settings }: { settings: Settings }) {
       min_silence_s: Number(numbers['trim_silence.min_silence_s']),
       threshold_db: Number(numbers['trim_silence.threshold_db']),
     },
+    compact_silence: {
+      enabled: enabled.compact_silence,
+      threshold_db: Number(numbers['compact_silence.threshold_db']),
+      min_silence_s: Number(numbers['compact_silence.min_silence_s']),
+      keep_s: Number(numbers['compact_silence.keep_s']),
+    },
   }
   const json = JSON.stringify(body)
-  const { split_channels, denoise, loudnorm, trim_silence } = saved
-  const changed = json !== JSON.stringify({ split_channels, denoise, loudnorm, trim_silence })
+  const { split_channels, denoise, loudnorm, trim_silence, compact_silence } = saved
+  const changed = json !== JSON.stringify({ split_channels, denoise, loudnorm, trim_silence, compact_silence })
   const canSave = valid && changed && !update.isPending
   const serverErrors = fieldErrorsOf(update.error)
 
@@ -152,7 +165,8 @@ function AudioForm({ settings }: { settings: Settings }) {
     </button>
   )
 
-  // The order the worker runs in (preprocess.py): channels, noise, loudness, 16 kHz mono, silence.
+  // The order the worker runs in (preprocess.py): channels, noise, loudness, 16 kHz mono, edge
+  // silence, interior silence.
   const steps: { key: Step | 'resample'; title: string; summary: string; panel?: ReactNode }[] = [
     {
       key: 'split_channels',
@@ -225,6 +239,24 @@ function AudioForm({ settings }: { settings: Settings }) {
             {numberField('trim_silence.threshold_db')}
           </div>
           <span className="field-hint">{t('audio.trimHint')}</span>
+        </>
+      ),
+    },
+    {
+      key: 'compact_silence',
+      title: t('audio.compact'),
+      summary: t('audio.compactSummary', {
+        value: decimal.format(body.compact_silence.min_silence_s),
+        keep: decimal.format(body.compact_silence.keep_s),
+      }),
+      panel: (
+        <>
+          <div className={styles.fields3}>
+            {numberField('compact_silence.min_silence_s')}
+            {numberField('compact_silence.threshold_db')}
+            {numberField('compact_silence.keep_s')}
+          </div>
+          <span className="field-hint">{t('audio.compactHint')}</span>
         </>
       ),
     },

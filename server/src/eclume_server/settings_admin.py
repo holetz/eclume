@@ -115,6 +115,15 @@ class TrimSilencePatch(_Block):
     threshold_db: PlainFloat | None = Field(default=None, ge=-80, le=-20)
 
 
+class CompactSilencePatch(_Block):
+    """Preprocessing step `compact_silence`: cuts the long silences inside the audio down to `keep_s` per side."""
+
+    enabled: bool | None = None
+    threshold_db: PlainFloat | None = Field(default=None, ge=-80, le=-20)
+    min_silence_s: PlainFloat | None = Field(default=None, ge=1, le=60)
+    keep_s: PlainFloat | None = Field(default=None, ge=0, le=5)
+
+
 class SplitChannelsPatch(_Block):
     """Preprocessing step `split_channels`: one channel per person."""
 
@@ -130,6 +139,7 @@ class PreprocessingPatch(_Block):
     denoise: DenoisePatch | None = None
     loudnorm: LoudnormPatch | None = None
     trim_silence: TrimSilencePatch | None = None
+    compact_silence: CompactSilencePatch | None = None
     split_channels: SplitChannelsPatch | None = None
 
 

@@ -95,6 +95,24 @@ def test_segments_and_words_in_milliseconds():
     assert "words" not in assemble(result_of())["segments"][2]
 
 
+def test_the_time_map_takes_segments_and_words_back_to_the_original():
+    # 1 s trimmed from the start, and 10 s cut after 5 s of processed audio.
+    pieces = [(0, 1000), (5000, 16_000)]
+    doc = build_transcript(
+        result_of(), recording_id=RECORDING, revision=2, content_hash=HASH, language="pt", now=NOW, time_map=pieces
+    )
+    assert_valid(doc)
+    segments = doc["segments"]
+    assert (segments[0]["start_ms"], segments[0]["end_ms"]) == (1200, 3000)
+    assert segments[0]["words"][0] == {"text": "Bom", "start_ms": 1200, "end_ms": 1500, "confidence": 0.9}
+    # A segment ending exactly on the cut: the piece that starts there.
+    assert (segments[1]["start_ms"], segments[1]["end_ms"]) == (3500, 16_000)
+    assert (segments[2]["start_ms"], segments[2]["end_ms"]) == (16_100, 17_000)
+    assert (segments[3]["start_ms"], segments[3]["end_ms"]) == (17_500, 20_000)
+    # Without the original's duration, the processed end mapped back.
+    assert doc["duration_ms"] == 12346 + 11_000
+
+
 def test_without_diarization_one_speaker():
     doc = assemble(result_of(diarized=False))
     assert_valid(doc)

@@ -1,7 +1,7 @@
 ---
 type: standard
 title: Transcription job contract (server ↔ GPU worker)
-description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
+description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
 resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
 tags: [api, jobs, arq, redis, worker, transcricao]
 timestamp: 2026-10-05
@@ -112,8 +112,9 @@ arguments:
     the aligner follows the detected one and the raw stores the detected one. Without the key (an
     old job), `pt` applies;
   - `preprocess` — the platform's `preprocessing` block (`denoise`, `loudnorm`, `trim_silence`,
-    `split_channels`), which the worker applies before ASR. Without it, the worker only converts
-    the format.
+    `compact_silence` since holetz/eclume#439, `split_channels`), which the worker applies before
+    ASR. Without it, the worker only converts the format; without `compact_silence`, nothing is
+    compacted.
 - Added by holetz/eclume#174 (additive, optional):
   - `vocabulary` — a list of terms (up to 50 and ~400 characters): the names of the `people` of the
     account that owns the recording, assembled by the server when enqueueing, only in the arq
@@ -136,7 +137,7 @@ thread. The order is fixed:
    reason (`contêiner fora da lista permitida`), without calling ffmpeg.
    **Timeout:** 60 s on `ffprobe`; on each `ffmpeg`, 300 s plus the audio's duration, capped at
    4 h (the cap also applies when the duration is unknown). Exceeding the time is a failure like
-   any other (it falls into step 5). WhisperX only receives the WAV the preprocessing itself
+   any other (it falls into step 6). WhisperX only receives the WAV the preprocessing itself
    produced.
 1. **Probe** (`ffprobe`): the audio's channels.
 2. **Split channels** (on and only with 2 channels): `pan=mono|c0=c0-c1,volumedetect` with
@@ -150,16 +151,29 @@ thread. The order is fixed:
 4. **Trim silence** (on): `silencedetect` on the already normalized file; a silence that starts at
    the beginning defines where speech starts, and one that runs to the end defines where it ends.
    With split channels, the smallest start and the largest end apply, and the same `atrim` cuts
-   both. Silences in the middle stay.
-5. **Failure:** the chain with a code ≠ 0 falls back to the format only (`aresample=16000`, mono),
+   both.
+5. **Compact silence** (on; holetz/eclume#439): `silencedetect=noise=<threshold_db>dB:d=<min_silence_s>`
+   on the trimmed, normalized file(s); with split channels, only the intersection of the channels'
+   silences counts, so the files stay aligned. Each silence `[s, e)` at least `min_silence_s` long
+   loses `[s + keep_s, e − keep_s)`, snapped to a 10 ms grid (`asetnsamples=n=160`, then
+   `aselect='between(n,a,b)+…',asetpts=N/SR/TB`, the expression in a `-filter_script:a` file above
+   500 kept pieces). Each channel is rewritten into a temporary file and swapped only when all are
+   out; a failure leaves the files as they were and the step `failed` (the job goes on). No
+   qualifying silence is `skipped` (`no_silence`). The defaults (−40 dB, 3 s, 0.5 s) come from a
+   494 min recording where `loudnorm` lifted the room noise well above −50 dB.
+6. **Failure:** the chain with a code ≠ 0 falls back to the format only (`aresample=16000`, mono),
    with the steps `failed` and the warning `preprocess_failed`, and the transcription goes on. If
    not even the format comes out, `audio_decode_failed`. Without the RNNoise model file (dev, CI),
    it uses `afftdn` with the warning `rnnoise_model_missing`.
 
 The treated audio lives only in the working directory: the bucket keeps the original, which the
-user listens to. The trim **offset** (`offset_ms`) is added to every segment and word
-`start_ms`/`end_ms` of the raw: the timestamps are those of the original audio. The raw's
-`duration_ms` is the original's (by `ffprobe`), with the trimmed silences. The trim applies to all
+user listens to. The **time map** — ordered pieces `(processed_start_ms, original_start_ms)`, one per
+range compaction kept, shifted by the trim — takes every segment and word `start_ms`/`end_ms` of
+the raw back to the original audio: a time `t` in piece k becomes `original_start_k + (t −
+processed_start_k)`, and a time exactly on a cut uses the piece that starts there (a segment that
+spans a cut keeps its original-time end, removed silence included). Without compaction the map is
+one piece at the trim **offset** (`offset_ms`, still reported: the first piece's original start).
+The raw's `duration_ms` is the original's (by `ffprobe`), with the removed silences. The trim applies to all
 channels or to none: each channel is trimmed into a temporary file, and the swap only happens when
 all of them are out.
 
@@ -443,7 +457,7 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | Field | What it is |
 |---|---|
 | `started_at` | the job's start (RFC 3339 UTC), the same as the progress hash's |
-| `preprocess` | `{steps: [{step, state, params?, reason?, error?}], ms, offset_ms, channels, split, fallback, warnings, ffmpeg_version}`: what the preprocessing did |
+| `preprocess` | `{steps: [{step, state, params?, reason?, error?, cuts?, removed_ms?}], ms, offset_ms, processed_ms, channels, split, fallback, warnings, ffmpeg_version}`: what the preprocessing did; `compact_silence` done carries `cuts` and `removed_ms`, and `processed_ms` is the length of the audio the ASR heard |
 | `engine`, `model`, `compute_type`, `batch_size` | how the ASR ran (the model falls back to `medium` on a persistent OOM) |
 | `language` | the language passed to the engine, or the detected one with automatic language |
 | `duration_ms` | the audio's duration |

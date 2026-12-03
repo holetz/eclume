@@ -109,6 +109,7 @@ def test_upload_in_parts_creates_recording_and_enqueues_transcribe(
             "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.6},
             "loudnorm": {"enabled": True, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
             "trim_silence": {"enabled": True, "min_silence_s": 3, "threshold_db": -50},
+            "compact_silence": {"enabled": True, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5},
             "split_channels": {"enabled": False},
         },
     }

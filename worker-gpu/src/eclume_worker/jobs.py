@@ -465,7 +465,7 @@ async def _run(  # noqa: PLR0913 — the job, the progress reporter the failure 
         # The requested one (with the region), or what the engine detected.
         language=options.get("language") or result.language,
         now=datetime.now(UTC),
-        offset_ms=pre.offset_ms,
+        time_map=pre.pieces(),
         duration_ms=pre.duration_ms,
     )
     await reporter.report("upload")

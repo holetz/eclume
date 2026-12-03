@@ -86,7 +86,9 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   ("Padrão do servidor: Português").
 - **`preprocessing` block:** `denoise` (`enabled`, `method` `rnnoise`/`afftdn`, `strength` 0–1),
   `loudnorm` (`target_lufs` −30 to −10, `true_peak_db` −9 to 0, `lra` 1–20), `trim_silence`
-  (`min_silence_s` 1–30, `threshold_db` −80 to −20) and `split_channels` (`enabled`). The conversion
+  (`min_silence_s` 1–30, `threshold_db` −80 to −20), `compact_silence` (`threshold_db` −80 to −20,
+  `min_silence_s` 1–60, `keep_s` 0–5; enabled at −40/3/0.5 by migration 039, holetz/eclume#439) and
+  `split_channels` (`enabled`). The conversion
   to 16 kHz mono has no key. It goes whole to the worker in `options.preprocess`; the order and the
   treatment are in the [jobs contract](../api/jobs-transcricao.md#preprocessing).
 - **It holds for the next jobs.** The worker does not read the database: `transcribe_options` builds the
