@@ -8,6 +8,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-04
+
+### Corrigido
+
+- The dictation shortcuts (`Ctrl+Alt+1` to `Ctrl+Alt+0`) work on GNOME Wayland: the GNOME Shell
+  extension the `.deb` installs now has the Shell let them through, where before they were grabbed
+  but never fired. Log out and in after installing the update (holetz/eclume#455).
+
 ## [0.9.0] - 2026-12-03
 
 ### Adicionado
