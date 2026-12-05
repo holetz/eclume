@@ -197,7 +197,11 @@ only loads it after one log-out and in. The AppImage does not carry it.
   (`Ctrl+Alt+1` raw, `2` to `9` templates, `0` window), and watches the file, so a changed
   combination applies without a new session. Each one is taken with the Shell's accelerator grab
   (`global.display.grab_accelerator`); a combination another component owns is skipped with a
-  warning. An invalid combination is left out, never replaced by another key.
+  warning. An invalid combination is left out, never replaced by another key. Each grabbed
+  accelerator is then allowed in the Shell's keybinding filter for the normal, overview and popup
+  action modes (`Main.wm.allowKeybinding`, as the Shell's own D-Bus `GrabAccelerator` does), and
+  reset to no mode before it is ungrabbed: the Shell drops every non-builtin binding that is not
+  allowed for the current mode, so without it `accelerator-activated` never fires.
 - **Hold to talk.** Key down runs `eclume-desktop --dictate-start <slot>`; key up runs
   `--dictate-stop`; `Esc` during the hold runs `--dictate-cancel`; the window key runs
   `--dictate-window` (spawned without a shell). Release is not reported to a binding, so while one
