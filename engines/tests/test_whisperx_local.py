@@ -28,7 +28,7 @@ from eclume_engines.whisperx_local import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 AUDIO = Path("/tmp/audio.ogg")  # noqa: S108 — the fake does not open the file
 
@@ -77,6 +77,9 @@ class FakeWhisperX:
         self.calls: list[tuple[str, Any]] = []
         self.oom_batches = oom_batches or set()
         self.oom_models = oom_models or set()
+        # What a batch in `oom_batches` raises: CTranslate2's text, or pyannote's VAD `MemoryError`.
+        # A fresh exception each time: a reused one keeps its traceback, and the traceback keeps the model.
+        self.oom_error: Callable[[], Exception] = lambda: RuntimeError("CUDA failed with error out of memory")
         self.hotwords: list[str | None] = []  # the hotwords the ASR saw in each transcribe
         self.models: list[tuple[str, weakref.ref]] = []  # (role, weak reference) of each model created
 
@@ -122,9 +125,11 @@ class FakeWhisperX:
             def transcribe(self, audio: Any, *, batch_size: int, language: str | None, progress_callback: Any) -> dict:
                 fake.calls.append(("transcribe", (model, batch_size, language)))
                 fake.hotwords.append(self.options.hotwords)
-                if model in fake.oom_models or batch_size in fake.oom_batches:
+                if model in fake.oom_models:
                     msg = "CUDA failed with error out of memory"
                     raise RuntimeError(msg)
+                if batch_size in fake.oom_batches:
+                    raise fake.oom_error()
                 progress_callback(50.0)
                 return {
                     "segments": [
@@ -316,6 +321,20 @@ def test_diarization_without_embeddings(fake: FakeWhisperX):
 
 def test_oom_halves_the_batch(monkeypatch: pytest.MonkeyPatch):
     fake = FakeWhisperX(oom_batches={4, 2})
+    install(monkeypatch, fake)
+    result = engine().transcribe(AUDIO, EngineOptions(diarize=False))
+    batches = [args[1] for name, args in fake.calls if name == "transcribe"]
+    assert batches == [4, 2, 1]
+    assert result.batch_size == 1
+    assert result.warnings == [WARN_BATCH_REDUCED]
+
+
+def test_vad_memory_error_halves_the_batch(monkeypatch: pytest.MonkeyPatch):
+    # pyannote's VAD inside whisperx's transcribe runs out of memory with a `MemoryError` and no "out of memory".
+    fake = FakeWhisperX(oom_batches={4, 2})
+    fake.oom_error = lambda: MemoryError(
+        "batch_size ( 32) is probably too large. Try with a smaller value until memory error disappears."
+    )
     install(monkeypatch, fake)
     result = engine().transcribe(AUDIO, EngineOptions(diarize=False))
     batches = [args[1] for name, args in fake.calls if name == "transcribe"]

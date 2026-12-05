@@ -71,10 +71,23 @@ def test_engine_error_carries_the_code():
         ("CUDA out of memory. Tried to allocate 20.00 MiB", True),
         ("CUDA failed with error out of memory", True),
         ("RuntimeError: shape mismatch", False),
+        ("batch_size ( 32) is probably too large. Try with a smaller value until memory error disappears.", True),
     ],
 )
 def test_recognizes_oom(message: str, *, expected: bool):
     assert is_oom(RuntimeError(message)) is expected
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        MemoryError("batch_size ( 32) is probably too large. Try with a smaller value until memory error disappears."),
+        MemoryError(),
+    ],
+    ids=["pyannote-vad", "bare"],
+)
+def test_any_memory_error_is_oom(exc: MemoryError):
+    assert is_oom(exc) is True
 
 
 def test_gpu_snapshot_through_nvml():

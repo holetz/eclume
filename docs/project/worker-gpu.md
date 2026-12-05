@@ -240,6 +240,14 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
   host: `valkey-cli HGETALL eclume:gpu:health` in the stack's Valkey (the `redis` service).
   Measured on the GTX 1660 SUPER on 2026-09-25: name, 6,144 MiB total and the production stack's VRAM (3,659 MiB) read correctly; the
   hash disappears within 45 s after a `kill` and immediately on a `docker stop`.
+- **Lost GPU device.** A host `systemctl daemon-reload` drops `/dev/nvidia*` from the container's
+  cgroup: new opens fail with `EPERM` while NVML's already-open handle keeps answering, so the
+  heartbeat looks healthy and the next job fails with "no CUDA-capable device". Each heartbeat round
+  therefore opens `/dev/nvidiactl` read-write fresh. When the device opened at startup and that open
+  now raises `PermissionError`, and neither a job nor a dictation runs, the worker logs "GPU device
+  access lost (host daemon-reload?); recycling the container" and sends itself `SIGTERM`, as the
+  idle recycling does; `restart: unless-stopped` starts it again and the NVIDIA hook grants the
+  devices. A CPU host, with no device node, never recycles ([host-setup.md](host-setup.md)).
 - **VRAM shared with Jellyfin.** There are at most two models on the GPU: the ASR, resident between
   jobs, and the one of the current step (aligner or pyannote), which leaves at the end of the job, also when a
   step fails. Before loading the
@@ -260,7 +268,9 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
   a 2 s `poll_delay` in arq complement it. `watchdog.sh` does not alert on this
   restart: the container only counts as bad in two consecutive rounds, and the absent heartbeat
   likewise.
-- **Out of memory.** An OOM in the ASR halves the batch down to 1. If it still falls short, the model
+- **Out of memory.** An OOM is the "out of memory" text of torch or CTranslate2, or pyannote's
+  `MemoryError` ("batch_size (...) is probably too large"), which its VAD inside whisperx's transcribe
+  raises; any `MemoryError` counts. An OOM in the ASR halves the batch down to 1. If it still falls short, the model
   falls to `medium` (warning `fallback_medium`). On each step back, the previous model leaves the VRAM before
   the new attempt. When that is exhausted, the job fails with `out_of_memory`.
 - **Disk.** The host has little free space. Check `df -h /` before a build, and, after

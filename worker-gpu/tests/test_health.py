@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -11,7 +13,15 @@ from typing import TYPE_CHECKING, Any
 from eclume_engines import EngineOptions
 from eclume_worker import __version__, health
 from eclume_worker.config import WorkerConfig
-from eclume_worker.health import HEALTH_KEY, HEALTH_TTL_SECONDS, heartbeat_fields, heartbeat_loop, publish, withdraw
+from eclume_worker.health import (
+    HEALTH_KEY,
+    HEALTH_TTL_SECONDS,
+    GpuDeviceProbe,
+    heartbeat_fields,
+    heartbeat_loop,
+    publish,
+    withdraw,
+)
 from eclume_worker.jobs import EngineRegistry
 
 if TYPE_CHECKING:
@@ -172,6 +182,115 @@ def test_loop_survives_a_failure(tmp_path: Path):
     asyncio.run(go())
     assert Flaky.calls >= 2  # the first failed and the second published
     assert HEALTH_KEY in redis.hashes
+
+
+def _opens(monkeypatch: pytest.MonkeyPatch, outcomes: list[OSError | None]) -> list[int]:
+    """`os.open` follows `outcomes` in order (None opens); returns the descriptors closed."""
+    closed: list[int] = []
+
+    def fake_open(path: str, flags: int) -> int:
+        assert (path, flags) == ("/dev/nvidiactl", os.O_RDWR)
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+        return 99
+
+    monkeypatch.setattr(health.os, "open", fake_open)
+    monkeypatch.setattr(health.os, "close", closed.append)
+    return closed
+
+
+def test_device_probe_sees_a_device_the_cgroup_took_away(monkeypatch: pytest.MonkeyPatch):
+    denied = PermissionError(errno.EPERM, "Operation not permitted")
+    closed = _opens(monkeypatch, [None, None, denied])
+    probe = GpuDeviceProbe()
+    assert probe.lost() is False
+    assert probe.lost() is True
+    assert closed == [99, 99]  # every successful open is closed again
+
+
+def test_device_probe_never_reports_lost_without_a_device_at_startup(monkeypatch: pytest.MonkeyPatch):
+    # A CPU host has no node; a node that never opened is not a loss either.
+    denied = PermissionError(errno.EPERM, "Operation not permitted")
+    for first in (FileNotFoundError(errno.ENOENT, "No such file"), denied):
+        _opens(monkeypatch, [first])
+        assert GpuDeviceProbe().lost() is False
+
+
+def test_device_probe_only_counts_permission_errors(monkeypatch: pytest.MonkeyPatch):
+    _opens(monkeypatch, [None, OSError(errno.EBUSY, "Device or resource busy")])
+    assert GpuDeviceProbe().lost() is False
+
+
+class LostDevice:
+    def __init__(self) -> None:
+        self.checks = 0
+
+    def lost(self) -> bool:
+        self.checks += 1
+        return True
+
+
+def test_lost_device_while_idle_recycles_the_process(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    redis = FakeRedis()
+    registry = _registry(tmp_path)
+    terminated: list[bool] = []
+
+    async def go() -> None:
+        await asyncio.wait_for(
+            heartbeat_loop(
+                redis,
+                WorkerConfig(),
+                registry,
+                FakeVram(GPU),
+                every=0.01,
+                device=LostDevice(),
+                terminate=lambda: terminated.append(True),
+            ),
+            5,
+        )
+
+    asyncio.run(go())  # the loop returns on its own after terminating
+    assert terminated == [True]
+    assert HEALTH_KEY in redis.hashes  # the round still published before recycling
+    assert "GPU device access lost" in caplog.text
+
+
+def test_lost_device_waits_for_the_running_job_and_dictation(tmp_path: Path):
+    redis = FakeRedis()
+    registry = _registry(tmp_path)
+    registry.current_job = "transcribe:rec-1:2"
+    registry._dictating = 1
+    device = LostDevice()
+    terminated = threading.Event()
+    rounds = threading.Event()
+
+    class Counting:
+        calls = 0
+
+        def snapshot(self) -> dict[str, Any] | None:
+            Counting.calls += 1
+            if Counting.calls == 3:
+                rounds.set()
+            return GPU
+
+    async def go() -> None:
+        task = asyncio.create_task(
+            heartbeat_loop(
+                redis, WorkerConfig(), registry, Counting(), every=0.01, device=device, terminate=terminated.set
+            )
+        )
+        await asyncio.to_thread(rounds.wait, 5)
+        assert not terminated.is_set()
+        assert device.checks == 0  # never probed while work runs
+        registry.current_job = None
+        await asyncio.sleep(0.05)
+        assert not terminated.is_set()  # the dictation still holds it
+        registry._dictating = 0
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+    assert terminated.is_set()
 
 
 class _ProbeRedis:

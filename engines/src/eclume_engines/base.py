@@ -141,5 +141,12 @@ class Engine(Protocol):
 
 
 def is_oom(exc: BaseException) -> bool:
-    """Recognize a GPU out-of-memory error coming from torch or CTranslate2."""
-    return "out of memory" in str(exc).lower()
+    """Recognize an out-of-memory error from torch, CTranslate2 or pyannote.
+
+    pyannote's VAD (inside whisperx's transcribe) and its diarization raise `MemoryError` with
+    "batch_size (...) is probably too large" and never say "out of memory".
+    """
+    if isinstance(exc, MemoryError):
+        return True
+    text = str(exc).lower()
+    return "out of memory" in text or "is probably too large" in text

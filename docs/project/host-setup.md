@@ -233,8 +233,15 @@ because the package is removed without purge. On the next upgrade:
   also trigger) with GPU containers already up cuts their access to `/dev/nvidia*`.
   In `eclume-worker-gpu-1`, `nvidia-smi` fails with `Failed to initialize NVML: Unknown Error`; in
   `jellyfin`, `: < /dev/nvidia-uvm` gives `Operation not permitted`. The host stays normal and the
-  watchdog does not notice, because it tests the host's `nvidia-smi` and the worker's heartbeat. To fix it,
-  `docker restart` on both is enough.
+  watchdog does not notice, because it tests the host's `nvidia-smi` and the worker's heartbeat.
+  The GPU worker now notices it by itself: each heartbeat opens `/dev/nvidiactl` fresh, and when
+  that open is refused while no job or dictation runs, it logs "GPU device access lost (host
+  daemon-reload?); recycling the container" and exits, so `restart: unless-stopped` brings it back
+  with the devices granted again ([worker-gpu.md](worker-gpu.md)). `jellyfin` still needs a
+  `docker restart`. The permanent fix is NVIDIA's udev rule, an operator step that needs root:
+  `/etc/udev/rules.d/71-nvidia-dev-char.rules` with
+  `ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", RUN+="/usr/bin/nvidia-ctk system create-dev-char-symlinks --create-all"`,
+  which creates the `/dev/char` links systemd needs to keep the devices in the containers' cgroups.
 - **Containers without a restart policy** do not come back after a boot. The neighbouring application stayed down from
   2026-10-02 to 2026-10-08 this way. It was fixed with
   `docker update --restart unless-stopped` on the long-running services, which is what its

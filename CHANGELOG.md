@@ -68,6 +68,12 @@ v1) has its own line and each entry cites it.
 - Silence compaction no longer fails with out-of-memory on long recordings with hundreds of
   pauses: the GPU worker copies the kept audio directly instead of building one ffmpeg filter
   expression per cut, so the recordings compaction exists for are now compacted (#448).
+- A long recording whose speech detection runs out of GPU memory (pyannote's "batch_size is
+  probably too large") is retried with a smaller batch and then the smaller model, like any other
+  out-of-memory, instead of failing outright (#455).
+- The GPU worker recycles itself when the host's `systemctl daemon-reload` takes the GPU away from
+  its container, so the next recording no longer fails with "no CUDA-capable device"; the host's
+  permanent fix (NVIDIA's `/dev/char` udev rule) is in host-setup.md (#455).
 
 ### Changed
 

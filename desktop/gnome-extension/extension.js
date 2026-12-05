@@ -14,6 +14,7 @@ import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Meta from "gi://Meta";
+import Shell from "gi://Shell";
 import St from "gi://St";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
@@ -42,6 +43,8 @@ const INTERFACE_XML = `
 const WINDOW_TITLE = "eclume · ditado";
 const POLL_MS = 50;
 const RELOAD_DEBOUNCE_MS = 300;
+// The action modes a grabbed shortcut fires in: the desktop, the overview and an open popup menu.
+const ALLOWED_MODES = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP;
 const STATES = ["idle", "recording", "working"];
 
 const Indicator = GObject.registerClass(
@@ -163,6 +166,9 @@ export default class EclumeDictation extends Extension {
         console.warn(`eclume dictation: ${binding.accelerator} is taken by something else`);
         continue;
       }
+      // The Shell drops every non-builtin binding not allowed for the current action mode, so the
+      // accelerator would never fire; shellDBus.js GrabAccelerator allows its grabs the same way.
+      Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action), ALLOWED_MODES);
       this._grabs.set(action, binding);
     }
   }
@@ -173,7 +179,10 @@ export default class EclumeDictation extends Extension {
   }
 
   _ungrabAll() {
-    for (const action of this._grabs?.keys() ?? []) global.display.ungrab_accelerator(action);
+    for (const action of this._grabs?.keys() ?? []) {
+      Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action), Shell.ActionMode.NONE);
+      global.display.ungrab_accelerator(action);
+    }
     this._grabs?.clear();
   }
 
