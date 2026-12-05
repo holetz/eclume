@@ -4,6 +4,12 @@ The server reads the hash for `/admin/health` and for the reaper (contract in
 docs/standards/api/jobs-transcricao.md). Without the hash, the worker has been stopped for more than
 45 s. `busy` holds from the start to the end of a `transcribe`, and `job_id` is its `_job_id`
 (absent from the hash when idle). Without NVML (CPU engine), the GPU fields are left out.
+
+Each round also checks that the container still reaches its GPU device nodes: a host
+`systemctl daemon-reload` drops them from the container's cgroup (new opens fail with EPERM while
+NVML's already-open handle keeps answering), and the next job would meet "no CUDA-capable device".
+Idle and lost, the worker exits so `restart: unless-stopped` recreates the container and the NVIDIA
+hook grants the devices again.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +30,8 @@ from eclume_worker import __version__
 from eclume_worker.config import WorkerConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from eclume_engines.vram import VramMonitor
     from eclume_worker.jobs import EngineRegistry
 
@@ -31,6 +40,41 @@ logger = logging.getLogger(__name__)
 HEALTH_KEY = "eclume:gpu:health"
 HEARTBEAT_SECONDS = 15.0
 HEALTH_TTL_SECONDS = 45
+GPU_CONTROL_DEVICE = "/dev/nvidiactl"
+
+
+class GpuDeviceProbe:
+    """Whether the container lost its GPU device nodes since it started.
+
+    Opens the control device fresh each time; only a `PermissionError` on a node that opened at
+    startup counts as lost, so a CPU host (no node) or a node that never opened never recycles.
+    """
+
+    def __init__(self, path: str = GPU_CONTROL_DEVICE) -> None:
+        """Record whether the device opens now, at the worker's startup."""
+        self.path = path
+        self.present = self._opens()
+
+    def _opens(self) -> bool:
+        try:
+            fd = os.open(self.path, os.O_RDWR)
+        except OSError:
+            return False
+        os.close(fd)
+        return True
+
+    def lost(self) -> bool:
+        """A fresh open was refused (EPERM) on a device that opened at startup."""
+        if not self.present:
+            return False
+        try:
+            fd = os.open(self.path, os.O_RDWR)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        os.close(fd)
+        return False
 
 
 def heartbeat_fields(
@@ -63,19 +107,35 @@ async def publish(redis: Any, config: WorkerConfig, registry: EngineRegistry, vr
     await pipe.execute()
 
 
-async def heartbeat_loop(
+async def heartbeat_loop(  # noqa: PLR0913 — the device probe and the terminate are injected, for the test
     redis: Any,  # noqa: ANN401 — ArqRedis
     config: WorkerConfig,
     registry: EngineRegistry,
     vram: VramMonitor,
     every: float = HEARTBEAT_SECONDS,
+    *,
+    device: GpuDeviceProbe | None = None,
+    terminate: Callable[[], None] | None = None,
 ) -> None:
-    """Publish until cancelled; a failure only goes to the log, and the next round tries again."""
+    """Publish until cancelled; a failure only goes to the log, and the next round tries again.
+
+    With `device` and `terminate`, a lost GPU device while neither a job nor a dictation runs ends
+    the process (the running work is never cut; the next idle round recycles).
+    """
     while True:
         try:
             await publish(redis, config, registry, vram)
         except Exception:
             logger.exception("GPU worker heartbeat failed")
+        if (
+            device is not None
+            and terminate is not None
+            and not (registry.busy or registry.dictating)
+            and await asyncio.to_thread(device.lost)
+        ):
+            logger.error("GPU device access lost (host daemon-reload?); recycling the container")
+            terminate()
+            return
         await asyncio.sleep(every)
 
 

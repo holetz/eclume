@@ -28,7 +28,7 @@ from eclume_engines.queue_codec import deserialize
 from eclume_engines.vram import VramMonitor
 from eclume_worker.config import GPU_QUEUE, WorkerConfig
 from eclume_worker.dictation import serve_dictations
-from eclume_worker.health import heartbeat_loop, withdraw
+from eclume_worker.health import GpuDeviceProbe, heartbeat_loop, withdraw
 from eclume_worker.jobs import EngineRegistry, transcribe
 from eclume_worker.storage import ArtifactStore
 
@@ -92,7 +92,11 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["idle_task"] = asyncio.create_task(
         idle_unloader(registry, CONFIG.model_idle_seconds, recycle=CONFIG.recycle_on_idle)
     )
-    ctx["heartbeat_task"] = asyncio.create_task(heartbeat_loop(ctx["redis"], CONFIG, registry, VramMonitor()))
+    ctx["heartbeat_task"] = asyncio.create_task(
+        heartbeat_loop(
+            ctx["redis"], CONFIG, registry, VramMonitor(), device=GpuDeviceProbe(), terminate=_terminate_process
+        )
+    )
     ctx["dictation_stop"] = stop = asyncio.Event()
     ctx["dictation_task"] = asyncio.create_task(serve_dictations(ctx["redis"], CONFIG, registry, stop))
 
