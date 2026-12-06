@@ -8,6 +8,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-06
+
+### Alterado
+
+- Dictation is part of the eclume tray icon: while you dictate, the icon, the label beside it
+  ("Ditado") and the menu's status line show it, and the menu has "Abrir a janela de ditado" and,
+  during a dictation, "Cancelar o ditado". The GNOME Shell extension no longer draws its own
+  microphone button in the top panel. Log out and in after installing the update, so GNOME loads
+  the new extension (holetz/eclume#462).
+
 ## [0.9.1] - 2026-12-04
 
 ### Corrigido
