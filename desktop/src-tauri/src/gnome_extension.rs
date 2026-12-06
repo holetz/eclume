@@ -1,8 +1,9 @@
 //! The GNOME Shell extension (`desktop/gnome-extension`), which on GNOME Wayland does what an app
 //! cannot: it hears the dictation keys go down and up (calling the single-instance `--dictate-*`
-//! hand-off), types the paste key into the focused window and draws the panel indicator. The app's
-//! side is small: it asks the extension over the session bus through `gdbus` (already a GNOME
-//! dependency, like `gsettings`), and without the extension everything stays as it was.
+//! hand-off) and types the paste key into the focused window. It draws nothing: the dictation state
+//! shows on the app's own tray icon. The app's side is small: it asks the extension over the
+//! session bus through `gdbus` (already a GNOME dependency, like `gsettings`), and without the
+//! extension everything stays as it was.
 
 use std::process::{Command, Stdio};
 
@@ -98,19 +99,6 @@ pub fn present() -> bool {
 /// Types the paste key into the focused window; `Ok(false)` when the extension declined it.
 pub fn paste(key: PasteKey) -> Result<bool> {
     Ok(replied_true(&gdbus(call_args("Paste", key.id()))?))
-}
-
-/// Tells the panel indicator what the session is doing (`idle`, `recording`, `working`). Best
-/// effort and off the caller's thread: the session never waits for the Shell.
-pub fn set_state(state: &'static str) {
-    if !applies() {
-        return;
-    }
-    std::thread::spawn(move || {
-        if let Err(err) = gdbus(call_args("SetState", state)) {
-            log::debug!("the GNOME extension did not take the state: {err:#}");
-        }
-    });
 }
 
 /// Asks the Shell to enable the extension; it only knows one that was there when the session

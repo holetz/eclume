@@ -222,6 +222,10 @@ pub struct Texts {
     pub dictation_no_template: &'static str,
     pub dictation_sign_in: &'static str,
     pub dictation_busy: &'static str,
+    pub dictation_working: &'static str,
+    pub dictation_title: &'static str,
+    pub dictation_open_window: &'static str,
+    pub dictation_cancel: &'static str,
     pub updated: &'static str,
     pub update_notes: &'static str,
     pub tooltip: &'static str,
@@ -418,6 +422,10 @@ pub const EN: Texts = Texts {
     dictation_no_template: "No template on slot {slot}; the raw text was used",
     dictation_sign_in: "Sign in to eclume to dictate",
     dictation_busy: "Another dictation is still in progress",
+    dictation_working: "Processing the dictation…",
+    dictation_title: "Dictation",
+    dictation_open_window: "Open the dictation window",
+    dictation_cancel: "Cancel the dictation",
     updated: "eclume updated to {version}",
     update_notes: "See what is new in the eclume window.",
     tooltip: "{app} — {status}",
@@ -614,6 +622,10 @@ pub const PT_BR: Texts = Texts {
     dictation_no_template: "Nenhum modelo no atalho {slot}; usei o texto bruto",
     dictation_sign_in: "Entre na conta do eclume para ditar",
     dictation_busy: "Outro ditado ainda está em andamento",
+    dictation_working: "Processando o ditado…",
+    dictation_title: "Ditado",
+    dictation_open_window: "Abrir a janela de ditado",
+    dictation_cancel: "Cancelar o ditado",
     updated: "eclume atualizado para {version}",
     update_notes: "Veja as novidades na janela do eclume.",
     tooltip: "{app} — {status}",
@@ -1179,6 +1191,13 @@ mod catalog_tests {
             );
             assert!(!texts.dictation_sign_in.is_empty(), "dictation_sign_in");
             assert!(!texts.dictation_busy.is_empty(), "dictation_busy");
+            assert!(!texts.dictation_working.is_empty(), "dictation_working");
+            assert!(!texts.dictation_title.is_empty(), "dictation_title");
+            assert!(
+                !texts.dictation_open_window.is_empty(),
+                "dictation_open_window"
+            );
+            assert!(!texts.dictation_cancel.is_empty(), "dictation_cancel");
             assert!(!texts.updated.is_empty(), "updated");
             assert!(!texts.update_notes.is_empty(), "update_notes");
             assert!(!texts.tooltip.is_empty(), "tooltip");
