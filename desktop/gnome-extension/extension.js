@@ -7,18 +7,17 @@
 // - key down  -> `eclume-desktop --dictate-start <slot>`; key up -> `--dictate-stop`; Esc ->
 //   `--dictate-cancel`; the window key -> `--dictate-window` (the app's single-instance hand-off)
 // - the app calls back on the session bus (`io.github.holetz.eclume.Shell`): `Paste` types the
-//   paste key through a virtual keyboard, `SetState` drives the panel indicator
+//   paste key through a virtual keyboard
+// - nothing is drawn: the dictation state and actions live in the eclume tray icon
 // - no network, and no key is read other than the bindings and, while one is held, its release.
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
-import GObject from "gi://GObject";
 import Meta from "gi://Meta";
 import Shell from "gi://Shell";
 import St from "gi://St";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
-import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 
 import { CANCEL_ARGUMENTS, STOP_ARGUMENTS, configPath, parseBindings, pressArguments } from "./lib/config.js";
 import { HoldTracker } from "./lib/hold.js";
@@ -34,9 +33,6 @@ const INTERFACE_XML = `
       <arg type="s" direction="in" name="key"/>
       <arg type="b" direction="out" name="sent"/>
     </method>
-    <method name="SetState">
-      <arg type="s" direction="in" name="state"/>
-    </method>
     <property name="Version" type="u" access="read"/>
   </interface>
 </node>`;
@@ -45,25 +41,6 @@ const POLL_MS = 50;
 const RELOAD_DEBOUNCE_MS = 300;
 // The action modes a grabbed shortcut fires in: the desktop, the overview and an open popup menu.
 const ALLOWED_MODES = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP;
-const STATES = ["idle", "recording", "working"];
-
-const Indicator = GObject.registerClass(
-  class EclumeIndicator extends PanelMenu.Button {
-    _init(openWindow, cancel) {
-      super._init(0.0, "eclume dictation", false);
-      this.add_style_class_name("eclume-indicator");
-      this._icon = new St.Icon({ icon_name: "audio-input-microphone-symbolic", style_class: "system-status-icon" });
-      this.add_child(this._icon);
-      this.menu.addAction("Abrir a janela de ditado", openWindow);
-      this.menu.addAction("Cancelar o ditado", cancel);
-    }
-
-    setState(state) {
-      for (const name of STATES) this.remove_style_class_name(`eclume-${name}`);
-      this.add_style_class_name(`eclume-${state}`);
-    }
-  },
-);
 
 export default class EclumeDictation extends Extension {
   enable() {
@@ -73,12 +50,6 @@ export default class EclumeDictation extends Extension {
     this._pollId = 0;
     this._reloadId = 0;
     this._virtualKeyboard = null;
-
-    this._indicator = new Indicator(
-      () => this._run(["--dictate-window"]),
-      () => this._run(CANCEL_ARGUMENTS),
-    );
-    Main.panel.addToStatusArea(this.uuid, this._indicator, 0, "right");
 
     this._acceleratorId = global.display.connect("accelerator-activated", (_display, action) =>
       this._onAccelerator(action),
@@ -114,8 +85,6 @@ export default class EclumeDictation extends Extension {
 
     this._virtualKeyboard?.run_dispose();
     this._virtualKeyboard = null;
-    this._indicator?.destroy();
-    this._indicator = null;
   }
 
   // ---- the app calls these on the session bus -------------------------------------------------
@@ -141,12 +110,8 @@ export default class EclumeDictation extends Extension {
     }
   }
 
-  SetState(state) {
-    if (STATES.includes(state)) this._indicator?.setState(state);
-  }
-
   get Version() {
-    return 1;
+    return 2;
   }
 
   // ---- bindings -------------------------------------------------------------------------------

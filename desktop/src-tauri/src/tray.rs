@@ -2,7 +2,9 @@
 //!
 //! On Linux (AppIndicator), clicking the icon only opens the menu, so every action lives there —
 //! including the detected meeting question, which adds two items while waiting for a response, and
-//! the Recent section, with the latest recordings and an action submenu for each.
+//! the Recent section, with the latest recordings and an action submenu for each. Dictation lives
+//! here too: the icon, its label and the status line follow a dictation in progress, and the menu
+//! opens the dictation window or cancels the dictation (no other indicator is drawn, on any system).
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,9 +16,10 @@ use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::dictation::Phase;
 use crate::i18n::{fill, Locale};
 use crate::recent::{TrayAction, TraySection};
-use crate::shortcuts::Shortcuts;
+use crate::shortcuts::{DictationAction, Shortcuts};
 use crate::state::{AppState, AppStatus, StatusView};
 
 const TRAY_ID: &str = "eclume";
@@ -34,6 +37,8 @@ const MENU_SPLIT_DO: &str = "split-do";
 const MENU_SPLIT_KEEP: &str = "split-keep";
 const MENU_OPEN_WEB: &str = "open-web";
 const MENU_SHOW: &str = "show";
+const MENU_DICTATION_WINDOW: &str = "dictation-window";
+const MENU_DICTATION_CANCEL: &str = "dictation-cancel";
 const MENU_QUIT: &str = "quit";
 const MENU_RECENT_HEADER: &str = "recent-header";
 const MENU_RECENT_EMPTY: &str = "recent-empty";
@@ -64,6 +69,8 @@ struct MenuHandles {
     /// The current menu's Recent section (`None`: hidden). Rebuilding closes the menu in
     /// AppIndicator, so rebuild only when it changes.
     recent: Option<TraySection>,
+    /// The dictation items (`None`: dictation is off).
+    dictation: Option<DictationLines>,
 }
 
 struct TrayHandles {
@@ -158,12 +165,24 @@ pub struct SplitLines {
     pub asking: bool,
 }
 
+/// What the menu shows of dictation while it is on: the window item and, during a dictation,
+/// Cancel. Only `active` is kept, not the phase, so a dictation rebuilds the menu once on the way
+/// in and once on the way out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DictationLines {
+    /// A dictation is recording or being worked on.
+    pub active: bool,
+    /// The combination of the dictation window shortcut.
+    pub window: String,
+}
+
 /// Menu lines, as in the DS "Tray menu" frame: status line, record, new voice note,
 /// marker (only while recording), import, Recent section (when enabled), open eclume, open the
 /// web library and quit. The detected meeting question adds two items just below the status, and
 /// so does the forgotten-recording question (`guard`: Keep recording, Stop now) and the meeting
 /// change question (`meeting` asking: Split, Keep). A meeting recording (`meeting`) adds Split
-/// recording below the marker. Recent stays below the actions to avoid moving Start recording.
+/// recording below the marker. With dictation on, the dictation window item (and Cancel, during a
+/// dictation) follow Import. Recent stays below the actions to avoid moving Start recording.
 #[allow(clippy::too_many_arguments)]
 pub fn menu_lines(
     ask: Option<AppKey>,
@@ -173,6 +192,7 @@ pub fn menu_lines(
     shortcuts: &Shortcuts,
     recent: Option<&TraySection>,
     locale: Locale,
+    dictation: Option<&DictationLines>,
 ) -> Vec<MenuLine> {
     let texts = locale.texts();
     let mut lines = vec![MenuLine::Item {
@@ -223,6 +243,17 @@ pub fn menu_lines(
         }
     }
     lines.push(item(MENU_IMPORT, texts.import_file, None));
+    if let Some(dictation) = dictation {
+        lines.push(MenuLine::Separator);
+        lines.push(item(
+            MENU_DICTATION_WINDOW,
+            texts.dictation_open_window,
+            Some(&dictation.window),
+        ));
+        if dictation.active {
+            lines.push(item(MENU_DICTATION_CANCEL, texts.dictation_cancel, None));
+        }
+    }
     if let Some(section) = recent {
         lines.push(MenuLine::Separator);
         lines.extend(recent_lines(section, locale));
@@ -276,6 +307,7 @@ fn build_menu(
     shortcuts: &Shortcuts,
     recent: Option<TraySection>,
     locale: Locale,
+    dictation: Option<DictationLines>,
 ) -> tauri::Result<(Menu<Wry>, MenuHandles)> {
     let menu = Menu::new(app)?;
     let mut status = None;
@@ -288,6 +320,7 @@ fn build_menu(
         shortcuts,
         recent.as_ref(),
         locale,
+        dictation.as_ref(),
     ) {
         match line {
             MenuLine::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
@@ -324,6 +357,7 @@ fn build_menu(
             shortcuts: shortcuts.clone(),
             icon: None,
             recent,
+            dictation,
         },
     ))
 }
@@ -332,7 +366,17 @@ fn build_menu(
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let shortcuts = app.state::<AppState>().shortcuts().unwrap_or_default();
     let locale = app.state::<AppState>().locale().unwrap_or(Locale::En);
-    let (menu, handles) = build_menu(app, None, false, false, None, &shortcuts, None, locale)?;
+    let (menu, handles) = build_menu(
+        app,
+        None,
+        false,
+        false,
+        None,
+        &shortcuts,
+        None,
+        locale,
+        dictation_lines(app),
+    )?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(TrayIconState::Idle)?)
         .tooltip(crate::APP_NAME)
@@ -399,6 +443,8 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         MENU_SHOW => crate::show_window(app),
+        MENU_DICTATION_WINDOW => crate::dictation::open_window(app),
+        MENU_DICTATION_CANCEL => crate::dictation::cancel(app),
         id if id.starts_with("recent") => on_recent_event(app, id),
         MENU_QUIT => {
             // Closing a recording can take seconds (join, driver, `fsync`): off the UI thread,
@@ -465,6 +511,15 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
+/// The dictation items, or `None` when dictation is off.
+fn dictation_lines(app: &AppHandle) -> Option<DictationLines> {
+    let config = app.state::<AppState>().dictation_shortcuts().ok()?;
+    config.enabled.then(|| DictationLines {
+        active: crate::dictation::phase(app) != Phase::Idle,
+        window: config.shortcuts.get(DictationAction::Window),
+    })
+}
+
 /// Update the icon, tooltip and menu text from state; replace the menu when the meeting question
 /// appears or disappears, or when the Recent section changes. Main thread only: call
 /// `refresh`.
@@ -483,7 +538,9 @@ fn apply(app: &AppHandle) {
         return;
     };
     let now = now_ms();
-    let line = status_line(&view, now);
+    let phase = crate::dictation::phase(app);
+    let dictation = dictation_lines(app);
+    let line = dictation_status_line(&view, phase, now);
     let ask = view.pending_ask.map(|a| a.app);
     let recording = view.status == AppStatus::Recording;
     let guard = view.pending_guard.is_some();
@@ -502,6 +559,7 @@ fn apply(app: &AppHandle) {
             || menu.shortcuts != shortcuts
             || menu.recent != recent
             || menu.locale != view.locale
+            || menu.dictation != dictation
         {
             let (next, next_handles) = build_menu(
                 app,
@@ -512,6 +570,7 @@ fn apply(app: &AppHandle) {
                 &shortcuts,
                 recent,
                 view.locale,
+                dictation,
             )?;
             handles.tray.set_menu(Some(next))?;
             *menu = next_handles;
@@ -519,14 +578,14 @@ fn apply(app: &AppHandle) {
         menu.status.set_text(&line)?;
         menu.toggle
             .set_text(toggle_label(view.status, view.locale))?;
-        let state = TrayIconState::of(&view);
+        let state = TrayIconState::with_dictation(&view, phase);
         if menu.icon != Some(state) {
             handles.tray.set_icon(Some(icon(state)?))?;
             menu.icon = Some(state);
         }
         // The icon label exists on macOS and Linux AppIndicator; on Windows, the voice note
         // time only appears in the tooltip, which already includes the status line.
-        handles.tray.set_title(note_title(&view, now))?;
+        handles.tray.set_title(title(&view, phase, now))?;
         handles.tray.set_tooltip(Some(fill(
             view.locale.texts().tooltip,
             &[("app", crate::APP_NAME), ("status", &line)],
@@ -568,6 +627,28 @@ pub fn note_title(view: &StatusView, now_ms: i64) -> Option<String> {
         view.locale.texts().note_time,
         &[("time", &elapsed(now_ms - started))],
     ))
+}
+
+/// The label beside the icon: the voice note time, or "Ditado" while a dictation is in progress.
+pub fn title(view: &StatusView, dictation: Phase, now_ms: i64) -> Option<String> {
+    note_title(view, now_ms).or_else(|| {
+        (dictation != Phase::Idle).then(|| view.locale.texts().dictation_title.to_string())
+    })
+}
+
+/// The status line with what a dictation in progress is doing right after the app's state.
+pub fn dictation_status_line(view: &StatusView, dictation: Phase, now_ms: i64) -> String {
+    let line = status_line(view, now_ms);
+    let texts = view.locale.texts();
+    let doing = match dictation {
+        Phase::Idle => return line,
+        Phase::Recording => texts.dictation_recording,
+        Phase::Working => texts.dictation_working,
+    };
+    match line.split_once(" · ") {
+        Some((state, rest)) => format!("{state} · {doing} · {rest}"),
+        None => format!("{line} · {doing}"),
+    }
 }
 
 /// The menu status line: state, app and recording mode (or voice note time), the
@@ -643,6 +724,17 @@ impl TrayIconState {
             AppStatus::Recording => Self::Meeting,
         }
     }
+
+    /// A dictation recording shows the recording icon, one with the server the syncing icon; a
+    /// meeting or voice note being recorded keeps its own.
+    fn with_dictation(view: &StatusView, dictation: Phase) -> Self {
+        match dictation {
+            _ if view.status == AppStatus::Recording => Self::of(view),
+            Phase::Recording => Self::Meeting,
+            Phase::Working => Self::Syncing,
+            Phase::Idle => Self::of(view),
+        }
+    }
 }
 
 /// The PNGs are generated from the brand mark by `desktop/scripts/tray_icons.py`.
@@ -713,6 +805,7 @@ mod tests {
             &Shortcuts::default(),
             None,
             Locale::En,
+            None,
         );
         assert_eq!(
             labels(&lines)[..4],
@@ -794,6 +887,7 @@ mod tests {
             &Shortcuts::default(),
             None,
             Locale::En,
+            None,
         );
         assert_eq!(
             labels(&lines)[..4],
@@ -807,7 +901,8 @@ mod tests {
             None,
             &Shortcuts::default(),
             None,
-            Locale::En
+            Locale::En,
+            None
         ))
         .contains(&"Keep recording".to_string()));
     }
@@ -832,6 +927,7 @@ mod tests {
             &shortcuts,
             None,
             Locale::En,
+            None,
         );
         assert!(labels(&lines).contains(&"Split recording [Ctrl+Alt+S]".to_string()));
 
@@ -851,6 +947,7 @@ mod tests {
             &shortcuts,
             None,
             Locale::En,
+            None,
         );
         assert_eq!(labels(&asking)[..4], ["Idle", "—", "Split", "Keep"]);
 
@@ -866,7 +963,8 @@ mod tests {
             None,
             &shortcuts,
             None,
-            Locale::En
+            Locale::En,
+            None
         ))
         .iter()
         .any(|label| label.starts_with("Split")));
@@ -926,7 +1024,8 @@ mod tests {
                 None,
                 &shortcuts,
                 None,
-                Locale::PtBr
+                Locale::PtBr,
+                None
             )),
             [
                 "Ocioso",
@@ -949,6 +1048,7 @@ mod tests {
             &shortcuts,
             None,
             Locale::PtBr,
+            None,
         );
         assert_eq!(
             labels(&recording)[..8],
@@ -971,6 +1071,117 @@ mod tests {
                 enabled: false,
                 accelerator: None
             }
+        );
+    }
+
+    #[test]
+    fn tray_menu_carries_dictation() {
+        let shortcuts = Shortcuts {
+            record: "Ctrl+Alt+R".into(),
+            note: "Ctrl+Alt+N".into(),
+            marker: "Ctrl+Alt+M".into(),
+            split: "Ctrl+Alt+S".into(),
+        };
+        let mut dictation = DictationLines {
+            active: false,
+            window: "Ctrl+Alt+0".into(),
+        };
+        let idle = labels(&menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::PtBr,
+            Some(&dictation),
+        ));
+        assert_eq!(
+            idle[4..8],
+            [
+                "Importar arquivo…",
+                "—",
+                "Abrir a janela de ditado [Ctrl+Alt+0]",
+                "—",
+            ]
+        );
+        dictation.active = true;
+        let active = labels(&menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::En,
+            Some(&dictation),
+        ));
+        assert_eq!(
+            active[4..9],
+            [
+                "Import file…",
+                "—",
+                "Open the dictation window [Ctrl+Alt+0]",
+                "Cancel the dictation",
+                "—",
+            ]
+        );
+        let off = labels(&menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::PtBr,
+            None,
+        ));
+        assert!(!off.iter().any(|label| label.contains("ditado")));
+    }
+
+    #[test]
+    fn tray_status_and_title_follow_a_dictation() {
+        let idle = view(AppStatus::Idle, 0);
+        assert_eq!(dictation_status_line(&idle, Phase::Idle, 0), "Ocioso");
+        assert_eq!(
+            dictation_status_line(&idle, Phase::Recording, 0),
+            "Ocioso · Ditando…"
+        );
+        assert_eq!(
+            dictation_status_line(&view(AppStatus::Syncing, 2), Phase::Working, 0),
+            "Sincronizando · Processando o ditado… · 2 gravações a sincronizar"
+        );
+        assert_eq!(title(&idle, Phase::Idle, 0), None);
+        assert_eq!(title(&idle, Phase::Working, 0).as_deref(), Some("Ditado"));
+        let mut note = view(AppStatus::Recording, 0);
+        note.recording_kind = Some(Kind::Note);
+        note.recording_started_at = Some(1_000);
+        assert_eq!(
+            title(&note, Phase::Recording, 43_500).as_deref(),
+            Some("Nota 0:42")
+        );
+    }
+
+    #[test]
+    fn icon_shows_a_dictation_unless_a_recording_is_running() {
+        let idle = view(AppStatus::Idle, 0);
+        assert_eq!(
+            TrayIconState::with_dictation(&idle, Phase::Recording),
+            TrayIconState::Meeting
+        );
+        assert_eq!(
+            TrayIconState::with_dictation(&idle, Phase::Working),
+            TrayIconState::Syncing
+        );
+        assert_eq!(
+            TrayIconState::with_dictation(&idle, Phase::Idle),
+            TrayIconState::Idle
+        );
+        let mut note = view(AppStatus::Recording, 0);
+        note.recording_kind = Some(Kind::Note);
+        assert_eq!(
+            TrayIconState::with_dictation(&note, Phase::Working),
+            TrayIconState::Note
         );
     }
 
@@ -1015,6 +1226,7 @@ mod tests {
             &shortcuts,
             Some(&section),
             Locale::PtBr,
+            None,
         );
         assert_eq!(
             labels(&lines)[4..11],
@@ -1069,7 +1281,8 @@ mod tests {
                 None,
                 &shortcuts,
                 Some(&empty),
-                Locale::PtBr
+                Locale::PtBr,
+                None
             ))[5..8],
             ["—", "Recentes", "Nenhuma gravação recente"]
         );
@@ -1081,7 +1294,8 @@ mod tests {
             None,
             &shortcuts,
             None,
-            Locale::PtBr
+            Locale::PtBr,
+            None
         ))
         .iter()
         .any(|label| label.starts_with("Recentes")));

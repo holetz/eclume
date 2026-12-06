@@ -317,14 +317,15 @@ fn status(app: &AppHandle) -> Status {
     }
 }
 
+/// What the session is doing, for the tray; idle before the session is registered.
+pub fn phase(app: &AppHandle) -> Phase {
+    app.try_state::<Dictation>()
+        .map_or(Phase::Idle, |dictation| locked(&dictation.inner).phase)
+}
+
 fn emit_status(app: &AppHandle) {
-    let status = status(app);
-    gnome_extension::set_state(match status.phase {
-        Phase::Idle => "idle",
-        Phase::Recording => "recording",
-        Phase::Working => "working",
-    });
-    let _ = app.emit(CHANGED, status);
+    let _ = app.emit(CHANGED, status(app));
+    crate::tray::refresh(app);
 }
 
 fn set_idle(app: &AppHandle) {
@@ -450,8 +451,8 @@ fn release_now(app: &AppHandle) {
     }
 }
 
-/// Esc in the window or `--dictate-cancel`: discard what is being captured.
-fn cancel(app: &AppHandle) {
+/// Esc in the window, the tray or `--dictate-cancel`: discard what is being captured.
+pub fn cancel(app: &AppHandle) {
     let dictation = app.state::<Dictation>();
     let control = locked(&dictation.inner).control.clone();
     if let Some(control) = control {
