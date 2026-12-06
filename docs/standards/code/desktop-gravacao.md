@@ -4,7 +4,7 @@ title: Recording in the desktop app
 description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-03
+timestamp: 2026-12-06
 audience: both
 authority: current
 source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
@@ -368,9 +368,17 @@ Implemented by `holetz/eclume#13`; the detail is in
   remoto>`, `recent-open:<id remoto>`, `recent-retry:<id local>`, `recent-show:<chave>`). Copy
   reads the API on a thread and reports through a notification ("Resumo copiado" or the failure),
   the only feedback the tray has; Try now calls `sync_now` on a thread.
+- **Dictation in the tray** (spec 462): with dictation on, "Abrir a janela de ditado" (with the
+  window shortcut as accelerator) follows "Importar arquivo…", and "Cancelar o ditado" joins it
+  while a dictation records or is being worked on. During a dictation the status line carries
+  "Ditando…" or "Processando o ditado…" right after the app's state, the label beside the icon
+  says "Ditado" (unless a voice note shows its clock), and the icon is the recording one while
+  the microphone is open and the syncing one while the server works on it; a meeting or voice
+  note being recorded keeps its own icon. Every change of the dictation session calls
+  `tray::refresh`. This is the only dictation indicator on every system.
 - **The menu is only rebuilt when it changes.** `tray::apply` builds the section on every update
-  and only calls `set_menu` when the question, the recording, the shortcuts or the Recentes
-  section changed; progress does not enter the section, so transcription progress does not
+  and only calls `set_menu` when the question, the recording, the shortcuts, the Recentes
+  section or whether a dictation is in progress changed; progress does not enter the section, so transcription progress does not
   rebuild the menu.
 - **Limits of the native menu.** Linux (libappindicator, through DBusMenu): clicking the icon only
   opens the menu; an item has no icon or tooltip; the text is plain, with no bold or color; each

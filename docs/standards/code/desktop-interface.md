@@ -4,7 +4,7 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
-timestamp: 2026-12-03
+timestamp: 2026-12-06
 audience: both
 authority: current
 source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
@@ -213,17 +213,21 @@ only loads it after one log-out and in. The AppImage does not carry it.
 - **Interface for the app.** Session bus name `io.github.holetz.eclume.Shell`, path
   `/io/github/holetz/eclume/Shell`, same interface name: `Paste(s key) -> b` types a paste key id
   (`shift-insert`, `ctrl-v`, `ctrl-shift-v`) through a virtual keyboard into the focused window,
-  `SetState(s)` takes `idle`, `recording` or `working` for the panel indicator, and `Version` is
-  `1`. The app calls them with `gdbus` (`gnome_extension.rs`): `Paste` before its own injection,
-  `SetState` on every session change. The extension absent, or answering `false`, leaves the
-  text on the clipboard with the notice.
+  and `Version` is `2` (`1` also had `SetState`, which fed the panel button removed in spec 462).
+  The app calls `Paste` with `gdbus` (`gnome_extension.rs`) before its own injection. The
+  extension absent, or answering `false`, leaves the text on the clipboard with the notice.
 - **Single owner of the keys.** With the extension present the app writes no dictation custom
   keybindings in GNOME (the ones already written are dropped on the next registration) and the
   Ditado tab reports the dictation shortcuts as registered.
-- **Indicator and window.** A panel button near the clock shows the state (recording red,
-  working amber) and offers "Abrir a janela de ditado" and "Cancelar o ditado". A window titled
-  `eclume · ditado` is moved under the panel at the top right of the primary monitor whenever it
-  is mapped.
+- **No indicator of its own.** The extension draws nothing in the panel: dictation is part of
+  the eclume app, so its state and its "Abrir a janela de ditado" and "Cancelar o ditado" items
+  live on the app's tray icon ([desktop-gravacao.md](desktop-gravacao.md#app-and-tray)), the
+  same on every system. A window titled `eclume · ditado` is moved under the panel at the top
+  right of the primary monitor whenever it is mapped.
+- **A new extension needs a new session.** GNOME Shell keeps the extension code it loaded at
+  log-in; a package that changes the extension takes effect only after a log-out and in, and
+  until then the old code runs (the dead shortcut of spec 462 was the 0.9.0 extension still
+  loaded under 0.9.1). The extension's `metadata.json` `version` goes up with every change to it.
 
 ## Window on Linux
 
