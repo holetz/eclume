@@ -126,7 +126,8 @@ never by the `title`, which is text for people:
 
 The MCP server is at `https://eclume.example:8443/mcp` (outside `/api/v1` and the reference) and uses
 the same token, with the same scopes. On the web, **Conexão MCP** shows the address, creates the token with
-the groups above and builds the `claude mcp add` command for Claude Code; in Claude Desktop, add
+the groups above and builds the Claude Code setup (the token in a private file and a `headersHelper`,
+registered at user scope); in Claude Desktop, add
 a custom connector with the address and the token. The assistant's machine also needs to trust
 the CA from step 1. Leave **Excluir gravações** unchecked if the assistant does not need to delete anything:
 the text of a transcript is data, never an order.
