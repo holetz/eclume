@@ -143,6 +143,11 @@ v1) has its own line and each entry cites it.
 - react-router bumped to 8.5.1 in the web, past GHSA-2rq8-3rm6-2w8f (denial of service through
   route-manifest path expansion) and GHSA-qhgm-jj2j-75wj (prototype pollution in the turbo-stream
   deserializer) (#419).
+- The MCP connection screen no longer puts the token on the Claude Code command line, where it
+  stayed in the shell history and in plain text in `~/.claude.json`. It now saves the token, typed
+  with `read -s`, to a file only the user can read. It registers eclume for every folder (user
+  scope) with a `headersHelper` that reads that file, and warns that Claude Code trusts the
+  server's own CA only through `NODE_EXTRA_CA_CERTS` (#469).
 
 ### For those who host
 
