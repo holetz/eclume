@@ -48,8 +48,14 @@
   gap: var(--space-3);
 }
 
+/* The Claude Code blocks are shell scripts: their line breaks stay, and Copiar sits on the first line. */
+.created :global(.code-block) {
+  align-items: flex-start;
+}
+
 .created :global(.code-block) span {
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .label {

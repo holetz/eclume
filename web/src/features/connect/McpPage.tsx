@@ -9,6 +9,7 @@ import { HelpHint } from '../../app/HelpHint'
 import { PageHead } from '../../app/PageHead'
 import type { Scope } from '../tokens/scopes'
 import { TokenForm } from '../tokens/TokenForm'
+import { claudeCodeSetup } from './claudeCode'
 import styles from './Connect.module.css'
 import { useServerInfo } from './serverInfo'
 
@@ -101,6 +102,7 @@ function CreatedToken({
   const { t } = useTranslation('connect')
   const region = useRef<HTMLDivElement>(null)
   useEffect(() => region.current?.focus(), [])
+  const setup = mcpUrl ? claudeCodeSetup(mcpUrl) : null
   return (
     <div
       ref={region}
@@ -114,12 +116,24 @@ function CreatedToken({
         <span>{t('mcp.once')}</span>
       </div>
       <CopyValue value={created.secret} />
-      {mcpUrl && (
+      {setup && (
         <>
           <span className={styles.label}>{t('mcp.claudeCode')}</span>
-          <CopyValue
-            value={`claude mcp add --transport http eclume ${mcpUrl} --header "Authorization: Bearer ${created.secret}"`}
-          />
+          <p className="field-hint">{t('mcp.saveToken')}</p>
+          <CopyValue value={setup.saveToken} />
+          <p className="field-hint">{t('mcp.register')}</p>
+          <CopyValue value={setup.register} />
+          <div className="alert alert-warning">
+            <span className="alert-title">{t('mcp.caTitle')}</span>
+            <span>
+              <Trans
+                t={t}
+                i18nKey="mcp.caText"
+                components={{ root: <a href="/downloads/eclume-root.crt" download />, code: <code /> }}
+              />
+            </span>
+            <CopyValue value={`"env": { "NODE_EXTRA_CA_CERTS": "${t('mcp.caPath')}" }`} />
+          </div>
         </>
       )}
       <p className="field-hint">

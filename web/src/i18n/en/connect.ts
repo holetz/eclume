@@ -35,7 +35,15 @@ const connect = {
     created: 'Token “{{name}}” created',
     createdCopy: 'Token “{{name}}” created · copy it now',
     once: 'It shows only once.',
-    claudeCode: 'In Claude Code:',
+    claudeCode: 'In Claude Code, in a bash or zsh terminal:',
+    saveToken:
+      '1. Keep the token in a file only you can read. Run this and paste the token when it asks: it does not show on the screen or stay in the history.',
+    register:
+      '2. Register eclume for all your folders. Claude Code reads the token from the file on each connection; to switch tokens, run only step 1 again.',
+    caTitle: 'Claude Code must trust this server’s CA',
+    caText:
+      'This server uses its own CA. Download <root>the root</root>, put its full path in <code>NODE_EXTRA_CA_CERTS</code>, in the <code>env</code> of <code>~/.claude/settings.json</code>, and restart Claude Code.',
+    caPath: '/full/path/to/eclume-root.crt',
     certificate: 'The assistant’s computer must trust this server’s certificate.',
     certificateLink: 'How to install the certificate',
     another: 'Create another token',
