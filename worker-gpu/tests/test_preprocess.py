@@ -133,6 +133,7 @@ def test_everything_off_only_converts(tmp_path: Path):
     assert {name: step["state"] for name, step in steps.items()} == {
         "resample": "done",
         "split_channels": "skipped",
+        "highpass": "skipped",
         "denoise": "skipped",
         "loudnorm": "skipped",
         "trim_silence": "skipped",
@@ -140,6 +141,83 @@ def test_everything_off_only_converts(tmp_path: Path):
     }
     assert result.offset_ms == 0
     assert _wav(result.paths[0])[2] == pytest.approx(7.0, abs=0.2)
+
+
+HIGHPASS = {"highpass": {"enabled": True, "frequency_hz": 80}}
+
+
+def _tone_db(path: Path) -> float:
+    detect = ["-i", str(path), "-af", "volumedetect", "-f", "null", "-"]
+    result = subprocess.run(  # noqa: S603
+        ["ffmpeg", "-hide_banner", "-nostdin", *detect],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return float(module._MEAN_VOLUME.search(result.stderr).group(1))  # type: ignore[union-attr]
+
+
+def test_highpass_filter_string_has_two_poles():
+    assert module.highpass_filter(80) == "highpass=f=80:p=2"
+    assert module.highpass_filter(100.5) == "highpass=f=100.5:p=2"
+
+
+@needs_ffmpeg
+def test_highpass_runs_before_noise_reduction_and_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    src = _make(tmp_path / "speech.ogg", SPEECH)
+    chains: list[str] = []
+    real_run = module._run
+
+    def spy(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "-af" in args and "highpass" in args[args.index("-af") + 1]:
+            chains.append(args[args.index("-af") + 1])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_run", spy)
+    result = preprocess(src, tmp_path, {**CONFIG, **HIGHPASS}, None)
+    (chain,) = chains
+    order = [chain.index(name) for name in ("aresample=48000", "highpass=f=80:p=2", "afftdn", "loudnorm")]
+    assert order == sorted(order)
+    steps = _steps(result)
+    assert steps["highpass"] == {"step": "highpass", "state": "done", "params": {"frequency_hz": 80.0, "poles": 2}}
+    assert list(steps).index("highpass") < list(steps).index("denoise")
+    assert list(steps).index("split_channels") < list(steps).index("highpass")
+
+
+@needs_ffmpeg
+def test_highpass_absent_or_disabled_is_skipped(tmp_path: Path):
+    src = _make(tmp_path / "speech.ogg", SPEECH)
+    for config in (CONFIG, {**CONFIG, "highpass": {"enabled": False, "frequency_hz": 80}}):
+        step = _steps(preprocess(src, tmp_path, config, None))["highpass"]
+        assert (step["state"], step["reason"]) == ("skipped", "disabled")
+
+
+@needs_ffmpeg
+def test_highpass_is_failed_on_the_format_only_fallback(tmp_path: Path):
+    src = _make(tmp_path / "speech.ogg", SPEECH)
+    broken = tmp_path / "broken.rnnn"
+    broken.write_text("this is not a model")
+    config = {**CONFIG, **HIGHPASS, "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.5}}
+    result = preprocess(src, tmp_path, config, str(broken))
+    assert result.fallback is True
+    assert _steps(result)["highpass"]["state"] == "failed"
+
+
+@needs_ffmpeg
+def test_highpass_cuts_rumble_and_keeps_speech_band(tmp_path: Path):
+    bare = {"trim_silence": {"enabled": False}}
+    levels: dict[str, tuple[float, float]] = {}
+    for name, frequency in (("low", 40), ("mid", 300)):
+        src = _make(tmp_path / f"{name}.ogg", f"sine=f={frequency}:r=44100:d=3,volume=0.5")
+        off = tmp_path / f"off-{name}"
+        on = tmp_path / f"on-{name}"
+        off.mkdir()
+        on.mkdir()
+        before = _tone_db(preprocess(src, off, bare, None).paths[0])
+        after = _tone_db(preprocess(src, on, {**bare, **HIGHPASS}, None).paths[0])
+        levels[name] = (before, after)
+    assert levels["low"][0] - levels["low"][1] >= 10
+    assert abs(levels["mid"][0] - levels["mid"][1]) <= 1
 
 
 @needs_ffmpeg
