@@ -321,6 +321,17 @@ Neither mode looped on any input. **Batched stays the default**, as the spec shi
 noisy set's WER and coverage, but the time budget and the listening check stay open before the default switch,
 which is the maintainer's call.
 
+**The default switch (holetz/eclume#493).** The whole-job time was then measured on a real 69-minute noisy
+recording instead of estimated from the bench hour: sequential decoding with the people-name hints off took
+11.9 minutes against batched's 9.7, diarization included, **+23%**, inside the ~25% budget. On that recording
+it removed every loop batched produced, recovered two questions batched had dropped and transcribed 4% more
+words; on the noisy set above it cut WER from 12.2% to 9.7% and CER from 9.2% to 5.9%. The hints stay off
+because, under sequential, `auto` turns them on and a name the audio does not support is invented and costs
+the speech after it (holetz/eclume#492). With the listening check and the time budget met, #471's open
+decision closes: **sequential with `people_hotwords: off` is the platform default**, set by migration 046 on
+every installation still on the shipped `batched` + `auto` pair; `batched` stays available at
+Admin › Transcription.
+
 ## Image
 
 `worker-gpu/Dockerfile` is built on the host, from the repository root:
@@ -361,7 +372,10 @@ Pré-processamento and that arrives in `options.preprocess`. The order and the r
     -c 'test -s "$ECLUME_RNNOISE_MODEL" && ffmpeg -hide_banner -filters | grep -E "arnndn|loudnorm|silencedetect"'
   ```
 
-- The treated audio stays only in `ECLUME_WORK_DIR` and leaves with the job; the bucket keeps the original.
+- The treated audio the ASR hears stays only in `ECLUME_WORK_DIR` and leaves with the job. The bucket keeps
+  the original and, beside it, the listening rendition `r{revision}/listening.ogg` (holetz/eclume#481),
+  made from the whole treated audio before the trim; the rule is in
+  [jobs-transcricao.md](/docs/standards/api/jobs-transcricao.md#listening-rendition).
 - The tests (`worker-gpu/tests/test_preprocess.py`) use synthetic `lavfi` audio and run where
   `ffmpeg` exists (the host, `remote-run`); without it, they skip.
 

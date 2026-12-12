@@ -43,8 +43,8 @@ def test_read_and_per_block_merge(admin: Api):
     assert initial.status_code == 200
     body = initial.json()
     assert body["asr"]["model"] == "large-v3-turbo"
-    assert body["asr"]["decoding"] == "batched"
-    assert body["asr"]["people_hotwords"] == "auto"
+    assert body["asr"]["decoding"] == "sequential"
+    assert body["asr"]["people_hotwords"] == "off"
     assert body["updated_by"] is None
     assert "summarization" not in body
     assert body["preprocessing"] == PREPROCESSING

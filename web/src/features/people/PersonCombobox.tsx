@@ -4,7 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useDeferredValue, useId, useState, type KeyboardEvent } from 'react'
 import { api, type Schemas } from '../../api/client'
 import { errorMessage, unwrap } from '../../api/problem'
-import { PEOPLE_KEY } from './queries'
+import { PEOPLE_KEY, PERSON_NAME_MAX } from './queries'
 import styles from './PersonCombobox.module.css'
 
 type Person = Schemas['Person']
@@ -97,6 +97,7 @@ export function PersonCombobox({ label, onSelect, onCancel, placeholder }: Perso
         aria-activedescendant={current >= 0 ? optionId(current) : undefined}
         placeholder={placeholder ?? t('combobox.placeholder')}
         value={text}
+        maxLength={PERSON_NAME_MAX}
         onChange={(event) => {
           setText(event.target.value)
           setActive(0)

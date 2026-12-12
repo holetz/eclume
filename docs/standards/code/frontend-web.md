@@ -4,10 +4,10 @@ title: Web app structure
 description: The eclume web app (web/) talks to the API through a client generated from the contract, on the same origin and with a cookie session and double-submit CSRF; the admin panel is a separate app, with its own login, session and frame; it is organized into a shell with grouped navigation, the Ask item highlighted at the top and a help drawer, features (library timeline with the Import modal, recording centered on the summary, people, search, collections, organize, rules with the view of automatic processing, grouped my settings, help center, admin) and an upload engine without React; and it is tested with vitest over the contract fixtures and with a Playwright E2E against the Prism mock.
 resource: web/src/**, web/e2e/**, web/playwright.config.ts, web/vite.config.ts, web/package.json
 tags: [code, web, react, api, upload, testes]
-timestamp: 2026-12-11
+timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#10, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#36, holetz/eclume#37, holetz/eclume#38, holetz/eclume#39, holetz/eclume#72, holetz/eclume#75, holetz/eclume#76, holetz/eclume#77, holetz/eclume#78, holetz/eclume#79, holetz/eclume#86, holetz/eclume#110, holetz/eclume#111, holetz/eclume#112, holetz/eclume#113, holetz/eclume#100, holetz/eclume#114, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#115, holetz/eclume#120, holetz/eclume#121, holetz/eclume#127, holetz/eclume#144, holetz/eclume#143, holetz/eclume#142, holetz/eclume#145, holetz/eclume#153, holetz/eclume#249, holetz/eclume#469
+source: holetz/eclume#10, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#36, holetz/eclume#37, holetz/eclume#38, holetz/eclume#39, holetz/eclume#72, holetz/eclume#75, holetz/eclume#76, holetz/eclume#77, holetz/eclume#78, holetz/eclume#79, holetz/eclume#86, holetz/eclume#110, holetz/eclume#111, holetz/eclume#112, holetz/eclume#113, holetz/eclume#100, holetz/eclume#114, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#115, holetz/eclume#120, holetz/eclume#121, holetz/eclume#127, holetz/eclume#144, holetz/eclume#143, holetz/eclume#142, holetz/eclume#145, holetz/eclume#153, holetz/eclume#249, holetz/eclume#469, holetz/eclume#501
 maintainer: holetz
 ---
 
@@ -527,6 +527,15 @@ moves down; below 56rem, the fields too):
   the second failure exposes `error` in the context and the player shows "O áudio não carregou" with "Tentar de
   novo", with play disabled. An error before the first load in a browser whose
   `canPlayType('audio/ogg; codecs=opus')` is empty becomes the notice that it does not play Ogg Opus.
+  **Variant** (contract 2.38.0, holetz/eclume#481): with `Recording.listening_audio`, `RecordingPage`
+  passes `listening` and the provider plays the listening rendition by default (`src` with
+  `?variant=listening`), unless this browser stored a preference for the original
+  (`STORAGE_KEYS.playbackVariant`, `original`). The context exposes `listening`, `variant` and
+  `setVariant`; a switch stores the choice and swaps the `src`, resuming at the same instant, speed
+  and play state on `loadedmetadata` like the renewal, without spending the automatic renewal. The
+  player shows the toggle "Áudio realçado" beside the speed (`aria-pressed`, on for the rendition,
+  the explanation in `title`) only when the rendition exists; without it, the original plays and
+  there is no toggle.
   **The instant does not go through the context**: it stays in a store (`PlaybackClock`, written on `timeupdate`
   and on `seek`), read by `usePlaybackTime()` (the player) or by `usePlaybackSelect(seletor)`, which only
   renders when the selected primitive value changes (the active segment). The context carries duration,
@@ -765,8 +774,9 @@ moves down; below 56rem, the fields too):
   file, and runs `claude mcp add-json --scope user eclume
   '{"type":"http","url":"<mcp_url>","headersHelper":"$HOME/.config/eclume-mcp/headers.sh"}'` (the
   JSON double-quoted in the shell, so the helper path is absolute). A warning follows: the server
-  uses its own CA, which Claude Code trusts through `NODE_EXTRA_CA_CERTS` (the root, by full path,
-  in the `env` of `~/.claude/settings.json`) and a restart. Syntax confirmed on 2026-12-11 against
+  uses its own CA, which Claude Code trusts through `NODE_EXTRA_CA_CERTS` (the root's MCP twin,
+  `/downloads/eclume-root-mcp.crt`, by full path, in the `env` of `~/.claude/settings.json`) and a
+  restart: Claude Code refuses the root's IP constraint (holetz/eclume#501). Syntax confirmed on 2026-12-11 against
   the Claude Code docs and `claude mcp add-json --help` of 2.1.345: `claude mcp add` defaults to the
   local scope, and `headersHelper` has no flag of its own.
 - **Link code** (`connect/pairing.ts`): each page generates its own (App desktop by a button, App

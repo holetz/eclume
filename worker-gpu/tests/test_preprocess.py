@@ -78,6 +78,11 @@ def test_trims_the_silence_and_converts_to_16k_mono(tmp_path: Path):
     assert result.fallback is False
     assert result.ffmpeg_version
     assert result.info()["offset_ms"] == result.offset_ms
+    # The pre-trim output stays whole, on the original's timeline.
+    (full,) = result.full_paths
+    assert full.name == "full.0.wav"
+    assert _wav(full)[:2] == (1, 16_000)
+    assert _wav(full)[2] == pytest.approx(7.0, abs=0.05)
 
 
 @needs_ffmpeg
@@ -102,6 +107,9 @@ def test_chain_failure_falls_back_to_format_only(tmp_path: Path):
     assert steps["denoise"]["state"] == "failed"
     assert steps["denoise"]["error"]
     assert _wav(result.paths[0])[:2] == (1, 16_000)
+    # No denoise, no rendition source.
+    assert result.full_paths == []
+    assert not list(tmp_path.glob("full.*.wav"))
 
 
 @needs_ffmpeg
@@ -116,6 +124,9 @@ def test_two_source_stereo_splits_the_channels(tmp_path: Path):
     assert all(_wav(path)[:2] == (1, 16_000) for path in result.paths)
     # The same trim applies to both channels.
     assert len({round(_wav(path)[2], 2) for path in result.paths}) == 1
+    # One whole file per channel, both on the original's timeline.
+    assert [path.name for path in result.full_paths] == ["full.0.wav", "full.1.wav"]
+    assert all(_wav(path)[2] == pytest.approx(3.0, abs=0.05) for path in result.full_paths)
 
 
 @needs_ffmpeg
@@ -297,6 +308,9 @@ def test_compacts_the_interior_silence_and_maps_back_to_the_original(tmp_path: P
     (onset,) = _onsets(path)
     assert module.to_original(result.pieces(), round(onset * 1000)) == pytest.approx(original_onset_ms, abs=20)
     assert original_onset_ms == pytest.approx(12_000, abs=150)
+    # The compacted file is short; the whole one keeps every second of the original.
+    (full,) = result.full_paths
+    assert _wav(full)[2] == pytest.approx(14.0, abs=0.05)
     # The duration stays the original's.
     assert result.duration_ms == pytest.approx(14_000, abs=100)
     assert not list(tmp_path.glob("*.compact.wav"))

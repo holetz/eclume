@@ -8,6 +8,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Corrigido
+
+- An install from before 0.6.0 keeps its pairing, pinned CA, queue and recordings: on the first
+  start the app moves the data of the old app identifier (`br.com.eloysekonell.eclume`) to the
+  new one and fixes the paths stored inside (holetz/eclume#381).
+
 ## [0.9.2] - 2026-12-06
 
 ### Alterado

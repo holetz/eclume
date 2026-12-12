@@ -439,7 +439,12 @@ def test_delete_recording_deletes_audio_transcript_embeddings_samples_and_summar
     """
     assert all(n > 0 for n in _sql(services, counts, t=tid, r=rid)[0])
     assert _objects(services, audio_key)
-    assert len(_objects(services, f"recordings/{rid}/")) == 2  # raw transcript and embeddings
+    # Raw transcript, embeddings and the listening rendition: deleting the recording takes all three.
+    assert sorted(_objects(services, f"recordings/{rid}/")) == [
+        f"recordings/{rid}/r1/listening.ogg",
+        f"recordings/{rid}/r1/speaker_embeddings.json",
+        f"recordings/{rid}/r1/transcript.raw.json",
+    ]
 
     assert account.owner.delete(f"/api/v1/recordings/{rid}").status_code == 204
     assert _sql(services, counts, t=tid, r=rid) == [(0, 0, 0, 0, 0, 0, 0)]
