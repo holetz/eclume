@@ -13,6 +13,8 @@ Quem administra o servidor escolhe o que essa etapa faz, e vale para todas as gr
 ## O que pode acontecer com o áudio
 
 - **Formato:** o áudio sempre vira 16 kHz mono, o formato que o modelo de transcrição usa.
+- **Cortar graves:** tira o rumor e o ruído de manuseio nas frequências baixas, como uma batida
+  na mesa ou a vibração de uma bancada, antes da redução de ruído.
 - **Redução de ruído:** tira ruído de fundo constante, como ar-condicionado e ventilador.
 - **Normalização do volume:** deixa a fala num volume parecido do começo ao fim.
 - **Corte do silêncio:** tira o silêncio do início e do fim da gravação. Os tempos da transcrição

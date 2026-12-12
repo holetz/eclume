@@ -13,6 +13,8 @@ Whoever administers the server chooses what this step does, and it applies to al
 ## What can happen to the audio
 
 - **Format:** the audio always becomes 16 kHz mono, the format the transcription model uses.
+- **Cut low frequencies:** removes low-frequency rumble and handling noise, like a table knock or
+  a desk vibration, before noise reduction.
 - **Noise reduction:** removes constant background noise, like air conditioning and fans.
 - **Volume normalization:** keeps speech at a similar volume from start to end.
 - **Silence trimming:** removes the silence at the start and end of the recording. The transcript's
