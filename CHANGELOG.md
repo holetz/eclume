@@ -172,6 +172,10 @@ v1) has its own line and each entry cites it.
   with `read -s`, to a file only the user can read. It registers eclume for every folder (user
   scope) with a `headersHelper` that reads that file, and warns that Claude Code trusts the
   server's own CA only through `NODE_EXTRA_CA_CERTS` (#469).
+- Claude Code can trust a server that issues from its own root again. Claude Code refuses a root
+  that limits IP addresses, so the deploy now derives a twin of the root without that limit (DNS
+  and e-mail names stay limited), served at `/downloads/eclume-root-mcp.crt`; the MCP connection
+  screen and the help point Claude Code at it (#501).
 
 ### For those who host
 
@@ -211,6 +215,11 @@ v1) has its own line and each entry cites it.
 - **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
   '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
   copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
+- **New download** `/downloads/eclume-root-mcp.crt`, for Claude Code: with `ECLUME_TLS_CA=eclume` the
+  deploy writes `secrets/ca/mcp-twin.crt` (`eclume-server ca twin`) and `publish-ca` serves it; with
+  `local` it is the `local` root, and the twin goes out as `eclume-root-proxima-mcp.crt`. No
+  migration and no variable. The twin limits only DNS and e-mail and shares the root's key: trust it
+  only where Claude Code runs (runbook, "Root CA on the clients"; #501).
 
 ## [0.2.0] - 2026-10-03
 
