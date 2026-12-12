@@ -79,14 +79,18 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   `voice_identification.enabled` requires `diarization.enabled` (the voiceprint is per speaker), checked
   only when the `PATCH` touches one of the two blocks: an old state that breaks it does not lock the editing of
   another block. Cross-field rules hold over the merged state, not only over what was sent.
-- **ASR decoding:** `asr.decoding` goes to the worker as `options.decoding`; `batched` is the default,
-  backfilled where the key was absent by migration 041 (holetz/eclume#471; `asr` has no column
-  default, migration 008's `INSERT` seeds it). `sequential` re-decodes a window whose output fails a
-  check, at about 20% more GPU time; it applies to every engine's form, and only `whisperx-local`
-  reads it ([jobs-transcricao.md](../api/jobs-transcricao.md)).
-- **People names as hotwords:** `asr.people_hotwords` (`auto`, the default, backfilled by migration
-  042; `on`; `off`) gates the account's people names that go to the ASR as `vocabulary`
-  (holetz/eclume#473). Hotwords are a soft prompt: a name the audio does not support can derail a
+- **ASR decoding:** `asr.decoding` goes to the worker as `options.decoding`; `sequential` is the
+  platform default (holetz/eclume#493). Migration 041 backfilled `batched` where the key was absent
+  (holetz/eclume#471; `asr` has no column default, migration 008's `INSERT` seeds it), and migration
+  045 moves every row still on the shipped pair (`decoding: batched` with `people_hotwords: auto`,
+  or either key absent) to `sequential` with `off`, keeping any other combination as the admin's
+  choice; a new installation reaches the default through that chain. `sequential` re-decodes a
+  window whose output fails a check, at about 23% more time per whole job; `batched` stays
+  available. It applies to every engine's form, and only `whisperx-local` reads it
+  ([jobs-transcricao.md](../api/jobs-transcricao.md)).
+- **People names as hotwords:** `asr.people_hotwords` (`auto`, backfilled by migration 042; `on`;
+  `off`, the platform default since migration 045, holetz/eclume#493) gates the account's people
+  names that go to the ASR as `vocabulary` (holetz/eclume#473). Hotwords are a soft prompt: a name the audio does not support can derail a
   batched decode, so `auto` sends them only when the decoder recovers a derailed passage, today
   `asr.decoding = "sequential"` (`queue.decoder_recovers`). The effective boolean is stored in the
   job's options as `people_hotwords`. The names still correct the transcript after ASR, with the

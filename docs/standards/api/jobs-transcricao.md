@@ -125,8 +125,10 @@ arguments:
     the next. The `openai-compatible` engine ignores them.
 - Added by holetz/eclume#471 (additive, optional):
   - `decoding` — `batched` or `sequential`, copied from `platform_settings.asr.decoding`. Absent or
-    unknown (an old job, a requeue of one, an old server) means `batched`, today's behaviour; an
-    old worker ignores the key. Only `whisperx-local` reads it; `cpu` and `openai-compatible` have
+    unknown (an old job, a requeue of one, an old server) still decodes `batched`, the behaviour
+    before the key; an old worker ignores the key. `sequential` is the platform default
+    (holetz/eclume#493, migration 045), so every job the server queues carries it unless the admin
+    chose `batched`. Only `whisperx-local` reads it; `cpu` and `openai-compatible` have
     no mode to choose. The job's stored `options` keep the requested mode, so a requeue decodes the
     same way. Dictation never receives it: it already decodes sequentially with its own call.
 - Added by holetz/eclume#473 (additive, optional):
@@ -450,7 +452,8 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   (`ECLUME_MODEL_IDLE_SECONDS`, 300 s).
   `ECLUME_KEEP_ASR_RESIDENT=0` goes back to one model at a time. The heartbeat declares the
   resident ones.
-- **Decoding.** `batched` (the default) decodes each VAD chunk of up to 30 s in one beam pass
+- **Decoding.** `sequential` is the platform default (holetz/eclume#493); an absent option still
+  decodes `batched`. `batched` decodes each VAD chunk of up to 30 s in one beam pass
   (`batch_size`, halved on OOM down to 1, then the fallback model). `sequential` runs
   faster-whisper's own `transcribe` on the **resident ASR's own model** — the `WhisperModel` the
   WhisperX pipeline already holds, so no second model loads and the resident slot, the idle unload
@@ -464,8 +467,8 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   Progress comes from each segment's end over the audio's duration, inside the `asr` band. There is
   no batch to halve: an OOM unloads and goes straight to the fallback model (`fallback_medium`,
   never `batch_size_reduced`); an OOM on the fallback fails with `out_of_memory`. Alignment,
-  diarization and embeddings run on the result exactly as after batched. It costs about 20% more
-  GPU time per job.
+  diarization and embeddings run on the result exactly as after batched. It costs about 23% more
+  time per whole job (diarization included) on a noisy hour-long recording.
 - **Language.** The engine receives only the language of `language` (`pt-BR` → `pt`), and the raw
   stores the value received; with `language: null`, the engine detects and the raw stores the
   detected one.
