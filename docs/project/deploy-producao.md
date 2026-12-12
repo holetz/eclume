@@ -4,10 +4,10 @@ title: Production deploy on the GPU host
 description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation and coexistence with lumea.
 resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh, deploy/test_redis_aof_reload.py
 tags: [deploy, producao, host, caddy, backup, runbook]
-timestamp: 2026-11-05
+timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398
+source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477
 maintainer: holetz
 ---
 
@@ -462,8 +462,14 @@ pairing ([server-mcp-e-dispositivos.md](../standards/code/server-mcp-e-dispositi
 Only the browser, Claude Desktop/Code (MCP) and any API integration (such as a transcript importer) need the root installed.
 
 eclume's own root (`ECLUME_TLS_CA=eclume`) has a critical name constraint: it is only valid for the
-IP of `ECLUME_PUBLIC_HOST` and the names in `ECLUME_CA_NAMES` (currently `workstation.local`), and only for TLS
-server. Installing it on a station does not let anyone impersonate another site with it. The key
+IP of `ECLUME_PUBLIC_HOST` and the names in `ECLUME_CA_NAMES` as they stood when the deploy generated
+it, and only for TLS server; changing either variable later does not change the root (that takes
+another rotation). Production's root, generated on 2026-10-04 with `ECLUME_CA_NAMES` empty, permits
+only `IP:192.168.15.199`: DNS and e-mail are restricted to the placeholder `eclume.invalid`, so no
+DNS name is valid and clients reach the server by IP. Read what a root permits from the published
+file itself, not from the env:
+`openssl x509 -noout -ext nameConstraints -in eclume-root-proxima.crt` (`eclume-root.crt` after
+the switch). Installing it on a station does not let anyone impersonate another site with it. The key
 stays in `/srv/eclume/secrets/ca/` (the deploy generates it once and never overwrites it; it goes into the backup
 of `secrets/`). Caddy's `local` root, from earlier installs, has no constraint and goes out in the
 rotation below.
@@ -489,6 +495,13 @@ rotation below.
 Three steps, each with a check. The order matters: the apps only cross the switchover by themselves if
 they have already stored the next root.
 
+**Where it stands** is read from the public descriptor, `GET /api/v1/server` (`/server` is a web-app
+route and returns the page's HTML):
+`curl -fsS --cacert eclume-root.crt https://192.168.15.199:8443/api/v1/server`. `ca_sha256` is the
+root that signs what is served; `ca_next_sha256` is the announced next root, `null` outside a
+rotation. A `ca_next_sha256` present means the announcement is out and the switch has not happened;
+holetz/eclume#101 records which step production reached.
+
 1. **Announce.** With the desktop and phone that carry the next root (holetz/eclume#101)
    published and installed, do the ordinary deploy (`ECLUME_TLS_CA` absent or `local`). The deploy
    generates `/srv/eclume/secrets/ca/raiz.crt` and `raiz.key` if missing, `publish-ca` publishes the own
@@ -502,7 +515,13 @@ they have already stored the next root.
    (`https://192.168.15.199:8443/downloads/eclume-root-proxima.crt`) on the stations, in the integrations and in the
    MCP clients, **beside** the current one. During the window, whoever uses a PEM bundle gets both
    roots in one file: `cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`, for
-   an integration's CA bundle and `NODE_EXTRA_CA_CERTS` (Claude Desktop/Code). Then put
+   an integration's CA bundle and `NODE_EXTRA_CA_CERTS` (Claude Desktop/Code). Check every bundle
+   before the switch: `grep -c 'BEGIN CERTIFICATE' <bundle>` answers 2 during the window. A bundle
+   holding only the current root fails at the switch with `unable to get local issuer certificate`,
+   and Node reads `NODE_EXTRA_CA_CERTS` only at startup, so restart Claude Desktop/Code after changing
+   the file. A desktop older than 0.4.1, or a phone whose build predates next-root support
+   (holetz/eclume#101, section 3), never stored the next root: it shows "O certificado do servidor mudou" and signs in or
+   pairs again (a pairing code from the web). Then put
    `ECLUME_TLS_CA=eclume` in `deploy/.env.prod` and deploy: Caddy issues from the own root,
    `publish-ca` publishes the own one as `eclume-root.crt` and deletes the next one, and the end of the deploy
    checks that the published one is the own root. Then change the variable
@@ -515,6 +534,12 @@ they have already stored the next root.
    `ssh holetz@192.168.15.199 'sudo rm -rf /srv/eclume/caddy/data/caddy/pki/authorities/local'`.
    Check: `ssh holetz@192.168.15.199 '! sudo test -e /srv/eclume/caddy/data/caddy/pki/authorities/local/root.key'`.
    With `eclume` active, Caddy does not recreate `local`.
+
+**Rolling back the switch**, before Retire, is `ECLUME_TLS_CA=local` in `deploy/.env.prod` and a
+deploy: Caddy issues from `local` again, and `publish-ca` publishes it as `eclume-root.crt` and the
+own root as the next. Browsers and clients holding both roots notice nothing. An app that already
+swapped pins only the own root, so the `local` root it is served is not an announced next one: it
+asks for a new sign-in or pairing, the same cost as falling behind. Retire removes this way back.
 
 The deploy refuses `ECLUME_TLS_CA=eclume` without the own root when a root is already published:
 switching without announcing would change the root of whoever trusts the current one.
