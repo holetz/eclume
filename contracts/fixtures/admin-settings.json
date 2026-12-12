@@ -7,7 +7,8 @@
     "default_language": "pt",
     "fallback_model": "medium",
     "endpoint_url": null,
-    "decoding": "batched"
+    "decoding": "batched",
+    "people_hotwords": "auto"
   },
   "diarization": {
     "enabled": true,

@@ -206,6 +206,9 @@ const admin = {
     decoding: 'Decoding',
     decodingHint:
       'Batched is the default. Sequential re-decodes a passage that comes out repeated or empty, and takes about 20% longer.',
+    peopleHotwords: 'People names as hotwords',
+    peopleHotwordsHint:
+      'The names in People are sent to the ASR as hotwords. Automatic sends them only with sequential decoding, which recovers a passage the hint derails; the agenda type glossary corrects spellings after the transcript either way.',
     speakers: 'Speaker separation and identification are in <speakers>Speakers</speakers>.',
   },
   agents: {
@@ -258,6 +261,11 @@ const admin = {
     tags: 'Default tags',
     removeTag: 'Remove {{tag}}',
     addTag: 'Add tag',
+    glossary: 'Glossary',
+    removeTerm: 'Remove {{term}}',
+    addTerm: 'Add term',
+    glossaryHint:
+      'Proper names and terms that hold for every new account, spelled as they should come out; never people names. The transcript corrects close spellings.',
     instructions: 'Summary instructions',
     appliesLater: 'Applies to the accounts created after saving.',
     deleteTitle: 'Delete {{name}}?',
@@ -277,6 +285,11 @@ const admin = {
     decoding: {
       batched: 'Batched (default)',
       sequential: 'Sequential, with fallback',
+    },
+    peopleHotwords: {
+      auto: 'Automatic (default)',
+      on: 'Always',
+      off: 'Never',
     },
     purpose: {
       summaries: 'Summaries',

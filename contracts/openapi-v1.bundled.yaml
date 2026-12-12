@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.35.0
+  version: 2.36.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -9008,6 +9008,7 @@ components:
       - title_pattern
       - identify
       - default_tags
+      - glossary
       - summary_instructions
       - position
       - title_instructions
@@ -9053,6 +9054,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9111,6 +9123,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9157,6 +9180,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9205,6 +9239,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9233,6 +9278,7 @@ components:
       - title_pattern
       - identify
       - default_tags
+      - glossary
       - summary_instructions
       - position
       - include_for_new_users
@@ -9278,6 +9324,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9330,6 +9387,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -9381,6 +9449,17 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities).
+            Once the type is settled, the server rewrites a capitalized word of the transcript that closely
+            resembles a term, or one of the account's people names, to that term; the decoder never sees
+            them. Whitespace is collapsed and repeats (ignoring case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -10898,6 +10977,7 @@ components:
       - fallback_model
       - endpoint_url
       - decoding
+      - people_hotwords
       properties:
         engine:
           type: string
@@ -10945,6 +11025,16 @@ components:
           enum:
           - batched
           - sequential
+        people_hotwords:
+          description: 'Since 2.36.0. Whether meeting jobs send the account''s people names to the decoder
+            as hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is `sequential`,
+            the mode that re-decodes a chunk a bad hint collapsed. Dictation always sends them. Clients
+            ignore unknown values.'
+          type: string
+          enum:
+          - auto
+          - 'on'
+          - 'off'
     DiarizationSettings:
       type: object
       required:
@@ -11210,6 +11300,13 @@ components:
               enum:
               - batched
               - sequential
+            people_hotwords:
+              description: Since 2.36.0. `auto`, `on` or `off`; `null` is refused.
+              type: string
+              enum:
+              - auto
+              - 'on'
+              - 'off'
         diarization:
           type: object
           properties:
@@ -12072,7 +12169,7 @@ components:
       properties:
         schema_version:
           description: Version of this schema, `1.<minor>`. The minor goes up with every additive change;
-            1.2 marks `owner` as deprecated.
+            1.2 marks `owner` as deprecated; 1.3 adds `Word.original`.
           type: string
           pattern: ^1\.[0-9]+$
           examples:
@@ -12276,6 +12373,13 @@ components:
           type: number
           minimum: 0
           maximum: 1
+        original:
+          description: Since schema 1.3. The ASR spelling this word replaced, when the server's proper-noun
+            correction rewrote it to a term of the agenda type's glossary or a person's name. A span of
+            several ASR words merged into one entry keeps them joined by spaces. Absent on words the correction
+            did not touch.
+          type: string
+          minLength: 1
     Segment:
       description: One continuous utterance by a speaker. `end_ms >= start_ms`.
       type: object
@@ -14257,7 +14361,7 @@ components:
     TranscriptThreeSpeakers:
       summary: Meeting with 3 speakers, one linked to a person (with `include=words`)
       value:
-        schema_version: '1.2'
+        schema_version: '1.3'
         id: 01928f3a-1c00-7a00-8000-000000000501
         recording_id: 01928f3a-1c00-7a00-8000-000000000401
         title: Alinhamento do programa de lideranças
@@ -15170,6 +15274,9 @@ components:
           default_tags:
           - interno
           - planejamento
+          glossary:
+          - Zorvanta
+          - Instituto Varnelo
           summary_instructions: '## Resumo
 
             De duas a quatro frases sobre o que a reunião tratou.
@@ -15191,6 +15298,7 @@ components:
           title_instructions: ''
           identify: Conversa entre duas pessoas da mesma equipe sobre andamento, dificuldades e desenvolvimento.
           default_tags: []
+          glossary: []
           summary_instructions: '## Pontos tratados
 
             Um item por assunto, em uma ou duas frases.
@@ -15213,6 +15321,9 @@ components:
             data nem nomes de pessoas.
           identify: ''
           default_tags: []
+          glossary:
+          - Zorvanta
+          - Instituto Varnelo
           summary_instructions: '## Resumo
 
             De duas a quatro frases sobre o que a conversa tratou.
@@ -15237,6 +15348,7 @@ components:
           default_tags:
           - interno
           - planejamento
+          glossary: []
           summary_instructions: '## Resumo
 
             De duas a quatro frases sobre o que a reunião tratou.
@@ -15258,6 +15370,7 @@ components:
           title_instructions: ''
           identify: Conversa entre duas pessoas da mesma equipe sobre andamento, dificuldades e desenvolvimento.
           default_tags: []
+          glossary: []
           summary_instructions: '## Pontos tratados
 
             Um item por assunto, em uma ou duas frases.
@@ -15278,6 +15391,8 @@ components:
         identify: Conversa de acompanhamento com uma pessoa mentorada sobre carreira e desenvolvimento.
         default_tags:
         - mentoria
+        glossary:
+        - Zorvanta
         summary_instructions: '## Temas
 
           Um item por tema tratado.
@@ -15888,6 +16003,7 @@ components:
           fallback_model: medium
           endpoint_url: null
           decoding: batched
+          people_hotwords: auto
         diarization:
           enabled: true
           model: pyannote/speaker-diarization-community-1
@@ -15938,6 +16054,7 @@ components:
         asr:
           model: large-v3
           decoding: sequential
+          people_hotwords: 'on'
         preprocessing:
           highpass:
             frequency_hz: 100

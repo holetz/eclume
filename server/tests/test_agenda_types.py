@@ -112,6 +112,35 @@ def test_type_texts_have_a_cap(user: Api):
     assert user.patch(f"{URL}/{body['id']}", json={"summary_instructions": "x" * 4001}).status_code == 422
 
 
+def test_glossary_is_normalized_on_write_and_never_null(user: Api):
+    # Invented terms: whitespace collapsed, repeats ignoring case dropped, the first spelling kept.
+    created = user.post(URL, json={**DRAFT, "glossary": ["  Zorvanta ", "zorvanta", "Instituto   Varnelo"]})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["glossary"] == ["Zorvanta", "Instituto Varnelo"]
+    assert user.get(f"{URL}/{body['id']}").json()["glossary"] == ["Zorvanta", "Instituto Varnelo"]
+
+    patched = user.patch(f"{URL}/{body['id']}", json={"glossary": ["Quelmira Tusk", "QUELMIRA  TUSK", "Tiberlan"]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["glossary"] == ["Quelmira Tusk", "Tiberlan"]
+    assert user.patch(f"{URL}/{body['id']}", json={"glossary": None}).status_code == 422
+    assert user.patch(f"{URL}/{body['id']}", json={"glossary": []}).json()["glossary"] == []
+    # A type created without one has an empty glossary.
+    assert user.post(URL, json={**DRAFT, "name": "Sem glossário"}).json()["glossary"] == []
+
+
+@pytest.mark.parametrize(
+    "glossary",
+    [[f"Termo{i}" for i in range(101)], ["x" * 81], ["   "], [""]],
+    ids=["too-many", "too-long", "blank", "empty"],
+)
+def test_glossary_has_caps(user: Api, glossary: list[str]):
+    assert user.post(URL, json={**DRAFT, "glossary": glossary}).status_code == 422
+    body = user.post(URL, json={**DRAFT, "glossary": [f"Termo{i}" for i in range(99)] + ["y" * 80]}).json()
+    assert len(body["glossary"]) == 100
+    assert user.patch(f"{URL}/{body['id']}", json={"glossary": glossary}).status_code == 422
+
+
 def test_another_accounts_type_does_not_exist(
     user: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
 ):
@@ -194,6 +223,29 @@ def defaults(services: Services) -> Iterator[None]:
 
     yield
     run(services.sql(restore))
+
+
+def test_a_default_glossary_is_copied_to_new_accounts_only(
+    admin: Api, defaults: None, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    del defaults
+    before = as_user(make_user())
+    team = next(item for item in admin.get(ADMIN_URL).json()["items"] if item["name"] == "Reunião de equipe")
+    assert team["glossary"] == []
+    patched = admin.patch(f"{ADMIN_URL}/{team['id']}", json={"glossary": ["Zorvanta", " zorvanta ", "Tiberlan"]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["glossary"] == ["Zorvanta", "Tiberlan"]
+    assert admin.patch(f"{ADMIN_URL}/{team['id']}", json={"glossary": ["x" * 81]}).status_code == 422
+    created = admin.post(ADMIN_URL, json={**DRAFT, "glossary": ["Quelmira Tusk"]})
+    assert created.json()["glossary"] == ["Quelmira Tusk"]
+
+    after = as_user(make_user())
+    copied = {item["name"]: item["glossary"] for item in after.get(URL).json()["items"]}
+    assert copied["Reunião de equipe"] == ["Zorvanta", "Tiberlan"]
+    assert copied["Mentoria"] == ["Quelmira Tusk"]
+    assert copied["Geral"] == []
+    # Whoever already had an account keeps its own copies.
+    assert {item["name"]: item["glossary"] for item in before.get(URL).json()["items"]}["Reunião de equipe"] == []
 
 
 def test_only_the_admin_session_maintains_default_types(user: Api):

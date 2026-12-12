@@ -3907,6 +3907,8 @@ export interface components {
             identify: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Order in the user's list. */
@@ -3932,6 +3934,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
         };
@@ -3949,6 +3953,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Without a value, the end of the list. */
@@ -3968,6 +3974,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions?: string;
             position?: number;
@@ -3995,6 +4003,8 @@ export interface components {
             identify: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Order in the user's list. */
@@ -4016,6 +4026,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Without a value, the end of the list. */
@@ -4037,6 +4049,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions?: string;
             position?: number;
@@ -4670,6 +4684,11 @@ export interface components {
              * @enum {string}
              */
             decoding: "batched" | "sequential";
+            /**
+             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. Dictation always sends them. Clients ignore unknown values.
+             * @enum {string}
+             */
+            people_hotwords: "auto" | "on" | "off";
         };
         DiarizationSettings: {
             enabled: boolean;
@@ -4772,6 +4791,11 @@ export interface components {
                  * @enum {string}
                  */
                 decoding?: "batched" | "sequential";
+                /**
+                 * @description Since 2.36.0. `auto`, `on` or `off`; `null` is refused.
+                 * @enum {string}
+                 */
+                people_hotwords?: "auto" | "on" | "off";
             };
             diarization?: {
                 enabled?: boolean;
@@ -5093,7 +5117,7 @@ export interface components {
          */
         Transcript: {
             /**
-             * @description Version of this schema, `1.<minor>`. The minor goes up with every additive change; 1.2 marks `owner` as deprecated.
+             * @description Version of this schema, `1.<minor>`. The minor goes up with every additive change; 1.2 marks `owner` as deprecated; 1.3 adds `Word.original`.
              * @example 1.1
              */
             schema_version: string;
@@ -5196,6 +5220,8 @@ export interface components {
             start_ms: number | null;
             end_ms: number | null;
             confidence?: number;
+            /** @description Since schema 1.3. The ASR spelling this word replaced, when the server's proper-noun correction rewrote it to a term of the agenda type's glossary or a person's name. A span of several ASR words merged into one entry keeps them joined by spaces. Absent on words the correction did not touch. */
+            original?: string;
         };
         /** @description One continuous utterance by a speaker. `end_ms >= start_ms`. */
         Segment: {

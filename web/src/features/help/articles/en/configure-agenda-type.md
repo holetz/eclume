@@ -3,9 +3,9 @@ title: Configure an agenda type
 topic: organizar
 pages: [agendas]
 related: [title-pattern, change-recording-type, edit-summary]
-terms: [agenda type, agenda, team meeting, 1:1, customer conversation, voice note, summary instructions, preview]
+terms: [agenda type, agenda, team meeting, 1:1, customer conversation, voice note, summary instructions, glossary, proper nouns, preview]
 order: 4
-updated: 2026-10-01
+updated: 2026-12-12
 ---
 The agenda type says what kind of conversation a recording is and how to summarize it. After the
 transcription, an agent picks the type, and the type sets the title, the tags and the summary.
@@ -43,6 +43,10 @@ moves its recordings to the default type.
 - **How to identify:** what the agent reads to pick the type. Say what sets this type apart from the
   others.
 - **Default tags:** added to the automatic tags.
+- **Glossary:** proper names and terms of this kind of conversation (a client, a product, an
+  acronym), spelled as they should come out. After the type is picked, eclume corrects close
+  spellings of these terms and of the names in [People](/pessoas) in the transcript; a segment you
+  edited by hand is never changed. Up to 100 terms of up to 80 characters.
 - **Summary instructions:** in Markdown. The summary follows these instructions, with the same headings.
 
 ## Reach the type from the summary

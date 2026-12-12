@@ -75,6 +75,7 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   preprocessing step) is a 422 instead of silently becoming `1`/`1.0` (`asr.batch_size`, `quotas.*`);
   `"4"` and `4.0` are still accepted; `endpoint_url` required with `engine: openai-compatible`;
   `asr.decoding` only `batched` or `sequential`, and `null` refused (holetz/eclume#471);
+  `asr.people_hotwords` only `auto`, `on` or `off`, and `null` refused (holetz/eclume#473);
   `voice_identification.enabled` requires `diarization.enabled` (the voiceprint is per speaker), checked
   only when the `PATCH` touches one of the two blocks: an old state that breaks it does not lock the editing of
   another block. Cross-field rules hold over the merged state, not only over what was sent.
@@ -83,6 +84,14 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   default, migration 008's `INSERT` seeds it). `sequential` re-decodes a window whose output fails a
   check, at about 20% more GPU time; it applies to every engine's form, and only `whisperx-local`
   reads it ([jobs-transcricao.md](../api/jobs-transcricao.md)).
+- **People names as hotwords:** `asr.people_hotwords` (`auto`, the default, backfilled by migration
+  042; `on`; `off`) gates the account's people names that go to the ASR as `vocabulary`
+  (holetz/eclume#473). Hotwords are a soft prompt: a name the audio does not support can derail a
+  batched decode, so `auto` sends them only when the decoder recovers a derailed passage, today
+  `asr.decoding = "sequential"` (`queue.decoder_recovers`). The effective boolean is stored in the
+  job's options as `people_hotwords`. The names still correct the transcript after ASR, with the
+  agenda type's glossary, whatever the gate says
+  ([processamento-automatico.md](processamento-automatico.md)).
 - **Automatic language:** `asr.default_language: "auto"` sends `options.language = null`, and the
   engine detects the language of each recording.
 - **The server default is the last resort:** `asr.default_language` only holds when neither the file
@@ -111,8 +120,9 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
 ## Default agenda types (`/admin/default-agenda-types`)
 
 `default_agenda_types` belongs to the platform (no owner and no RLS; only the connection role and the admin
-session): name, title pattern, how to identify, default tags, summary instructions, `position` and
-`include_for_new_users`. The marked ones are copied to each account at sign-up
+session): name, title pattern, how to identify, default tags, glossary, summary instructions, `position`
+and `include_for_new_users`. The glossary (holetz/eclume#473) is copied with the rest; it holds terms
+common to every account (a product, an acronym), never personal data such as people names. The marked ones are copied to each account at sign-up
 (`eclume_seed_user_defaults`); changing or deleting a default does not touch the copies the accounts already
 have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
 

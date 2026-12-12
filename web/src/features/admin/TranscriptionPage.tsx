@@ -6,7 +6,7 @@ import { errorMessage } from '../../api/problem'
 import { AdminPageHead } from './AdminPageHead'
 import { ExternalDataNotice } from './ExternalDataNotice'
 import styles from './Admin.module.css'
-import { COMPUTE_TYPES, DECODING_MODES, ENGINES, lastChangeText, MODELS, optionalInt } from './labels'
+import { COMPUTE_TYPES, DECODING_MODES, ENGINES, lastChangeText, MODELS, optionalInt, PEOPLE_HOTWORDS } from './labels'
 import { useAdminSettings, useUpdateSettings } from './queries'
 import { AUTO_LANGUAGE, whisperLanguages } from '../../lib/languages'
 
@@ -44,6 +44,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
   const [fallbackModel, setFallbackModel] = useState(settings.asr.fallback_model ?? '')
   const [endpoint, setEndpoint] = useState(settings.asr.endpoint_url ?? '')
   const [decoding, setDecoding] = useState(settings.asr.decoding)
+  const [peopleHotwords, setPeopleHotwords] = useState(settings.asr.people_hotwords)
   // What was saved last: the notice holds until the form changes again.
   const [sent, setSent] = useState<string | null>(null)
   // Rebuilt on each render, so the names follow the active locale.
@@ -57,6 +58,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
     batch: useId(),
     fallback: useId(),
     decoding: useId(),
+    peopleHotwords: useId(),
     models: useId(),
   }
   const remote = engine === 'openai-compatible'
@@ -70,6 +72,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
     fallback_model: fallbackModel.trim() || null,
     endpoint_url: endpoint.trim() || null,
     decoding,
+    people_hotwords: peopleHotwords,
   }
   // With no saved language, the server uses Portuguese: the form starts from it.
   const current = { ...settings.asr, default_language: settings.asr.default_language ?? 'pt' }
@@ -199,6 +202,28 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
                 ))}
               </select>
               <span className="field-hint">{t('transcription.decodingHint')}</span>
+            </div>
+            <div className="field">
+              <label htmlFor={ids.peopleHotwords}>{t('transcription.peopleHotwords')}</label>
+              <select
+                id={ids.peopleHotwords}
+                className="input"
+                value={peopleHotwords}
+                aria-describedby={`${ids.peopleHotwords}-hint`}
+                onChange={(e) => setPeopleHotwords(e.target.value as Asr['people_hotwords'])}
+              >
+                {!PEOPLE_HOTWORDS.some((option) => option.value === peopleHotwords) && (
+                  <option value={peopleHotwords}>{peopleHotwords}</option>
+                )}
+                {PEOPLE_HOTWORDS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <span id={`${ids.peopleHotwords}-hint`} className="field-hint">
+                {t('transcription.peopleHotwordsHint')}
+              </span>
             </div>
             <div className="field">
               <label htmlFor={ids.batch}>{t('transcription.batch')}</label>

@@ -121,6 +121,21 @@ def _speaker_limits(
     return low, (None if high is not None and low > high else high)
 
 
+def decoder_recovers(asr: dict[str, Any]) -> bool:
+    """Whether the configured decoding re-decodes a chunk whose output collapses (#471's sequential mode).
+
+    The single seam between the people-name hotwords and the decoding mode: batched decoding has no check
+    that catches a chunk a bad hotword wiped out.
+    """
+    return asr.get("decoding") == "sequential"
+
+
+def people_hotwords(asr: dict[str, Any]) -> bool:
+    """The effective `asr.people_hotwords`: `on` always, `off` never, `auto` (or absent) with a recovering decoder."""
+    mode = asr.get("people_hotwords") or "auto"
+    return mode == "on" or (mode == "auto" and decoder_recovers(asr))
+
+
 def transcribe_options(
     platform: Any,  # noqa: ANN401 — a platform_settings row
     language: str | None,
@@ -150,6 +165,9 @@ def transcribe_options(
         "endpoint_url": asr.get("endpoint_url"),
         # The ASR decoding mode; an old worker ignores it, and a missing key decodes batched.
         "decoding": asr.get("decoding"),
+        # Whether the payload carries the account's people names as hotwords; traceable per job, and a job
+        # queued without the key keeps sending them (`recordings.transcribe_payload`).
+        "people_hotwords": people_hotwords(asr),
         "diarize": bool(diarization.get("enabled")),
         "diarization_model": diarization.get("model"),
         # Voiceprint only with voice identification turned on for the platform and the account keeping

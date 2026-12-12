@@ -129,6 +129,13 @@ arguments:
     old worker ignores the key. Only `whisperx-local` reads it; `cpu` and `openai-compatible` have
     no mode to choose. The job's stored `options` keep the requested mode, so a requeue decodes the
     same way. Dictation never receives it: it already decodes sequentially with its own call.
+- Added by holetz/eclume#473 (additive, optional):
+  - `people_hotwords` — the effective boolean of the `asr.people_hotwords` gate (`auto`, `on`,
+    `off`; default `auto`), stored in `transcription_jobs.options` so a requeue keeps it. `on` and
+    `off` decide alone; `auto` sends the names only when the decoder recovers a derailed passage,
+    which today means `asr.decoding = "sequential"` (`queue.decoder_recovers`). When it is `false`,
+    the server leaves `vocabulary` out of the payload. Absent (a job enqueued before #473, or a
+    requeue of one) means `true`, the behaviour of #174. The worker never reads the key.
 
 ## Preprocessing
 
@@ -507,6 +514,8 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | `peak_vram_mb` | VRAM peak above the baseline before the job (NVML), or `null` |
 | `align_model`, `diarization_model`, `embedding_model` | the models used; `null` when the step did not run |
 | `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`) |
+| `vocabulary` | `{terms, sha256}` when the job received a `vocabulary`: how many terms went as hotwords and the SHA-256 (hex) of the terms joined by `\n` in the order received, UTF-8; `null` without one (holetz/eclume#473). Never the terms themselves |
+| `correction` | written by the **server**, not the worker, into the job row of the revision after `detect_agenda_type` settles the type (holetz/eclume#473): `{glossary_terms, people_terms, sha256, threshold, corrected, agenda_type_id}` — the counts of the correction vocabulary (the type's `glossary`, then the account's people names by `sort_name`, deduplicated case-insensitively), the SHA-256 of those terms joined by `\n` in that order, the score threshold, the spans rewritten and the type applied — or `{"error": "<exception class>"}` when the step failed. Absent on jobs whose chain did not reach the step |
 | `worker_version` | the `eclume_worker` version |
 
 `error_code` of `transcription_failed`:

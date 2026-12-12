@@ -3,9 +3,9 @@ title: Configure um tipo de agenda
 topic: organizar
 pages: [agendas]
 related: [title-pattern, change-recording-type, edit-summary]
-terms: [tipo de agenda, agenda, reunião de equipe, 1:1, conversa com cliente, nota de voz, instruções do resumo, pré-visualizar]
+terms: [tipo de agenda, agenda, reunião de equipe, 1:1, conversa com cliente, nota de voz, instruções do resumo, glossário, nomes próprios, pré-visualizar]
 order: 4
-updated: 2026-10-01
+updated: 2026-12-12
 ---
 O tipo de agenda diz que tipo de conversa é a gravação e como resumi-la. Depois da transcrição, um
 agente escolhe o tipo, e o tipo define o título, as tags e o resumo.
@@ -40,6 +40,10 @@ passa as gravações dele para o tipo padrão.
 - **Como identificar:** o que o agente lê para escolher o tipo. Diga o que distingue esse tipo dos
   outros.
 - **Tags padrão:** somadas às tags automáticas.
+- **Glossário:** nomes próprios e termos deste tipo de conversa (um cliente, um produto, uma sigla),
+  escritos como devem sair. Depois que o tipo é escolhido, o eclume corrige na transcrição as grafias
+  parecidas com esses termos e com os nomes de [Pessoas](/pessoas); uma fala que você editou à mão
+  nunca muda. Até 100 termos de até 80 caracteres.
 - **Instruções do resumo:** em Markdown. O resumo segue estas instruções, com os mesmos títulos.
 
 ## Chegar ao tipo pelo resumo

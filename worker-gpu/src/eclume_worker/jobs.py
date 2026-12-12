@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import hashlib
 import logging
 import shutil
 import tempfile
@@ -268,8 +269,25 @@ class EngineRegistry:
                 self._engine.unload()
 
 
-def _engine_info(
-    result: EngineResult, processing_s: float, job_s: float, started_at: str, pre: PreprocessResult
+def _vocabulary_info(terms: tuple[str, ...]) -> dict[str, Any] | None:
+    r"""What the decoder got as `vocabulary`: a count and a hash, never the terms (personal data).
+
+    The hash is over the terms joined by `\n` (UTF-8, in the order sent), so an auditor can confirm that a
+    recomputed vocabulary matches the run. `None` when the payload carried none.
+    """
+    if not terms:
+        return None
+    return {"terms": len(terms), "sha256": hashlib.sha256("\n".join(terms).encode()).hexdigest()}
+
+
+def _engine_info(  # noqa: PLR0913 — one key per argument
+    result: EngineResult,
+    processing_s: float,
+    job_s: float,
+    started_at: str,
+    pre: PreprocessResult,
+    *,
+    vocabulary: tuple[str, ...],
 ) -> dict[str, Any]:
     return {
         "preprocess": pre.info(),
@@ -289,6 +307,7 @@ def _engine_info(
         "diarization_model": result.diarization_model,
         "embedding_model": result.embedding_model,
         "warnings": list(result.warnings),
+        "vocabulary": _vocabulary_info(vocabulary),
         "worker_version": __version__,
     }
 
@@ -478,7 +497,9 @@ async def _run(  # noqa: PLR0913 — the job, the progress reporter the failure 
     except Exception as exc:
         raise JobFailedError(UPLOAD_FAILED, f"falha ao gravar os artefatos: {exc}") from exc
 
-    info = _engine_info(result, processing_s, time.monotonic() - started, reporter.started_at, pre)
+    info = _engine_info(
+        result, processing_s, time.monotonic() - started, reporter.started_at, pre, vocabulary=engine_options.vocabulary
+    )
     _checkpoint(stop)
     # 100 before the return: the server deletes the hash on ingest, and a later write would recreate it.
     await reporter.report("upload", 100)

@@ -24,6 +24,7 @@ function mockAgendaTypes(overrides: Record<string, Parameters<typeof mockFetch>[
       title_instructions: '',
       identify: 'Uma pessoa só, falando para si.',
       default_tags: [],
+      glossary: [],
       summary_instructions: 'Reescreva o que foi dito como texto limpo, em parágrafos curtos, sem inventar nada que não foi dito.',
       position: 3,
       fallback: false,
@@ -41,6 +42,7 @@ function mockAgendaTypes(overrides: Record<string, Parameters<typeof mockFetch>[
         title_instructions: '',
         identify: '',
         default_tags: [],
+        glossary: [],
         position: items.length + 1,
         fallback: false,
         ...body,
@@ -156,8 +158,32 @@ describe('agenda types', () => {
       title_instructions: '',
       identify: 'Conversa entre duas pessoas da mesma equipe sobre andamento, dificuldades e desenvolvimento.',
       default_tags: ['equipe'],
+      glossary: [],
       summary_instructions:
         '## Pontos tratados\nUm item por assunto, em uma ou duas frases.\n\n## Combinados\nUm item por acompanhamento combinado: quem, o quê e até quando.',
+    })
+  })
+
+  it('edits the glossary: the saved terms show and a new one goes in the patch', async () => {
+    const http = mockAgendaTypes()
+    renderApp('/config/agendas')
+    await list()
+    const panel = await screen.findByRole('form', { name: 'Editar Geral' })
+    const glossary = within(panel).getByRole('list', { name: 'Glossário' })
+    expect(within(glossary).getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual([
+      'Zorvanta',
+      'Instituto Varnelo',
+    ])
+    const input = within(panel).getByRole('textbox', { name: 'Glossário' })
+    expect(input).toHaveAccessibleDescription(
+      'Nomes próprios e termos escritos como devem sair. Depois da transcrição, o eclume corrige as grafias parecidas.',
+    )
+    await userEvent.click(within(glossary).getByRole('button', { name: 'Remover palavra Zorvanta' }))
+    await userEvent.type(input, 'Quelmira Tusk{Enter}')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(http.requests('PATCH /api/v1/agenda-types/:id')).toHaveLength(1))
+    expect(await http.requests('PATCH /api/v1/agenda-types/:id')[0].json()).toMatchObject({
+      glossary: ['Instituto Varnelo', 'Quelmira Tusk'],
     })
   })
 
@@ -180,6 +206,7 @@ describe('agenda types', () => {
       title_instructions: '',
       identify: '',
       default_tags: [],
+      glossary: [],
       summary_instructions: '## Temas',
     })
     expect(within(row('Mentoria')).getByRole('button', { name: 'Mentoria' })).toHaveAttribute('aria-current', 'true')

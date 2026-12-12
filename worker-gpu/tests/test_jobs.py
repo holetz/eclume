@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import time
@@ -541,6 +542,28 @@ def test_admin_decoding_reaches_the_engine_and_engine_info(tmp_path: Path, optio
     assert engine_options.decoding == expected
     [(_, args, _)] = ctx["redis"].jobs
     assert args[3]["decoding"] == expected
+
+
+def test_engine_info_records_the_vocabulary_as_a_count_and_a_hash(tmp_path: Path):
+    # Invented terms: the record holds their count and hash, never the terms themselves.
+    terms = ["Zorvanta", "Quelmira Tusk", "Ébrinor"]
+    factory = Factory()
+    ctx = make_ctx(tmp_path, factory=factory)
+    run_job(ctx, {"vocabulary": terms})
+    [(_, engine_options, _)] = factory.created[0].calls
+    assert engine_options.vocabulary == tuple(terms)
+    [(_, args, _)] = ctx["redis"].jobs
+    expected = hashlib.sha256("\n".join(terms).encode("utf-8")).hexdigest()
+    assert args[3]["vocabulary"] == {"terms": 3, "sha256": expected}
+    assert not any(term in json.dumps(args[3], ensure_ascii=False) for term in terms)
+
+
+@pytest.mark.parametrize("options", [{}, {"vocabulary": []}], ids=["absent", "empty"])
+def test_engine_info_vocabulary_is_null_without_a_vocabulary(tmp_path: Path, options: dict):
+    ctx = make_ctx(tmp_path)
+    run_job(ctx, options)
+    [(_, args, _)] = ctx["redis"].jobs
+    assert args[3]["vocabulary"] is None
 
 
 def test_forced_engine_keeps_decoding_and_records_null(tmp_path: Path):

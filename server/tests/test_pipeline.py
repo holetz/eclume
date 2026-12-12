@@ -75,7 +75,7 @@ def test_upload_transcribes_and_lumea_reads_by_pat(  # noqa: PLR0915 — the who
 
     full = lumea.get(f"/api/v1/transcripts/{transcript_id}").json()
     source = contract_transcript()
-    assert full["schema_version"] == "1.2"
+    assert full["schema_version"] == "1.3"
     assert full["recording_id"] == recording["id"]
     assert full["title"] == "Alinhamento do programa de lideranças"
     assert full["recorded_at"] == "2026-09-18T14:00:05Z"

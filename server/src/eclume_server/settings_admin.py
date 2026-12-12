@@ -81,6 +81,9 @@ class AsrPatch(_Block):
     endpoint_url: BaseUrl = None
     # `sequential` re-decodes a window whose output fails a check (temperature fallback); `null` is refused.
     decoding: Literal["batched", "sequential"] | None = None
+    # The account's people names as decoder hotwords: `auto` only with a decoder that recovers from a bad
+    # hint (`queue.decoder_recovers`), `on` always, `off` never; `null` is refused.
+    people_hotwords: Literal["auto", "on", "off"] | None = None
 
 
 class DiarizationPatch(_Block):
