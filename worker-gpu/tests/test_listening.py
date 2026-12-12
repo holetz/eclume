@@ -140,7 +140,7 @@ TWO_SPEAKERS = (
     "sine=f=500:r=16000:d=2,volume=-14dB[a1];sine=f=1000:r=16000:d=2,volume=-21dB[b1];"
     "sine=f=500:r=16000:d=2,volume=-14dB[a2];sine=f=1000:r=16000:d=2,volume=-21dB[b2];"
     "sine=f=1000:r=16000:d=1,volume=-34dB[b3];anullsrc=r=16000:cl=mono:d=3[s];"
-    "[a1][b1][a2][b2][b3][s]concat=n=6:v=0:a=1[v];anoisesrc=r=16000:c=white:a=0.001:d=12[n];"
+    "[a1][b1][a2][b2][b3][s]concat=n=6:v=0:a=1[v];anoisesrc=r=16000:c=white:a=0.001:d=12:seed=7[n];"
     "[v][n]amerge=inputs=2,pan=mono|c0=c0+c1"
 )
 TURNS = [
