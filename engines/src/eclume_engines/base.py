@@ -110,6 +110,15 @@ class Segment:
     confidence: float | None = None
 
 
+@dataclass(frozen=True)
+class Turn:
+    """Raw diarization turn on the engine input's timeline, in seconds, before any word assignment."""
+
+    start: float
+    end: float
+    speaker: str
+
+
 @dataclass
 class EngineResult:
     """Neutral output of an engine."""
@@ -130,6 +139,9 @@ class EngineResult:
     decoding: str | None = None
     peak_vram_mb: int | None = None
     warnings: list[str] = field(default_factory=list)
+    # The diarization turns as the diarizer returned them; empty when the engine does not diarize
+    # or the diarization was off or skipped.
+    turns: list[Turn] = field(default_factory=list)
 
 
 class Engine(Protocol):
