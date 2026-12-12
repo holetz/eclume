@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.37.0
+  version: 2.38.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -1702,11 +1702,25 @@ paths:
       summary: Recording audio (redirect)
       description: 'Redirects to a temporary URL of the audio, which accepts `Range` for the player. Since
         2.29.0, 410 (`code: audio_deleted`) when retention has already erased the audio; the signed address
-        answers the same.'
+        answers the same. Since 2.38.0, `variant` picks the uploaded original or the listening rendition
+        (loud, denoised, speakers levelled; Opus, `audio/ogg`), signed apart; a recording without a rendition
+        (`listening_audio: false`) serves the original for either.'
       security:
       - sessionCookie: []
       - pat:
         - recordings:read
+      parameters:
+      - name: variant
+        in: query
+        required: false
+        description: 'Since 2.38.0. `original` (the default): the uploaded audio, as received. `listening`:
+          the rendition made for listening when the recording has one, else the original.'
+        schema:
+          type: string
+          enum:
+          - original
+          - listening
+          default: original
       responses:
         '302':
           description: Redirect to the audio.
@@ -8055,6 +8069,11 @@ components:
           - string
           - 'null'
           format: date-time
+        listening_audio:
+          description: Since 2.38.0. Whether the current revision has a listening rendition, served by
+            the audio route with `variant=listening`. The server always sends it; `false` without one,
+            after a retranscription that made none, and once retention erased the audio.
+          type: boolean
         created_at:
           type: string
           format: date-time
@@ -13263,6 +13282,7 @@ components:
         transcript_id: 01928f3a-1c00-7a00-8000-000000000501
         marker_count: 2
         audio_deleted_at: null
+        listening_audio: true
         created_at: '2026-09-18T14:09:31Z'
         updated_at: '2026-09-18T15:02:17Z'
     RecordingSplitRequest:

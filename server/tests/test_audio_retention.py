@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from eclume_server.audio_retention import effective_days, purge_due_audio
 from eclume_server.db.session import make_engine
 from eclume_server_testing.api import audio_bytes, upload_file
-from eclume_server_testing.fakes import drain_storage, transcribed
+from eclume_server_testing.fakes import drain_storage, run_cpu, run_gpu, transcribed
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
@@ -49,6 +50,15 @@ def _object_count(services: Services, key: str) -> int:
 
 def _audio_key(services: Services, recording_id: str) -> str | None:
     return _sql(services, "SELECT audio_key FROM recordings WHERE id = :r", r=recording_id)[0][0]
+
+
+def _listening_key(services: Services, recording_id: str) -> str | None:
+    return _sql(services, "SELECT listening_audio_key FROM recordings WHERE id = :r", r=recording_id)[0][0]
+
+
+def _queued(services: Services, *keys: str) -> set[str]:
+    rows = _sql(services, "SELECT key FROM storage_deletions WHERE key = ANY(:keys)", keys=list(keys))
+    return {row[0] for row in rows}
 
 
 @pytest.mark.parametrize(
@@ -92,7 +102,10 @@ def test_purge_removes_only_the_audio_of_due_recordings(
     kept = transcribed(off, services.settings)
     old = transcribed(on, services.settings)
     key = _audio_key(services, old["id"])
+    listening = _listening_key(services, old["id"])
     assert key is not None
+    assert listening == f"recordings/{old['id']}/r1/listening.ogg"
+    assert _object_count(services, listening) == 1
     on.patch(URL, json={"days": 30})
 
     assert _purge(services, datetime.now(UTC) + timedelta(days=10)) == 0
@@ -100,9 +113,14 @@ def test_purge_removes_only_the_audio_of_due_recordings(
 
     assert _purge(services, datetime.now(UTC) + timedelta(days=40)) >= 1
     assert _audio_key(services, old["id"]) is None
+    assert _listening_key(services, old["id"]) is None
+    # The original and its rendition leave together.
+    assert _queued(services, key, listening) == {key, listening}
     assert _audio_key(services, kept["id"]) is not None
+    assert _listening_key(services, kept["id"]) is not None
     drain_storage(services.settings)
     assert _object_count(services, key) == 0
+    assert _object_count(services, listening) == 0
 
     body = on.get(f"/api/v1/recordings/{old['id']}").json()
     assert body["audio_deleted_at"] is not None
@@ -140,17 +158,22 @@ def test_a_recording_without_audio_answers_410_and_refuses_retranscription(
 ):
     owner = as_user(make_user())
     recording = transcribed(owner, services.settings)
-    redirect = owner.get(f"/api/v1/recordings/{recording['id']}/audio", follow_redirects=False)
-    location = redirect.headers["location"]
+    assert recording["listening_audio"] is True
+    audio = f"/api/v1/recordings/{recording['id']}/audio"
+    location = owner.get(audio, follow_redirects=False).headers["location"]
+    listening = owner.get(audio, params={"variant": "listening"}, follow_redirects=False).headers["location"]
     owner.patch(URL, json={"days": 1})
     _purge(services, datetime.now(UTC) + timedelta(days=5))
 
-    gone = owner.get(f"/api/v1/recordings/{recording['id']}/audio", follow_redirects=False)
-    assert gone.status_code == 410
-    assert gone.json()["code"] == "audio_deleted"
-    signed = owner.client.get(location)
-    assert signed.status_code == 410
-    assert signed.json()["code"] == "audio_deleted"
+    for params in ({}, {"variant": "listening"}):
+        gone = owner.get(audio, params=params, follow_redirects=False)
+        assert gone.status_code == 410
+        assert gone.json()["code"] == "audio_deleted"
+    for signed_url in (location, listening):
+        signed = owner.client.get(signed_url)
+        assert signed.status_code == 410
+        assert signed.json()["code"] == "audio_deleted"
+    assert owner.get(f"/api/v1/recordings/{recording['id']}").json()["listening_audio"] is False
 
     again = owner.post(f"/api/v1/recordings/{recording['id']}/retranscribe")
     assert again.status_code == 409
@@ -167,7 +190,7 @@ def test_no_voice_sample_from_a_recording_without_audio(
     gone = transcribed(owner, services.settings)
     _sql(
         services,
-        "UPDATE recordings SET audio_key = NULL, audio_deleted_at = now() WHERE id = :r",
+        "UPDATE recordings SET audio_key = NULL, listening_audio_key = NULL, audio_deleted_at = now() WHERE id = :r",
         r=gone["id"],
     )
     for recording in (gone, kept):
@@ -176,3 +199,33 @@ def test_no_voice_sample_from_a_recording_without_audio(
         )
         assert link.status_code == 200, link.text
     assert owner.get(f"/api/v1/people/{person['id']}/voiceprint").json()["sample_count"] == 1
+
+
+def test_a_purged_recording_cannot_keep_a_rendition(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = transcribed(owner, services.settings)
+    with pytest.raises(IntegrityError, match="recordings_listening_deleted_consistent"):
+        _sql(
+            services,
+            "UPDATE recordings SET audio_key = NULL, audio_deleted_at = now(), "
+            "listening_audio_key = 'recordings/x/r1/listening.ogg' WHERE id = :r",
+            r=recording["id"],
+        )
+
+
+def test_a_recording_without_a_rendition_still_purges(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = upload_file(owner, audio_bytes(4603))
+    run_gpu(services.settings, rendition="skipped")
+    run_cpu(services.settings)
+    key = _audio_key(services, recording["id"])
+    assert key is not None
+    assert _listening_key(services, recording["id"]) is None
+    owner.patch(URL, json={"days": 1})
+    assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
+    assert _audio_key(services, recording["id"]) is None
+    assert _queued(services, key) == {key}

@@ -126,7 +126,9 @@ def test_deleted_audio_is_409(as_user: Callable[[Account], Api], make_user: Call
     api = as_user(make_user())
     recording = _settled(services, api)
     _sql(
-        services, "UPDATE recordings SET audio_key = NULL, audio_deleted_at = now() WHERE id = :id", id=recording["id"]
+        services,
+        "UPDATE recordings SET audio_key = NULL, listening_audio_key = NULL, audio_deleted_at = now() WHERE id = :id",
+        id=recording["id"],
     )
     gone = _split(api, recording["id"])
     assert gone.status_code == 409
