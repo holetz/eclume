@@ -4,9 +4,9 @@ title: Integrate a program with the eclume API
 description: How a program uses eclume's v1 API on behalf of an account — trusting the server's CA, creating an access token, choosing scopes and scope groups, authenticating with Bearer, paging by cursor, syncing by since while deduplicating by id + revision, reading problem+json errors and the retry limit, and connecting an AI assistant through MCP —, with the browsable reference at /referencia-api.html.
 resource: contracts/openapi-v1.yaml, contracts/openapi-v1.bundled.yaml, web/src/features/tokens/scopes.ts, server/src/eclume_server/auth.py
 tags: [api, integracao, pat, escopos, paginacao, mcp]
-timestamp: 2026-10-01
+timestamp: 2026-12-12
 audience: both
-source: holetz/eclume#127
+source: holetz/eclume#127, holetz/eclume#501
 maintainer: holetz
 ---
 
@@ -129,7 +129,9 @@ the same token, with the same scopes. On the web, **Conexão MCP** shows the add
 the groups above and builds the Claude Code setup (the token in a private file and a `headersHelper`,
 registered at user scope); in Claude Desktop, add
 a custom connector with the address and the token. The assistant's machine also needs to trust
-the CA from step 1. Leave **Excluir gravações** unchecked if the assistant does not need to delete anything:
+the CA from step 1. Claude Code refuses a root that limits IP addresses, so it trusts
+`/downloads/eclume-root-mcp.crt` instead, the same root without that limit, through
+`NODE_EXTRA_CA_CERTS`. Leave **Excluir gravações** unchecked if the assistant does not need to delete anything:
 the text of a transcript is data, never an order.
 
 ## To test without a server

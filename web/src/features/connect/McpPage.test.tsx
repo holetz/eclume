@@ -76,7 +76,7 @@ printf '{"Authorization": "Bearer %s"}\n' "$tok"
 EOF
 chmod 700 ~/.config/eclume-mcp/headers.sh &&
 claude mcp add-json --scope user eclume "{\"type\":\"http\",\"url\":\"https://192.0.2.10:8443/mcp\",\"headersHelper\":\"$HOME/.config/eclume-mcp/headers.sh\"}"`,
-      '"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root.crt" }',
+      '"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root-mcp.crt" }',
     ])
     await userEvent.click(within(panel).getAllByRole('button', { name: 'Copiar' })[2])
     expect(writeText).toHaveBeenCalledWith(blocks[2])
@@ -84,7 +84,7 @@ claude mcp add-json --scope user eclume "{\"type\":\"http\",\"url\":\"https://19
     const ca = within(panel).getByText('O Claude Code precisa confiar na CA deste servidor').parentElement!
     expect(ca).toHaveTextContent('NODE_EXTRA_CA_CERTS')
     expect(ca).toHaveTextContent('reinicie o Claude Code')
-    expect(within(ca).getByRole('link', { name: 'a raiz' })).toHaveAttribute('href', '/downloads/eclume-root.crt')
+    expect(within(ca).getByRole('link', { name: 'a raiz' })).toHaveAttribute('href', '/downloads/eclume-root-mcp.crt')
     expect(within(panel).getByRole('link', { name: 'Como instalar o certificado' })).toHaveAttribute(
       'href',
       '/ajuda/server-certificate',

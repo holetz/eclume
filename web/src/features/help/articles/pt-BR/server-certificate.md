@@ -5,7 +5,7 @@ pages: [app-desktop, app-movel, mcp]
 related: [link-a-device, connect-mcp-assistant, install-desktop-app]
 terms: [certificado, HTTPS, segurança, impressão digital, CA, confiar, aviso do navegador, troca do certificado, próxima raiz, Claude Code, NODE_EXTRA_CA_CERTS]
 order: 5
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 Este servidor usa um certificado próprio, e não um certificado de uma autoridade pública. A
 conexão é cifrada do mesmo jeito, mas cada aparelho precisa saber que está falando com o servidor
@@ -31,12 +31,14 @@ autoridade confiável no sistema. Quem administra o servidor tem o passo a passo
 
 ## Claude Code
 
-O Claude Code confia na raiz deste servidor quando a variável `NODE_EXTRA_CA_CERTS` aponta para
-ela. Baixe [a raiz](/downloads/eclume-root.crt), guarde o arquivo num lugar fixo e acrescente ao
-`env` de `~/.claude/settings.json` o caminho completo dele:
+O Claude Code não aceita o limite que a raiz põe no endereço do servidor, então usa uma cópia da
+raiz sem esse limite, que continua valendo só para os nomes deste servidor. Ele confia nessa cópia
+quando a variável `NODE_EXTRA_CA_CERTS` aponta para ela. Baixe [a raiz do Claude Code](/downloads/eclume-root-mcp.crt),
+guarde o arquivo num lugar fixo e acrescente ao `env` de `~/.claude/settings.json` o caminho
+completo dele:
 
 ```json
-"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root.crt" }
+"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root-mcp.crt" }
 ```
 
 Depois, reinicie o Claude Code: ele só lê a variável quando abre. Exportar a variável no terminal
@@ -61,5 +63,6 @@ para trás mostra **"O certificado do servidor mudou"**: entre ou pareie de novo
 
 No navegador e no Claude Desktop, instale também [a próxima raiz](/downloads/eclume-root-proxima.crt)
 quando quem administra o servidor avisar, ao lado da atual. Depois da troca, a antiga pode sair.
-No Claude Code, a variável aponta para um arquivo só: junte as duas raízes nele
-(`cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`) e aponte para esse arquivo.
+No Claude Code, a variável aponta para um arquivo só: baixe [a próxima raiz do Claude Code](/downloads/eclume-root-proxima-mcp.crt),
+junte as duas nesse arquivo (`cat eclume-root-mcp.crt eclume-root-proxima-mcp.crt > eclume-raizes.pem`)
+e aponte para ele.

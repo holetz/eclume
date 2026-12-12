@@ -43,7 +43,7 @@ const connect = {
     caTitle: 'Claude Code must trust this server’s CA',
     caText:
       'This server uses its own CA. Download <root>the root</root>, put its full path in <code>NODE_EXTRA_CA_CERTS</code>, in the <code>env</code> of <code>~/.claude/settings.json</code>, and restart Claude Code.',
-    caPath: '/full/path/to/eclume-root.crt',
+    caPath: '/full/path/to/eclume-root-mcp.crt',
     certificate: 'The assistant’s computer must trust this server’s certificate.',
     certificateLink: 'How to install the certificate',
     another: 'Create another token',

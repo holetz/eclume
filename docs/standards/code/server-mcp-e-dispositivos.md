@@ -7,7 +7,7 @@ tags: [code, server, mcp, dispositivos, pareamento, tokens, escopos]
 timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145, holetz/eclume#479
+source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145, holetz/eclume#479, holetz/eclume#501
 maintainer: holetz
 ---
 
@@ -220,6 +220,22 @@ the default, so production does not flip in an ordinary deploy) or `eclume` (a n
 server); it protects the browser, the system and the MCP clients, which install the root. `eclume-server ca
 gerar --prova <pasta>` generates a throwaway `127.0.0.1` root with the leaves `dentro` (127.0.0.1)
 and `fora` (127.0.0.2), to prove the refusal in the clients (`deploy/prove-restricted-ca.sh`).
+
+**The MCP twin** (holetz/eclume#501). Claude Code's runtime (Bun, with BoringSSL) refuses any root
+carrying an `iPAddress` name constraint, the permitted IP included (`UNSUPPORTED_CONSTRAINT_TYPE`), so
+`eclume-server ca twin --folder <secrets/ca>` (`ca.derive_twin`, `ca.write_twin`) writes `mcp-twin.crt` beside
+the root: the root's subject, key, validity and extensions in order under a new serial, with the IP
+subtrees dropped from the `nameConstraints` and the DNS and e-mail ones kept. Same subject and key mean
+the same SKI, so the chain Caddy serves anchors on the twin as on the root. It refuses a root it cannot
+derive safely: no `nameConstraints`, an excluded IP (dropping it would widen the root), no DNS or e-mail
+subtree left (an unconstrained root), or a key that is not the root's. A twin already derived from the
+current root is kept; a stale one is rewritten. The twin is public, so it is not under the root's
+never-overwrite rule. The deploy runs `ca twin` when its tree's `publish-ca` serves the twin, and
+`publish-ca` puts at `/downloads/eclume-root-mcp.crt` the root Claude Code trusts: the twin with
+`eclume` active, the `local` root (no constraint) with `local` active, while the twin goes to
+`/downloads/eclume-root-proxima-mcp.crt` during the rotation. The risk is deliberate and stated in the
+runbook: the twin limits only DNS and e-mail, so under it any IP is valid for a leaf signed with the
+root's key; it shares that key and rotates with the root.
 
 **Announced rotation.** `publish-ca` publishes at `/downloads/eclume-root.crt` the root of the active CA
 and, with `local` active and the own root present, the own root at

@@ -7,7 +7,7 @@ tags: [deploy, producao, host, caddy, backup, runbook]
 timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477
+source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501
 maintainer: holetz
 ---
 
@@ -446,9 +446,10 @@ ECLUME_PROD_SSH=holetz@192.168.15.199 bash deploy/prove-web-prod.sh
    with `read -rs`, and register the server at user scope with a `headersHelper`
    (`claude mcp add-json --scope user eclume '{"type":"http","url":…,"headersHelper":…}'`), so the
    secret stays out of the shell history and of `~/.claude.json`.
-3. The client must trust the internal CA (the section below); Claude Code and other Node
-   clients accept `NODE_EXTRA_CA_CERTS=/path/eclume-root.crt`, for Claude Code in the `env` of
-   `~/.claude/settings.json`, followed by a restart.
+3. The client must trust the internal CA (the section below). Claude Code refuses the own root
+   itself (`UNSUPPORTED_CONSTRAINT_TYPE`, see the MCP twin below): it trusts
+   `NODE_EXTRA_CA_CERTS=/path/eclume-root-mcp.crt`, in the `env` of `~/.claude/settings.json`,
+   followed by a restart.
 4. Revoking the token on the web turns the assistant off. The admin's Saúde shows how many assistants
    used MCP in the last 24 h.
 
@@ -459,7 +460,8 @@ HTTPS is mandatory for the microphone and for media conversion in the browser. T
 root). It is distinct from the root of any other service on the host. The apps (desktop and phone) **do not** use the system
 store: they pin the root on their own, by fingerprint, on first run or at
 pairing ([server-mcp-e-dispositivos.md](../standards/code/server-mcp-e-dispositivos.md#ca-pinning-by-the-apps)).
-Only the browser, Claude Desktop/Code (MCP) and any API integration (such as a transcript importer) need the root installed.
+Only the browser, Claude Desktop (MCP), Claude Code (MCP, through the twin below) and any API
+integration (such as a transcript importer) need the root installed.
 
 eclume's own root (`ECLUME_TLS_CA=eclume`) has a critical name constraint: it is only valid for the
 IP of `ECLUME_PUBLIC_HOST` and the names in `ECLUME_CA_NAMES` as they stood when the deploy generated
@@ -473,6 +475,28 @@ the switch). Installing it on a station does not let anyone impersonate another 
 stays in `/srv/eclume/secrets/ca/` (the deploy generates it once and never overwrites it; it goes into the backup
 of `secrets/`). Caddy's `local` root, from earlier installs, has no constraint and goes out in the
 rotation below.
+
+**The MCP twin, for Claude Code.** Claude Code's runtime (Bun, with BoringSSL) refuses any root that
+carries an `iPAddress` name constraint, the permitted IP included, with `UNSUPPORTED_CONSTRAINT_TYPE`:
+it cannot trust the own root. The deploy derives a twin beside the root
+(`eclume-server ca twin --folder /srv/eclume/secrets/ca`, written as `mcp-twin.crt`): the same subject,
+key, validity and extensions under a new serial, with the IP subtrees dropped from the name
+constraint and the DNS and e-mail ones kept. With the same key and subject, the chain Caddy serves
+anchors on it. `publish-ca` serves it at **`/downloads/eclume-root-mcp.crt`** with `eclume` active;
+with `local` active that file is the `local` root (no constraint to refuse) and the twin goes out as
+`/downloads/eclume-root-proxima-mcp.crt`. The deploy ends by checking that `eclume-root-mcp.crt`
+anchors the served chain, and warns when it does not. On Claude Code's machine:
+`NODE_EXTRA_CA_CERTS=/full/path/eclume-root-mcp.crt` in the `env` of `~/.claude/settings.json`, then
+a restart. Claude Desktop has not been verified against the IP constraint; if it refuses the
+server, give it the twin the same way.
+
+- **Risk of the twin.** It limits only DNS and e-mail names: under it, IP addresses are
+  unconstrained, so a station that trusts it accepts a certificate for any IP signed with the root's
+  key. It is the same key, so the twin is exactly as safe as `secrets/ca/raiz.key`, and it carries
+  none of the IP limit that makes the root harmless to install. Trust it only where Claude Code runs.
+- **It rotates with the root.** A new root means a new twin (the deploy derives it, and rewrites a
+  twin that no longer matches the root); the file Claude Code points at must be replaced at the
+  same switch, per the rotation below.
 
 - **First download** (before trusting): `curl -k -o eclume-root.crt https://192.168.15.199:8443/downloads/eclume-root.crt`,
   or `scp holetz@192.168.15.199:/srv/eclume/downloads/eclume-root.crt .`. Check the fingerprint
@@ -515,7 +539,9 @@ holetz/eclume#101 records which step production reached.
    (`https://192.168.15.199:8443/downloads/eclume-root-proxima.crt`) on the stations, in the integrations and in the
    MCP clients, **beside** the current one. During the window, whoever uses a PEM bundle gets both
    roots in one file: `cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`, for
-   an integration's CA bundle and `NODE_EXTRA_CA_CERTS` (Claude Desktop/Code). Check every bundle
+   an integration's CA bundle and Claude Desktop's `NODE_EXTRA_CA_CERTS`. Claude Code's bundle is
+   built from the two MCP files instead, since it refuses the own root itself:
+   `cat eclume-root-mcp.crt eclume-root-proxima-mcp.crt > eclume-raizes-mcp.pem`. Check every bundle
    before the switch: `grep -c 'BEGIN CERTIFICATE' <bundle>` answers 2 during the window. A bundle
    holding only the current root fails at the switch with `unable to get local issuer certificate`,
    and Node reads `NODE_EXTRA_CA_CERTS` only at startup, so restart Claude Desktop/Code after changing
