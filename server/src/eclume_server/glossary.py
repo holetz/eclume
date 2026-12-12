@@ -12,7 +12,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -185,3 +185,79 @@ def find_matches(
             taken |= span
             chosen.append(match)
     return sorted(chosen, key=lambda m: m.start)
+
+
+def _replacement(words: list[dict[str, Any]], term: Term) -> list[dict[str, Any]]:
+    """The word entries that replace `words` with `term`, each corrected one carrying `original`.
+
+    The same number of words: each word's text is swapped and its timing kept. Otherwise the span becomes
+    one entry with the first word's start, the last word's end and the lowest confidence. The first word's
+    leading and the last word's trailing punctuation survive either way.
+    """
+    parts = term.text.split()
+    if len(parts) == len(words):
+        replaced = []
+        for word, part in zip(words, parts, strict=True):
+            lead, _, trail = split_token(word["text"])
+            text = f"{lead}{part}{trail}"
+            replaced.append(word if text == word["text"] else {**word, "text": text, "original": word["text"]})
+        return replaced
+    lead, trail = split_token(words[0]["text"])[0], split_token(words[-1]["text"])[2]
+    merged = {
+        **words[0],
+        "text": f"{lead}{term.text}{trail}",
+        "end_ms": words[-1].get("end_ms"),
+        "original": " ".join(word["text"] for word in words),
+    }
+    confidences = [word["confidence"] for word in words if word.get("confidence") is not None]
+    if confidences:
+        merged["confidence"] = min(confidences)
+    return [merged]
+
+
+def _find_span(text: str, span: str, start: int) -> int:
+    """The position of `span` in `text` from `start`, as whole words; -1 when it is not there."""
+    position = text.find(span, start)
+    while position >= 0:
+        before = text[position - 1] if position else " "
+        after = text[position + len(span)] if position + len(span) < len(text) else " "
+        if not before.isalnum() and not after.isalnum():
+            return position
+        position = text.find(span, position + 1)
+    return -1
+
+
+def correct_segment(
+    text: str,
+    words: list[dict[str, Any]] | None,
+    terms: list[Term],
+    common: set[str],
+    threshold: float = CORRECTION_THRESHOLD,
+) -> tuple[str, list[dict[str, Any]], int] | None:
+    """`(text, words, rewritten spans)` of a segment after the correction; `None` when nothing changed.
+
+    Only a segment with `words` is corrected: one a person edited has none. The segment text gets each
+    replacement at the span's position, searched forward from the previous one; a span not found in the
+    text is skipped whole, in the words too.
+    """
+    if not words:
+        return None
+    tokens = [str(word.get("text") or "") for word in words]
+    out_words: list[dict[str, Any]] = []
+    out_text: list[str] = []
+    cursor = 0
+    done = 0
+    corrected = 0
+    for match in find_matches(tokens, terms, common, threshold):
+        span = " ".join(tokens[match.start : match.end])
+        position = _find_span(text, span, cursor)
+        if position < 0:
+            continue
+        replacement = _replacement(words[match.start : match.end], match.term)
+        out_words += [*words[done : match.start], *replacement]
+        out_text += [text[cursor:position], " ".join(word["text"] for word in replacement)]
+        done, cursor = match.end, position + len(span)
+        corrected += 1
+    if not corrected:
+        return None
+    return "".join([*out_text, text[cursor:]]), [*out_words, *words[done:]], corrected
