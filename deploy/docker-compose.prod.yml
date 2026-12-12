@@ -338,6 +338,9 @@ services:
   # Publishes the active CA's root (`ECLUME_TLS_CA`) at /downloads/eclume-root.crt, a single
   # certificate (clients and LUMEA_ECLUME_CA_BUNDLE). With `local` active and the own root generated,
   # the own one goes to /downloads/eclume-root-proxima.crt (announced rotation); with `eclume` active, the next one goes away.
+  # /downloads/eclume-root-mcp.crt is always the root Claude Code trusts: its runtime refuses an IP
+  # name constraint, so with `eclume` it is the twin `ca twin` derives (mcp-twin.crt), and with
+  # `local` the unconstrained `local` root; during the rotation the next twin is eclume-root-proxima-mcp.crt.
   publish-ca:
     network_mode: none
     profiles: [tools]
@@ -353,12 +356,26 @@ services:
         set -eu
         if [ "${ECLUME_TLS_CA:-local}" = eclume ]; then
           install -m 644 -o 1000 -g 1000 /ca/raiz.crt /downloads/eclume-root.crt
-          rm -f /downloads/eclume-root-proxima.crt
+          rm -f /downloads/eclume-root-proxima.crt /downloads/eclume-root-proxima-mcp.crt
+          if [ -f /ca/mcp-twin.crt ]; then
+            install -m 644 -o 1000 -g 1000 /ca/mcp-twin.crt /downloads/eclume-root-mcp.crt
+            echo published /downloads/eclume-root-mcp.crt
+          else
+            rm -f /downloads/eclume-root-mcp.crt
+            echo "no /ca/mcp-twin.crt: Claude Code has no root to trust (eclume-server ca twin)" >&2
+          fi
         else
           install -m 644 -o 1000 -g 1000 /data/caddy/pki/authorities/local/root.crt /downloads/eclume-root.crt
+          install -m 644 -o 1000 -g 1000 /data/caddy/pki/authorities/local/root.crt /downloads/eclume-root-mcp.crt
           if [ -f /ca/raiz.crt ]; then
             install -m 644 -o 1000 -g 1000 /ca/raiz.crt /downloads/eclume-root-proxima.crt
             echo published /downloads/eclume-root-proxima.crt
+          fi
+          if [ -f /ca/mcp-twin.crt ]; then
+            install -m 644 -o 1000 -g 1000 /ca/mcp-twin.crt /downloads/eclume-root-proxima-mcp.crt
+            echo published /downloads/eclume-root-proxima-mcp.crt
+          else
+            rm -f /downloads/eclume-root-proxima-mcp.crt
           fi
         fi
         echo "published /downloads/eclume-root.crt (CA ${ECLUME_TLS_CA:-local})"
