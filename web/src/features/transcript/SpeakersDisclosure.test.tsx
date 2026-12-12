@@ -1,4 +1,5 @@
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { preloadRoute, renderApp } from '../../test/render'
 import { mockTranscriptApi, openSpeakers, openTranscript, RECORDING_ID } from '../../test/transcriptApi'
@@ -61,5 +62,17 @@ describe('Locutores block', () => {
     const fields = await screen.findByRole('region', { name: 'Campos' })
     expect(within(fields).queryByRole('group', { name: 'Locutores' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Corrigir locutores' })).not.toBeInTheDocument()
+  })
+
+  it('each speaker with speech has a play control for a voice sample, which seeks the audio to it', async () => {
+    mockTranscriptApi()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    renderApp(`/gravacoes/${RECORDING_ID}`)
+    const region = await openSpeakers()
+    const buttons = within(region).getAllByRole('button', { name: /^Ouvir uma amostra da voz de / })
+    expect(buttons.length).toBeGreaterThan(0)
+    await userEvent.click(buttons[0])
+    expect(play).toHaveBeenCalled()
+    play.mockRestore()
   })
 })
