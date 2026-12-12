@@ -155,6 +155,8 @@ recordings = Table(
     Column("audio_key", Text),
     # 034_audio_retention: set together with a null `audio_key` when the retention purge ran.
     _ts("audio_deleted_at"),
+    # 045_listening_rendition: the revision's listening rendition, null without one or after the purge.
+    Column("listening_audio_key", Text),
     Column("tags", ARRAY(Text)),
     Column("collection_ids", ARRAY(UUID(as_uuid=True))),
     Column("metadata", JSONB),

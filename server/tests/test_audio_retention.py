@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from eclume_server.audio_retention import effective_days, purge_due_audio
 from eclume_server.db.session import make_engine
@@ -176,3 +177,17 @@ def test_no_voice_sample_from_a_recording_without_audio(
         )
         assert link.status_code == 200, link.text
     assert owner.get(f"/api/v1/people/{person['id']}/voiceprint").json()["sample_count"] == 1
+
+
+def test_a_purged_recording_cannot_keep_a_rendition(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = transcribed(owner, services.settings)
+    with pytest.raises(IntegrityError, match="recordings_listening_deleted_consistent"):
+        _sql(
+            services,
+            "UPDATE recordings SET audio_key = NULL, audio_deleted_at = now(), "
+            "listening_audio_key = 'recordings/x/r1/listening.ogg' WHERE id = :r",
+            r=recording["id"],
+        )
