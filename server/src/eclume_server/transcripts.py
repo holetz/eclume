@@ -534,6 +534,49 @@ def transcript_json(row: Row, speakers: list[Row], segments: list[Row], *, words
 # --- editing ----------------------------------------------------------------------------------
 
 
+class SegmentSplitError(ValueError):
+    """A segment that cannot be split at the requested word."""
+
+
+def _timed(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [w for w in words if w.get("start_ms") is not None and w.get("end_ms") is not None]
+
+
+def _part(words: list[dict[str, Any]], start_ms: int, end_ms: int, fallback: float | None) -> dict[str, Any]:
+    scores = [w["confidence"] for w in words if w.get("confidence") is not None]
+    return {
+        "text": " ".join(w["text"] for w in words),
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "words": words,
+        "confidence": sum(scores) / len(scores) if scores else fallback,
+    }
+
+
+def split_parts(segment: Row, at_word: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The two parts of a segment split before its word `at_word` (docs/standards/code/server-nucleo.md).
+
+    The outer edges stay; the inner ones come from the timed words of each side. Each part keeps its
+    words, its text is them joined by one space and its confidence their mean (or the segment's).
+    """
+    words = segment["words"]
+    if not words:
+        raise SegmentSplitError("the segment has no words; split it before correcting its text")
+    if not 1 <= at_word < len(words):
+        raise SegmentSplitError(f"must be between 1 and {len(words) - 1}")
+    first, second = words[:at_word], words[at_word:]
+    first_timed, second_timed = _timed(first), _timed(second)
+    if not first_timed or not second_timed:
+        raise SegmentSplitError("each part needs a word with times")
+    start, end = segment["start_ms"], segment["end_ms"]
+    first_end = min(max(start, *(w["end_ms"] for w in first_timed)), end)
+    second_start = max(min(end, *(w["start_ms"] for w in second_timed)), start)
+    return (
+        _part(first, start, first_end, segment["confidence"]),
+        _part(second, second_start, end, segment["confidence"]),
+    )
+
+
 async def editable_transcript(conn: AsyncConnection, transcript_id: UUID) -> Row:
     """The user's transcript (under RLS, only the owner sees it), or 404."""
     row = (await conn.execute(transcript_select().where(t.transcripts.c.id == transcript_id))).mappings().first()
