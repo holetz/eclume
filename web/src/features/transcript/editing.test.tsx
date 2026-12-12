@@ -104,4 +104,83 @@ describe('transcript editing', () => {
     expect(within(segmentList).queryByRole('textbox')).not.toBeInTheDocument()
     expect(http.calls.some((r) => r.method === 'PATCH')).toBe(false)
   })
+
+  it('splits a segment at a word, with a speaker per part', async () => {
+    const before = fixtures.transcript()
+    const words = before.segments[1].words ?? []
+    const first = {
+      ...before.segments[1],
+      words: undefined,
+      text: words
+        .slice(0, 10)
+        .map((w) => w.text)
+        .join(' '),
+    }
+    const second = {
+      ...first,
+      id: 'seg-0002-2',
+      speaker_id: 'S3',
+      start_ms: words[10].start_ms ?? 0,
+      text: 'Segunda parte devolvida.',
+    }
+    const after = {
+      ...before,
+      revision: before.revision + 1,
+      segments: [before.segments[0], first, second, ...before.segments.slice(2)],
+    }
+    const http = mockTranscriptApi({ 'POST /api/v1/transcripts/:id/segments/:segment/split': () => after })
+    await openPage()
+    const segmentList = screen.getByRole('list', { name: 'Falas' })
+    await userEvent.click(within(segmentList).getByRole('button', { name: 'Dividir a fala de Locutor 2 em 00:00:12' }))
+    const form = await within(segmentList).findByRole('form', { name: 'Dividir a fala de Locutor 2 em 00:00:12' })
+    const apply = within(form).getByRole('button', { name: 'Dividir' })
+    expect(apply).toBeDisabled()
+    await userEvent.click(
+      within(form).getByRole('button', { name: `Dividir antes da palavra 11, “${words[10].text}”` }),
+    )
+    const parts = within(within(form).getByRole('list', { name: 'As duas partes' })).getAllByRole('listitem')
+    expect(parts[0]).toHaveTextContent(words[9].text)
+    expect(parts[1]).toHaveTextContent(words[10].text)
+    await userEvent.selectOptions(within(form).getByLabelText('Locutor da segunda parte'), 'S3')
+    await userEvent.click(apply)
+
+    expect(await within(segmentList).findByText('Segunda parte devolvida.')).toBeInTheDocument()
+    expect(within(segmentList).queryByRole('form')).not.toBeInTheDocument()
+    const request = http.requests('POST /api/v1/transcripts/:id/segments/:segment/split')[0]
+    expect(new URL(request.url).pathname).toMatch(/\/segments\/seg-0002\/split$/)
+    expect(await request.json()).toEqual({
+      base_revision: before.revision,
+      at_word: 10,
+      first_speaker_id: 'S2',
+      second_speaker_id: 'S3',
+    })
+    const wordsRead = http.requests('GET /api/v1/transcripts/:id').some((r) => r.url.includes('include=words'))
+    expect(wordsRead).toBe(true)
+  })
+
+  it('explains that a segment without words cannot be split', async () => {
+    const transcript = fixtures.transcript()
+    mockTranscriptApi()
+    await openPage()
+    const segmentList = screen.getByRole('list', { name: 'Falas' })
+    const name = `Dividir a fala de ${transcript.speakers[0].label} em 00:00:24`
+    await userEvent.click(within(segmentList).getByRole('button', { name }))
+    const form = await within(segmentList).findByRole('form', { name })
+    expect(await within(form).findByText(/antes de corrigir o texto/)).toBeInTheDocument()
+    expect(within(form).queryByRole('button', { name: 'Dividir' })).not.toBeInTheDocument()
+  })
+
+  it('shows the 409 message when the transcript changed meanwhile', async () => {
+    const words = fixtures.transcript().segments[1].words ?? []
+    mockTranscriptApi({
+      'POST /api/v1/transcripts/:id/segments/:segment/split': () => problem('transcript_changed', 409),
+    })
+    await openPage()
+    const segmentList = screen.getByRole('list', { name: 'Falas' })
+    await userEvent.click(within(segmentList).getByRole('button', { name: 'Dividir a fala de Locutor 2 em 00:00:12' }))
+    const form = await within(segmentList).findByRole('form', { name: 'Dividir a fala de Locutor 2 em 00:00:12' })
+    await userEvent.click(within(form).getByRole('button', { name: `Dividir antes da palavra 4, “${words[3].text}”` }))
+    await userEvent.click(within(form).getByRole('button', { name: 'Dividir' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('A transcrição mudou nesse meio-tempo')
+  })
 })

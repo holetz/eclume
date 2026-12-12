@@ -63,6 +63,12 @@ v1) has its own line and each entry cites it.
   whether people names also go to the ASR as hotwords (automatic: only with sequential decoding);
   `engine_info.vocabulary` and `engine_info.correction` record counts and hashes, never the terms
   (contract 2.36.0, #473).
+- Split a segment in the transcript editor: **Split** beside **Fix** cuts an utterance at a word,
+  previews both parts and gives each its own speaker, so a question fused into its answer or a
+  passage given to the wrong voice can be corrected; the times come from the word timings, so the
+  split comes before a text fix. A split over a transcript that changed meanwhile is refused with
+  409 `transcript_changed` and writes nothing; migration `044_segment_split` lets the API insert the
+  new segment (contract 2.37.0, #475).
 
 ### Fixed
 

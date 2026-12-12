@@ -160,6 +160,18 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `ProblemCode` gains `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`,
   `rewrite_failed` and `shortcut_taken`, and `Problem.quota` gains `gpu_minutes_24h`
   ([dictation.md](dictation.md)). All additive. Minor.
+- **Split a segment (2.37.0, `transcripts`):** `POST /transcripts/{id}/segments/{segment_id}/split`
+  (`splitSegment`, `transcripts:write`) takes a `SegmentSplit` (`base_revision`, the `revision` the
+  client read; `at_word`, the index in the segment's `words` of the second part's first word; and
+  the optional `first_speaker_id` and `second_speaker_id`, absent keeps the segment's speaker) and
+  answers 200 with the whole `Transcript` without `words`, like `mergeSpeakers`. The first part keeps
+  the segment's `id`, and the second takes the next free `<id>-<k>`. Another account's transcript
+  or an unknown segment is 404; a `base_revision` that is no longer current is 409
+  `transcript_changed`, the first write of a transcript under the optimistic-concurrency convention;
+  422 when `at_word` is outside `1..len(words) - 1`, when the segment has no `words` (a corrected
+  text discards them) or a side has no timed word, and on an unknown speaker. Nothing is written on
+  any refusal. `ProblemCode` gains `transcript_changed`; `transcript.schema.json` does not change.
+  All additive. Minor.
 - **Chat over the base (2.7.0, `base-chat`):** `POST /base-chat` (202, with the question and up to
   10 history messages, which the client keeps) and `GET /base-chat/{chat_id}` (poll until `done` or
   `failed`), both with `summaries:read`. The state lives 1 h in Redis; another account's is 404;

@@ -577,6 +577,22 @@ meetings recorded back to back or a recording left running; contract in
   Linking without a `label` uses the person's name; a nonexistent person or one of another account → 422 on
   `person_id`. Merging deletes the source speakers and their voiceprints and recomputes
   `talk_ms`; correcting the text discards `words` and reindexes the `tsv` (generated column).
+- **Segment split** — `POST /transcripts/{id}/segments/{segment_id}/split` (2.37.0), with
+  `transcripts:write`, splits a segment before the word `at_word` of its `words` (1 to
+  `len(words) - 1`). The pure partition (`transcripts.split_parts`) keeps each part's words, joins
+  them by one space as its text and averages their `confidence` (the segment's when none carries
+  one). The outer edges never move: the first part keeps `start_ms`, the second `end_ms`, and the
+  inner edges come from the last and first timed words of each side (words with `null` times do not
+  count). The first part keeps the segment's `segment_id` and `position`; the second takes the
+  smallest free `<segment_id>-<k>` (k ≥ 2) at `position + 1`, later positions shift by one, and the
+  new row copies the segment's `owner_id`. The route locks the transcript row `FOR UPDATE` before it
+  compares `base_revision` with `revision`, so two splits or a split and a retranscription's ingest
+  serialize; a stale one is 409 `transcript_changed`. A segment without `words` (a corrected text
+  discards them), a side without a timed word or an unknown speaker is 422, and no refusal writes
+  anything. Then `recompute_talk` over the segment's and both parts' speakers (the gap between the
+  parts leaves `talk_ms`), `bump_revision`, and the speaker-naming release with the chain resumed
+  after the commit, as in the merge. `eclume_app` gains `INSERT` on `segments` for it (migration
+  044); the owner policy bounds the insert. A retranscription discards splits like any other edit.
 - **Collections belong to the user** (`collections`, owner policy). `recordings.collection_ids`
   stays an array: the API only accepts ids of the user's own collections (422 on `collection_ids`, in
   `PATCH /recordings` and in `POST /uploads`, which applies them on `complete`), deduplicates, and deleting the

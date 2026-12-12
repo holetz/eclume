@@ -1331,6 +1331,41 @@ export interface paths {
         patch: operations["updateSegment"];
         trace?: never;
     };
+    "/api/v1/transcripts/{transcript_id}/segments/{segment_id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transcript_id: components["parameters"]["TranscriptId"];
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Split a segment in two at a word
+         * @description Since 2.37.0. Splits the segment before the word at index `at_word` of its `words`. The first
+         *     part keeps the segment's `id`, `position` and `start_ms` and ends at its last timed word; the
+         *     second part takes the smallest free id `<id>-<k>` (k >= 2), the next position, starts at its
+         *     first timed word and keeps the segment's `end_ms`. Each part keeps its words, its text is
+         *     its words joined by one space, and its `confidence` is the mean of its words' confidence
+         *     when any carries one. Each part takes `first_speaker_id` / `second_speaker_id`, or the
+         *     segment's speaker when absent. Recomputes `talk_ms`, bumps the `revision` and, like
+         *     `mergeSpeakers`, releases a recording waiting for speaker names.
+         *
+         *     `base_revision` is the transcript `revision` the client read; if it changed meanwhile, 409
+         *     `transcript_changed` and nothing is written. 422 when `at_word` is outside
+         *     `1..len(words) - 1`, when the segment has no `words` (a corrected text discards them) or a
+         *     side has no timed word, or when a speaker does not exist in the transcript.
+         */
+        post: operations["splitSegment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/transcripts/{transcript_id}/summaries": {
         parameters: {
             query?: never;
@@ -2727,6 +2762,8 @@ export interface components {
          *       transcribed, or at another point while a split of it is open
          *     - `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`, `rewrite_failed`,
          *       `shortcut_taken` (2.32.0): dictation
+         *     - `transcript_changed` (2.37.0): a segment split over a transcript `revision` that is
+         *       no longer the current one
          *     - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
          *       route does not accept), `error` (any other HTTP error with no specific code),
          *       `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -2736,7 +2773,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -3637,6 +3674,17 @@ export interface components {
         SegmentPatch: {
             text?: string;
             speaker_id?: string;
+        };
+        /** @description Since 2.37.0. Where to split a segment, and the speaker of each part. */
+        SegmentSplit: {
+            /** @description The transcript `revision` the client read. */
+            base_revision: number;
+            /** @description Index in the segment's `words` of the first word of the second part, from 1 to `len(words) - 1`. */
+            at_word: number;
+            /** @description Speaker of the first part; absent keeps the segment's speaker. */
+            first_speaker_id?: string;
+            /** @description Speaker of the second part; absent keeps the segment's speaker. */
+            second_speaker_id?: string;
         };
         /** @description A voiceprint sample — a speaker confirmed as the person. */
         VoiceSample: {
@@ -7408,6 +7456,41 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    splitSegment: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                transcript_id: components["parameters"]["TranscriptId"];
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentSplit"];
+            };
+        };
+        responses: {
+            /** @description Transcript after the split, without `words`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["ValidationFailed"];
         };
     };

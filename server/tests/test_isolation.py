@@ -216,6 +216,34 @@ def test_each_account_sees_only_its_own_via_api_and_via_sql(scenario: dict[str, 
         )
 
 
+_COPY_SEGMENT = (
+    "INSERT INTO segments (transcript_id, owner_id, segment_id, position, speaker_id, start_ms, end_ms, text)"
+    " SELECT transcript_id, owner_id, segment_id || '-iso', position, speaker_id, start_ms, end_ms, text"
+    " FROM segments WHERE transcript_id = :t ORDER BY position LIMIT 1"
+)
+
+
+def test_only_the_owner_inserts_a_segment(scenario: dict[str, Any], services: Services):
+    """The segment split inserts under `eclume_app` (044); RLS keeps it to the transcript's owner."""
+    alice, bob = scenario["accounts"]["alice"], scenario["accounts"]["bob"]
+    tid = scenario["recording"]["transcript_id"]
+    before = _owned(services, "segments", alice.user_id)
+    # Bob does not see Alice's segments, so a copy of one inserts nothing.
+    assert _as_app(services, bob.user_id, _COPY_SEGMENT, t=tid) == 0
+    with pytest.raises(DBAPIError, match="row-level security"):
+        _as_app(
+            services,
+            bob.user_id,
+            "INSERT INTO segments (transcript_id, owner_id, segment_id, position, speaker_id, start_ms, end_ms, text)"
+            " VALUES (:t, :o, 'intrusa', 0, 'S1', 0, 1, 'x')",
+            t=tid,
+            o=alice.user_id,
+        )
+    assert _owned(services, "segments", alice.user_id) == before
+    assert _as_app(services, alice.user_id, _COPY_SEGMENT, t=tid) == 1
+    assert _owned(services, "segments", alice.user_id) == before + 1
+
+
 @pytest.mark.parametrize(
     "sql",
     [

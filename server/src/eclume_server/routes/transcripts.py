@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, exists, select, tuple_, update
+from sqlalchemy import delete, exists, insert, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.auth import Principal, requires
@@ -19,9 +19,10 @@ from eclume_server.exports import slug
 from eclume_server.input_limits import MAX_SEGMENT_TEXT
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.people import get_person
-from eclume_server.problems import ApiProblemError, invalid_field, not_found
+from eclume_server.problems import ApiProblemError, conflict, invalid_field, not_found
 from eclume_server.speaker_naming import release_if_named
 from eclume_server.transcripts import (
+    SegmentSplitError,
     bump_revision,
     editable_transcript,
     load_speakers,
@@ -31,6 +32,7 @@ from eclume_server.transcripts import (
     segment_json,
     speaker_json,
     speakers_select,
+    split_parts,
     summary_json,
     transcript_select,
 )
@@ -63,6 +65,15 @@ class SegmentPatch(BaseModel):
 
     text: str | None = Field(default=None, max_length=MAX_SEGMENT_TEXT)
     speaker_id: SpeakerId | None = None
+
+
+class SegmentSplit(BaseModel):
+    """Schema `SegmentSplit`."""
+
+    base_revision: int = Field(ge=1)
+    at_word: int = Field(ge=1)
+    first_speaker_id: SpeakerId | None = None
+    second_speaker_id: SpeakerId | None = None
 
 
 @router.get("/transcripts")
@@ -253,3 +264,68 @@ async def update_segment(
         await bump_revision(conn, transcript_id)
         row = (await conn.execute(select(t.segments).where(*where))).mappings().one()
     return segment_json(row, words=False)
+
+
+def _free_segment_id(segment_id: str, taken: set[str]) -> str:
+    """The smallest `<segment_id>-<k>` with k >= 2 not yet used in the transcript."""
+    k = 2
+    while f"{segment_id}-{k}" in taken:
+        k += 1
+    return f"{segment_id}-{k}"
+
+
+@router.post("/transcripts/{transcript_id}/segments/{segment_id}/split")
+async def split_segment(
+    transcript_id: UUID, segment_id: str, body: SegmentSplit, principal: Editor, ctx: Ctx
+) -> dict[str, Any]:
+    """Splits the segment in two before the word `at_word`; one speaker per part."""
+    sg = t.segments.c
+    async with user_tx(ctx.engine, principal.user_id) as conn:
+        # The lock serializes splits and a retranscription's ingest; whoever loses sees another revision.
+        revision = (
+            await conn.execute(
+                select(t.transcripts.c.revision).where(t.transcripts.c.id == transcript_id).with_for_update()
+            )
+        ).scalar()
+        if revision is None:
+            raise not_found("Transcript does not exist or is not accessible.")
+        where = (sg.transcript_id == transcript_id, sg.segment_id == segment_id)
+        segment = (await conn.execute(select(t.segments).where(*where))).mappings().first()
+        if segment is None:
+            raise not_found("Segment does not exist in this transcript.")
+        if body.base_revision != revision:
+            raise conflict("The transcript changed since it was read; read it again.", "transcript_changed")
+        speakers = await _speaker_ids(conn, transcript_id)
+        for field in ("first_speaker_id", "second_speaker_id"):
+            if getattr(body, field) not in {None, *speakers}:
+                raise invalid_field(field, "speaker does not exist")
+        try:
+            first, second = split_parts(segment, body.at_word)
+        except SegmentSplitError as exc:
+            raise invalid_field("at_word", str(exc)) from exc
+        first_speaker = body.first_speaker_id or segment["speaker_id"]
+        second_speaker = body.second_speaker_id or segment["speaker_id"]
+        taken = set((await conn.execute(select(sg.segment_id).where(sg.transcript_id == transcript_id))).scalars())
+        await conn.execute(
+            update(t.segments)
+            .where(sg.transcript_id == transcript_id, sg.position > segment["position"])
+            .values(position=sg.position + 1)
+        )
+        await conn.execute(update(t.segments).where(*where).values(speaker_id=first_speaker, **first))
+        await conn.execute(
+            insert(t.segments).values(
+                transcript_id=transcript_id,
+                owner_id=segment["owner_id"],
+                segment_id=_free_segment_id(segment_id, taken),
+                position=segment["position"] + 1,
+                speaker_id=second_speaker,
+                **second,
+            )
+        )
+        await recompute_talk(conn, transcript_id, {segment["speaker_id"], first_speaker, second_speaker})
+        await bump_revision(conn, transcript_id)
+        # Moving speech between speakers changes what the speaker-naming wait counts.
+        released = await _release(conn, transcript_id)
+        response = await load_transcript(conn, transcript_id, words=False)
+    await _resume_chain(ctx, released)
+    return response

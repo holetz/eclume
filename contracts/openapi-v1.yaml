@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.36.0
+  version: 2.37.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -2584,6 +2584,64 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /api/v1/transcripts/{transcript_id}/segments/{segment_id}/split:
+    parameters:
+      - $ref: "#/components/parameters/TranscriptId"
+      - name: segment_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [transcripts]
+      operationId: splitSegment
+      summary: Split a segment in two at a word
+      description: |
+        Since 2.37.0. Splits the segment before the word at index `at_word` of its `words`. The first
+        part keeps the segment's `id`, `position` and `start_ms` and ends at its last timed word; the
+        second part takes the smallest free id `<id>-<k>` (k >= 2), the next position, starts at its
+        first timed word and keeps the segment's `end_ms`. Each part keeps its words, its text is
+        its words joined by one space, and its `confidence` is the mean of its words' confidence
+        when any carries one. Each part takes `first_speaker_id` / `second_speaker_id`, or the
+        segment's speaker when absent. Recomputes `talk_ms`, bumps the `revision` and, like
+        `mergeSpeakers`, releases a recording waiting for speaker names.
+
+        `base_revision` is the transcript `revision` the client read; if it changed meanwhile, 409
+        `transcript_changed` and nothing is written. 422 when `at_word` is outside
+        `1..len(words) - 1`, when the segment has no `words` (a corrected text discards them) or a
+        side has no timed word, or when a speaker does not exist in the transcript.
+      security:
+        - sessionCookie: []
+        - pat: ["transcripts:write"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SegmentSplit"
+            examples:
+              dividir:
+                $ref: "#/components/examples/SegmentSplitRequest"
+      responses:
+        "200":
+          description: Transcript after the split, without `words`.
+          content:
+            application/json:
+              schema:
+                $ref: "./transcript.schema.json"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/ValidationFailed"
 
@@ -5747,6 +5805,8 @@ components:
           transcribed, or at another point while a split of it is open
         - `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`, `rewrite_failed`,
           `shortcut_taken` (2.32.0): dictation
+        - `transcript_changed` (2.37.0): a segment split over a transcript `revision` that is
+          no longer the current one
         - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
           route does not accept), `error` (any other HTTP error with no specific code),
           `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -5798,6 +5858,7 @@ components:
         - rewrite_unavailable
         - rewrite_failed
         - shortcut_taken
+        - transcript_changed
         - error
 
     Problem:
@@ -7486,6 +7547,30 @@ components:
           type: string
           maxLength: 20000
         speaker_id:
+          type: string
+          pattern: "^S[0-9]+$"
+
+    SegmentSplit:
+      description: Since 2.37.0. Where to split a segment, and the speaker of each part.
+      type: object
+      required: [base_revision, at_word]
+      properties:
+        base_revision:
+          description: The transcript `revision` the client read.
+          type: integer
+          minimum: 1
+        at_word:
+          description: >-
+            Index in the segment's `words` of the first word of the second part, from 1 to
+            `len(words) - 1`.
+          type: integer
+          minimum: 1
+        first_speaker_id:
+          description: Speaker of the first part; absent keeps the segment's speaker.
+          type: string
+          pattern: "^S[0-9]+$"
+        second_speaker_id:
+          description: Speaker of the second part; absent keeps the segment's speaker.
           type: string
           pattern: "^S[0-9]+$"
 
@@ -10686,6 +10771,9 @@ components:
     SegmentPatchRequest:
       summary: Correct a term
       externalValue: ./fixtures/segment-patch-request.json
+    SegmentSplitRequest:
+      summary: Split a segment before its fifth word, the second part to S2
+      externalValue: ./fixtures/segment-split-request.json
     SummaryPage:
       summary: Minutes ready
       externalValue: ./fixtures/summary-page.json

@@ -27,6 +27,7 @@ function Segments({
   const listRef = useRef<HTMLDivElement>(null)
   const [follow, setFollow] = useState(true)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [splittingId, setSplittingId] = useState<string | null>(null)
   const { segments, speakers } = transcript
   // Only changing the active segment renders the list; a tick that does not change it never reaches here.
   const active = usePlaybackSelect((ms) => findSegmentAt(segments, ms))
@@ -89,10 +90,12 @@ function Segments({
               markers={markersAt.get(index) ?? NO_MARKERS}
               active={index === active}
               editing={editingId === segment.id}
+              splitting={splittingId === segment.id}
               transcriptId={transcript.id}
               recordingId={recordingId}
               onSeek={seek}
               onEdit={setEditingId}
+              onSplit={setSplittingId}
             />
           ))}
         </div>
