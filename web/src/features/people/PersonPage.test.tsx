@@ -99,6 +99,18 @@ describe('person page', () => {
     expect(await http.requests('PATCH /api/v1/people/:id')[0].json()).toMatchObject({ name: 'Rafael Lima Souza' })
   })
 
+  it('stops the rename name at the API limit of 200 characters', async () => {
+    mockPerson({ 'GET /api/v1/people/:id': () => fixtures.person() })
+    renderApp(`/pessoas/${RAFAEL}`)
+    await userEvent.click(await screen.findByRole('button', { name: 'Editar' }))
+    const name = within(screen.getByRole('dialog', { name: 'Editar pessoa' })).getByLabelText('Nome')
+    expect(name).toHaveAttribute('maxlength', '200')
+    await userEvent.clear(name)
+    await userEvent.click(name)
+    await userEvent.paste('a'.repeat(250))
+    expect((name as HTMLInputElement).value).toHaveLength(200)
+  })
+
   it('shows and edits the record: company, department, role and person tags', async () => {
     let current = fixtures.person()
     const http = mockPerson({

@@ -11,6 +11,7 @@ mod dictation;
 mod gnome_extension;
 pub mod i18n;
 mod import;
+mod legacy_migration;
 mod mirror_sync;
 mod notify;
 mod recent;
@@ -405,10 +406,19 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            init_logging(&app.path().app_log_dir()?);
-            notify::init(app.handle());
             let data_dir = app.path().app_data_dir()?;
             let config_dir = app.path().app_config_dir()?;
+            // Before logging: the log folder lives under the new data folder and would block the move.
+            let migration = legacy_migration::migrate(&config_dir, &data_dir);
+            init_logging(&app.path().app_log_dir()?);
+            match migration {
+                Ok(report) if !report.moved.is_empty() => {
+                    log::info!("moved the data of the old app identifier: {report:?}")
+                }
+                Ok(_) => {}
+                Err(err) => log::error!("could not move the old app identifier's data: {err:#}"),
+            }
+            notify::init(app.handle());
             let state = AppState::open(&data_dir, &config_dir)?;
             log::info!(
                 "eclume {} ({}) with data in {}",

@@ -527,6 +527,15 @@ moves down; below 56rem, the fields too):
   the second failure exposes `error` in the context and the player shows "O áudio não carregou" with "Tentar de
   novo", with play disabled. An error before the first load in a browser whose
   `canPlayType('audio/ogg; codecs=opus')` is empty becomes the notice that it does not play Ogg Opus.
+  **Variant** (contract 2.38.0, holetz/eclume#481): with `Recording.listening_audio`, `RecordingPage`
+  passes `listening` and the provider plays the listening rendition by default (`src` with
+  `?variant=listening`), unless this browser stored a preference for the original
+  (`STORAGE_KEYS.playbackVariant`, `original`). The context exposes `listening`, `variant` and
+  `setVariant`; a switch stores the choice and swaps the `src`, resuming at the same instant, speed
+  and play state on `loadedmetadata` like the renewal, without spending the automatic renewal. The
+  player shows the toggle "Áudio realçado" beside the speed (`aria-pressed`, on for the rendition,
+  the explanation in `title`) only when the rendition exists; without it, the original plays and
+  there is no toggle.
   **The instant does not go through the context**: it stays in a store (`PlaybackClock`, written on `timeupdate`
   and on `seek`), read by `usePlaybackTime()` (the player) or by `usePlaybackSelect(seletor)`, which only
   renders when the selected primitive value changes (the active segment). The context carries duration,

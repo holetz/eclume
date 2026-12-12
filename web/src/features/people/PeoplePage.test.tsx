@@ -77,6 +77,19 @@ describe('people directory', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Pessoas' })).toBeInTheDocument()
   })
 
+  it('stops the registration name at the API limit of 200 characters', async () => {
+    mockFetch({
+      'GET /api/v1/me': () => fixtures.me(),
+      'GET /api/v1/people': () => fixtures.personPage(),
+    })
+    renderApp('/pessoas')
+    const name = await screen.findByRole('textbox', { name: 'Nome da nova pessoa' })
+    expect(name).toHaveAttribute('maxlength', '200')
+    await userEvent.click(name)
+    await userEvent.paste('a'.repeat(250))
+    expect((name as HTMLInputElement).value).toHaveLength(200)
+  })
+
   it('shows the registration error in the row itself', async () => {
     mockFetch({
       'GET /api/v1/me': () => fixtures.me(),

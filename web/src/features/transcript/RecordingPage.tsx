@@ -100,6 +100,7 @@ export function RecordingPage() {
           durationMs={data.duration_ms}
           startMs={startMs}
           audioDeleted={Boolean(data.audio_deleted_at)}
+          listening={Boolean(data.listening_audio)}
         >
           {/* Inside the playback: the dialog offers the player's current position as a cut point. Keyed by the
               recording, so the dialog closes when the split opens the first new recording. */}
