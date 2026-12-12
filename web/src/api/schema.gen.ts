@@ -4665,6 +4665,11 @@ export interface components {
              * @description Base of the remote server, with `engine: openai-compatible`.
              */
             endpoint_url: string | null;
+            /**
+             * @description Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass per speech chunk, the default) or `sequential` (re-decodes a window whose output fails a check, at about 20% more GPU time). Other engines ignore it. Clients ignore unknown values.
+             * @enum {string}
+             */
+            decoding: "batched" | "sequential";
         };
         DiarizationSettings: {
             enabled: boolean;
@@ -4762,6 +4767,11 @@ export interface components {
                 fallback_model?: string | null;
                 /** Format: uri */
                 endpoint_url?: string | null;
+                /**
+                 * @description Since 2.35.0. `batched` or `sequential`; `null` is refused.
+                 * @enum {string}
+                 */
+                decoding?: "batched" | "sequential";
             };
             diarization?: {
                 enabled?: boolean;

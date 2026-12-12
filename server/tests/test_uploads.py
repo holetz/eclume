@@ -102,6 +102,7 @@ def test_upload_in_parts_creates_recording_and_enqueues_transcribe(
         "batch_size": None,
         "fallback_model": "medium",
         "endpoint_url": None,
+        "decoding": "batched",
         "diarize": True,
         "diarization_model": "pyannote/speaker-diarization-community-1",
         "embeddings": False,

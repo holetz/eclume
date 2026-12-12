@@ -43,6 +43,7 @@ def test_read_and_per_block_merge(admin: Api):
     assert initial.status_code == 200
     body = initial.json()
     assert body["asr"]["model"] == "large-v3-turbo"
+    assert body["asr"]["decoding"] == "batched"
     assert body["updated_by"] is None
     assert "summarization" not in body
     assert body["preprocessing"] == PREPROCESSING
@@ -77,6 +78,13 @@ def test_read_and_per_block_merge(admin: Api):
     assert cleared.json()["diarization"]["min_speakers"] is None
 
 
+def test_decoding_patches_alone_and_keeps_the_rest_of_the_asr(admin: Api):
+    before = admin.get(URL).json()["asr"]
+    response = admin.patch(URL, json={"asr": {"decoding": "sequential"}})
+    assert response.status_code == 200, response.text
+    assert response.json()["asr"] == {**before, "decoding": "sequential"}
+
+
 def test_highpass_cutoff_patches_alone_and_keeps_the_toggle(admin: Api):
     response = admin.patch(URL, json={"preprocessing": {"highpass": {"frequency_hz": 100}}})
     assert response.status_code == 200, response.text
@@ -95,6 +103,8 @@ def test_highpass_cutoff_patches_alone_and_keeps_the_toggle(admin: Api):
         ({"asr": {"engine": "openai-compatible"}}, "asr.endpoint_url"),
         ({"asr": {"endpoint_url": "ftp://speaches"}}, None),
         ({"asr": {"modelo": "x"}}, None),
+        ({"asr": {"decoding": "hybrid"}}, None),
+        ({"asr": {"decoding": None}}, "asr.decoding"),
         ({"diarization": {"model": "pyannote/speaker-diarization-3.1"}}, None),
         ({"diarization": {"min_speakers": 5, "max_speakers": 2}}, "diarization.min_speakers"),
         ({"diarization": {"enabled": None}}, "diarization.enabled"),
@@ -187,7 +197,7 @@ def test_next_transcribe_goes_out_with_the_new_settings(
     admin.patch(
         URL,
         json={
-            "asr": {"model": "large-v3", "batch_size": 2, "default_language": "en"},
+            "asr": {"model": "large-v3", "batch_size": 2, "default_language": "en", "decoding": "sequential"},
             "diarization": {"enabled": False, "min_speakers": 1, "max_speakers": 3},
         },
     )
@@ -196,6 +206,7 @@ def test_next_transcribe_goes_out_with_the_new_settings(
     assert recording_id == recording["id"]
     assert options["model"] == "large-v3"
     assert options["batch_size"] == 2
+    assert options["decoding"] == "sequential"
     assert options["language"] == "en"
     assert (options["diarize"], options["min_speakers"], options["max_speakers"]) == (False, 1, 3)
     assert "hf_token_encrypted" not in options

@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.34.0
+  version: 2.35.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -10897,6 +10897,7 @@ components:
       - default_language
       - fallback_model
       - endpoint_url
+      - decoding
       properties:
         engine:
           type: string
@@ -10935,6 +10936,15 @@ components:
           - string
           - 'null'
           format: uri
+        decoding:
+          description: 'Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one
+            beam pass per speech chunk, the default) or `sequential` (re-decodes a window whose output
+            fails a check, at about 20% more GPU time). Other engines ignore it. Clients ignore unknown
+            values.'
+          type: string
+          enum:
+          - batched
+          - sequential
     DiarizationSettings:
       type: object
       required:
@@ -11194,6 +11204,12 @@ components:
               - string
               - 'null'
               format: uri
+            decoding:
+              description: Since 2.35.0. `batched` or `sequential`; `null` is refused.
+              type: string
+              enum:
+              - batched
+              - sequential
         diarization:
           type: object
           properties:
@@ -15871,6 +15887,7 @@ components:
           default_language: pt
           fallback_model: medium
           endpoint_url: null
+          decoding: batched
         diarization:
           enabled: true
           model: pyannote/speaker-diarization-community-1
@@ -15920,6 +15937,7 @@ components:
       value:
         asr:
           model: large-v3
+          decoding: sequential
         preprocessing:
           highpass:
             frequency_hz: 100
