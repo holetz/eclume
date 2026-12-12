@@ -1,7 +1,7 @@
 ---
 type: standard
 title: Versioning and CHANGELOG
-description: The three SemVer version lines of eclume — the product (server, GPU worker, engines and web, which go up in the same deploy), the desktop app and the phone app — with the contract on its own line; where each version lives and the deploy/version.py that moves them together and checks them; when each line goes up (MAJOR, MINOR, PATCH and the 0.x rule); the Keep a Changelog format in pt-BR with the Para quem hospeda (For self-hosters) block; the app release notes taken from the CHANGELOG; the v<versão> tag on the first deploy; and what each spec's conclude attaches to the merge.
+description: The three SemVer version lines of eclume — the product (server, GPU worker, engines and web, which go up in the same deploy), the desktop app and the phone app — with the contract on its own line; where each version lives and the deploy/version.py that moves them together and checks them; when each line goes up (MAJOR, MINOR, PATCH and the 0.x rule); the Keep a Changelog format in pt-BR with the Para quem hospeda (For self-hosters) block; the app release notes taken from the CHANGELOG; the v<versão> tag on the first deploy; who writes entries (each spec's conclude, under [Unreleased]) and who cuts the version (the release act); and what each spec's conclude attaches to the merge.
 resource: deploy/version.py, deploy/test_version.py, CHANGELOG.md, desktop/CHANGELOG.md, mobile/CHANGELOG.md, deploy/deploy.sh, deploy/release-desktop.sh, deploy/release-mobile.sh, .github/workflows/desktop-release.yml
 tags: [code, versao, changelog, release, deploy, semver]
 timestamp: 2026-10-01
@@ -54,29 +54,36 @@ SemVer from the point of view of whoever self-hosts and whoever uses the app:
 - A change that does not alter what is delivered (only docs, CI, specs, tests) bumps no version nor gets
   an entry.
 
-## Who bumps: each spec's conclude
+## Who writes entries and who cuts the version
 
-Bumping the version and writing the entry belongs to the spec's **conclude**, in the same merge as the code, never to a
-task in `## Tasks`: as a task, the number would be decided before the work existed, and two branches
-would go from the same number to the same number. The conclude reads the spec's whole diff and, for each line
-it changes in what is delivered:
+A spec's **conclude** writes entries; it never bumps a version. A **release act** cuts the version, once,
+before the deploy or the app release that publishes it.
 
-1. Decides the level by the section above.
-2. If the line's current version **has already been published** (its tag exists; for the product, also 0.1.0,
-   in production before the tags), runs `deploy/version.py set <linha> <próxima>` and opens the section of the
-   new version, with the merge date. If it **has not been published yet**, the entry goes to the section of the
-   current version, which only goes up again if the level asks for more (a breaking change in a PATCH version not yet
-   published, for example).
-3. Writes the entries and, for the product, the Para quem hospeda (For self-hosters) block.
-4. Runs `uv run pytest deploy/test_version.py`.
+**The conclude** reads the spec's whole diff and, for each line it changes in what is delivered:
 
-Specs merged in parallel choose the number **inside the merge lock**, looking at an updated `main`,
-like the migrations and `info.version`.
+1. Decides the level by the section above and records it in the entry.
+2. Writes the entries under `## [Unreleased]` of the line's CHANGELOG and, for the product, the Para quem
+   hospeda (For self-hosters) block, citing every new migration by name.
+3. Runs `uv run pytest deploy/test_version.py`.
 
-`## [Unreleased]` stays at the top of every CHANGELOG so nothing gets lost between merges: it holds what
-went in without a number (the product's backlog before this standard, holetz/eclume#89 to #130). The conclude that
-cuts the line's next version moves those entries into its section. While the product's `[Unreleased]`
-has entries, the deploy does not create the tag.
+It does not run `deploy/version.py set`, whether or not the line's current version was already published:
+a spec merged in parallel would pick the same number as another, and the number would be fixed before the
+release is knowable.
+
+**The release act** (the maintainer, or a release spec) cuts the line when it is going to be published:
+
+1. Takes the highest level among the `[Unreleased]` entries (the `0.x` rule above applies).
+2. Runs `python3 deploy/version.py set <linha> <próxima>`.
+3. Moves the `[Unreleased]` entries into a new `## [X.Y.Z] - AAAA-MM-DD` section, leaving `[Unreleased]` empty
+   at the top.
+4. Runs `python3 deploy/version.py check` and `uv run pytest deploy/test_version.py`.
+
+The product's cut comes before the deploy that creates the tag, and each app's cut before `release-desktop.sh`
+or `release-mobile.sh`.
+
+`## [Unreleased]` stays at the top of every CHANGELOG and holds what has been merged and not yet published.
+While the product's `[Unreleased]` has entries, the deploy does not create the tag: it asks to cut the version
+first.
 
 ## CHANGELOG format
 
@@ -114,7 +121,7 @@ deploy is already live.
 
 ## What the conclude attaches to the merge
 
-- The version of each line the spec changes in what is delivered, per the section "Who bumps", with the entry in the
-  line's CHANGELOG.
+- For each line the spec changes in what is delivered, the entry under `[Unreleased]` of the line's CHANGELOG,
+  per the section "Who writes entries and who cuts the version".
 - For the product, the Para quem hospeda (For self-hosters) block with the new migrations, the variables and `info.version`.
 - `deploy/test_version.py` green.

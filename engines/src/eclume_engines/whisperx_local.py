@@ -50,6 +50,7 @@ from eclume_engines.base import (
     Word,
     is_oom,
 )
+from eclume_engines.hint_guard import redecode_windows, splice
 from eclume_engines.vram import VramMonitor, initial_batch_size
 
 if TYPE_CHECKING:
@@ -79,6 +80,7 @@ WARN_FALLBACK_MEDIUM = "fallback_medium"
 WARN_BATCH_REDUCED = "batch_size_reduced"
 WARN_FLOAT16_REJECTED = "compute_type_float16_rejected"
 WARN_ALIGN_UNAVAILABLE = "alignment_unavailable"
+WARN_HINT_REDECODED = "hint_hallucination_redecoded"
 
 # Decode parameters of the sequential mode, explicit so a faster-whisper upgrade cannot change
 # them silently. The temperature fallback re-decodes a window whose output fails a check (a
@@ -127,6 +129,24 @@ def _noop(_stage: str, _pct: float) -> None:
     return None
 
 
+def _consume(
+    model: Any,  # noqa: ANN401 — faster-whisper `WhisperModel`
+    audio: Any,  # noqa: ANN401
+    language: str | None,
+    hotwords: str | None,
+    progress: ProgressFn | None = None,
+    **extra: Any,  # noqa: ANN401 — `clip_timestamps`
+) -> tuple[list[dict[str, Any]], Any]:
+    segments, info = model.transcribe(audio, language=language, hotwords=hotwords, **extra, **SEQUENTIAL_DECODE)
+    duration = float(info.duration)
+    result: list[dict[str, Any]] = []
+    for segment in segments:  # the generator decodes as it is consumed
+        result.append({"start": segment.start, "end": segment.end, "text": segment.text})
+        if progress and duration > 0:
+            progress("asr", min(100.0, segment.end / duration * 100))
+    return result, info
+
+
 def _decode_sequential(
     model: Any,  # noqa: ANN401 — faster-whisper `WhisperModel`
     audio: Any,  # noqa: ANN401
@@ -135,18 +155,25 @@ def _decode_sequential(
 ) -> dict[str, Any]:
     """Sequential decode, in the batched pipeline's result shape (`segments` and `language`).
 
-    The account terms go as a call argument: `pipeline.options` stays untouched.
+    The account terms go as a call argument: `pipeline.options` stays untouched. A segment where
+    a hint name was invented, and the speech lost after one, are decoded again without the hints
+    (`hint_guard`); `hint_redecoded` counts those windows.
     """
-    segments, info = model.transcribe(
-        audio, language=options.language, hotwords=" ".join(options.vocabulary) or None, **SEQUENTIAL_DECODE
-    )
-    duration = float(info.duration)
-    result: list[dict[str, Any]] = []
-    for segment in segments:  # the generator decodes as it is consumed
-        result.append({"start": segment.start, "end": segment.end, "text": segment.text})
-        if duration > 0:
-            progress("asr", min(100.0, segment.end / duration * 100))
-    return {"segments": result, "language": info.language}
+    hotwords = " ".join(options.vocabulary) or None
+    result, info = _consume(model, audio, options.language, hotwords, progress)
+    windows = redecode_windows(result, options.vocabulary, float(info.duration))
+    if windows:
+        logger.warning("Hint hallucination in %d window(s); decoding them again without the hints", len(windows))
+        clips = [bound for window in windows for bound in (window.start, window.end)]
+        redecoded, _ = _consume(model, audio, options.language, None, clip_timestamps=clips)
+        result = splice(result, windows, redecoded)
+    return {"segments": result, "language": info.language, "hint_redecoded": len(windows)}
+
+
+def _note_hint_redecoded(result: dict[str, Any], warnings: list[str]) -> None:
+    """Take the sequential pass's `hint_redecoded` count off the result and warn once when it is not zero."""
+    if result.pop("hint_redecoded", 0) and WARN_HINT_REDECODED not in warnings:
+        warnings.append(WARN_HINT_REDECODED)
 
 
 def _decode(
@@ -446,6 +473,7 @@ class WhisperXLocalEngine:
                     if not is_oom(exc):
                         raise EngineError(ASR_FAILED, f"falha no ASR: {exc}") from exc
                 else:
+                    _note_hint_redecoded(result, warnings)
                     return result, model, compute_type, batch
                 # Only the OOM gets here, already outside the `except`: the traceback died with `exc` and does not hold the model.
                 pipeline = None

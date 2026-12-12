@@ -7,7 +7,7 @@ tags: [deploy, producao, host, caddy, backup, runbook]
 timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501
+source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451
 maintainer: holetz
 ---
 
@@ -174,7 +174,11 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
    `up --wait server worker worker-gpu` → `up --force-recreate --remove-orphans --wait caddy`.
    The one-shots stay out of `--wait`, which treats exit 0 of a service nobody expects as a
    failure. Caddy is always recreated because compose does not recreate a container when only
-   `configs.content` changes. The CA is in the volume and survives. With the new edge up,
+   `configs.content` changes. The CA is in the volume and survives. Redis is the other service whose
+   config (the ACL) is inline: `deploy.sh` stamps the hash of that config in its `org.eclume.config-hash`
+   label (`deploy_lib.py config-hash`), so a changed ACL recreates it, and right after the infrastructure
+   is up it subscribes as `eclume-gpu` to `eclume:gpu:dictation*` and stops the deploy on `NOPERM`
+   (holetz/eclume#451). With the new edge up,
    `--remove-orphans` removes the containers of services the SHA's compose no longer has: on the
    first deploy of holetz/eclume#151, `web`, `worker-cpu` and `worker-agents`.
 8. It publishes the CA at `/srv/eclume/downloads/eclume-root.crt`, appends a line to

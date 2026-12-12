@@ -79,6 +79,11 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Sequential decoding with the people-name hints on now decodes again, without the hints, a segment
+  that repeats a hint name 3 or more times or stops mid-sentence before 10 s or more of silence (the
+  invented name and the speech lost after it), and the job records `hint_hallucination_redecoded` in
+  `engine_info.warnings`. Covered by unit tests only; the effect on real audio is not yet measured on
+  the GPU, and the default stays hints off (#492).
 - A count of exactly one million (or another multiple of a million) in Portuguese showed the bare
   message key instead of the text; every plural now answers for every category of the language
   (#250).

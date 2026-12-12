@@ -16,8 +16,8 @@ os-keyring = ["dep:keyring"]
 [dependencies]
 eclume-recorder = { path = "../recorder" }
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gethostname = "1"
+jiff = "0.2"
 keyring = { version = "4", optional = true }
 log = "0.4"
 mdns-sd = "0.21"

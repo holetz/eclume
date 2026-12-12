@@ -332,6 +332,12 @@ decision closes: **sequential with `people_hotwords: off` is the platform defaul
 every installation still on the shipped `batched` + `auto` pair; `batched` stays available at
 Admin › Transcription.
 
+**The guard (holetz/eclume#492).** With hints on, the sequential pass also looks for a hint name repeated 3 or
+more times in one segment and for a segment cut mid-sentence before 10 s or more of silence, and decodes those
+windows again without the hints (warning `hint_hallucination_redecoded`). It is covered by unit tests over
+segments shaped like the failure, not by a GPU run: whether `auto` is safe again under the guard is still to be
+measured on the 69-minute recording, so the default stays `off`.
+
 ## Image
 
 `worker-gpu/Dockerfile` is built on the host, from the repository root:

@@ -920,9 +920,9 @@ name = "eclume-sync"
 version = "0.9.2"
 dependencies = [
  "anyhow",
- "chrono",
  "eclume-recorder",
  "gethostname",
+ "jiff",
  "log",
  "mdns-sd",
  "rustls-native-certs",
