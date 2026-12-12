@@ -296,12 +296,20 @@ def test_ca_publish_publishes_the_active_and_the_next() -> None:
     publish = SERVICES["publish-ca"]
     assert "${ECLUME_DATA_DIR}/secrets/ca:/ca:ro" in publish["volumes"]
     script = publish["entrypoint"][-1]
-    active_eclume, active_local = script.split("else", 1)
+    active_eclume, active_local = script.split("\nelse\n", 1)
     assert '"${ECLUME_TLS_CA:-local}" = eclume' in active_eclume
     assert "/ca/raiz.crt /downloads/eclume-root.crt" in active_eclume
     assert "rm -f /downloads/eclume-root-proxima.crt" in active_eclume
     assert "authorities/local/root.crt /downloads/eclume-root.crt" in active_local
     assert "/ca/raiz.crt /downloads/eclume-root-proxima.crt" in active_local
+    # Claude Code refuses the root's IP constraint: eclume-root-mcp.crt is the twin with `eclume`,
+    # the unconstrained `local` root otherwise, and the next twin rides along during the rotation.
+    assert "/ca/mcp-twin.crt /downloads/eclume-root-mcp.crt" in active_eclume
+    assert "rm -f /downloads/eclume-root-mcp.crt" in active_eclume
+    assert "rm -f /downloads/eclume-root-proxima.crt /downloads/eclume-root-proxima-mcp.crt" in active_eclume
+    assert "authorities/local/root.crt /downloads/eclume-root-mcp.crt" in active_local
+    assert "/ca/mcp-twin.crt /downloads/eclume-root-proxima-mcp.crt" in active_local
+    assert "/ca/mcp-twin.crt /downloads/eclume-root-mcp.crt" not in active_local
 
 
 @pytest.mark.parametrize("service", ["server", "mdns"])

@@ -195,8 +195,8 @@ DATA_DIR="${DATA_DIR:-/srv/eclume}"
 LOG="$DATA_DIR/deploys.log"
 
 work="$(mktemp -d)"
-lock_dir="" ca=""
-trap '[[ -z "$lock_dir" ]] || rmdir "$lock_dir"; rm -f "$ca"; rm -rf "$work"' EXIT
+lock_dir="" ca="" mcp_ca=""
+trap '[[ -z "$lock_dir" ]] || rmdir "$lock_dir"; rm -f "$ca" "$mcp_ca"; rm -rf "$work"' EXIT
 
 # --- the SHA: on origin/main and ahead of what is in production ------------------------------------
 host "cat '$LOG' 2>/dev/null || true" > "$work/deploys.log"
@@ -348,6 +348,9 @@ own_root_sha() {
 }
 uses_own_ca=0
 grep -q 'ca eclume {' "$TREE/deploy/docker-compose.prod.yml" && uses_own_ca=1
+# The tree's publish-ca serves the MCP twin (eclume-root-mcp.crt); an older tree, a rollback's, does not.
+uses_twin=0
+grep -q 'mcp-twin.crt' "$TREE/deploy/docker-compose.prod.yml" && uses_twin=1
 own_sha="$(own_root_sha)"
 case "$TLS_CA" in
   local|eclume) ;;
@@ -547,6 +550,17 @@ if [[ "$uses_own_ca" -eq 1 && -z "$own_sha" ]]; then
   [[ -n "$own_sha" ]] || { echo "The own root did not show up in $CA_DIR; stopped before the up." >&2; exit 1; }
 fi
 
+# --- MCP twin: the own root without its IP constraint ----------------------------------------------
+# Claude Code's runtime refuses an iPAddress name constraint, so it trusts this twin, which publish-ca
+# serves as /downloads/eclume-root-mcp.crt. `ca twin` keeps a twin already derived from this root and
+# rewrites a stale one. Only MCP clients depend on it, so a failure warns and the deploy goes on.
+if [[ "$uses_twin" -eq 1 && -n "$own_sha" ]]; then
+  MSYS_NO_PATHCONV=1 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    --user "$(host 'echo "$(id -u):$(id -g)"')" -v "$CA_DIR:/ca" eclume-server:prod \
+    eclume-server ca twin --folder /ca >&2 \
+    || echo "Warning: the MCP twin was not derived in $CA_DIR; Claude Code may refuse the server." >&2
+fi
+
 # --- GPU: does not kill a transcription in progress ------------------------------------------------
 deadline=$(( $(date +%s) + GPU_WAIT * 60 ))
 while [[ "$(gpu_busy)" == 1 && "$(date +%s)" -lt "$deadline" ]]; do
@@ -681,6 +695,14 @@ if [[ "$uses_own_ca" -eq 1 ]]; then
     echo "Deploy is up, but $PUBLIC_URL/api/v1/server still announces a next root with the active eclume." >&2
     exit 1
   fi
+fi
+# Claude Code trusts eclume-root-mcp.crt instead: it must anchor the same chain. Only MCP clients
+# depend on it, so a miss warns.
+if [[ "$uses_twin" -eq 1 ]]; then
+  mcp_ca="$(mktemp)"
+  host "cat '$DATA_DIR/downloads/eclume-root-mcp.crt' 2>/dev/null || true" > "$mcp_ca"
+  curl -fsS -o /dev/null "${revoke[@]}" --cacert "$mcp_ca" "$PUBLIC_URL/api/v1/health" \
+    || echo "Warning: /downloads/eclume-root-mcp.crt does not anchor $PUBLIC_URL; Claude Code will refuse the server." >&2
 fi
 echo "Deploy finished: $SHA at $PUBLIC_URL (health and descriptor ok, CA $TLS_CA $fingerprint, disk $(disk_pct)%)." >&2
 if [[ -n "$VERSION_TAG" ]]; then
