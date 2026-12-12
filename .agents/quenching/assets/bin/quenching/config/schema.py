@@ -83,6 +83,12 @@ _k("shared.worktreeSetup", "string", None, "worktrees", "project", "cq git workt
 _k("shared.sharedPaths", "paths", [], "worktrees", "project", "cq git worktree link",
    ("Shared paths", "Repo-relative paths linked into every worktree from one store."),
    ("Caminhos compartilhados", "Caminhos ligados em todo worktree a partir de um só lugar."))
+_k("shared.workArea", "string", None, "worktrees", "project",
+   "cq git workarea, cq git worktree link, cq specs handoff write",
+   ("Work area", "Repo-relative folder for agents' temporary files, by subject; shared by every "
+                 "worktree."),
+   ("Área de trabalho", "Pasta dos arquivos temporários dos agentes, por assunto; compartilhada "
+                        "por todo worktree."))
 _k("shared.regenerablePaths", "paths", [], "worktrees", "project",
    "cq git worktree retire / release, cq git stale",
    ("Regenerable paths", "Ignored paths that may be discarded with a worktree (caches)."),
@@ -186,6 +192,35 @@ _k("shared.git.releaseBranch", "string", None, "git", "project",
     "main. Must differ from the integration branch."),
    ("Branch primária", "Onde o release fica; ausente: origin/HEAD, depois init.defaultBranch, "
     "depois main. Deve diferir da branch de integração."))
+_k("shared.git.branchPattern", "string", None, "git", "project", "the guard-shell hook",
+   ("Branch name pattern", "Regex a new branch name must match; the guard-shell hook warns on a "
+    "branch created outside it. Unset: nothing is judged."),
+   ("Padrão de nome de branch", "Regex que o nome de uma branch nova precisa casar; o hook "
+    "guard-shell avisa sobre branch criada fora dela. Ausente: nada é julgado."))
+_k("shared.git.subjectPatterns", "strings", None, "git", "project", "the commit-msg githook",
+   ("Commit subject patterns", "Regexes a commit subject must match at least one of; the shipped "
+    "commit-msg hook then also refuses a plan/ subject naming another branch and an agent "
+    "co-authorship trailer. Unset: nothing is judged."),
+   ("Padrões de assunto de commit", "Regexes das quais o assunto do commit precisa casar ao menos "
+    "uma; o hook commit-msg enviado recusa então também um assunto plan/ de outra branch e um "
+    "trailer de coautoria de agente. Ausente: nada é julgado."))
+_k("shared.git.worktreeGuard", "boolean", False, "git", "project", "the guard-shell hook",
+   ("Refuse worktrees outside the slot pool", "The guard-shell hook denies a raw `git worktree "
+    "add` whose destination is not a `<repo>-slot-N` of this repository, and any `--detach`, and "
+    "the OpenCode guard refuses the native `worktree_create` tool when the plugin is installed "
+    "(no OpenCode permission key refuses it); without the key they only warn."),
+   ("Recusar worktree fora do pool de slots", "O hook guard-shell nega um `git worktree add` cru "
+    "cujo destino não é um `<repo>-slot-N` deste repositório, e todo `--detach`, e o guard do "
+    "OpenCode recusa a ferramenta nativa `worktree_create` quando o plugin está instalado "
+    "(nenhuma chave de permissão do OpenCode a recusa); sem a chave, só avisam."))
+_k("shared.git.protectBranches", "boolean", False, "git", "project",
+   "the pre-commit and pre-push githooks",
+   ("Protect long-lived branches", "The shipped hooks refuse a direct commit on the integration, "
+    "release and spec store branches, and a push updating the integration or release branch; "
+    "QUENCHING_RELEASE=1 lets the release through on the release branch."),
+   ("Proteger branches longas", "Os hooks enviados recusam commit direto nas branches de "
+    "integração, release e do store de specs, e push que atualize a integração ou a release; "
+    "QUENCHING_RELEASE=1 libera o release na branch de release."))
 # — Skills and components —
 _k("shared.components.usageWindowDays", "integer", 60, "components", "either",
    "cq components status",
@@ -214,6 +249,16 @@ _k("shared.cache.costStyle", "enum", CACHE_BAR["costStyle"], "cache", "either",
    ("Show cost as", "dollars at list price, or times more than a normal message."),
    ("Mostrar custo como", "dólares a preço de tabela, ou quantas vezes mais que uma mensagem normal."),
    choices=list(COST_STYLES))
+_k("shared.cache.autoCompactMinutes", "integer", CACHE_BAR["autoCompactMinutes"], "cache", "machine",
+   "quenching-cache plugin (OpenCode)",
+   ("Auto-compact lead (minutes)", "How early before a 1-hour cache expires an idle chat is compacted; 0 turns it off."),
+   ("Compactação automática (minutos)", "Quanto antes de expirar o cache de 1 hora um chat ocioso é compactado; 0 desliga."),
+   minimum=0)
+_k("shared.cache.autoCompactMinTokens", "integer", CACHE_BAR["autoCompactMinTokens"], "cache", "either",
+   "quenching-cache plugin (OpenCode)",
+   ("Auto-compact minimum (tokens)", "A chat smaller than this is never compacted automatically."),
+   ("Mínimo para compactar (tokens)", "Um chat menor que isto nunca é compactado automaticamente."),
+   minimum=0)
 # — Subscription quota (the quenching-quota band) —
 _k("shared.quota.warnPercent", "integer", QUOTA_BAR["warnPercent"], "quota", "either",
    "quenching-quota plugin",
@@ -344,8 +389,8 @@ _k("shared.mcp", "object", None, "ops", "project", "cq deploy",
    ("Registro do MCP", "Sobrescreve o mount e o prefixo de Python do servidor MCP que o deploy sempre registra; edite no arquivo."))
 
 _k("shared.dispatch", "object", None, "ops", "project", "cq deploy",
-   ("Hook dispatcher", "The PreToolUse timeout of the hook dispatcher and the repository's own hook bodies it runs in the same process; edit in the file."),
-   ("Despachante de hooks", "O timeout do PreToolUse do despachante de hooks e os corpos de hook do próprio repositório que ele roda no mesmo processo; edite no arquivo."))
+   ("Hook dispatcher", "The PreToolUse timeout of the hook dispatcher and the repository's own hook bodies it runs in the same process (PreToolUse, PostToolUse, SessionStart, Stop or SubagentStop), each with an optional `if` list of permission rules; edit in the file."),
+   ("Despachante de hooks", "O timeout do PreToolUse do despachante de hooks e os corpos de hook do próprio repositório que ele roda no mesmo processo, cada um com uma lista `if` opcional de regras de permissão; edite no arquivo."))
 
 _k("shared.projections", "strings", [], "ops", "project", "cq deploy",
    ("Client projections", "The client file families cq deploy writes from the same source; `github` writes `.github/agents/`, `.github/instructions/` and `.github/workflows/copilot-setup-steps.yml`, and seeds `REVIEW.md`."),

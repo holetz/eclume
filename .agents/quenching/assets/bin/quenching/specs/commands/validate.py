@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
+import shlex
+import shutil
+import subprocess
 
 from quenching.common.frontmatter import frontmatter_anomalies
 from quenching.common.output import exit_for
+from quenching.common.paths import repo_path
 from quenching.specs.backends import open_backend
 from quenching.specs.backends.base import SpecBackend
 from quenching.specs.commands.output import Emitter, front_fields, read_one
@@ -20,7 +25,7 @@ from quenching.specs.parse.edit import unclosed_fence_at
 from quenching.specs.parse.text import body_after_frontmatter
 from quenching.specs.parse.sections import (duplicate_headings, gate_report, parse_impact_standards, ready_report,
                                             section_spans, section_state, stray_headings)
-from quenching.specs.parse.tasks import _files_bad_annotation, operational_entries
+from quenching.specs.parse.tasks import _annotation, _files_bad_annotation, operational_entries
 from quenching.specs.schema import (MERGE_ANCHORLESS_STRATEGIES, MERGE_NO_PR_STRATEGIES,
                                     MERGE_STRATEGIES, RECORD_NONE_RE, VERIFICATION_POLICIES,
                                     canonical_headings, load_schema)
@@ -33,12 +38,159 @@ DESCOPED_RE = re.compile(r"—\s*descoped\s*:", re.IGNORECASE)
 _GENERATOR_RE = re.compile(r"generate_|regenera|espelho", re.IGNORECASE)
 
 
+# The copies `cq deploy --target . --write` rewrites from this repository's own source. A copy
+# counts only where it exists on disk (its parent, for a `(new)` entry), so a target repository —
+# no `quenching/` source — and a source path the deploy never installs raise nothing.
+_DEPLOY_MIRRORS = (
+    ("quenching/assets/", (".agents/quenching/assets/",)),
+    ("quenching/references/", (".agents/quenching/references/",)),
+    ("quenching/skills/", (".agents/skills/", ".claude/skills/")),
+)
+
+
+def verify_parse_error(verify: str) -> str | None:
+    """The bash syntax error of a `verify:` command, or None when it parses (or no bash exists).
+
+    The execute loop runs `verify:` in bash, so `bash -n` is the parser that matters: a backtick
+    left open inside double quotes passes every other check and only fails at the baseline."""
+    bash = shutil.which("bash")
+    if not bash:
+        return None
+    try:
+        r = subprocess.run([bash, "-n", "-c", verify], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return None
+    return (r.stderr or "").strip().splitlines()[-1] if (r.stderr or "").strip() else f"exit {r.returncode}"
+
+
 def _finding(code: str, severity: str, message: str, **extra) -> dict:
     return {"code": code, "severity": severity, "message": message, **extra}
 
 
+def deploy_mirror_findings(tasks: list[dict], repo: str, where: str, spec_id: str) -> list[dict]:
+    """`sp-deploy-mirror-undeclared`: an open task editing a deploy source without its mirror.
+
+    The execute chain stages only the declared `files:`, and `## Tasks` freezes at `approved`,
+    so a mirror left out costs an extra task or a conclude commit. A warning, never an error."""
+    out: list[dict] = []
+    for t in tasks:
+        if t["checked"] or t["operational"]:
+            continue
+        declared = {repo_path(f) for f in t["files"]}
+        missing: list[str] = []
+        for entry in t["files"]:
+            path = repo_path(entry)
+            new = _annotation(entry) == "new"
+            for prefix, targets in _DEPLOY_MIRRORS:
+                if not path.startswith(prefix):
+                    continue
+                for target in targets:
+                    mirror = target + path[len(prefix):]
+                    on_disk = os.path.join(repo, mirror)
+                    if mirror in declared or mirror in missing:
+                        continue
+                    if os.path.isfile(on_disk) or (new and os.path.isdir(os.path.dirname(on_disk))):
+                        missing.append(mirror)
+        if missing:
+            ident = t["id"] or t["index"]
+            out.append(_finding("sp-deploy-mirror-undeclared", "warn",
+                                f"{where}: task {ident} edits a deploy source but does not "
+                                f"declare the copy `cq deploy` rewrites: {', '.join(missing)}",
+                                spec=spec_id, path=where, task=ident, mirrors=missing,
+                                remedy="declare " + ", ".join(f"`{m}`" for m in missing) +
+                                       " in the task's `files:`"))
+    return out
+
+
+# The pytest options that consume the next token, so that token is a value, never a path.
+_PYTEST_VALUE_OPTS = frozenset({"-k", "-m", "-p", "-c", "-o", "-n", "-W", "--rootdir", "--deselect",
+                                "--ignore", "--ignore-glob", "--tb", "--maxfail", "--durations",
+                                "--junitxml", "--junit-xml", "--cov", "--cov-report", "--basetemp",
+                                "--confcutdir", "--log-level", "--import-mode"})
+_SEGMENT_RE = re.compile(r"&&|\|\||[;|]")
+_UNDECIDABLE = set("$*?[{")
+
+
+def _verify_test_paths(verify: str) -> list[tuple[str, str]]:
+    """`(base, path)` for each repository-relative path `verify:` hands a known test runner.
+
+    `base` is the directory a preceding `cd <dir> &&` moved to ('' for none). Only pytest (in
+    any invocation) and `unittest discover -s/-t` are read: their path arguments are paths by
+    construction, so a missing one is the exit-4 the spec 304 build met only at execute."""
+    out: list[tuple[str, str]] = []
+    base = ""
+    for segment in _SEGMENT_RE.split(verify):
+        try:
+            toks = shlex.split(segment)
+        except ValueError:
+            continue
+        if not toks:
+            continue
+        if toks[0] == "cd":
+            if len(toks) != 2 or posixpath.isabs(toks[1]) or _UNDECIDABLE & set(toks[1]):
+                return out        # a base no static reading resolves: judge nothing after it
+            base = posixpath.normpath(posixpath.join(base, toks[1]))
+            continue
+        cands: list[str] = []
+        # `pytest`, `uv run pytest` and `python3 -m pytest` all name the runner as one token.
+        runner = next((i for i, t in enumerate(toks) if t in ("pytest", "py.test")), None)
+        if runner is not None:
+            skip = False
+            for t in toks[runner + 1:]:
+                if skip:
+                    skip = False
+                elif t.startswith("-"):
+                    skip = t in _PYTEST_VALUE_OPTS
+                elif "/" in t or t.endswith(".py") or "::" in t:
+                    cands.append(t.split("::", 1)[0])
+        elif "unittest" in toks and "discover" in toks:
+            for i, t in enumerate(toks[:-1]):
+                if t in ("-s", "--start-directory", "-t", "--top-level-directory"):
+                    cands.append(toks[i + 1])
+        out.extend((base, c) for c in cands
+                   if c and not posixpath.isabs(c) and not (_UNDECIDABLE & set(c)))
+    return out
+
+
+def verify_path_findings(tasks: list[dict], repo: str, where: str, spec_id: str) -> list[dict]:
+    """`sp-verify-path-missing`: an open task's `verify:` hands a test runner a missing path.
+
+    Resolved from the task's `cwd:` and any `cd` before it; a path some task of the spec
+    declares in `files:` (or a directory above one) is the spec's to create. A warning: the
+    file may come from a task that left it undeclared."""
+    declared = {posixpath.normpath(repo_path(f)) for t in tasks for f in t["files"]}
+    above: set[str] = set()       # every directory holding a declared path
+    for d in declared:
+        while (d := posixpath.dirname(d)) not in ("", "."):
+            above.add(d)
+    out: list[dict] = []
+    for t in tasks:
+        if t["checked"] or not t["verify"]:
+            continue
+        missing: list[str] = []
+        for base, path in _verify_test_paths(t["verify"]):
+            rel = posixpath.normpath(posixpath.join(t.get("cwd") or "", base, path))
+            if rel in declared or rel in above or rel in missing or rel.startswith(".."):
+                continue
+            if not os.path.exists(os.path.join(repo, rel)):
+                missing.append(rel)
+        if missing:
+            ident = t["id"] or t["index"]
+            out.append(_finding("sp-verify-path-missing", "warn",
+                                f"{where}: task {ident} has a `verify:` that hands the test "
+                                f"runner a path absent from the work tree: {', '.join(missing)}",
+                                spec=spec_id, path=where, task=ident, paths=missing,
+                                remedy="correct the path in the task's `verify:`, or declare it "
+                                       "in `files:` with `(new)` when a task creates it"))
+    return out
+
+
 def validate_spec(backend: SpecBackend, s: dict,
-                  emitter: Emitter | None = None, sink: dict | None = None) -> list[dict]:
+                  emitter: Emitter | None = None, sink: dict | None = None,
+                  repo: str | None = None) -> list[dict]:
     """Every finding for ONE provider spec, in the v2 `sp-*` vocabulary.
 
     The phase-scoped rule is asserted against the schema's per-phase sets — the SAME sets
@@ -239,6 +391,13 @@ def validate_spec(backend: SpecBackend, s: dict,
                             remedy="point `(dropped → <id>)` at the live task that "
                                    "delivered the work"))
 
+    ids = [t["id"] for t in tasks if t["id"]]
+    for dup in sorted({i for i in ids if ids.count(i) > 1}):
+        out.append(_finding("sp-task-duplicate-id", "error",
+                            f"{where}: task id {dup} appears {ids.count(dup)} times",
+                            spec=spec_id, path=where, task=dup,
+                            remedy="renumber one of the tasks so every id is unique"))
+
     for t in tasks:
         # `files: []` is parsed as the single entry `[]`: the explicit empty declaration.
         if any(f.strip() != "[]" for f in t["files"]) or t["checked"]:
@@ -250,6 +409,22 @@ def validate_spec(backend: SpecBackend, s: dict,
                                 f"it writes", spec=spec_id, path=where,
                                 task=t["id"] or t["index"],
                                 remedy="declare the generator's outputs in the task's `files:`"))
+
+    for t in tasks:
+        if t["checked"] or not t["verify"]:
+            continue
+        err = verify_parse_error(t["verify"])
+        if err:
+            out.append(_finding("sp-verify-unparseable", "error",
+                                f"{where}: task {t['id'] or t['index']} has a `verify:` bash "
+                                f"cannot parse: {err}", spec=spec_id, path=where,
+                                task=t["id"] or t["index"],
+                                remedy="fix the quoting of the task's `verify:` (an open "
+                                       "backtick inside double quotes is the usual cause)"))
+
+    if repo:
+        out.extend(deploy_mirror_findings(tasks, repo, where, spec_id))
+        out.extend(verify_path_findings(tasks, repo, where, spec_id))
 
     # `next` opens a task only once every `after:` label is done, so a label nothing carries or
     # a loop between tasks leaves the spec waiting forever with no line named.
@@ -495,7 +670,7 @@ def cmd_validate(args, root: str, out: Emitter) -> int:
         return 1
     read: dict[str, dict] = {}
     for s in target:
-        findings.extend(validate_spec(backend, s, out, sink=read))
+        findings.extend(validate_spec(backend, s, out, sink=read, repo=root))
     findings.extend(epic_sweep(backend, read, root))
     findings.extend(dependency_sweep(backend, read))
 

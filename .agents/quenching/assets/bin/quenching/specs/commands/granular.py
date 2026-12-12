@@ -14,7 +14,8 @@ from quenching.specs.commands.output import Emitter, display_locator, read_one
 from quenching.specs.commands.task import _find_task
 from quenching.specs.parse import derive_info
 from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, _match_heading, fold_stray_heading,
-                                        mojibake_words, resolve_heading_name, split_section_stream,
+                                        mojibake_words, new_mojibake_words,
+                                        resolve_heading_name, split_section_stream,
                                         unclosed_fence, upsert_section, whole_body,
                                         write_handoff_block)
 from quenching.specs.parse.handoff import current_handoff_section, parse_handoff
@@ -296,9 +297,23 @@ def _task_contract(t: dict) -> tuple:
 
 def _frozen_task_changes(old: list[dict], new: list[dict]) -> list[str]:
     """Ids of approved tasks the new `## Tasks` dropped or rewrote; appending is not one."""
-    now = {t["id"]: t for t in new if t["id"]}
-    return [t["id"] for t in old if t["id"]
-            and (t["id"] not in now or _task_contract(t) != _task_contract(now[t["id"]]))]
+    # Grouped per id and paired by occurrence, so two tasks sharing an id are each compared with
+    # their own homonym instead of the last one collapsing the rest.
+    now: dict[str, list[dict]] = {}
+    for t in new:
+        if t["id"]:
+            now.setdefault(t["id"], []).append(t)
+    seen: dict[str, int] = {}
+    changed: list[str] = []
+    for t in old:
+        if not t["id"]:
+            continue
+        nth = seen[t["id"]] = seen.get(t["id"], 0) + 1
+        peers = now.get(t["id"], [])
+        if nth > len(peers) or _task_contract(t) != _task_contract(peers[nth - 1]):
+            if t["id"] not in changed:
+                changed.append(t["id"])
+    return changed
 
 
 def _refuse_frozen_tasks(args, out: Emitter, ids: list[str]) -> int:
@@ -358,7 +373,7 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         return _refuse_scope(args, out, headings)
 
     content = sys.stdin.read() if not sys.stdin.isatty() else ""
-    if len(garbled := mojibake_words(content)) >= MOJIBAKE_THRESHOLD:
+    if len(garbled := new_mojibake_words(content, info["text"])) >= MOJIBAKE_THRESHOLD:
         return refuse_mojibake(args, out, garbled)
     if scope or (len(headings) == 1
                  and not split_section_stream(content, canonical_headings())):
@@ -403,7 +418,8 @@ def cmd_section(args, root: str, out: Emitter) -> int:
 # empty list — the verifier would then excuse a sha it owes (`files: (operational)`) or
 # charge one the task does not owe.
 SHOWN_TASK_KEYS = ("index", "id", "state", "checked", "blocked", "reason", "text",
-                   "section", "parallel", "files", "operational", "dropped", "pattern", "verify",
+                   "section", "parallel", "files", "operational", "dropped", "descoped", "pattern",
+                   "verify",
                    "subject", "commit", "lineno")
 
 

@@ -18,7 +18,7 @@ import importlib
 import os
 import sys
 
-from quenching.common.output import CQArgumentParser, OK, refuse
+from quenching.common.output import CQArgumentParser, OK, fold_option, refuse
 from quenching.common.version import VERSION
 from quenching.specs.backends.base import BackendRefusal
 from quenching.specs.parse.fields import UnclosedFence
@@ -54,15 +54,27 @@ def add_json(sp):
 
 # Verbs that take the spec id as a positional as well as `--spec`; True = the id is required.
 SPEC_POSITIONAL = {"status": False, "show": True, "parallel": True, "estimate": True,
-                   "depends": True, "schedule": False, "delegate": True}
+                   "depends": True, "schedule": False, "delegate": True, "validate": False,
+                   "task": True, "next": False, "activity": False}
 
 
-def add_spec(sp, required: bool):
+def add_spec(sp, required: bool, flag_help: str | None = None):
     """`--spec <id>` stays; the id is also accepted positionally, as `section` and `promote` take it."""
     sp.add_argument("spec_id", nargs="?", metavar="ID", help="the spec id (same as --spec)")
-    sp.add_argument("--spec", help="one spec ID" if not required else "the spec ID")
+    sp.add_argument("--spec", help=flag_help or ("one spec ID" if not required else "the spec ID"))
     sp.set_defaults(id_required=required)  # read by the cq-call lint, which sees no `required=True`
     return sp
+
+
+def _id_first(sub) -> dict:
+    """The verbs whose first positional is the spec id and that declare no `--spec`: `main` folds
+    a `--spec <id>` into that positional, so both forms reach them."""
+    out = {}
+    for name, sp in sub.choices.items():
+        first = next((a for a in sp._actions if not a.option_strings), None)
+        if first is not None and first.dest == "spec" and "--spec" not in sp._option_string_actions:
+            out[name] = sp
+    return out
 
 
 def _add_new(sub) -> None:
@@ -287,7 +299,7 @@ def _add_record_promote_task(sub) -> None:
     sp.add_argument("--remote", default="origin")
 
     sp = add_json(sub.add_parser("task", help="check, reopen or block a checkbox"))
-    sp.add_argument("--spec", required=True)
+    add_spec(sp, True)
     sp.add_argument("--check")
     sp.add_argument("--uncheck")
     sp.add_argument("--block", help="mark TASK blocked (requires --reason)")
@@ -309,7 +321,7 @@ def _add_record_promote_task(sub) -> None:
 def _add_next_and_epic(sub) -> None:
     sp = add_json(sub.add_parser("next", help="THE single next action, or --front for the "
                                               "ranked candidate list"))
-    sp.add_argument("--spec", help="one spec's next action")
+    add_spec(sp, False, "one spec's next action")
     sp.add_argument("--table", action="store_true",
                     help="with --front: the ranked table `spec-driven.md` §The spec table "
                          "declares, instead of one line per spec. Refuses with --json")
@@ -395,18 +407,18 @@ def _add_inspection(sub) -> None:
     asub = sp.add_subparsers(dest="artifact_cmd", metavar="VERB")
     pad = add_json(asub.add_parser("list", help="the artifacts of `--spec`, or the standalone "
                                                  "ones when it is omitted"))
-    pad.add_argument("--spec")
+    add_spec(pad, False)
     pad = add_json(asub.add_parser("read", help="print one artifact, or write it with --out"))
-    pad.add_argument("--spec")
+    add_spec(pad, False)
     pad.add_argument("--name", required=True)
     pad.add_argument("--out", help="write the text to this file instead of stdout")
     pad = add_json(asub.add_parser("write", help="store one artifact from stdin or --from"))
-    pad.add_argument("--spec")
+    add_spec(pad, False)
     pad.add_argument("--name", required=True)
     pad.add_argument("--from", dest="from_path", metavar="PATH",
                      help="read the text from this file (`-` is stdin, the default)")
     pad = add_json(asub.add_parser("rm", help="remove one artifact"))
-    pad.add_argument("--spec")
+    add_spec(pad, False)
     pad.add_argument("--name", required=True)
 
     add_delegate_parser(sub, add_json)
@@ -417,7 +429,7 @@ def _add_inspection(sub) -> None:
     sp.add_argument("text")
 
     sp = add_json(sub.add_parser("validate", help="the canonical set, the gates, the sp-* codes"))
-    sp.add_argument("--spec", help="one spec ID (default: every spec)")
+    add_spec(sp, False, "one spec ID (default: every spec)")
     sp.add_argument("--phase", choices=list(PHASES),
                     help="cut the sweep to one phase (default: every phase)")
     sp.add_argument("--by-code", action="store_true", dest="by_code",
@@ -513,7 +525,7 @@ def _add_inspection(sub) -> None:
     sp.add_argument("--since", default="7d",
                     help="`7d`, `2w`, `YYYY-MM-DD` or an ISO timestamp (default: 7d)")
     sp.add_argument("--until", help="the same forms; a day is inclusive")
-    sp.add_argument("--spec", help="only this spec's events")
+    add_spec(sp, False, "only this spec's events")
     sp.add_argument("--actor", help="only this person's events (id, handle or @me)")
     sp.add_argument("--team", help="events of a spec declaring this team, or by one of its members")
     sp.add_argument("--area", help="events of a spec declaring this area")
@@ -746,8 +758,8 @@ def _force_utf8_output() -> None:
 
 def main(argv: list[str]) -> int:
     _force_utf8_output()
-    parser, _ = build_parser()
-    args = parser.parse_args(argv)
+    parser, sub = build_parser()
+    args = parser.parse_args(fold_option(argv, parser, _id_first(sub), "--spec"))
     if args.version:
         print(f"cq specs {VERSION}")
         return OK
@@ -756,13 +768,13 @@ def main(argv: list[str]) -> int:
                         "choose a specs command"}, False)
     if not hasattr(args, "json"):
         args.json = False
-    if args.cmd in SPEC_POSITIONAL:
-        pos = getattr(args, "spec_id", None)
+    if hasattr(args, "spec_id"):
+        pos = args.spec_id
         if pos and args.spec and str(pos) != str(args.spec):
             parser.error(f"{args.cmd}: the id was given twice and differs "
                          f"(positional {pos}, --spec {args.spec})")
         args.spec = args.spec or pos
-        if SPEC_POSITIONAL[args.cmd] and not args.spec:
+        if getattr(args, "id_required", False) and not args.spec:
             parser.error(f"{args.cmd}: the spec id is required: pass <id> or --spec <id>")
     if getattr(args, "no_fetch", False):
         os.environ["QUENCHING_SPECS_NO_FETCH"] = "1"        # before the config load shares the backend

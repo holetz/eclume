@@ -262,12 +262,30 @@ def cmd_task(args, root: str, out: Emitter) -> int:
             "blocked" if args.block else "descoped")
     anchor_lines = ((f"\n  subject: {subject}" if subject else "") +
                     (f"\n  commit: {commit}" if commit else ""))
+    warnings = _no_files_warning(t, ident) if args.check else []
     out.emit(args.json,
              {"ok": True, "id": info["id"], "task": ident, "action": verb,
               "state": mark, "text": body, "subject": subject, "commit": commit,
-              "reason": args.reason.strip() if args.block or args.descope or args.uncheck else None},
-             f"task {ident} {verb}: {body}" + anchor_lines)
+              "reason": args.reason.strip() if args.block or args.descope or args.uncheck else None,
+              "warnings": warnings},
+             f"task {ident} {verb}: {body}" + anchor_lines +
+             "".join(f"\nwarning: {w['message']} — {w['remedy']}" for w in warnings))
     return 0
+
+
+def _no_files_warning(t: dict, ident: str) -> list[dict]:
+    """A checked task that declares no `files:` and is not `(operational)` gives the verifier an
+    empty union to compare the branch with, so every path its commit touched FAILs scope. The
+    tick still lands — `## Tasks` is append-only after `approved` — and the warning names the
+    one way out while the runner can still take it."""
+    # `files: []` parses as the single entry `[]`: an explicit empty declaration is still empty.
+    if any(f.strip() != "[]" for f in t["files"]) or t["operational"]:
+        return []
+    return [{"code": "sp-task-no-files", "task": ident,
+             "message": f"task {ident} declares no `files:` — the verifier FAILs the scope of "
+                        f"every path its commit touched",
+             "remedy": "append a task declaring the paths (or `files: (operational)` when it "
+                       "wrote none) and descope this one with `--replaced-by <id>`"}]
 
 
 def cmd_discover(args, root: str, out: Emitter) -> int:

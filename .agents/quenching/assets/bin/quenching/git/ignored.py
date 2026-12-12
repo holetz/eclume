@@ -15,6 +15,7 @@ import stat
 from quenching.common.config import namespace
 from quenching.common.git import _git_run
 from quenching.git.audit import SAFE
+from quenching.common.links import _is_link  # noqa: F401  — re-exported: its readers import it from here
 
 DEFAULT_REGENERABLE = (
     ".venv", "venv", "__pycache__", "*.py[cod]", ".pytest_cache", ".ruff_cache",
@@ -22,24 +23,12 @@ DEFAULT_REGENERABLE = (
     "*.egg-info", ".eggs", "pip-wheel-metadata", ".cache", ".ipynb_checkpoints",
     ".hypothesis", "node_modules",
     ".quenching/git-base-cache.json", ".quenching/git-ci-cache.json",
-    ".quenching/gate/record.json",
+    # The gate's own directory: `scripts/verify_repo.sh` rewrites `record.json` on every run, and
+    # the logs and repro scripts a verification leaves beside it are output, not work (spec 2348).
+    ".quenching/gate/",
     # `cq deploy --write` regenerates the per-user bootstrap here on every run (deploy/bootstrap.py).
     ".quenching/bootstrap",
 )
-
-
-def _is_link(path: str) -> bool:
-    """A symlink, or on Windows a directory junction (a reparse point `islink` misses before 3.12)."""
-    if os.path.islink(path):
-        return True
-    isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is not None:
-        return isjunction(path)
-    try:
-        attrs = getattr(os.lstat(path), "st_file_attributes", 0)
-    except OSError:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
 def _declared_rule(value: str) -> str | None:
@@ -120,13 +109,56 @@ def ignored_entries(path: str) -> list[str] | None:
     return [e for e in entries if not _is_link(os.path.join(path, e.rstrip("/")))]
 
 
+def _read_bytes(path: str) -> bytes | None:
+    """The file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _is_gate_log(entry: str) -> bool:
+    """Whether `entry` is a gate log straight under the root `.quenching/` — `gate.log`,
+    `gate-<id>.log` — the output of a verification already run (spec 2348).
+
+    A glob the anchored rules cannot express: they stay literal by contract, so the one pattern
+    lives here instead of widening `shared.regenerablePaths`."""
+    parts = _parts(entry)
+    return (len(parts) == 2 and parts[0] == ".quenching"
+            and fnmatch.fnmatch(parts[1], "gate*.log"))
+
+
+def _is_workspace_seed(path: str, entry: str) -> bool:
+    """Whether `entry` is a root `.vscode/settings.json` or `.vscode/tasks.json` byte-identical
+    (CRLF read as LF) to the seed `cq deploy` writes — the deploy recreates it, so nothing is lost.
+
+    Any edit makes it the human's file again; a seed of an older release that differs from the
+    current one stays unrecognized too, which only keeps a slot held (spec 2347)."""
+    from quenching.common import workspace  # noqa: PLC0415 — only the two seed names pay for it
+
+    seeds = {workspace.PATH: workspace.snippet, workspace.TASKS_PATH: workspace.tasks_snippet}
+    seed = seeds.get(entry.replace("\\", "/"))
+    if seed is None:
+        return False
+    content = _read_bytes(os.path.join(path, entry))
+    return content is not None and content.replace(b"\r\n", b"\n") == seed().encode("utf-8")
+
+
 def classify(path: str, entries: list[str], rules: list[str]) -> tuple[list[str], list[str]]:
     """Split `entries` into the two classes the report names: covered and left over.
 
     A wholly ignored directory is opened to its files, so a cache inside a directory nobody
     declared — `output/.coverage` — is reported as regenerable instead of vanishing from both
-    lists, and an unrecognized file inside it is named by its own path."""
+    lists, and an unrecognized file inside it is named by its own path. A workspace seed the
+    deploy writes, still intact, is regenerable too (`_is_workspace_seed`), and so is a root gate log
+    (`_is_gate_log`)."""
     regenerable, unrecognized = [], []
+
+    def covered(name: str) -> bool:
+        return (is_regenerable(name, rules) or _is_gate_log(name)
+                or _is_workspace_seed(path, name))
+
     for entry in entries:
         if is_regenerable(entry, rules):
             regenerable.append(entry)
@@ -141,12 +173,12 @@ def classify(path: str, entries: list[str], rules: list[str]) -> tuple[list[str]
                 # Each leaf is a directory, so it carries the trailing `/` a `dir/` rule needs.
                 leaves = [os.path.relpath(root, path) + "/" for root, dirs, _names in walked
                           if not dirs]
-                covered = bool(leaves) and all(is_regenerable(leaf, rules) for leaf in leaves)
-                (regenerable if covered else unrecognized).append(entry)
+                empty = bool(leaves) and all(is_regenerable(leaf, rules) for leaf in leaves)
+                (regenerable if empty else unrecognized).append(entry)
             for name in files:
-                (regenerable if is_regenerable(name, rules) else unrecognized).append(name)
+                (regenerable if covered(name) else unrecognized).append(name)
         else:
-            unrecognized.append(entry)
+            (regenerable if covered(entry) else unrecognized).append(entry)
     return regenerable, unrecognized
 
 

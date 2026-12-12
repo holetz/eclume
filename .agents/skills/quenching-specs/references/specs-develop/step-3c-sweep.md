@@ -6,7 +6,9 @@ and the §Gathering the evidence that governs it.
 Otherwise dispatch one read-only `Task` sub-agent under the **wider** profile of §Gathering the
 evidence, briefed with whichever of `## Problem` / `## Proposal` is filled, asked for the one table
 that section names: every file the proposal's own area touches or is touched by, and what breaks or
-goes orphaned if it changes.
+goes orphaned if it changes, plus, for each behavior the proposal changes or inverts, the tests
+whose assertions pin that behavior (a `grep` of the tests for the old literal or outcome): each
+becomes a row, and a `files:` entry of the task that changes the contract.
 
 **When the executor has no `Task` tool** (a sub-agent profile declaring `task: false`), the sweep is
 neither skipped nor improvised: the executor runs it itself, inline, with the read-only tools it

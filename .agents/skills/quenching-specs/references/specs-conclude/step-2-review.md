@@ -1,7 +1,9 @@
 # /quenching-specs conclude — step 2: Review the whole branch diff
 
 **Resuming.** Signal: `reviewed: {date}` in frontmatter → skip; offer a re-read only if the diff
-grew since. `reviewed` is `writeOnce: false`: a diff read again is a new fact. The emergent `/docs/`
+grew since. `reviewed` is `writeOnce: false`: a diff read again is a new fact. A rebuilt branch
+(`branch.supersedes` set) never inherits it: `record branch --supersede` drops the record, so a
+`reviewed` beside a `supersedes` was stamped on the new head. The emergent `/docs/`
 of step 3 rides with this review — same stage, same commit.
 
 ```bash

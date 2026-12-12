@@ -142,11 +142,18 @@ after the merge — detached at the remote base and re-locked as free under `que
   no ignored content `release` would refuse on, and no process has its cwd inside it. A branch that
   only fast-forwarded to the base is never taken. The taken slot's `.quenching/handoff/` is moved
   to the primary checkout, as `release` does.
+- A reused slot, free or taken from a merged holder, loses the per-user bootstrap files `cq deploy`
+  generated in `.quenching/bootstrap/` (`bootstrapCleared` in the payload): a previous branch's
+  copy reads as drift to `cq deploy --check`, an absent one does not, and `cq deploy --write`
+  regenerates it.
 - `shared.worktreeSlots.min` (default 4) is a **floor**: `/quenching-git cleanup` never offers
   the lowest-numbered free slots up to it (`slot-floor`); free slots above it are candidates.
 - A slot is released only clean: a dirty tree, or ignored content no `shared.regenerablePaths`
   entry covers, keeps it held — nothing of one spec leaks into the next, and nothing is committed or
   discarded to free it.
+- A release names what it gives back: `branch` and `spec` are what the slot must still hold, and
+  the check and the detach run under the same pool mutex `acquire` claims under. A slot another
+  session took meanwhile is refused `git-worktree-release-holder-changed` and left as it is.
 - Only slots count. A worktree under any other name — cut before slots, or by the harness — is
   listed and never counted, never taken; a merged one is removed with `retire`.
 
@@ -299,7 +306,9 @@ frontmatter to get past that refusal — the refusal is the rule, working.
 decision, or the epic's recorded policy): `specs_write(verb="record", spec=<id>, name="branch",
 fields={"work": "<rebuilt branch>"}, supersede="<reason>")`. It moves `work`, keeps the previous
 head in `supersedes` and the reason in `reason`, and refuses on any other record, with no record
-yet, or with the same head; `supersedes` and `reason` are never set by hand.
+yet, or with the same head; `supersedes` and `reason` are never set by hand. The same write drops
+the spec's `reviewed` record: the rebuilt branch carries a new diff the old head's review does not
+cover, so the conclude reads it again and re-stamps.
 
 **The record is not the signal.** A human may cut `plan/<id>-<handle>` by hand and stamp nothing, and a
 record outlives the branch it names. Anything asking "is this spec in flight?" asks git for a live

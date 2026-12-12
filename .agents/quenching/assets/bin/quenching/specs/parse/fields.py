@@ -230,6 +230,21 @@ def set_frontmatter_record(text: str, key: str, rec: dict) -> str:
     return "".join(lines[:close] + new_lines + lines[close:])
 
 
+def drop_frontmatter_record(text: str, key: str) -> str:
+    """`text` without ONE top-level record, its continuation lines included; unchanged when the
+    record is absent. Every other line is preserved as authored."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return text
+    close = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if close is None:
+        raise UnclosedFence(key)
+    for i in range(1, close):
+        if _top_level_key(lines[i]) == key:
+            return "".join(lines[:i] + lines[_continuation_end(lines, i, close):])
+    return text
+
+
 # The four STATE frontmatter keys — never records, each with a faithful native counterpart
 # in at least one backend (`spec-backend.md` §A native value is the same fact).
 FIELD_KEYS = ("tags", "assignee", "start", "target")

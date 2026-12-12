@@ -81,6 +81,9 @@ RETIRED_ROUTES: dict[str, str] = {
     # Spec 678: the handoff is a flow of the specs router.
     f"/quenching-{'handoff'}": "/quenching-specs handoff",
 }
+# The hyphenated spelling of a retired router flow (router, hyphen, flow) is the same dead route.
+RETIRED_HYPHENATED: dict[str, str] = {
+    old.replace(" ", "-"): new for old, new in RETIRED_ROUTES.items() if " " in old}
 # Slash commands of the host that are no skill of any surface.
 HOST_SLASH_COMMANDS = frozenset({
     "clear", "compact", "help", "model", "init", "config", "review", "memory", "agents", "mcp",
@@ -1036,6 +1039,8 @@ def route_hint(cite: str, vendor: str | None, routers: dict[str, set[str]]) -> s
     flow of a router (`/quenching-<router>-<flow>` → `/quenching-<router> <flow>`), else None."""
     if cite in RETIRED_ROUTES:
         return RETIRED_ROUTES[cite]
+    if cite in RETIRED_HYPHENATED:
+        return RETIRED_HYPHENATED[cite]
     if vendor and cite.startswith("/" + vendor + "-"):
         tail = cite[len(vendor) + 2:]
         for name in sorted(routers, key=len, reverse=True):
@@ -1062,19 +1067,35 @@ def sibling_plugins(surface: str) -> set[str]:
     return set()
 
 
+def _closes_inline_code(body: str, pos: int) -> bool:
+    """True when the backtick at `pos` closes an inline code span (`` `nbformat`/metadata ``): an
+    odd number of backticks precede it on its line, so a `/` after it is running prose, not a route."""
+    line_start = body.rfind("\n", 0, pos) + 1
+    return body.count("`", line_start, pos) % 2 == 1
+
+
 def unresolved_route_citations(body: str, invocations: set[str], routers: dict[str, set[str]],
                                vendor: str | None, source: bool, project: str | None,
-                               siblings: frozenset[str] | set[str] = frozenset()) -> list[str]:
+                               siblings: frozenset[str] | set[str] = frozenset(),
+                               vendor_only: bool = False) -> list[str]:
     """The `` `/route` `` citations that resolve to no skill of this surface: a router removed
     (`/<vendor>-<x>` with no such router), and — on a target — a `/<skill>` that is gone or a flow
     the cited router does not list. A route another namespace owns is not this surface's to judge,
     and a name that is a path (`/docs`, `/tmp`) or a host command is no route."""
     seen: list[str] = []
     for m in ROUTE_CITATION_RE.finditer(body):
+        if m.group(0).startswith("`") and _closes_inline_code(body, m.start()):
+            continue
         name, flow = m.groups()
         cite = "/" + name
         if cite in seen or name in HOST_SLASH_COMMANDS \
                 or any(name == p or name.startswith(p + "-") for p in siblings):
+            continue
+        if cite in RETIRED_HYPHENATED and cite not in invocations:
+            seen.append(cite)
+            continue
+        if flow and f"{cite} {flow}" in RETIRED_ROUTES and f"{cite} {flow}" not in seen:
+            seen.append(f"{cite} {flow}")
             continue
         if cite in invocations:
             if flow and not source and name in routers and not name.startswith("quenching-") \
@@ -1087,7 +1108,7 @@ def unresolved_route_citations(body: str, invocations: set[str], routers: dict[s
             fronts = [r[len(vendor) + 1:] for r in routers if r.startswith(vendor + "-")]
             if not any(name[len(vendor) + 1:].startswith(f + "-") for f in fronts):
                 seen.append(cite)
-        elif not source and not name.startswith("quenching-"):
+        elif not source and not vendor_only and not name.startswith("quenching-"):
             if project and os.path.exists(os.path.join(project, name)) or os.path.exists("/" + name):
                 continue
             seen.append(cite)
@@ -1098,7 +1119,8 @@ def lint_dangling(body: str, invocations: set[str], where: dict, prefix: str | N
                   fronts: set[str] | None = None,
                   routers: dict[str, set[str]] | None = None,
                   vendor: str | None = None, project: str | None = None,
-                  siblings: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+                  siblings: frozenset[str] | set[str] = frozenset(),
+                  vendor_only: bool = False) -> list[dict]:
     """One finding per file, like `lint_citations`: the citations that resolve to nothing.
 
     `fronts` are the routers' short names: `/<vendor>-<router>-<x>` is a retired shortcut, a router
@@ -1111,7 +1133,8 @@ def lint_dangling(body: str, invocations: set[str], where: dict, prefix: str | N
     if vendor:
         dangling += dangling_hyphen_citations(body, invocations, vendor, fronts or set())
         dangling += dangling_flow_citations(body, routers)
-    for cite in unresolved_route_citations(body, invocations, routers, vendor, bool(prefix), project, siblings):
+    for cite in unresolved_route_citations(body, invocations, routers, vendor, bool(prefix), project,
+                                           siblings, vendor_only):
         if cite not in dangling:
             dangling.append(cite)
     if not dangling:
@@ -1195,6 +1218,18 @@ def source_behind(root: str) -> str | None:
     return source if plugin_prefix(source) == "quenching" else None
 
 
+def project_prose_files(project: str) -> list[str]:
+    """The prose a target keeps outside its surface that still cites routes: its `AGENTS.md` and
+    every `docs/**/*.md`."""
+    found = []
+    agents = os.path.join(project, "AGENTS.md")
+    if os.path.isfile(agents):
+        found.append(agents)
+    for dirpath, _dirs, names in os.walk(os.path.join(project, "docs")):
+        found.extend(os.path.join(dirpath, n) for n in sorted(names) if n.endswith(".md"))
+    return found
+
+
 def cmd_lint(args, root: str) -> int:
     deployed = None if args.path else root
     source = source_behind(root) if deployed else None
@@ -1264,6 +1299,13 @@ def cmd_lint(args, root: str) -> int:
             findings.extend(lint_citations(prefix, ref["body"], spellings, where))
         findings.extend(lint_dangling(ref["body"], invocations, where, prefix, fronts, routers,
                                       vendor, project, siblings))
+
+    if not prefix and vendor:
+        for doc_path in project_prose_files(project):
+            body = read_text(doc_path) or ""
+            findings.extend(lint_dangling(
+                body, invocations, {"command": SURFACE_MISSING, "path": rel(doc_path, project)},
+                None, fronts, routers, vendor, project, siblings, vendor_only=True))
 
     for ref in references:
         findings.extend(mcp_citations.findings(

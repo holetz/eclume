@@ -179,6 +179,17 @@ def mojibake_words(text: str) -> list[str]:
             if _MOJIBAKE_WORD.search(w) and not any(c in w for c in ("://", "=", "&"))]
 
 
+def new_mojibake_words(text: str, stored: str) -> list[str]:
+    """`mojibake_words` of the lines `text` adds or changes against the `stored` document.
+
+    A line the spec already holds byte for byte was accepted when it was written (or predates the
+    check), so carrying it back unchanged — as an append to an approved `## Tasks` must — is not a
+    new loss in the pipe. Only the lines that are new or changed are read."""
+    held = {ln.strip() for ln in split_lines(stored)}
+    fresh = [ln for ln in split_lines(text) if ln.strip() not in held]
+    return mojibake_words("\n".join(fresh) + "\n")
+
+
 def whole_body(content: str, heading: str) -> tuple[str, str | None]:
     """A body this command splices whole under `## <heading>`, checked for the one thing that
     makes the splice write a second section: an unfenced `## ` line of its own.

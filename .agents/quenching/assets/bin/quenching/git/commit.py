@@ -7,19 +7,36 @@ derive a generic one, refuses an empty index, and reports the subject git actual
 caller can compare it with what it will write onto the spec task.
 
 Exit 0 committed · 1 git refused the commit (a hook, a failing identity) with HEAD unchanged ·
-2 refusal: blank subject or nothing staged."""
+2 refusal: a present `index.lock` (`git-index-lock`), blank subject or nothing staged."""
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 
-from quenching.common.output import FINDINGS, OK, REFUSAL, emit, emit_err
+from quenching.common.output import FINDINGS, OK, REFUSAL, emit, emit_err, refuse
 
 
 def _git(*argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *argv], capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
+def _index_lock_refusal(as_json: bool) -> int | None:
+    """A present `index.lock` refuses by name, before git's raw fatal; the verb never removes it."""
+    lock = os.path.abspath(_git("rev-parse", "--git-path", "index.lock").stdout.strip() or ".git/index.lock")
+    if not os.path.exists(lock):
+        return None
+    remove = f'del "{lock}"' if os.name == "nt" else f"rm '{lock}'"
+    return refuse({"code": "git-index-lock", "lock": lock,
+                   "ageSeconds": int(time.time() - os.path.getmtime(lock)), "remove": remove,
+                   "message": "index.lock exists; remove it only when no git process runs in "
+                              f"this worktree: {remove}"}, as_json)
+
+
 def cmd_commit(args) -> int:
+    locked = _index_lock_refusal(args.json)
+    if locked is not None:
+        return locked
     subject = (args.subject or "").strip()
     if not subject:
         return emit_err(args.json, {"message": "--subject is required and may not be blank",

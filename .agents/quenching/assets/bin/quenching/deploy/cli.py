@@ -12,10 +12,13 @@ from pathlib import Path
 
 from quenching.common import access
 from quenching.common.deploy import MANIFEST, dumps_hash_manifest, read_manifest
+from quenching.common.modules import hook_rules_refusal
+from quenching.common.opencode_guard import deploy_warning, guard_report
 from quenching.common import workspace as workspace_settings
 from quenching.common.config import repository_document
 from quenching.common.output import FINDINGS, OK, REFUSAL, NoAbbrevParser, emit, refuse
 from quenching.common.version import VERSION
+from quenching.components.commands import bridge as bridge_cmd
 from quenching.deploy import mcpfiles
 from quenching.deploy import settings as claude_settings
 from quenching.deploy import tree as deploy_tree
@@ -85,7 +88,7 @@ def _worktree_setup(target: Path) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-DISPATCH_EVENTS = ("PreToolUse", "SessionStart")
+DISPATCH_EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "Stop", "SubagentStop")
 DISPATCH_MIN_TIMEOUT = claude_settings.DEADLINE_MARGIN + 1
 DISPATCH_DEFAULT_TIMEOUT = 30  # a repository body's timeout when neither it nor the block names one
 
@@ -94,8 +97,9 @@ def _dispatch_refusal(message: str, **extra) -> dict:
     return {"code": "ct-deploy-dispatch", "message": message, **extra,
             "remedy": "declare `shared.dispatch` as {timeout: <seconds ≥ "
                       f"{DISPATCH_MIN_TIMEOUT}>, bodies: [{{path: <relative .py inside the "
-                      "repository>, event: PreToolUse|SessionStart, matcher: <string>, "
-                      "timeout?: <seconds>}]}, or remove the key"}
+                      "repository>, event: " + "|".join(DISPATCH_EVENTS) + ", matcher: <string>, "
+                      "timeout?: <seconds>, if?: [<permission rule>] (PreToolUse|PostToolUse)}]}, or remove "
+                      "the key"}
 
 
 def _timeout(value) -> bool:
@@ -134,10 +138,10 @@ def _dispatch_option(target: Path) -> tuple[dict | None, list[str], dict | None]
         return None, [], _dispatch_refusal("`shared.dispatch.bodies` must be a list")
     for index, body in enumerate(raw_bodies):
         where = f"`shared.dispatch.bodies[{index}]`"
-        if not isinstance(body, dict) or set(body) - {"path", "event", "matcher", "timeout"}:
+        if not isinstance(body, dict) or set(body) - {"path", "event", "matcher", "timeout", "if"}:
             return None, [], _dispatch_refusal(
                 f"{where} must be an object with `path`, `event`, `matcher` and an optional "
-                "`timeout`")
+                "`timeout` and `if`")
         path, event, matcher = body.get("path"), body.get("event"), body.get("matcher")
         if not isinstance(path, str) or not claude_settings.project_body(path):
             return None, [], _dispatch_refusal(
@@ -153,11 +157,17 @@ def _dispatch_option(target: Path) -> tuple[dict | None, list[str], dict | None]
             return None, [], _dispatch_refusal(
                 f"{where}.timeout must be an integer ≥ {DISPATCH_MIN_TIMEOUT}",
                 timeout=body_timeout)
+        rules = {}
+        if "if" in body:
+            refusal = hook_rules_refusal(body["if"], event)
+            if refusal:
+                return None, [], _dispatch_refusal(f"{where}: {refusal}", rules=body["if"])
+            rules = {"if": list(body["if"])}
         if not (target / path).is_file():
             warnings.append(f"shared.dispatch: {path} is not a file in the repository; the "
                             "dispatcher skips it until it exists")
         bodies.append({"name": path, "event": event, "matcher": matcher,
-                       "timeout": body_timeout})
+                       "timeout": body_timeout, **rules})
     return {"timeout": timeout, "bodies": bodies}, warnings, None
 
 
@@ -280,6 +290,31 @@ def _recorded_hashes(previous: dict | None) -> dict[str, str]:
         if isinstance(files, dict) else {}
 
 
+def _bridge_hashes(target: Path) -> dict[str, str]:
+    """What `cq components bridge` recorded under `.claude/skills`: files the bridge wrote and
+    hashed, never the user's. A deploy that does not (or no longer) publish that projection still
+    owns them, so it adopts them, or deletes them, instead of refusing them as unowned."""
+    manifest = target / bridge_cmd.MANIFEST
+    if not manifest.is_file() or manifest.is_symlink() or not _contained(target, manifest):
+        return {}
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8")).get("files")
+    except (ValueError, AttributeError):
+        return {}
+    if not isinstance(files, dict):
+        return {}
+    home = bridge_cmd.DESTINATION.as_posix()
+    owned = {f"{home}/{rel}": digest for rel, digest in files.items()
+             if isinstance(rel, str) and isinstance(digest, str) and _safe_relative(rel)}
+    owned[bridge_cmd.MANIFEST.as_posix()] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    return owned
+
+
+def _owned_hashes(target: Path, previous: dict | None) -> dict[str, str]:
+    """The files this deploy owns: its own manifest's, plus the bridge's (the deploy's wins)."""
+    return {**_bridge_hashes(target), **_recorded_hashes(previous)}
+
+
 def _mcp_recorded(previous: dict | None) -> list[str]:
     """The harness files whose quenching entry the last deploy wrote."""
     listed = (previous or {}).get("mcpFiles")
@@ -320,10 +355,13 @@ def _opencode_wanted(target: Path, current: str | None, env: dict,
     `recorded` (`--check`) hands back what the last deploy decided instead of deriving it: the
     patterns name that machine's checkout and the depth its global config, so another clone of a
     committed `opencode.json` is not drift."""
+    # No permission key refuses `worktree_create` (OpenCode v2.4.4), so nothing is denied; a
+    # recorded deny of an earlier deploy is stripped before this merge and not written again.
+    deny: list[str] = []
     if recorded is not None:
         return {"subagentDepth": recorded.get("subagentDepth"),
                 "externalDirectory": list(recorded.get("externalDirectory") or []),
-                "bash": list(recorded.get("bash") or [])}, []
+                "bash": list(recorded.get("bash") or []), "denyTools": deny}, []
     if patterns is None:
         primary = _primary_checkout(target)
         patterns = mcpfiles.external_patterns(primary, os.path.expanduser("~")) if primary else []
@@ -348,7 +386,7 @@ def _opencode_wanted(target: Path, current: str | None, env: dict,
                         "written without checking which global keys it hides"
                         for path in unreadable if depth is not None)
     return {"subagentDepth": depth, "externalDirectory": patterns,
-            "bash": list(access.OPENCODE_BASH)}, warnings
+            "bash": list(access.OPENCODE_BASH), "denyTools": deny}, warnings
 
 
 def _mcp_merge(target: Path, wanted: dict[str, list[str]], previous: dict | None,
@@ -388,17 +426,18 @@ def _mcp_merge(target: Path, wanted: dict[str, list[str]], previous: dict | None
             written = mcpfiles.written_extras(base, extras)
             opencode = written if new is not None and (
                 written["subagentDepth"] is not None or written["externalDirectory"]
-                or written["bash"]) else None
+                or written["bash"] or written["denyTools"]) else None
             if (opencode is None and recorded is None and not keep_patterns and new is not None
                     and current is not None and mcpfiles.NAME in current
                     and (extras["subagentDepth"] is not None or extras["externalDirectory"]
-                         or extras["bash"])):
+                         or extras["bash"] or extras["denyTools"])):
                 # A merge dropped the record of an `opencode.json` that already carries this
                 # machine's extras: write nothing there, but record them again, so another
                 # machine's `--check` reuses them instead of deriving its own.
                 opencode = {"subagentDepth": extras["subagentDepth"],
                             "externalDirectory": list(extras["externalDirectory"]),
-                            "bash": list(extras["bash"])}
+                            "bash": list(extras["bash"]),
+                            "denyTools": list(extras["denyTools"])}
         elif rel in wanted:
             new = mcpfiles.merged(rel, current, wanted[rel])
         elif current is not None and mcpfiles.NAME in current:
@@ -546,7 +585,7 @@ def _workspace_suggestions(target: Path, declared: bool) -> list[str]:
 def plan(target: Path, built: dict, previous: dict | None,
          workspace: bool = False) -> dict:
     tree, seeds = built["tree"], built["seeds"]
-    hashes = _recorded_hashes(previous)
+    hashes = _owned_hashes(target, previous)
     owned = set(hashes)
     mirrored = set(built.get("mirrored", ()))
     changes: list[dict] = []
@@ -756,7 +795,7 @@ def _write_mcp(target: Path, merge: dict | None) -> None:
 def write(target: Path, built: dict, result: dict, prune_legacy: bool) -> None:
     tree, seeds = built["tree"], built["seeds"]
     previous = read_manifest(str(target)) or {}
-    owned = _owned(previous)
+    owned = set(_owned_hashes(target, previous))
     for rel in sorted(owned - set(tree)):
         _unlink_owned(target, rel)
     for rel in _strays(target, built, owned):
@@ -973,7 +1012,8 @@ def _evaluate(args, target: Path, previous: dict | None) -> tuple[dict | None, d
         built["manifest"]["opencodeConfig"] = built["mcpMerge"]["opencode"]
     result = plan(target, built, previous, workspace=workspace_declared)
     result["warnings"] = [*result.get("warnings", []), *mcp_warnings, *dispatch_warnings,
-                          *_identity_hooks_warnings(target)]
+                          *_identity_hooks_warnings(target),
+                          *deploy_warning(guard_report(str(target), harnesses=harnesses))]
     regress = None if deploy_tree.self_hosted(target) else regression(
         deploy_tree.source_root(), previous)
     if regress and not regress["known"]:
@@ -1094,7 +1134,7 @@ def remove_plan(target: Path, previous: dict) -> dict:
     removing the surface never discards work done in the target. Seeds (`AGENTS.md`,
     `.agents/quenching.json`) and every target-owned file are never owned, so never listed.
     """
-    hashes = _recorded_hashes(previous)
+    hashes = _owned_hashes(target, previous)
     changes: list[dict] = []
     for rel in sorted(hashes):
         path = target / rel

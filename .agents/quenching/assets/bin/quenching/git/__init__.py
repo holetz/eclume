@@ -15,7 +15,7 @@ import os
 import sys
 
 from quenching.common.config import GitFlowRefusal
-from quenching.common.output import REFUSAL, NoAbbrevParser, emit_err
+from quenching.common.output import REFUSAL, NoAbbrevParser, emit_err, fold_option
 from quenching.common.version import VERSION
 from quenching.git.audit import cmd_audit
 from quenching.git.base import cmd_base
@@ -31,6 +31,7 @@ from quenching.git.refresh import cmd_refresh
 from quenching.git.slugs import cmd_specs
 from quenching.git.stale import cmd_stale
 from quenching.git.state import cmd_state
+from quenching.git.workarea import cmd_workarea
 from quenching.git.worktree import cmd_worktree
 
 DISPATCH = {"base": cmd_base, "specs": cmd_specs, "stale": cmd_stale,
@@ -38,7 +39,7 @@ DISPATCH = {"base": cmd_base, "specs": cmd_specs, "stale": cmd_stale,
             "commit": cmd_commit, "audit": cmd_audit, "state": cmd_state,
             "push": cmd_push, "prune": cmd_prune, "pr": cmd_pr,
             "history": cmd_history, "preflight": cmd_preflight, "identity": cmd_identity,
-            "refresh": cmd_refresh}
+            "refresh": cmd_refresh, "workarea": cmd_workarea}
 
 
 READ_VERBS = ("base", "stale", "conventions", "state", "history", "preflight", "audit",
@@ -75,6 +76,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("conventions", help="read-if-present: whether the target declares "
                                              "its own docs/standards/git/**, or the "
                                              "plugin's defaults govern")
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
+
+    sp = sub.add_parser("workarea", help="the work area's folder for one subject, created: "
+                                          "specs/<id>/, handoffs/, improve/<date>/, "
+                                          "etc/<YYYYMMDD_HHMMSS>_<slug>/ or another kebab-case "
+                                          "subject, in the primary checkout's shared.workArea "
+                                          "(the legacy .quenching/ when undeclared)")
+    sp.add_argument("subject", nargs="?",
+                    help="specs, handoffs, improve, etc or another kebab-case subject; "
+                         "omitted, the root")
+    sp.add_argument("--spec", metavar="ID", help="specs: the spec id")
+    sp.add_argument("--slug", metavar="TEXT",
+                    help="etc: the folder's short description")
+    sp.add_argument("--root", metavar="PATH",
+                    help="resolve this repository instead of the one the shell starts in")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("worktree", help="take or give back a reusable worktree slot, adopt a "
@@ -288,7 +304,10 @@ def main(argv: list[str]) -> int:
         print(f"cq git {VERSION}")
         return 0
     parser = build_parser()
-    args = parser.parse_args(argv)
+    # `specs` takes the branch positionally; `--branch <b>` is folded into it, so both forms work.
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    verbs = {"specs": sub.choices["specs"]}
+    args = parser.parse_args(fold_option(argv, parser, verbs, "--branch"))
     if not args.cmd:
         parser.print_usage(sys.stderr)
         return REFUSAL

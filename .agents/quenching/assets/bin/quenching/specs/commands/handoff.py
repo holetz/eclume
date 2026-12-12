@@ -11,7 +11,8 @@ transcript, exactly. `write` is the other half's door: it refuses a handoff with
 sections (`REQUIRED`), names it `handoff-<date>-<focus-slug>.md`, stores it beside its spec on
 the `quenching` branch (or under `_handoffs/` when no spec owns the branch), reads it back, pushes
 when asked, and prints the direction block the next session starts from. A repository without a
-git specs store keeps it under `.quenching/handoff/` and says so: the fallback is stated, never
+git specs store keeps it in the work area's `handoffs/` (`shared.workArea`; the legacy
+`.quenching/handoff/` when undeclared) and says so: the fallback is stated, never
 silent, and any other refusal stays the failure it is.
 
 The section list the two doors write is `quenching/skills/quenching-specs/references/handoff/template.md`.
@@ -282,6 +283,18 @@ def _unique(backend, spec, name: str) -> str:
     return f"{stem}-{n}.md"
 
 
+def _write_local(root: str, name: str, text: str) -> str:
+    """Write the handoff to the work area's `handoffs/` (the legacy `.quenching/handoff/` when
+    `shared.workArea` is undeclared) and return its locator, relative to the checkout: a declared
+    area is linked into every checkout under the same name."""
+    from quenching.common.workarea import ensure
+
+    area = ensure(root, "handoffs")
+    write_text(str(Path(area["path"]) / name), text)
+    folder = "handoffs" if area["declared"] else "handoff"
+    return f"{area['area']}/{folder}/{name}"
+
+
 def _write(args, root: str, out: Emitter) -> int:
     try:
         text = Path(args.from_path).read_text(encoding="utf-8")
@@ -319,10 +332,8 @@ def _write(args, root: str, out: Emitter) -> int:
     else:
         reason = "sp-artifact-no-store"
     if local:
-        rel = f".quenching/handoff/{name}"
-        (Path(root) / rel).parent.mkdir(parents=True, exist_ok=True)
-        write_text(str(Path(root) / rel), text)
-        locator, command = rel, None
+        locator = _write_local(root, name, text)
+        command = None
     else:
         command = f"{CQ} specs artifact read" + (f" --spec {spec}" if spec is not None else "") \
             + f" --name {name}"
@@ -364,8 +375,9 @@ def add_parser(sub, add_json) -> None:
     wp = add_json(hsub.add_parser("write", help="store a handoff beside its spec, read it back and "
                                                 "print the direction block"))
     wp.add_argument("--from", dest="from_path", metavar="PATH", required=True,
-                    help="the handoff draft (under .quenching/handoff/)")
+                    help="the handoff draft (in the work area's handoffs/)")
     wp.add_argument("--focus", default="next session", help="the next session's focus; names the file")
+    wp.add_argument("spec_id", nargs="?", metavar="ID", help="the spec id (same as --spec)")
     wp.add_argument("--spec", help="the owning spec (default: the spec whose branch is checked out)")
     wp.add_argument("--push", action="store_true", help="send it with the store's pending writes")
     wp.add_argument("--lang", choices=sorted(WORDS), help="the block's words (default: AGENTS.md Language)")

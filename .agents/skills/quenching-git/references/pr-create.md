@@ -45,7 +45,7 @@ specs_read(verb="status", spec=<id>)
 specs_read(verb="section", spec=<id>, headings="Problem,Proposal,Impact,Validation,Tasks")
 ```
 The status payload supplies the spec `title`, `path`, `branch` facts and task counts. The section
-payload supplies the text. A caller without the `specs_read(verb="section")` grant (the `spec-orchestrator`) reads
+payload supplies the text: the body is markdown built from each section's `body` field, never the payload itself (the verb refuses a JSON body, `git-pr-body-json`). A caller without the `specs_read(verb="section")` grant (the `spec-orchestrator`) reads
 the same sections through `.agents/quenching/bin/cq specs show --spec "<id>" --full`, a verb with no write flag <!-- cli: flag -->.
 
 §The declared-directive layer's table governs each of the two artifacts independently:

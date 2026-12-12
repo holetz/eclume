@@ -55,6 +55,8 @@ PARALLEL_RE = re.compile(r"^\[P\](?:\s|$)")
 # the arrow is the whole payload; `->` is accepted for a keyboard without the arrow.
 DROPPED_RE = re.compile(r"\(\s*dropped\s*(?:→|->)\s*(\d+(?:\.\d+)*)\s*\)", re.IGNORECASE)
 BLOCKED_REASON_RE = re.compile(r"—\s*blocked\s*:\s*(.+?)\s*$", re.IGNORECASE)
+# The suffix `task --descope` writes: the task was closed out of scope, its reason in `## Outcome`.
+DESCOPED_RE = re.compile(r"—\s*descoped\s*:", re.IGNORECASE)
 
 
 def _split_files(val: str) -> list[str]:
@@ -241,6 +243,7 @@ def parse_tasks(text: str) -> list[dict]:
             "files": [] if operational else files,
             "operational": operational,
             "dropped": dropped_m.group(1) if dropped_m else None,
+            "descoped": bool(DESCOPED_RE.search(body)),
             "pattern": pattern,
             "cwd": cwd,
             "verify": verify,
