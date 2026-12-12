@@ -17,7 +17,9 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test-setup.ts'],
     // Telas inteiras (gravação, biblioteca) sobre jsdom passam de 5 s com a suíte toda em paralelo.
-    testTimeout: 15_000,
+    // No GitHub Actions runner (CI=true) the load is not ours: wider budget, fewer workers.
+    testTimeout: process.env.CI ? 45_000 : 15_000,
+    ...(process.env.CI ? { maxWorkers: 2 } : {}),
     // Os testes de navegador rodam só por `npm run test:browser` (vitest.browser.config.ts).
     exclude: [...configDefaults.exclude, '**/*.browser.test.{ts,tsx}', 'e2e/**', 'e2e-real/**', 'e2e-prod/**'],
   },
