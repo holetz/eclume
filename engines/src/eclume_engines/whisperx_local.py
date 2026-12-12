@@ -46,6 +46,7 @@ from eclume_engines.base import (
     EngineResult,
     ProgressFn,
     Segment,
+    Turn,
     Word,
     is_oom,
 )
@@ -343,7 +344,7 @@ class WhisperXLocalEngine:
                 options = dataclasses.replace(options, language=options.language or result.get("language") or "pt")
                 aligned, align_model = self._stage(lambda: self._align(whisperx, audio, result, options, warnings))
                 progress("align", 100.0)
-                result, embeddings, diarization_model = self._stage(
+                result, embeddings, diarization_model, turns = self._stage(
                     lambda: self._diarize(whisperx, audio, aligned, options, progress, warnings)
                 )
                 progress("diarize", 100.0)
@@ -373,6 +374,7 @@ class WhisperXLocalEngine:
             decoding=options.decoding,
             peak_vram_mb=peak.mb,
             warnings=warnings,
+            turns=turns,
         )
 
     def _compute_types(self, options: EngineOptions, warnings: list[str]) -> list[str]:
@@ -493,9 +495,9 @@ class WhisperXLocalEngine:
         options: EngineOptions,
         progress: ProgressFn,
         warnings: list[str],
-    ) -> tuple[dict[str, Any], dict[str, list[float]] | None, str | None]:
+    ) -> tuple[dict[str, Any], dict[str, list[float]] | None, str | None, list[Turn]]:
         if not options.diarize:
-            return result, None, None
+            return result, None, None, []
         model_name = options.diarization_model or DIARIZATION_MODEL
         if not self.hf_token:
             logger.warning(
@@ -504,7 +506,7 @@ class WhisperXLocalEngine:
                 model_name,
             )
             warnings.append(WARN_NO_TOKEN)
-            return result, None, None
+            return result, None, None, []
         try:
             diarize_module = importlib.import_module("whisperx.diarize")
             pipeline = self._load(
@@ -524,7 +526,7 @@ class WhisperXLocalEngine:
                 exc,
             )
             warnings.append(WARN_NO_ACCESS)
-            return result, None, None
+            return result, None, None, []
         try:
             output = pipeline(
                 audio,
@@ -534,10 +536,19 @@ class WhisperXLocalEngine:
                 progress_callback=lambda pct: progress("diarize", pct),
             )
             diarize_df, embeddings = output if options.embeddings else (output, None)
+            turns = _turns(diarize_df)
             result = whisperx.assign_word_speakers(diarize_df, result, fill_nearest=True)
         except Exception as exc:
             raise _stage_error(DIARIZATION_FAILED, "diarização", exc) from exc
-        return result, embeddings, model_name
+        return result, embeddings, model_name, turns
+
+
+def _turns(diarize_df: Any) -> list[Turn]:  # noqa: ANN401 — the diarization frame (pandas)
+    """The diarization frame's rows as turns, before `assign_word_speakers` folds them into words."""
+    return [
+        Turn(start=float(start), end=float(end), speaker=str(speaker))
+        for start, end, speaker in zip(diarize_df["start"], diarize_df["end"], diarize_df["speaker"], strict=True)
+    ]
 
 
 def _align_model_name(language: str) -> str | None:
