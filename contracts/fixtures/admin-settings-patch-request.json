@@ -3,6 +3,9 @@
     "model": "large-v3"
   },
   "preprocessing": {
+    "highpass": {
+      "frequency_hz": 100
+    },
     "denoise": {
       "strength": 0.4
     },

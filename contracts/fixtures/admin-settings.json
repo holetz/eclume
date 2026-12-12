@@ -19,6 +19,10 @@
     "suggestion_threshold": 0.75
   },
   "preprocessing": {
+    "highpass": {
+      "enabled": true,
+      "frequency_hz": 80
+    },
     "denoise": {
       "enabled": true,
       "method": "rnnoise",
