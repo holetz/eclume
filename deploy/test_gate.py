@@ -496,7 +496,9 @@ def _flags(script: str) -> list[str]:
 def test_host_scripts_have_no_default_docker_context(script: str) -> None:
     """(gate.sh has more tests.) The host comes from `--context`, `ECLUME_DOCKER_CONTEXT` or `git config eclume.gateContext`; without any the script refuses with exit 2 naming all three."""
     env = {k: v for k, v in os.environ.items() if k != "ECLUME_DOCKER_CONTEXT"}
+    # The repository's own local config may set the key: shadow it (env config outranks it).
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="eclume.gateContext", GIT_CONFIG_VALUE_0="")
     r = subprocess.run(  # noqa: S603 — fixed script of the repository
         ["bash", str(ROOT / "deploy" / script), *_flags(script)],  # noqa: S607
         capture_output=True,
@@ -515,8 +517,15 @@ def test_host_scripts_fall_back_to_git_config_context(script: str, tmp_path: Pat
     """With only `eclume.gateContext` set, the script gets past the context check (and names the context)."""
     cfg = tmp_path / "gitconfig"
     cfg.write_text("[eclume]\n\tgateContext = fromconfig\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "docker"  # the host gate container has no docker: stop at the first call
+    fake.write_text('#!/bin/sh\necho "fake docker: $*" >&2\nexit 1\n', encoding="utf-8")
+    fake.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k != "ECLUME_DOCKER_CONTEXT"}
-    env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_SYSTEM=os.devnull)
+    env.update(PATH=f"{bindir}:{env['PATH']}", GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_SYSTEM=os.devnull)
+    # Env config outranks the repository's own local config, which may set the key to another host.
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="eclume.gateContext", GIT_CONFIG_VALUE_0="fromconfig")
     r = subprocess.run(  # noqa: S603 — fixed script of the repository
         ["bash", str(ROOT / "deploy" / script), *_flags(script)],  # noqa: S607
         capture_output=True,
