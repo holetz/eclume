@@ -214,6 +214,25 @@ def topology(config: dict[str, object]) -> Topology:
     return Topology(images=images, app=app, problems=tuple(problems))
 
 
+def config_hash(config: dict[str, object], service: str) -> str:
+    """sha256 of the content of every compose `configs` entry the service mounts (empty when none).
+
+    Compose does not recreate a container when only `configs.content` changes; the hash goes into a
+    label, which is part of the compose config-hash, so a changed config recreates the service.
+    """
+    services = config.get("services") or {}
+    configs = config.get("configs") or {}
+    used = (services.get(service) or {}).get("configs") or []  # type: ignore[union-attr]
+    parts = []
+    for item in used:
+        name = item.get("source") if isinstance(item, dict) else item
+        entry = configs.get(name) or {}  # type: ignore[union-attr]
+        parts.append(f"{name}\0{entry.get('content', '')}")
+    if not parts:
+        return ""
+    return hashlib.sha256("\0\0".join(sorted(parts)).encode("utf-8")).hexdigest()
+
+
 def _read(path: str) -> str:
     return Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
 
@@ -233,6 +252,13 @@ def _print_topology(path: str) -> int:
     return 0
 
 
+def _print_compose(args: argparse.Namespace) -> int:
+    if args.command == "topology":
+        return _print_topology(args.compose)
+    sys.stdout.write(config_hash(json.loads(_read(args.compose) or "{}"), args.service) + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point; see the module docstring."""
     parser = argparse.ArgumentParser(prog="deploy_lib.py")
@@ -249,10 +275,13 @@ def main(argv: list[str] | None = None) -> int:
         back.add_argument(name)
     back.add_argument("--kept", type=int, default=KEPT)
     sub.add_parser("topology").add_argument("compose")
+    chash = sub.add_parser("config-hash")
+    chash.add_argument("compose")
+    chash.add_argument("service")
     args = parser.parse_args(argv)
 
-    if args.command == "topology":
-        return _print_topology(args.compose)
+    if args.command in {"topology", "config-hash"}:
+        return _print_compose(args)
 
     if args.command == "env-hashes":
         for key, value in env_hashes(_read(args.env)).items():
