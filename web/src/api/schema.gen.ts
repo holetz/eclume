@@ -5117,7 +5117,7 @@ export interface components {
          */
         Transcript: {
             /**
-             * @description Version of this schema, `1.<minor>`. The minor goes up with every additive change; 1.2 marks `owner` as deprecated.
+             * @description Version of this schema, `1.<minor>`. The minor goes up with every additive change; 1.2 marks `owner` as deprecated; 1.3 adds `Word.original`.
              * @example 1.1
              */
             schema_version: string;
@@ -5220,6 +5220,8 @@ export interface components {
             start_ms: number | null;
             end_ms: number | null;
             confidence?: number;
+            /** @description Since schema 1.3. The ASR spelling this word replaced, when the server's proper-noun correction rewrote it to a term of the agenda type's glossary or a person's name. A span of several ASR words merged into one entry keeps them joined by spaces. Absent on words the correction did not touch. */
+            original?: string;
         };
         /** @description One continuous utterance by a speaker. `end_ms >= start_ms`. */
         Segment: {

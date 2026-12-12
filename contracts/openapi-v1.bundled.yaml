@@ -12169,7 +12169,7 @@ components:
       properties:
         schema_version:
           description: Version of this schema, `1.<minor>`. The minor goes up with every additive change;
-            1.2 marks `owner` as deprecated.
+            1.2 marks `owner` as deprecated; 1.3 adds `Word.original`.
           type: string
           pattern: ^1\.[0-9]+$
           examples:
@@ -12373,6 +12373,13 @@ components:
           type: number
           minimum: 0
           maximum: 1
+        original:
+          description: Since schema 1.3. The ASR spelling this word replaced, when the server's proper-noun
+            correction rewrote it to a term of the agenda type's glossary or a person's name. A span of
+            several ASR words merged into one entry keeps them joined by spaces. Absent on words the correction
+            did not touch.
+          type: string
+          minLength: 1
     Segment:
       description: One continuous utterance by a speaker. `end_ms >= start_ms`.
       type: object
@@ -14354,7 +14361,7 @@ components:
     TranscriptThreeSpeakers:
       summary: Meeting with 3 speakers, one linked to a person (with `include=words`)
       value:
-        schema_version: '1.2'
+        schema_version: '1.3'
         id: 01928f3a-1c00-7a00-8000-000000000501
         recording_id: 01928f3a-1c00-7a00-8000-000000000401
         title: Alinhamento do programa de lideranças

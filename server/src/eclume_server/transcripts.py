@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from eclume_server.storage import Storage
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 _SPEAKER_ID = re.compile(r"^S[0-9]+$")
 _WORD_FIELDS = ("text", "start_ms", "end_ms", "confidence")
 log = logging.getLogger(__name__)
