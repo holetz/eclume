@@ -198,6 +198,13 @@ v1) has its own line and each entry cites it.
   `platform_settings.asr` where the key is absent, so meetings keep decoding as before. No variable;
   the server and the GPU worker deploy together, and an old worker ignores the option. Contract
   2.35.0 (#471).
+- **Migration** `042_people_hotwords`, not destructive: adds `people_hotwords: "auto"` to
+  `platform_settings.asr` where the key is absent. With batched decoding, `auto` stops sending the
+  account's people names to the ASR as hotwords; the admin can set `on` to keep them. Contract
+  2.36.0 (#473).
+- **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
+  '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
+  copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
 
 ## [0.2.0] - 2026-10-03
 
