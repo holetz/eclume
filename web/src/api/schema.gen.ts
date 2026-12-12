@@ -4728,12 +4728,12 @@ export interface components {
              */
             endpoint_url: string | null;
             /**
-             * @description Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass per speech chunk, the default) or `sequential` (re-decodes a window whose output fails a check, at about 20% more GPU time). Other engines ignore it. Clients ignore unknown values.
+             * @description Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass per speech chunk) or `sequential` (re-decodes a window whose output fails a check, at about 23% more time per whole job). `sequential` is the platform default since 2.37.1 (`batched` was before it and stays available). Other engines ignore it. Clients ignore unknown values.
              * @enum {string}
              */
             decoding: "batched" | "sequential";
             /**
-             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. Dictation always sends them. Clients ignore unknown values.
+             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. `off` is the platform default since 2.37.1 (`auto` was before it). Dictation always sends them. Clients ignore unknown values.
              * @enum {string}
              */
             people_hotwords: "auto" | "on" | "off";
