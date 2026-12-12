@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from eclume_worker.wer import cer, char_counts, edit_counts, normalize, wer, word_counts
+from eclume_worker.wer import cer, char_counts, edit_counts, normalize, sum_counts, wer, word_counts
 
 
 def test_normalize_lowercase_punctuation_and_spaces():
@@ -99,3 +99,12 @@ def test_edit_counts_long_text_with_few_errors():
     hyp.insert(2500, "y")
     c = edit_counts(ref, hyp)
     assert (c.substitutions, c.deletions, c.insertions) == (1, 1, 1)
+
+
+def test_summed_counts_give_a_micro_average_not_a_mean_of_rates():
+    short = word_counts("um", "dois")  # 1 substitution over 1 reference word: rate 1.0
+    long = word_counts("a b c d e f g h i j", "a b c d e f g h i j")  # no errors over 10 words
+    total = sum_counts([short, long])
+    assert (total.substitutions, total.reference_len) == (1, 11)
+    assert total.rate == pytest.approx(1 / 11)
+    assert sum_counts([]).rate == 0.0

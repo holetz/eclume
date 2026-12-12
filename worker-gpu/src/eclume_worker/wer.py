@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 _INNER_JOINER = "\x00"
 _JOIN_RE = re.compile(r"(?<=\w)[-'\u2019](?=\w)")
@@ -108,6 +108,17 @@ def edit_counts(reference: Sequence[str], hypothesis: Sequence[str]) -> EditCoun
             pending.append((r0, mid, h0, h0 + cut))
             pending.append((mid, r1, h0 + cut, h1))
     return EditCounts(substitutions, deletions, insertions, rows)
+
+
+def sum_counts(parts: Iterable[EditCounts]) -> EditCounts:
+    """The counts of several comparisons added up: an aggregate rate is errors over reference length, never a mean of rates."""
+    parts = list(parts)
+    return EditCounts(
+        sum(p.substitutions for p in parts),
+        sum(p.deletions for p in parts),
+        sum(p.insertions for p in parts),
+        sum(p.reference_len for p in parts),
+    )
 
 
 def word_counts(reference: str, hypothesis: str) -> EditCounts:

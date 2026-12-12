@@ -11,6 +11,8 @@ callback. The contract is in
 ```bash
 arq eclume_worker.worker.WorkerSettings                        # inside the image
 python -m eclume_worker.bench /bench/audio.ogg --no-diarize    # benchmark of one engine
+python -m eclume_worker.noisyset build --recipe tests/fixtures/noisy-set/recipe.json --out /data/noisy-set
+python -m eclume_worker.bench --set /data/noisy-set --settings a.json --settings b.json   # A/B on the noisy set
 ```
 
 - `Dockerfile`: CUDA image, built on the GPU host by `docker --context gpu-host build`.
