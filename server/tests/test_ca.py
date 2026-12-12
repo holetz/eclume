@@ -14,7 +14,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
 from eclume_server import cli
-from eclume_server.ca import CaError, derive_twin, generate, permitted_names, split_names, write_twin
+from eclume_server.ca import CaError, derive_twin, generate, permitted_names, sha256, split_names, write_twin
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -307,3 +307,30 @@ def test_write_twin_writes_keeps_and_rewrites(tmp_path: Path):
 def test_write_twin_without_a_root_refuses(tmp_path: Path):
     with pytest.raises(CaError, match="generate the root first"):
         write_twin(tmp_path)
+
+
+def test_cli_twin_writes_keeps_and_rewrites(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    assert cli.main(["ca", "gerar", "--pasta", str(tmp_path), "--host", "192.0.2.10", "--nomes", ""]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["ca", "twin", "--folder", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"mcp-twin.crt written in {tmp_path}\n")
+    twin = _load(tmp_path / "mcp-twin.crt")
+    assert f"sha256 {sha256(twin)}" in out
+
+    assert cli.main(["ca", "twin", "--folder", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.startswith("mcp-twin.crt kept in ")
+
+    for name in ("raiz.crt", "raiz.key"):
+        (tmp_path / name).unlink()
+    assert cli.main(["ca", "gerar", "--pasta", str(tmp_path), "--host", "192.0.2.10", "--nomes", ""]) == 0
+    assert cli.main(["ca", "twin", "--folder", str(tmp_path)]) == 0
+    assert "mcp-twin.crt written in " in capsys.readouterr().out
+    assert _load(tmp_path / "mcp-twin.crt").public_key() == _load(tmp_path / "raiz.crt").public_key()
+
+
+def test_cli_twin_without_a_root_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    assert cli.main(["ca", "twin", "--folder", str(tmp_path)]) == 2
+    assert "generate the root first" in capsys.readouterr().err
+    assert not (tmp_path / "mcp-twin.crt").exists()

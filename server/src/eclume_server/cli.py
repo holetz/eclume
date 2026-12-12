@@ -243,14 +243,17 @@ async def _health_report() -> dict[str, Any]:
 
 
 def _ca_generate(args: argparse.Namespace) -> None:
-    from eclume_server.ca import generate, generate_proof, sha256, split_names  # noqa: PLC0415
+    from eclume_server.ca import TWIN_CERT, generate, generate_proof, sha256, split_names, write_twin  # noqa: PLC0415
 
-    if args.prova:
-        root = generate_proof(Path(args.prova))
+    if args.ca == "twin":
+        cert, written = write_twin(Path(args.folder))
+        print(f"{TWIN_CERT} {'written' if written else 'kept'} in {args.folder}")  # noqa: T201
+    elif args.prova:
+        cert = generate_proof(Path(args.prova))
         print(f"prova em {args.prova}: raiz.crt, dentro.crt/key (127.0.0.1), fora.crt/key (127.0.0.2)")  # noqa: T201
     else:
-        root = generate(Path(args.pasta), args.host or "", split_names(args.nomes))
-    print(f"sha256 {sha256(root)}")  # noqa: T201
+        cert = generate(Path(args.pasta), args.host or "", split_names(args.nomes))
+    print(f"sha256 {sha256(cert)}")  # noqa: T201
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -308,6 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
         # ECLUME_CA_NOMES is the deprecated pt-BR name, still read when the English one is unset.
         default=os.environ.get("ECLUME_CA_NAMES", os.environ.get("ECLUME_CA_NOMES")),
         help="other permitted IPs or DNS names, comma- or space-separated (ECLUME_CA_NAMES)",
+    )
+    ca_twin = ca.add_parser(
+        "twin",
+        help="writes mcp-twin.crt, the root without its IP constraint, for MCP clients that refuse one (Claude Code)",
+    )
+    ca_twin.add_argument(
+        "--folder", required=True, help="the root's folder (in production, <ECLUME_DATA_DIR>/secrets/ca)"
     )
 
     admin = commands.add_parser("admin", help="admin panel accounts").add_subparsers(dest="admin", required=True)
