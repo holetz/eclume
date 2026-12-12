@@ -111,10 +111,11 @@ arguments:
   - `language: null` — automatic language (`asr.default_language: "auto"`): the engine detects,
     the aligner follows the detected one and the raw stores the detected one. Without the key (an
     old job), `pt` applies;
-  - `preprocess` — the platform's `preprocessing` block (`denoise`, `loudnorm`, `trim_silence`,
-    `compact_silence` since holetz/eclume#439, `split_channels`), which the worker applies before
-    ASR. Without it, the worker only converts the format; without `compact_silence`, nothing is
-    compacted.
+  - `preprocess` — the platform's `preprocessing` block (`highpass` since holetz/eclume#474,
+    `denoise`, `loudnorm`, `trim_silence`, `compact_silence` since holetz/eclume#439,
+    `split_channels`), which the worker applies before ASR. Without it, the worker only converts the
+    format; without `compact_silence`, nothing is compacted; without `highpass`, no low-frequency
+    filter runs (the server's default is what turns it on, never the worker).
 - Added by holetz/eclume#174 (additive, optional):
   - `vocabulary` — a list of terms (up to 50 and ~400 characters): the names of the `people` of the
     account that owns the recording, assembled by the server when enqueueing, only in the arq
@@ -144,7 +145,11 @@ thread. The order is fixed:
    `mean_volume` below −60 dB is duplicated mono, and the step ends `skipped` (`dual_mono`);
    otherwise, each channel is an input (`pan=mono|c0=c0` and `pan=mono|c0=c1`). Without splitting,
    the input is the mix (`aformat=channel_layouts=mono`).
-3. **Render chain**, one pass per input: `aresample=48000` (RNNoise requires 48 kHz); noise
+3. **Render chain**, one pass per input: `aresample=48000` (RNNoise requires 48 kHz); the
+   high-pass `highpass=f=<frequency_hz>:p=2` (holetz/eclume#474: 2 poles, ffmpeg's default width, a
+   Butterworth response of about −12 dB one octave below the cutoff; it removes rumble and handling
+   noise before they reach noise reduction and `loudnorm`; with split channels it runs once per
+   channel; absent or disabled, the step is `skipped` with reason `disabled`); noise
    reduction `arnndn=m=$ECLUME_RNNOISE_MODEL:mix=<strength>` or
    `afftdn=nr=<6 + 24·strength>:nf=-50`; `loudnorm=I:TP:LRA` (after the noise, so as not to
    amplify it); `aresample=16000`; output `-ac 1 -ar 16000 pcm_s16le`.
@@ -469,7 +474,7 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | Field | What it is |
 |---|---|
 | `started_at` | the job's start (RFC 3339 UTC), the same as the progress hash's |
-| `preprocess` | `{steps: [{step, state, params?, reason?, error?, cuts?, removed_ms?}], ms, offset_ms, processed_ms, channels, split, fallback, warnings, ffmpeg_version}`: what the preprocessing did; `compact_silence` done carries `cuts` and `removed_ms`, and `processed_ms` is the length of the audio the ASR heard |
+| `preprocess` | `{steps: [{step, state, params?, reason?, error?, cuts?, removed_ms?}], ms, offset_ms, processed_ms, channels, split, fallback, warnings, ffmpeg_version}`: what the preprocessing did; `highpass` done carries `params: {frequency_hz, poles: 2}` and comes after `split_channels`, before `denoise`; `compact_silence` done carries `cuts` and `removed_ms`, and `processed_ms` is the length of the audio the ASR heard |
 | `engine`, `model`, `compute_type`, `batch_size` | how the ASR ran (the model falls back to `medium` on a persistent OOM) |
 | `language` | the language passed to the engine, or the detected one with automatic language |
 | `duration_ms` | the audio's duration |
