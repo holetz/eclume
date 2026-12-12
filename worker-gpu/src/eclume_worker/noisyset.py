@@ -1,17 +1,39 @@
-"""The noisy pt-BR regression set: the recipe, its validation and the timeline layout.
+# ruff: noqa: S603, S607 — ffmpeg from PATH, with arguments built here and no shell
+"""The noisy pt-BR regression set: the recipe, its validation, the timeline layout and the builder.
 
 The set is generated from a committed recipe and the audio is never committed. The recipe pins
 every speech clip (URL, byte range, sha256, speaker label, reference sentence, license), lays the
 clips out as turns on a timeline per item, and declares the noise as generated (color, band, seed),
 never as a file. Only a license on `ALLOWED_LICENSES` is accepted; widening it is an owner decision
 that lands with its row in `docs/project/fixtures-provenance.md`.
+
+```bash
+python -m eclume_worker.noisyset build --recipe recipe.json --out /data/noisy-set
+```
+
+The builder fetches each clip by byte range and checks its sha256, trims each clip's leading and
+trailing silence, places the turns, adds the seeded noise at each item's SNR (measured against the
+RMS of the active speech, never the whole timeline), encodes in the upload format (Opus mono 16 kHz
+in Ogg, 32 kbps; docs/standards/code/formato-audio-upload.md) and writes `manifest.json` with the
+reference text and the speech intervals of each item. `--local FILE` reads the clips whose URL ends
+in FILE's name from that local copy, for a host with no network; ranges and sha256 still apply.
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 import math
 import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import wave
+from array import array
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -278,3 +300,274 @@ def noise_gain(speech_rms: float, noise_rms: float, snr_db: float) -> float:
     if noise_rms <= 0.0:
         return 0.0
     return speech_rms / (noise_rms * 10 ** (snr_db / 20))
+
+
+MANIFEST_VERSION = 1
+_TRIM_FLOOR_DB = -35.0
+_TRIM_FRAME_S = 0.01
+_TRIM_PAD_S = 0.05
+_FADE_S = 0.1
+_PEAK_CEILING = 0.98
+_INT16 = 32767
+_FETCH_TIMEOUT_S = 120
+_FFMPEG_TIMEOUT_S = 300
+_REVERB = "aecho=0.8:0.7:40|70|110:0.3|0.2|0.1"
+_NOISE_FILTERS = {"lowpass_hz": "lowpass=f={}", "highpass_hz": "highpass=f={}"}
+
+
+class BuildError(RuntimeError):
+    """A clip could not be fetched, did not match its sha256, or ffmpeg failed."""
+
+
+def _ffmpeg(*args: str, stdin: bytes | None = None) -> bytes:
+    result = subprocess.run(  # noqa: PLW1510 — the return code is checked just below
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", *args],
+        input=stdin,
+        capture_output=True,
+        timeout=_FFMPEG_TIMEOUT_S,
+    )
+    if result.returncode != 0:
+        msg = f"ffmpeg failed: {result.stderr.decode(errors='replace')[-400:]}"
+        raise BuildError(msg)
+    return result.stdout
+
+
+def fetch(url: str, first: int, last: int, local: Mapping[str, Path] | None = None) -> bytes:
+    """Bytes `first..last` (inclusive) of `url`, from a local copy when one is named for its file."""
+    name = url.rsplit("/", 1)[-1]
+    if local and name in local:
+        with local[name].open("rb") as handle:
+            handle.seek(first)
+            data = handle.read(last - first + 1)
+    elif url.startswith("file://"):
+        with Path(url.removeprefix("file://")).open("rb") as handle:
+            handle.seek(first)
+            data = handle.read(last - first + 1)
+    else:
+        request = urllib.request.Request(url, headers={"Range": f"bytes={first}-{last}"})  # noqa: S310 — https only, checked by the recipe
+        with urllib.request.urlopen(request, timeout=_FETCH_TIMEOUT_S) as response:  # noqa: S310
+            data = response.read()
+    if len(data) != last - first + 1:
+        msg = f"{url} bytes {first}-{last}: got {len(data)} bytes"
+        raise BuildError(msg)
+    return data
+
+
+def _decode(data: bytes, directory: Path, *, reverb: bool) -> array[int]:
+    """The clip as 16 kHz mono int16, with the synthetic room reverb when asked."""
+    source = directory / "clip.bin"
+    source.write_bytes(data)
+    args = ["-i", str(source), "-ac", "1", "-ar", str(SAMPLE_RATE)]
+    if reverb:
+        args += ["-af", _REVERB]
+    samples: array[int] = array("h")
+    samples.frombytes(_ffmpeg(*args, "-f", "s16le", "pipe:1"))
+    return samples
+
+
+def trim_silence(samples: Sequence[float]) -> list[float]:
+    """Drop the leading and trailing silence: frames more than 35 dB under the loudest one, with a small pad."""
+    frame = round(_TRIM_FRAME_S * SAMPLE_RATE)
+    levels = [
+        math.sqrt(sum(x * x for x in samples[i : i + frame]) / frame) for i in range(0, len(samples) - frame + 1, frame)
+    ]
+    if not levels or max(levels) == 0.0:
+        return []
+    floor = max(levels) * 10 ** (_TRIM_FLOOR_DB / 20)
+    loud = [i for i, level in enumerate(levels) if level > floor]
+    pad = round(_TRIM_PAD_S * SAMPLE_RATE)
+    start = max(loud[0] * frame - pad, 0)
+    end = min((loud[-1] + 1) * frame + pad, len(samples))
+    return list(samples[start:end])
+
+
+def _noise_group(noise: Noise, seconds: float) -> list[float]:
+    """The generated components, weighted and summed, at unit RMS."""
+    length = round(seconds * SAMPLE_RATE)
+    total = [0.0] * length
+    for component in noise.components:
+        filters = [
+            template.format(getattr(component, key))
+            for key, template in _NOISE_FILTERS.items()
+            if getattr(component, key) is not None
+        ]
+        source = f"anoisesrc=color={component.color}:seed={component.seed}:sample_rate={SAMPLE_RATE}:duration={seconds + 1:.3f}"
+        args = ["-f", "lavfi", "-i", source]
+        if filters:
+            args += ["-af", ",".join(filters)]
+        raw: array[int] = array("h")
+        raw.frombytes(_ffmpeg(*args, "-f", "s16le", "pipe:1"))
+        values = [x / _INT16 for x in raw[:length]]
+        level = math.sqrt(sum(x * x for x in values) / max(len(values), 1)) or 1.0
+        weight = 10 ** (component.weight_db / 20) / level
+        for index, value in enumerate(values):
+            total[index] += value * weight
+    level = math.sqrt(sum(x * x for x in total) / max(length, 1)) or 1.0
+    return [x / level for x in total]
+
+
+def _gate(length: int, windows: Sequence[tuple[float, float]]) -> list[float]:
+    """1 inside the windows and 0 outside, with a short linear fade at the edges."""
+    gate = [0.0] * length
+    fade = round(_FADE_S * SAMPLE_RATE)
+    for start, end in windows:
+        first, last = round(start * SAMPLE_RATE), min(round(end * SAMPLE_RATE), length)
+        for index in range(first, last):
+            edge = min(index - first, last - 1 - index)
+            gate[index] = max(gate[index], min(1.0, edge / fade) if fade else 1.0)
+    return gate
+
+
+def _write_wav(path: Path, samples: Sequence[float]) -> None:
+    pcm = array("h", (max(-_INT16, min(_INT16, round(x * _INT16))) for x in samples))
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(SAMPLE_RATE)
+        out.writeframes(pcm.tobytes())
+
+
+def _encode(wav: Path, ogg: Path) -> None:
+    _ffmpeg(
+        "-y",
+        "-i",
+        str(wav),
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "32k",
+        "-application",
+        "voip",
+        # The same samples must give the same bytes: no encoder tag, no wall-clock metadata, a fixed stream serial.
+        "-fflags",
+        "+bitexact",
+        "-flags",
+        "+bitexact",
+        "-map_metadata",
+        "-1",
+        "-serial_offset",
+        "1",
+        str(ogg),
+    )
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_item(
+    item: Item, clips: Mapping[str, list[float]], sources: Mapping[str, Source], directory: Path, out: Path
+) -> dict[str, Any]:
+    """Build one item's audio under `out` and return its manifest entry."""
+    placed, seconds = layout(item, sources, {key: len(value) / SAMPLE_RATE for key, value in clips.items()})
+    timeline = [0.0] * round(seconds * SAMPLE_RATE)
+    gains = {turn.source: 10 ** (turn.gain_db / 20) for turn in item.turns}
+    for turn, where in zip(item.turns, placed, strict=True):
+        first = round(where.start * SAMPLE_RATE)
+        for offset, value in enumerate(clips[turn.source]):
+            timeline[first + offset] += value * gains[turn.source]
+    intervals = [(p.start, p.end) for p in placed]
+    speech_rms = active_rms(timeline, intervals)
+    entry_noise: dict[str, Any] | None = None
+    if item.noise is not None and speech_rms > 0.0:
+        group = _noise_group(item.noise, seconds)
+        gain = noise_gain(speech_rms, 1.0, item.noise.snr_db)
+        gate = _gate(len(timeline), item.noise.windows) if item.noise.windows else None
+        added = [gain * n * (gate[i] if gate else 1.0) for i, n in enumerate(group)]
+        timeline = [x + n for x, n in zip(timeline, added, strict=True)]
+        # Measured before the Opus encoder, which itself removes some of the noise.
+        in_speech = active_rms(added, intervals)
+        entry_noise = {
+            "snr_db": item.noise.snr_db,
+            "measured_snr_db": round(20 * math.log10(speech_rms / in_speech), 2) if in_speech else None,
+            "windows": [list(w) for w in item.noise.windows],
+        }
+    peak = max((abs(x) for x in timeline), default=0.0)
+    if peak > _PEAK_CEILING:
+        timeline = [x * _PEAK_CEILING / peak for x in timeline]
+    wav = directory / f"{item.id}.wav"
+    ogg = out / f"{item.id}.ogg"
+    _write_wav(wav, timeline)
+    _encode(wav, ogg)
+    return {
+        "id": item.id,
+        "kind": item.kind,
+        "file": ogg.name,
+        "audio_sha256": _sha256(ogg),
+        "duration_s": round(seconds, 3),
+        "reference": " ".join(sources[p.source].text for p in placed),
+        "speech": [
+            {
+                "start": round(p.start, 3),
+                "end": round(p.end, 3),
+                "speaker": p.speaker,
+                "source": p.source,
+                "text": sources[p.source].text,
+            }
+            for p in placed
+        ],
+        "noise": entry_noise,
+    }
+
+
+def build(recipe_path: Path, out: Path, local: Mapping[str, Path] | None = None) -> dict[str, Any]:
+    """Build the set under `out` from the recipe; returns the manifest it wrote."""
+    recipe = parse_recipe(json.loads(recipe_path.read_text(encoding="utf-8")))
+    out.mkdir(parents=True, exist_ok=True)
+    entries = []
+    with tempfile.TemporaryDirectory(prefix="noisyset-") as scratch:
+        directory = Path(scratch)
+        decoded: dict[tuple[str, bool], list[float]] = {}
+        for item in recipe.items:
+            clips: dict[str, list[float]] = {}
+            for turn in item.turns:
+                source = recipe.sources[turn.source]
+                key = (source.id, turn.reverb)
+                if key not in decoded:
+                    data = fetch(source.url, source.range_start, source.range_end, local)
+                    if hashlib.sha256(data).hexdigest() != source.sha256:
+                        msg = f"clip {source.id} does not match its pinned sha256"
+                        raise BuildError(msg)
+                    decoded[key] = trim_silence([x / _INT16 for x in _decode(data, directory, reverb=turn.reverb)])
+                clips[turn.source] = decoded[key]
+            entries.append(build_item(item, clips, recipe.sources, directory, out))
+    manifest = {
+        "manifest_version": MANIFEST_VERSION,
+        "recipe_sha256": hashlib.sha256(recipe_path.read_bytes()).hexdigest(),
+        "items": entries,
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point."""
+    parser = argparse.ArgumentParser(
+        prog="python -m eclume_worker.noisyset", description="Build the noisy regression set."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    build_parser = sub.add_parser("build", help="fetch the clips and write the items and manifest.json")
+    build_parser.add_argument("--recipe", type=Path, required=True)
+    build_parser.add_argument("--out", type=Path, required=True)
+    build_parser.add_argument(
+        "--local", type=Path, action="append", default=[], help="local copy of a file the recipe URLs name"
+    )
+    args = parser.parse_args(argv)
+    try:
+        manifest = build(args.recipe, args.out, {path.name: path for path in args.local})
+    except (RecipeError, BuildError) as error:
+        sys.stderr.write(f"noisyset: {error}\n")
+        return 2
+    total = sum(item["duration_s"] for item in manifest["items"])
+    sys.stdout.write(
+        json.dumps({"items": len(manifest["items"]), "duration_s": round(total, 1), "out": str(args.out)}) + "\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
