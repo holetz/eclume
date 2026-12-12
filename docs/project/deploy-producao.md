@@ -441,10 +441,14 @@ ECLUME_PROD_SSH=holetz@192.168.15.199 bash deploy/prove-web-prod.sh
    the assistant needs ([groups](../standards/code/server-mcp-e-dispositivos.md#scope-groups-of-the-mcp-connection-screen))
    and the validity; the `eclp_…` secret appears once.
 2. In the MCP client, register a streamable HTTP server at `https://192.168.15.199:8443/mcp`
-   with the header `Authorization: Bearer eclp_…`. Claude Code example:
-   `claude mcp add --transport http eclume https://192.168.15.199:8443/mcp --header "Authorization: Bearer eclp_…"`.
+   with the header `Authorization: Bearer eclp_…`. For Claude Code, run the two blocks the screen
+   shows after creating the token: they keep the secret in `~/.config/eclume-mcp/token` (600), typed
+   with `read -rs`, and register the server at user scope with a `headersHelper`
+   (`claude mcp add-json --scope user eclume '{"type":"http","url":…,"headersHelper":…}'`), so the
+   secret stays out of the shell history and of `~/.claude.json`.
 3. The client must trust the internal CA (the section below); Claude Code and other Node
-   clients accept `NODE_EXTRA_CA_CERTS=/path/eclume-root.crt`.
+   clients accept `NODE_EXTRA_CA_CERTS=/path/eclume-root.crt`, for Claude Code in the `env` of
+   `~/.claude/settings.json`, followed by a restart.
 4. Revoking the token on the web turns the assistant off. The admin's Saúde shows how many assistants
    used MCP in the last 24 h.
 

@@ -49,7 +49,9 @@ describe('MCP connection', () => {
     )
   })
 
-  it('creates the token and shows the secret and the Claude Code command', async () => {
+  it('creates the token and shows the secret and the Claude Code setup without it', async () => {
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     const created = fixtures.tokenCreated()
     created.token.name = 'Claude Desktop'
     const http = mockMcpApi({ 'POST /api/v1/tokens': () => json(created, 201) })
@@ -59,12 +61,30 @@ describe('MCP connection', () => {
     await userEvent.click(within(panel).getByRole('button', { name: 'Criar token' }))
 
     expect(await within(panel).findByText(/Token “Claude Desktop” criado/)).toBeInTheDocument()
-    expect(within(panel).getByText('eclp_7Hq2vN4kR8sT1wX6yZ3bC5dF0gJ9mP2a')).toBeInTheDocument()
-    expect(
-      within(panel).getByText(
-        'claude mcp add --transport http eclume https://192.0.2.10:8443/mcp --header "Authorization: Bearer eclp_7Hq2vN4kR8sT1wX6yZ3bC5dF0gJ9mP2a"',
-      ),
-    ).toBeInTheDocument()
+    const blocks = [...panel.querySelectorAll('.code-block > span:first-child')].map((block) => block.textContent)
+    expect(blocks).toEqual([
+      'eclp_7Hq2vN4kR8sT1wX6yZ3bC5dF0gJ9mP2a',
+      String.raw`mkdir -p ~/.config/eclume-mcp && chmod 700 ~/.config/eclume-mcp &&
+printf 'Token: ' && read -rs ECLUME_TOKEN && echo &&
+(umask 077 && printf '%s\n' "$ECLUME_TOKEN" > ~/.config/eclume-mcp/token) &&
+chmod 600 ~/.config/eclume-mcp/token; unset ECLUME_TOKEN`,
+      String.raw`cat > ~/.config/eclume-mcp/headers.sh <<'EOF'
+#!/bin/sh
+tok=$(tr -d '[:space:]' < "$HOME/.config/eclume-mcp/token") || exit 1
+[ -n "$tok" ] || exit 1
+printf '{"Authorization": "Bearer %s"}\n' "$tok"
+EOF
+chmod 700 ~/.config/eclume-mcp/headers.sh &&
+claude mcp add-json --scope user eclume "{\"type\":\"http\",\"url\":\"https://192.0.2.10:8443/mcp\",\"headersHelper\":\"$HOME/.config/eclume-mcp/headers.sh\"}"`,
+      '"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root.crt" }',
+    ])
+    await userEvent.click(within(panel).getAllByRole('button', { name: 'Copiar' })[2])
+    expect(writeText).toHaveBeenCalledWith(blocks[2])
+
+    const ca = within(panel).getByText('O Claude Code precisa confiar na CA deste servidor').parentElement!
+    expect(ca).toHaveTextContent('NODE_EXTRA_CA_CERTS')
+    expect(ca).toHaveTextContent('reinicie o Claude Code')
+    expect(within(ca).getByRole('link', { name: 'a raiz' })).toHaveAttribute('href', '/downloads/eclume-root.crt')
     expect(within(panel).getByRole('link', { name: 'Como instalar o certificado' })).toHaveAttribute(
       'href',
       '/ajuda/server-certificate',

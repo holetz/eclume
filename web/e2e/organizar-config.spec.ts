@@ -94,7 +94,13 @@ test('MCP connection: descriptor address and assistant token', async ({ page }) 
   await expect(panel.getByRole('checkbox', { name: 'Excluir gravações' })).not.toBeChecked()
   await expect(panel.getByRole('radio', { name: '90 dias' })).toBeChecked()
   await panel.getByRole('button', { name: 'Criar token' }).click()
-  await expect(panel).toContainText(/claude mcp add --transport http eclume https:\/\/192\.0\.2\.10:8443\/mcp/)
+  // The token goes to a private file through read -s; the server is registered at user scope with a headersHelper.
+  await expect(panel).toContainText('read -rs ECLUME_TOKEN')
+  await expect(panel).toContainText(
+    'claude mcp add-json --scope user eclume "{\\"type\\":\\"http\\",\\"url\\":\\"https://192.0.2.10:8443/mcp\\",\\"headersHelper\\"',
+  )
+  await expect(panel).not.toContainText('Authorization: Bearer eclp_')
+  await expect(panel.locator('.alert-warning')).toContainText('NODE_EXTRA_CA_CERTS')
 })
 
 test('access tokens: table with device and revoke with confirmation', async ({ page }) => {

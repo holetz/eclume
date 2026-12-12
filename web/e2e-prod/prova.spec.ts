@@ -131,7 +131,12 @@ test('organizar, configurações e ajuda no staging', async ({ page }) => {
   const token = await (await created).json()
   try {
     expect(token.token.scopes.sort()).toEqual(['recordings:read', 'transcripts:read'])
-    await expect(panel).toContainText(`claude mcp add --transport http eclume ${server.mcp_url}`)
+    const register = panel.locator('.code-block').filter({ hasText: 'claude mcp add-json' })
+    await expect(register).toContainText(
+      `claude mcp add-json --scope user eclume "{\\"type\\":\\"http\\",\\"url\\":\\"${server.mcp_url}\\"`,
+    )
+    await expect(register).not.toContainText(token.secret)
+    await expect(panel.locator('.alert-warning')).toContainText('NODE_EXTRA_CA_CERTS')
     await page.screenshot({ path: `${SHOTS}/mcp.png` })
 
     await page.goto('/tokens')
