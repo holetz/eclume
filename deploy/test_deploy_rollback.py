@@ -132,7 +132,7 @@ def _case(tmp_path: Path, *, database: str, kept_images: bool, deploys: int = 2,
     (repo / "deploy").mkdir(parents=True)
     migrations.mkdir(parents=True)
     stubs.mkdir()
-    for name in ("deploy.sh", "deploy_lib.py", "gpu-lib.sh"):
+    for name in ("deploy.sh", "deploy_lib.py", "gpu-lib.sh", "context-lib.sh"):
         shutil.copy(DEPLOY / name, repo / "deploy" / name)
     (repo / "deploy/docker-compose.prod.yml").write_text("services: {}\n", encoding="utf-8")
     (repo / "deploy/.env.prod").write_text(ENV_PROD + "\n", encoding="utf-8")

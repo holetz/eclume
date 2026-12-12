@@ -11,7 +11,7 @@
 # Usage: bash deploy/release-desktop.sh [--plan] [--context NAME] [--no-windows] [--publish]
 #                                       [--notes "text"] [--skip-gate "reason"] [--unsigned]
 #   --plan        only shows what it would do (read-only).
-#   --context     the host's Docker context (or $ECLUME_DOCKER_CONTEXT); required, no default.
+#   --context     the host's Docker context (or $ECLUME_DOCKER_CONTEXT, or `git config eclume.gateContext`); required, no default.
 #   --no-windows  leaves Windows out (by default the release includes the NSIS installer, built by
 #                 cross-compilation; `--windows` is still accepted and changes nothing).
 #   --publish     creates the tag and the GitHub Release; without it, it is a dry run and the
@@ -30,6 +30,8 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=deploy/context-lib.sh
+source "$ROOT/deploy/context-lib.sh"
 
 CONTEXT="${ECLUME_DOCKER_CONTEXT:-}"
 REPO=holetz/eclume
@@ -63,7 +65,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$CONTEXT" ]] || { echo "Missing the host's Docker context: --context NAME or ECLUME_DOCKER_CONTEXT." >&2; exit 2; }
+resolve_host_context
 export DOCKER_CONTEXT="$CONTEXT"
 unset DOCKER_HOST
 endpoint="$(docker context inspect "$CONTEXT" --format '{{.Endpoints.docker.Host}}')"
