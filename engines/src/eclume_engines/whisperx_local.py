@@ -17,7 +17,8 @@ stays, until the worker's idle unload. `keep_asr_resident=False` goes back to th
 
 `decoding="sequential"` decodes a meeting with faster-whisper's own `transcribe` on that same
 resident model (`pipeline.model`), with temperature fallback and the compression-ratio, log-prob
-and no-speech checks the batched pass never applies; alignment and diarization are unchanged.
+and no-speech checks the batched pass never applies; the fragments of one sentence it returns are
+joined back into one segment (`sentence_merge`); alignment and diarization are unchanged.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ from eclume_engines.base import (
     is_oom,
 )
 from eclume_engines.hint_guard import redecode_windows, splice
+from eclume_engines.sentence_merge import merge_fragments
 from eclume_engines.vram import VramMonitor, initial_batch_size
 
 if TYPE_CHECKING:
@@ -157,7 +159,8 @@ def _decode_sequential(
 
     The account terms go as a call argument: `pipeline.options` stays untouched. A segment where
     a hint name was invented, and the speech lost after one, are decoded again without the hints
-    (`hint_guard`); `hint_redecoded` counts those windows.
+    (`hint_guard`); `hint_redecoded` counts those windows. Segments that stop short of a sentence
+    end are then joined to the next one (`sentence_merge`), before alignment.
     """
     hotwords = " ".join(options.vocabulary) or None
     result, info = _consume(model, audio, options.language, hotwords, progress)
@@ -167,7 +170,7 @@ def _decode_sequential(
         clips = [bound for window in windows for bound in (window.start, window.end)]
         redecoded, _ = _consume(model, audio, options.language, None, clip_timestamps=clips)
         result = splice(result, windows, redecoded)
-    return {"segments": result, "language": info.language, "hint_redecoded": len(windows)}
+    return {"segments": merge_fragments(result), "language": info.language, "hint_redecoded": len(windows)}
 
 
 def _note_hint_redecoded(result: dict[str, Any], warnings: list[str]) -> None:
