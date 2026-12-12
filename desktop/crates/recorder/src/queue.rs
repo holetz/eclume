@@ -823,6 +823,21 @@ impl Queue {
         )?)
     }
 
+    /// Rewrites every recording path under the folder `from` to sit under `to` instead (the data
+    /// folder moved). Only whole path components match, so `/a/b` never rewrites `/a/bc`.
+    /// Returns the number of rows changed.
+    pub fn rebase_paths(&self, from: &Path, to: &Path) -> Result<usize> {
+        let from = from.to_string_lossy();
+        let to = to.to_string_lossy();
+        let len = from.chars().count() as i64;
+        Ok(self.conn.execute(
+            "UPDATE recordings SET path = ?2 || substr(path, ?3 + 1)
+             WHERE substr(path, 1, ?3) = ?1
+               AND (length(path) = ?3 OR substr(path, ?3 + 1, 1) IN ('/', char(92)))",
+            params![from, to, len],
+        )?)
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<QueuedRecording>> {
         let row = self
             .conn
@@ -939,6 +954,36 @@ mod tests {
                 3_000,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn rebase_paths_rewrites_only_whole_components_under_the_old_folder() {
+        let queue = Queue::open_in_memory().unwrap();
+        queue
+            .begin("in", Path::new("/old/data/gravacoes/a.ogg"), 1)
+            .unwrap();
+        queue
+            .begin("sib", Path::new("/old/data2/b.ogg"), 2)
+            .unwrap();
+        queue
+            .begin("win", Path::new("/old/data\\gravacoes\\c.ogg"), 3)
+            .unwrap();
+        let changed = queue
+            .rebase_paths(Path::new("/old/data"), Path::new("/new/data"))
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert_eq!(
+            queue.get("in").unwrap().unwrap().path,
+            PathBuf::from("/new/data/gravacoes/a.ogg")
+        );
+        assert_eq!(
+            queue.get("sib").unwrap().unwrap().path,
+            PathBuf::from("/old/data2/b.ogg")
+        );
+        assert_eq!(
+            queue.get("win").unwrap().unwrap().path,
+            PathBuf::from("/new/data\\gravacoes\\c.ogg")
+        );
     }
 
     #[test]
