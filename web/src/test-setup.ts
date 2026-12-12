@@ -14,7 +14,8 @@ await startI18n('pt-BR')
 
 // Screens load through dynamic imports; with the whole suite in parallel, the first load
 // takes over 1 s on the Windows station and the `findBy` calls timed out.
-configure({ asyncUtilTimeout: 5000 })
+// A shared CI runner (CI=true) is slower still.
+configure({ asyncUtilTimeout: process.env.CI ? 15_000 : 5000 })
 
 // jsdom implements neither scrolling nor media playback.
 if (typeof window !== 'undefined') {
