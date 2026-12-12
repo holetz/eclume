@@ -23,7 +23,7 @@ from array import array
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from eclume_worker.preprocess import SAMPLE_RATE, _input, _run, _tail, _timeout, highpass_filter, probe
+from eclume_worker.preprocess import SAMPLE_RATE, _input, _run, _tail, _timeout, highpass_filter
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -55,6 +55,7 @@ SILENT_DB = -120.0
 
 _RMS_LEVEL = re.compile(r"lavfi\.astats\.Overall\.RMS_level=(\S+)")
 _JSON = re.compile(r"\{[^{}]*\}")
+_SAMPLES = re.compile(r"Number of samples: (\d+)")
 
 
 class RenditionError(Exception):
@@ -236,17 +237,22 @@ def _loudnorm(measured: dict[str, str] | None = None) -> str:
 
 
 def measure(path: Path, fmt: str = "ogg", spans: Sequence[Span] = (), *, timeout: float) -> dict[str, Any]:
-    """Integrated loudness, true peak, duration and, given spans, each speaker's speech-band level."""
-    result = _run(*_input(path, fmt), "-af", _loudnorm(), "-f", "null", "-", timeout=timeout)
-    if result.returncode != 0:
+    """Integrated loudness, true peak, duration and, given spans, each speaker's speech-band level.
+
+    The duration counts the decoded samples: an Ogg container's stated duration may differ from what
+    plays by a fraction of an Opus frame.
+    """
+    graph = f"aresample={SAMPLE_RATE},astats,{_loudnorm()}"
+    result = _run(*_input(path, fmt), "-af", graph, "-f", "null", "-", timeout=timeout)
+    samples = _SAMPLES.findall(result.stderr)
+    if result.returncode != 0 or not samples:
         msg = f"loudness measurement: {_tail(result.stderr)}"
         raise RenditionError(msg)
     stats = _loudnorm_stats(result.stderr)
-    _, duration_ms = probe(path, fmt)
     measured: dict[str, Any] = {
         "lufs": float(stats["input_i"]),
         "true_peak_db": float(stats["input_tp"]),
-        "duration_ms": duration_ms,
+        "duration_ms": round(int(samples[-1]) * 1000 / SAMPLE_RATE),
     }
     if spans:
         levels = band_levels(path, fmt, timeout=timeout)
