@@ -1,7 +1,7 @@
 ---
 type: standard
 title: Transcription job contract (server ↔ GPU worker)
-description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
+description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
 resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
 tags: [api, jobs, arq, redis, worker, transcricao]
 timestamp: 2026-10-05
@@ -186,8 +186,12 @@ thread. The order is fixed:
    not even the format comes out, `audio_decode_failed`. Without the RNNoise model file (dev, CI),
    it uses `afftdn` with the warning `rnnoise_model_missing`.
 
-The treated audio lives only in the working directory: the bucket keeps the original, which the
-user listens to. The **time map** — ordered pieces `(processed_start_ms, original_start_ms)`, one per
+The treated audio the ASR hears lives only in the working directory. The bucket keeps the
+original, as uploaded, and since holetz/eclume#481 a **listening rendition** beside it (below):
+the original-only rule no longer holds, and the original stays the one source of truth for
+retranscription, the split and voice samples. Before the trim, the preprocessing keeps each channel's whole
+treated audio (`full.N.wav`, a hard link to the pre-trim file), which is where the rendition starts.
+The **time map** — ordered pieces `(processed_start_ms, original_start_ms)`, one per
 range compaction kept, shifted by the trim — takes every segment and word `start_ms`/`end_ms` of
 the raw back to the original audio: a time `t` in piece k becomes `original_start_k + (t −
 processed_start_k)`, and a time exactly on a cut uses the piece that starts there (a segment that
@@ -196,6 +200,33 @@ one piece at the trim **offset** (`offset_ms`, still reported: the first piece's
 The raw's `duration_ms` is the original's (by `ffprobe`), with the removed silences. The trim applies to all
 channels or to none: each channel is trimmed into a temporary file, and the swap only happens when
 all of them are out.
+
+## Listening rendition
+
+`eclume_worker/listening.py` (holetz/eclume#481), after the transcript and the embeddings are
+uploaded: a loud, denoised, speaker-levelled copy made for listening, on the original's timeline.
+
+1. Starts from `full.N.wav` (the shared steps: format, highpass, denoise, loudness), never from
+   the trimmed and compacted audio the ASR heard. Without a `highpass` among the shared steps, it
+   adds one at 90 Hz (`highpass: added`).
+2. Diarization turns (from the engine, on the ASR's timeline) go back to the original timeline
+   through the time map, split at each compaction cut.
+3. Per-speaker levels: the RMS of 100 ms frames in the speech band (150–4000 Hz), only over
+   frames above the noise floor (10th percentile) plus 6 dB, so gaps and noise never set a level.
+   Each speaker's median goes to the loudest speaker's: a turn's gain is the difference, capped at
+   +12 dB and rounded to 0.1 dB. A turn without gated frames, and audio between turns, keeps 0 dB.
+4. The gains become an envelope at 100 Hz with 150 ms linear ramps at each turn edge, applied
+   with `amultiply`; then a two-pass `loudnorm` to −16 LUFS, −1.5 dBTP, LRA 11 (`linear=true`
+   where the measured true peak allows it, otherwise loudnorm's own dynamic mode).
+5. Encodes Opus mono 16 kHz at 32 kbps in Ogg and measures the result (LUFS, true peak and the
+   duration from the decoded samples, which matches the original to the sample).
+
+Split channels (`split_channels`) mix the channels into one (`amerge` + `pan`) without per-turn
+gains: each channel already is one speaker. The rendition goes to
+`recordings/{recording_id}/r{revision}/listening.ogg` with `Content-Type: audio/ogg; codecs=opus`.
+A preprocessing fallback skips it (`state: skipped`, `reason: preprocess_fallback`). Any failure in
+rendering or uploading it records `state: failed` with the `error` and the warning
+`rendition_failed`, and the transcription succeeds anyway; a cancellation still cancels.
 
 **Split channels in the ASR:** the engine runs once per channel with
 `min_speakers = max_speakers = 1` (which keeps the speaker embedding for voice identification);
@@ -213,10 +244,15 @@ each channel's speech gets its own label, the segments merge by start and the sp
    a separate file: `recordings/{recording_id}/r{revision}/speaker_embeddings.json`. The server
    puts it in the bucket deletion queue in the ingestion transaction, whether the vector was kept
    or discarded: the biometrics live only in the database (holetz/eclume#97).
-4. Then enqueues `ingest_transcript(recording_id, transcript_key, embeddings_key,
+4. Writes the listening rendition, `recordings/{recording_id}/r{revision}/listening.ogg`
+   (above), reported in `engine_info.rendition`. The server keeps its key in
+   `recordings.listening_audio_key` only when `state` is `done` and the key lies under the job
+   revision's `r{revision}/` prefix; any other value, or no `rendition` (old worker), leaves it
+   `NULL`.
+5. Then enqueues `ingest_transcript(recording_id, transcript_key, embeddings_key,
    engine_info)` on `eclume:default`, with `_job_id="ingest_transcript:{recording_id}:{revision}"`.
    `engine_info` carries engine, model, `compute_type`, duration, real time and peak VRAM.
-5. On failure, enqueues `transcription_failed(recording_id, error_code, message, stage)` on
+6. On failure, enqueues `transcription_failed(recording_id, error_code, message, stage)` on
    `eclume:default`, with `_job_id="transcription_failed:{recording_id}:{revision}"`. `stage` is
    the last progress step (`preprocess`, `asr`…), which the server uses to mark the right pipeline
    step; an old worker does not send it, and transcription applies.
@@ -308,8 +344,11 @@ enqueue `detect_agenda_type` (`Ingested.waiting`); otherwise, `done` and the cha
 
 ## Idempotency
 
-Reprocessing the same `revision` overwrites the artifacts of `r{revision}/`; `ingest_transcript`
-is idempotent by `(recording_id, revision)`.
+Reprocessing the same `revision` overwrites the artifacts of `r{revision}/`, the listening
+rendition included; `ingest_transcript` is idempotent by `(recording_id, revision)`, and each
+ingestion sets `listening_audio_key` from its own revision's `engine_info.rendition`, so a
+revision without a rendition never points at the previous revision's, which the cleanup below
+removes.
 
 **One revision kept.** After the commit of the ingestion that writes revision N, the server deletes
 under `recordings/{recording_id}/` everything not in `r{N}/`, including the old keys without a
@@ -513,9 +552,10 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | `realtime_factor` | `processing_ms / duration_ms` |
 | `peak_vram_mb` | VRAM peak above the baseline before the job (NVML), or `null` |
 | `align_model`, `diarization_model`, `embedding_model` | the models used; `null` when the step did not run |
-| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`) |
+| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`, `rendition_failed`) |
 | `vocabulary` | `{terms, sha256}` when the job received a `vocabulary`: how many terms went as hotwords and the SHA-256 (hex) of the terms joined by `\n` in the order received, UTF-8; `null` without one (holetz/eclume#473). Never the terms themselves |
 | `correction` | written by the **server**, not the worker, into the job row of the revision after `detect_agenda_type` settles the type (holetz/eclume#473): `{glossary_terms, people_terms, sha256, threshold, corrected, agenda_type_id}` — the counts of the correction vocabulary (the type's `glossary`, then the account's people names by `sort_name`, deduplicated case-insensitively), the SHA-256 of those terms joined by `\n` in that order, the score threshold, the spans rewritten and the type applied — or `{"error": "<exception class>"}` when the step failed. Absent on jobs whose chain did not reach the step |
+| `rendition` | the listening rendition (holetz/eclume#481): `{state: done, key, ms, duration_ms, lufs, true_peak_db, bitrate_kbps, turns, gained_turns, max_gain_db, split, highpass}` (`highpass` is `shared` or `added`), `{state: skipped, reason: preprocess_fallback}`, or `{state: failed, error}` with the warning `rendition_failed` |
 | `worker_version` | the `eclume_worker` version |
 
 `error_code` of `transcription_failed`:
