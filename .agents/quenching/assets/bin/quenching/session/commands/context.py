@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -228,8 +229,14 @@ def cmd_context(args) -> int:
     selector = (args.transcript or os.environ.get("OPENCODE_SESSION_ID")
                 or os.environ.get("CLAUDE_CODE_SESSION_ID"))
     if not selector:
-        return refuse({"code": "se-no-live-session", "message":
-                       "pass a transcript/session id or set OPENCODE_SESSION_ID or CLAUDE_CODE_SESSION_ID"},
+        # An MCP server process does not inherit the harness's session variable; its shell does.
+        cli = "cq components session context --json"
+        marker = getattr(args, "self_marker", None)
+        cli += (f" --self {shlex.quote(marker)}" if marker
+                else f" --agent {shlex.quote(args.agent)}" if args.agent else "")
+        return refuse({"code": "se-no-live-session", "cli": cli, "message":
+                       "pass a transcript/session id or set OPENCODE_SESSION_ID or CLAUDE_CODE_SESSION_ID; "
+                       "the harness's shell exports it: run `cli` there"},
                       args.json)
     if selector.startswith(OPENCODE_ID):
         return _opencode(args, selector)

@@ -27,7 +27,7 @@ RUN cargo install --locked cargo-deny --version 0.20.2 && rm -rf /opt/cargo/regi
  && chmod -R a+rwX /opt/cargo && cargo deny --version
 # The `cq` of the `docs` pillar: the public holetz/quenching at the pinned ref (the same as the ci.yml
 # `docs` job; deploy/test_docs_check.py checks it).
-ARG QUENCHING_SHA=218fd13254f5b5317fd4365df643485244090733
+ARG QUENCHING_SHA=65132a5414687c4448113834033d00c685f300d8
 RUN git init -q /opt/quenching && cd /opt/quenching \
  && git fetch -q --depth 1 https://github.com/holetz/quenching.git "$QUENCHING_SHA" \
  && git checkout -q FETCH_HEAD && rm -rf .git \

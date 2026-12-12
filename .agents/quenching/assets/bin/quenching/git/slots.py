@@ -6,8 +6,9 @@ re-locks it as free, keeping `.venv` and every other regenerable cache. A fresh 
 every file an on-access antivirus sees (tens of thousands with a venv); a branch switch rewrites
 only what differs.
 
-`git worktree lock` is the mutex: it fails on a tree already locked, so two sessions racing for
-the same free slot cannot both win. Releasing a slot leaves it locked under the pool's own
+`git worktree lock` is the mutex: it fails on a tree already locked, and swapping a free slot's
+pool lock for a holder's runs under the pool's file mutex with the lock re-read first, so two
+sessions racing for the same free slot cannot both win. Releasing a slot leaves it locked under the pool's own
 `quenching: available` reason, so a client's worktree cleanup never deletes the warm caches. Only slots count toward `shared.worktreeSlots.max`; any other
 worktree is listed and never counted, never taken.
 """
@@ -97,6 +98,44 @@ def _slot_pattern(primary: str) -> re.Pattern:
     return re.compile(re.escape(os.path.basename(os.path.realpath(primary))) + r"-slot-(\d+)$")
 
 
+def is_slot_path(primary: str, path: str) -> bool:
+    """Whether `path` is a pool slot of `primary`: a sibling named `<primary>-slot-N`. The one rule
+    `survey`, `adopt` and `stale` share; `hooks/guard-shell.py` carries a copy of it that
+    `test_hook_guard_shell.py` ties to this."""
+    real = os.path.realpath(path)
+    return (_slot_pattern(primary).match(os.path.basename(real)) is not None
+            and os.path.dirname(real) == os.path.dirname(os.path.realpath(primary)))
+
+
+def is_outside_pool(primary: str, path: str) -> bool:
+    """Whether the linked worktree at `path` is neither a pool slot of `primary` nor under
+    `<primary>.worktrees/`, the folder VS Code and the Copilot CLI cut theirs into."""
+    if is_slot_path(primary, path):
+        return False
+    harness = os.path.realpath(primary) + ".worktrees"
+    real = os.path.realpath(path)
+    return not (real == harness or real.startswith(harness + os.sep))
+
+
+OPENCODE_SEGMENT = "/opencode/worktree/"
+
+
+def harness_kind(path: str) -> str | None:
+    """`"opencode"` for a worktree OpenCode's native worktree tool cut — it lives under its data
+    directory, `<data>/opencode/worktree/<hash>/<name>` — else None. A string test on what `git
+    worktree list` already returned: no process. Without the `quenching-guard` plugin nothing
+    refuses that tool, so `slots` and `stale` name the worktree and how to migrate it instead."""
+    return "opencode" if OPENCODE_SEGMENT in path.replace(os.sep, "/") else None
+
+
+def migrate_hint(path: str) -> str:
+    """How to move the work of an OpenCode worktree into a slot; `<branch>` and `<base>` are the
+    caller's to fill, so the hint resolves nothing."""
+    return (f"commit the work on a branch there, `git -C {path} switch --detach`, then "
+            "`cq git worktree acquire --branch <branch> --base <base>`; cleanup collects it "
+            "once clean and merged")
+
+
 def parse_reason(reason: str | None) -> dict | None:
     """`{spec, session, host, date}` of a quenching lock reason, or None for any other lock."""
     if not reason or not reason.startswith(REASON_PREFIX):
@@ -133,9 +172,7 @@ def survey(cwd: str) -> dict:
                           "state": "free" if free else "held",
                           "holder": None if free else parse_reason(tree["locked"])})
         else:
-            kind = ("opencode" if "/opencode/worktree/" in tree["path"].replace(os.sep, "/")
-                    else "legacy")
-            others.append({**tree, "kind": kind})
+            others.append({**tree, "kind": harness_kind(tree["path"]) or "legacy"})
     slots.sort(key=lambda s: s["n"])
     return {"primary": primary, "parent": parent, "slots": slots, "others": others,
             "name": os.path.basename(os.path.realpath(primary))}
@@ -238,12 +275,30 @@ def _unlock(cwd: str, path: str) -> bool:
     return _git_run(cwd, *SAFE, "worktree", "unlock", "--", path)[0] == 0
 
 
+def _lock_of(cwd: str, path: str) -> tuple[bool, str | None]:
+    """`(registered, reason)` of the worktree at `path` as git holds it now."""
+    want = os.path.realpath(path)
+    tree = next((t for t in _worktrees(cwd) if os.path.realpath(t["path"]) == want), None)
+    return tree is not None, tree["locked"] if tree else None
+
+
 def _claim(cwd: str, path: str, locked: str | None, reason: str) -> bool:
-    """Take a free slot's lock for `reason`: re-lock an available one, lock a legacy unlocked
-    one. `git worktree lock` fails on an already locked tree, so only one taker wins."""
-    if locked is not None:
-        _unlock(cwd, path)
-    return _lock(cwd, path, reason)
+    """Swap the lock `locked` the caller saw on `path` for `reason`, or lock a legacy unlocked
+    slot. The unlock-then-lock pair is not atomic in git, so it runs under the pool's file mutex
+    and only while the lock is still the one seen: a taker with a stale view never unlocks the
+    lock another taker just put there. The reason is read back after the lock."""
+    try:
+        with _creation_lock(cwd):
+            registered, current = _lock_of(cwd, path)
+            if not registered or current != locked:
+                return False
+            if current is not None and not _unlock(cwd, path):
+                return False
+            if not _lock(cwd, path, reason):
+                return False
+            return _lock_of(cwd, path)[1] == reason
+    except TimeoutError:
+        return False
 
 
 def free_slot(cwd: str, path: str) -> dict | None:
@@ -302,8 +357,10 @@ def _take(cwd: str, view: dict, cap: int, reason: str, base_sha: str,
         if slot["state"] == "free" and _claim(cwd, slot["path"], slot["locked"], reason):
             if _dirty(slot["path"]) is False:
                 slot["handoff"] = _move_handoffs(slot["path"], view["primary"])
+                slot["bootstrap"] = _clear_bootstrap(slot["path"])
                 return slot, False, None
-            _unlock(cwd, slot["path"])
+            # Dirty: give it back to the pool still locked, so no cleanup can remove it.
+            _claim(cwd, slot["path"], reason, FREE_REASON)
     failure = None
     try:
         with _creation_lock(cwd):
@@ -333,15 +390,15 @@ def _take(cwd: str, view: dict, cap: int, reason: str, base_sha: str,
                 and _dirty(slot["path"]) is False \
                 and _ignored_left(slot["path"], view["primary"]) == [] \
                 and not processes_in(slot["path"]):
-            # Re-lock under the caller's reason only after the merged holder's lock is gone; a
-            # second session racing here loses at `lock`, never both win.
-            _unlock(cwd, slot["path"])
-            if _lock(cwd, slot["path"], reason):
+            # Swap the merged holder's lock for the caller's only while it is still the one seen;
+            # a second session racing here loses at `_claim`, never both win.
+            if _claim(cwd, slot["path"], slot["locked"], reason):
                 freed.append({"path": slot["path"], "branch": slot["branch"],
                               "spec": slot["holder"].get("spec")})
                 # The previous spec's handoff goes to the primary checkout, never left for the
                 # next spec and never discarded.
                 slot["handoff"] = _move_handoffs(slot["path"], view["primary"])
+                slot["bootstrap"] = _clear_bootstrap(slot["path"])
                 return slot, False, None
     return None, False, failure
 
@@ -438,6 +495,7 @@ def acquire(args) -> int:
                "branch": args.branch, "base": args.base, "start": start, "startSha": base_sha,
                "lock": reason, "freed": freed,
                "handoff": slot.get("handoff", []),
+               "bootstrapCleared": slot.get("bootstrap", []),
                "paths": results or [],
                "linkRefusal": link_refusal, "setup": setup, "eolDrift": drift}
     if stamp:
@@ -446,6 +504,7 @@ def acquire(args) -> int:
              f"branch: {args.branch} from {start} ({base_sha[:12]})"]
     human += [f"freed: {f['path']} (merged {f['branch']})" for f in freed]
     human += [f"handoff moved: {h['from']} -> {h['to']}" for h in slot.get("handoff", [])]
+    human += [f"bootstrap cleared: {rel}" for rel in slot.get("bootstrap", [])]
     human += _link_lines(results or [])
     if link_refusal:
         human.append(f"link refused: {link_refusal.get('message')}")
@@ -479,6 +538,25 @@ def _ignored_left(path: str, primary: str) -> list[str] | None:
         return None
     rules = declared_regenerable(load_config(primary))
     return [e for e in undeclared(path, ignored, rules) if not _collected(e)]
+
+
+def _clear_bootstrap(path: str) -> list[str]:
+    """Delete the per-user bootstrap files `cq deploy` generated in the slot's ignored
+    `.quenching/bootstrap/`: a previous branch's copy reads as drift to `cq deploy --check`, while
+    an absent one does not, and `cq deploy --write` regenerates it. Only those regular files, and
+    the folder only once empty."""
+    from quenching.deploy.bootstrap import DIR, FILES
+
+    cleared = []
+    for rel in FILES:
+        target = os.path.join(path, *rel.split("/"))
+        if os.path.isfile(target) and not _is_link(target):
+            os.remove(target)
+            cleared.append(rel)
+    folder = os.path.join(path, *DIR.split("/"))
+    if cleared and os.path.isdir(folder) and not _is_link(folder) and not os.listdir(folder):
+        os.rmdir(folder)
+    return cleared
 
 
 def _move_handoffs(path: str, primary: str) -> list[dict]:
@@ -590,6 +668,25 @@ def reclaim_evidence(cwd: str, slot: dict, remote: str, base: str, rules: list[s
             "ignored": ignored, "processes": processes}
 
 
+def _holder_changed(cwd: str, seen: dict, args) -> str | None:
+    """Why the slot no longer is the one this release was asked to give back, read fresh under
+    the pool mutex: its lock or branch moved since `seen`, or it does not match the `--branch` /
+    `--spec` the caller expects. None when it still is."""
+    want = os.path.realpath(seen["path"])
+    now = next((s for s in survey(cwd)["slots"] if os.path.realpath(s["path"]) == want), None)
+    if now is None:
+        return "the slot is no longer registered"
+    if (now["locked"], now["branch"]) != (seen["locked"], seen["branch"]):
+        return f"its lock or branch changed since it was read (now {now['branch'] or 'detached'})"
+    if args.path and args.branch and now["branch"] != args.branch:
+        return f"it holds {now['branch'] or 'no branch'}, not the expected {args.branch}"
+    expected = getattr(args, "spec", None)
+    holder = now["holder"]
+    if expected and holder and holder["spec"] != str(expected):
+        return f"its lock names {holder['spec']}, not the expected {expected}"
+    return None
+
+
 def release(args) -> int:
     """Detach a clean slot at the remote base and re-lock it as free; `branch -d` its branch
     when merged.
@@ -638,14 +735,24 @@ def release(args) -> int:
     if refusal or base_sha is None:
         return refuse(refusal or {"code": "git-worktree-ref-invalid",
                                   "message": f"the base does not resolve: {base}"}, args.json)
-    payload["handoff"] = _move_handoffs(path, view["primary"])
-    code, _out, err = _git_run(path, *SAFE, "switch", "--detach", base_sha)
-    if code != 0:
-        payload["message"] = f"git switch --detach failed in {path}: {err.strip()}"
-        emit(args.json, payload, payload["message"])
-        return FINDINGS
-    _unlock(cwd, path)
-    payload["freeLock"] = _lock(cwd, path, FREE_REASON)
+    try:
+        with _creation_lock(cwd):
+            changed = _holder_changed(cwd, slot, args)
+            if changed:
+                return refuse({"code": "git-worktree-release-holder-changed", "path": path,
+                               "slot": slot["n"], "message": f"{path}: {changed}; the slot "
+                               "belongs to another holder now and is left as it is"}, args.json)
+            payload["handoff"] = _move_handoffs(path, view["primary"])
+            code, _out, err = _git_run(path, *SAFE, "switch", "--detach", base_sha)
+            if code != 0:
+                payload["message"] = f"git switch --detach failed in {path}: {err.strip()}"
+                emit(args.json, payload, payload["message"])
+                return FINDINGS
+            _unlock(cwd, path)
+            payload["freeLock"] = _lock(cwd, path, FREE_REASON)
+    except TimeoutError as exc:
+        return refuse({"code": "git-worktree-slots-lock-timeout", "path": path,
+                       "message": f"{exc} — retry the release"}, args.json)
     payload.update(ok=True, released=True, base=start)
     tip = _commit(cwd, f"refs/heads/{branch}") if branch else None
     if tip and _run(cwd, "merge-base", "--is-ancestor", tip, base_sha)[0] == 0:
@@ -709,7 +816,9 @@ def slots(args) -> int:
                "slots": [{"slot": s["n"], "path": s["path"], "state": s["state"],
                           "branch": s["branch"], "holder": s["holder"], "lock": s["locked"]}
                          for s in view["slots"]],
-               "others": [{"path": o["path"], "branch": o["branch"], "kind": o["kind"]}
+               "others": [{"path": o["path"], "branch": o["branch"], "kind": o["kind"],
+                           **({"migrate": migrate_hint(o["path"])}
+                              if o["kind"] == "opencode" else {})}
                           for o in view["others"]]}
     human = [f"slots: {payload['count']} of {cap['max']} ({len(held)} held, "
              f"{payload['free']} free; floor {cap['min']})"]
@@ -718,7 +827,9 @@ def slots(args) -> int:
         human.append(f"  slot {s['n']:<3} {s['state']:<5} {s['branch'] or '(detached)'}"
                      + (f"  — {who.get('spec')} · {who.get('session')} · {who.get('date')}"
                         if who else ""))
-    for o in view["others"]:
+    for o in payload["others"]:
         human.append(f"  {o['kind']:<9} {o['path']}  {o['branch'] or '(detached)'}  (not counted)")
+        if "migrate" in o:
+            human.append(f"    migrate: {o['migrate']}")
     emit(args.json, payload, "\n".join(human))
     return 0

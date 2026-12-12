@@ -35,6 +35,7 @@ import importlib
 import json
 import os
 import re
+import sys
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
 
@@ -166,9 +167,22 @@ def _show(args: dict) -> list[str]:
     return argv + (["--full"] if full else [])
 
 
+def _headings(args: dict) -> str | None:
+    """`headings` as the CLI's one comma-separated argument, given a string or a list of headings."""
+    value = args.get("headings")
+    if not isinstance(value, list):
+        return _text(args, "headings")
+    if len(value) > MAX_SECTIONS:
+        raise ToolArgs(f"`headings` takes at most {MAX_SECTIONS} headings")
+    items = [_text({"headings": item}, "headings", True) for item in value]
+    if any("," in item for item in items):
+        raise ToolArgs("a heading in the `headings` list cannot carry a comma")
+    return ",".join(items) or None
+
+
 def _section(args: dict) -> list[str]:
     argv = ["section", _id(args, "spec", True)]
-    headings, moment = _text(args, "headings"), _choice(args, "moment", MOMENTS)
+    headings, moment = _headings(args), _choice(args, "moment", MOMENTS)
     if bool(headings) == bool(moment):
         raise ToolArgs("give exactly one of `headings` or `moment`")
     if headings:
@@ -254,10 +268,12 @@ TOOLS: dict[str, tuple] = {
                                           "maxItems": 20},
                  "full": {"type": "boolean"}}, ["spec"]), _show, None),
     "specs_section": (
-        "Read spec sections: `headings` (comma-separated canonical headings) or `moment` "
-        "(decision, build, close); `scope` narrows ## Handoff. An answer above the ceiling is cut "
-        "and flagged `truncated`.",
-        _schema({"spec": SPEC, "headings": {"type": "string"},
+        "Read spec sections: `headings` (a list of canonical headings, or one comma-separated "
+        "string) or `moment` (decision, build, close); `scope` narrows ## Handoff. An answer "
+        "above the ceiling is cut and flagged `truncated`.",
+        _schema({"spec": SPEC, "headings": {"type": ["string", "array"],
+                                            "items": {"type": "string"},
+                                            "maxItems": MAX_SECTIONS},
                  "moment": {"type": "string", "enum": list(MOMENTS)},
                  "scope": {"type": "string", "enum": list(SCOPES)}}, ["spec"]), _section, None),
     "specs_next": (
@@ -594,11 +610,67 @@ COVERS: dict[str, tuple[str, ...]] = {
 }
 
 
+REPAIR = ("reload the MCP server (a deploy made after it started leaves its loaded modules older "
+          "than the files on disk); if it persists, redeploy with `cq deploy --target <repo> "
+          "--write` from the quenching checkout. Meanwhile the same verb answers through "
+          "`.agents/quenching/bin/cq specs … --json`")
+
+
+def core_failure(exc: Exception) -> dict:
+    """The payload of a runtime that raised: the class and the message, and on an import the
+    step that repairs it."""
+    payload = {"ok": False, "code": "mcp-core-failure",
+               "message": f"{type(exc).__name__}: {exc}"}
+    if isinstance(exc, ImportError):
+        payload["repair"] = REPAIR
+    return payload
+
+
+_HEALTH: list[dict] | None = None
+
+
+def probe(stderr=None) -> list[dict]:
+    """Import what the specs tools reach — the specs CLI and each `COVERS` verb's module — and
+    keep the failures, one `{module, error, repair}` each; every failure goes to `stderr` when
+    given. Resolving the verbs pins their modules in this process."""
+    global _HEALTH
+    failures = []
+    try:
+        cli = importlib.import_module("quenching.specs.commands.cli")
+    except Exception as exc:  # named, never swallowed
+        failures.append(("quenching.specs.commands.cli", exc))
+    else:
+        for verb in dict.fromkeys(path[0] for path in COVERS.values()):
+            try:
+                cli.DISPATCH[verb]
+            except Exception as exc:  # one broken verb never hides another
+                target = dict.__getitem__(cli.DISPATCH, verb)
+                module = target.partition(":")[0] if isinstance(target, str) else verb
+                failures.append((module, exc))
+    _HEALTH = [{"module": module, "error": f"{type(exc).__name__}: {exc}", "repair": REPAIR}
+               for module, exc in failures]
+    for failure in _HEALTH if stderr is not None else ():
+        print(f"quenching mcp: specs tools cannot run — {failure['module']}: "
+              f"{failure['error']}; {REPAIR}", file=stderr)
+    return _HEALTH
+
+
+def health() -> list[dict]:
+    """The startup probe's failures; probed now when nothing probed yet."""
+    return _HEALTH if _HEALTH is not None else probe()
+
+
 def run_core(argv: list[str], root: str,
              stdin: str | None = None) -> tuple[int, dict | None, str]:
-    """The CLI verb, in this process, with its output captured: `(exit code, payload, stderr)`."""
-    from quenching.specs.commands import cli       # lazy: cli mounts this module's `cmd_mcp`
-    code, out, err = server.dispatch(cli.main, ["--root", root, *argv, "--json"], stdin)
+    """The CLI verb, in this process, with its output captured: `(exit code, payload, stderr)`.
+
+    A runtime that raises (a module that does not import) is this call's refusal, never the
+    protocol's `internal error`."""
+    try:
+        from quenching.specs.commands import cli   # lazy: cli mounts this module's `cmd_mcp`
+        code, out, err = server.dispatch(cli.main, ["--root", root, *argv, "--json"], stdin)
+    except Exception as exc:  # named in the payload, never swallowed
+        return 2, core_failure(exc), ""
     try:
         payload = json.loads(out)
     except ValueError:
@@ -991,6 +1063,10 @@ class _Surface:
     def read_resource(uri, root):
         return read_resource(uri, root)
 
+    @staticmethod
+    def health():
+        return health()
+
 
 SURFACE = _Surface()
 
@@ -1013,5 +1089,6 @@ def cmd_mcp(args, root: str, out) -> int:
     # resolves its verbs, so the static import graph the affected-test selector reads does not
     # tie every catalog consumer to the epic reader.
     importlib.import_module("quenching.specs.commands.epic").remember_merged()
+    probe(sys.stderr)
     from quenching.mcp import grouped   # lazy: the grouped surface imports the catalog
     return server.run_stdio(root, grouped.GroupedSurface(SURFACE))

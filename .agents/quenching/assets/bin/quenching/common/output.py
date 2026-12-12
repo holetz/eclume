@@ -55,6 +55,56 @@ class CQArgumentParser(NoAbbrevParser):
         self.exit(USAGE, f"{self.prog}: error: {message}\n")
 
 
+def _positionals(tokens: list[str], parser: argparse.ArgumentParser) -> list[str]:
+    """The positional tokens of `tokens`, skipping each option of `parser` and its value."""
+    found, index = [], 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            return found + tokens[index + 1:]
+        if token.startswith("-") and len(token) > 1:
+            action = parser._option_string_actions.get(token.split("=", 1)[0])
+            if action is not None and action.nargs != 0 and "=" not in token:
+                index += 1
+        else:
+            found.append(token)
+        index += 1
+    return found
+
+
+def fold_option(argv: list[str], parser: argparse.ArgumentParser, verbs, flag: str) -> list[str]:
+    """`argv` with `flag V` (or `flag=V`) after one of `verbs` moved into that verb's first
+    positional, so a caller may pass the id either way to a verb that takes it positionally.
+    The same value given both ways counts once; two different values refuse as a usage error."""
+    index = 0
+    while index < len(argv) and argv[index].startswith("-"):
+        action = parser._option_string_actions.get(argv[index].split("=", 1)[0])
+        index += 2 if action is not None and action.nargs != 0 and "=" not in argv[index] else 1
+    if index >= len(argv) or argv[index] not in verbs:
+        return argv
+    verb, tail = verbs[argv[index]], argv[index + 1:]
+    values, rest, at = [], [], 0
+    while at < len(tail):
+        if tail[at] == flag and at + 1 < len(tail):
+            values.append(tail[at + 1])
+            at += 2
+            continue
+        if tail[at].startswith(flag + "="):
+            values.append(tail[at][len(flag) + 1:])
+        else:
+            rest.append(tail[at])
+        at += 1
+    if not values:
+        return argv
+    given = _positionals(rest, verb)
+    slots = sum(1 for a in verb._actions if not a.option_strings)
+    if len(set(values)) > 1 or (given and given[0] != values[0] and len(given) >= slots):
+        verb.error(f"the {flag.lstrip('-')} was given twice and differs "
+                   f"({', '.join([*given[:1], *values])})")
+    head = argv[:index + 1]
+    return head + rest if given and given[0] == values[0] else head + [values[0], *rest]
+
+
 def emit(as_json: bool, obj: dict, human: str, prefix: str = "") -> None:
     """One payload, two renderings, chosen by the caller and never by the payload.
 

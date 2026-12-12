@@ -25,15 +25,12 @@
     capture: "write", reorder: "write", push: "write", sessions: "write", chat: "write",
     modules: "modules", settings: "settings", guide: "top", spec: "board" };
 
-  /* Every screen that shows the open project's data says how to change the project. */
-  const SWITCH = " Ctrl+K (⌘K no Mac) abre o seletor para trocar de projeto.";
-
   const SCREENS = [
-    ["board", "Quadro", "As specs em colunas por etapa. Abra uma para ler as seções, escrever uma seção, registrar uma descoberta ou aprovar." + SWITCH],
-    ["list", "Ranking", "A ordem em que as specs devem ser feitas, com o motivo de cada posição." + SWITCH],
-    ["human", "Decidir", "O que espera uma decisão sua: specs prontas para aprovar e perguntas abertas. O número no menu é o tamanho da fila." + SWITCH],
-    ["epics", "Épicos", "Cada épico com o avanço dos seus membros." + SWITCH],
-    ["gantt", "Gantt", "A agenda das specs no tempo, com o caminho crítico destacado." + SWITCH],
+    ["board", "Quadro", "As specs em colunas por etapa. Abra uma para ler as seções, escrever uma seção, registrar uma descoberta ou aprovar."],
+    ["list", "Ranking", "A ordem em que as specs devem ser feitas, com o motivo de cada posição."],
+    ["human", "Decidir", "O que espera uma decisão sua: specs prontas para aprovar e perguntas abertas. O número no menu é o tamanho da fila."],
+    ["epics", "Épicos", "Cada épico com o avanço dos seus membros."],
+    ["gantt", "Gantt", "A agenda das specs no tempo, com o caminho crítico destacado."],
     ["capture", "Capturar", "Registra um problema novo como spec capturada. Só o Problema é obrigatório."],
     ["reorder", "Reordenar", "Muda a ordem do ranking e grava a nova ordem."],
     ["push", "Enviar", "Envia o store de specs ao remoto, no mesmo caminho do terminal."],

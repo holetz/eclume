@@ -11,7 +11,8 @@ import json
 
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, read_one
-from quenching.specs.parse.fields import (scalar_break, set_frontmatter_key,
+from quenching.specs.parse.fields import (drop_frontmatter_record, scalar_break,
+                                          set_frontmatter_key,
                                           set_frontmatter_record, set_frontmatter_title)
 from quenching.specs.parse.records import record_keys
 from quenching.specs.schema import (DEFAULT_VERIFICATION, MERGE_NO_PR_STRATEGIES,
@@ -350,7 +351,12 @@ def cmd_record(args, root: str, out: Emitter) -> int:
     # The schema's field order, so a record reads the same however it was assembled and a
     # re-stamp never reshuffles what a human wrote.
     ordered = {k: merged[k] for k in fields if k in merged}
-    backend.write_spec(info, set_frontmatter_record(info["text"], args.name, ordered))
+    text = set_frontmatter_record(info["text"], args.name, ordered)
+    if supersede is not None:
+        # A rebuilt branch carries a new diff: the old head's review signature does not cover it,
+        # so the conclude reads the diff again and re-stamps `reviewed`.
+        text = drop_frontmatter_record(text, "reviewed")
+    backend.write_spec(info, text)
     out.emit(args.json,
              {"ok": True, "id": info["id"], "record": args.name, "value": ordered},
              f"{info['id']} — {args.name}: "

@@ -74,7 +74,7 @@ CATALOG: dict[str, Row] = {
             "history diff", "audit", "stale", "pr probe", "pr view", "pr checks"),
     # `--probe-claims` writes a ref to the remote: a read grant never reaches it.
     "git_preflight": Row("git", ("preflight",), "read", False, frozenset({"probe_claims"})),
-    **_rows("git", "write", "commit", "worktree link", "worktree add", "specs"),
+    **_rows("git", "write", "commit", "worktree link", "worktree add", "specs", "workarea"),
     **_rows("git", "external", "push", "pr create", "pr record"),
     # `spec` stamps the `merge` record once the PR merged, as the CLI's `--spec` does: the
     # record is not a gated decision (the approval already covers the close-out).
@@ -245,11 +245,14 @@ def _declares(parser: argparse.ArgumentParser, flag: str) -> bool:
 
 
 def _arguments(verb: Verb) -> list[argparse.Action]:
+    # The positional `spec_id` is the CLI's alias of `--spec` (one id, two shapes); the tool
+    # publishes `spec` alone, so a schema never carries the same argument twice.
+    alias = {"spec_id"} if _declares(verb.parser, "--spec") else set()
     return [a for a in verb.parser._actions
             if not isinstance(a, (argparse._HelpAction, argparse._VersionAction,
                                   argparse._SubParsersAction))
             and a.dest not in SERVER_OWNED and a.dest not in verb.fixed
-            and a.dest not in verb.hidden and _serves(a, verb.fixed)]
+            and a.dest not in verb.hidden and a.dest not in alias and _serves(a, verb.fixed)]
 
 
 def _scalar(action: argparse.Action) -> dict:
@@ -432,6 +435,30 @@ def _check(action: argparse.Action, value):
             raise ToolArgs(f"`{action.dest}` cannot start with `-`")
 
 
+_INTEGER_TEXT = re.compile(r"-?[0-9]+")
+_NUMBER_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+def _coerce(action: argparse.Action, value):
+    """A client that hands a numeric argument over as decimal text (`"5"`) is read as the number
+    the schema declares; anything else is left for `_check` to refuse."""
+    prop = _property(action)
+    item = prop.get("items", prop)
+
+    def one(text):
+        if not isinstance(text, str):
+            return text
+        if item["type"] == "integer" and _INTEGER_TEXT.fullmatch(text):
+            return int(text)
+        if item["type"] == "number" and _NUMBER_TEXT.fullmatch(text):
+            return float(text) if "." in text else int(text)
+        return text
+
+    if prop["type"] == "array" and isinstance(value, list):
+        return [one(v) for v in value]
+    return one(value)
+
+
 def argv(row: Row, args: dict, root: str) -> tuple[list[str], bool]:
     """`(cq argv, answers in JSON)` for one call. Raises `ToolArgs` on any argument the schema
     does not admit; nothing in `args` is passed through unchecked."""
@@ -455,7 +482,7 @@ def argv(row: Row, args: dict, root: str) -> tuple[list[str], bool]:
             elif _required(action):
                 raise ToolArgs(f"`{dest}` is required")
             continue
-        value = args[dest]
+        value = _coerce(action, args[dest])
         _check(action, value)
         if action.dest in SPEC_ID_DESTS and isinstance(value, int):
             value = str(value)

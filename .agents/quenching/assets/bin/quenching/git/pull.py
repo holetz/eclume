@@ -44,6 +44,7 @@ from quenching.specs.commands.output import Emitter, read_one
 from quenching.git.pr import normalize_azure_pull_request
 from quenching.git.push import _specs_note, boards_gate
 from quenching.specs.commands.push import sync_store
+from quenching.specs.parse.records import sweep_owed
 from quenching.specs.config import find_repo_root, load_config
 
 PR_URL = re.compile(r"https://[A-Za-z0-9.-]+/[\w.-]+/[\w.-]+/pull/(\d+)")
@@ -373,13 +374,16 @@ def _stamp(spec: str, number: int, url: str) -> dict:
     return {"ok": True, "value": quiet.seen.get("value")}
 
 
-def _spec_vs_head(spec: str, head: str, *, by_name: bool = True) -> dict | None:
+def _spec_vs_head(spec: str, head: str, *, by_name: bool = True,
+                  sweep: bool = False) -> dict | None:
     """Refuse BEFORE any PR exists: the spec must exist and own `head`.
 
     The spec owns the branch its `branch.work` record names; before that record exists, the
     branch name must carry the spec's id (`plan/<id>-<slug>`) unless `by_name` is off, as in
     `worktree add`, where the convention need not carry the id but a name carrying ANOTHER spec's
-    id is still refused. `None` means the pair is fine."""
+    id is still refused. With `sweep`, a spec whose archive would refuse `sp-unswept` is refused
+    here too, while the conclude that owes the `swept` record is still running (spec 2313).
+    `None` means the pair is fine."""
     quiet = _Quiet()
     backend, err = open_backend(find_repo_root(os.getcwd()))
     info, err2 = (None, err) if err else read_one(backend, spec, quiet)
@@ -400,6 +404,12 @@ def _spec_vs_head(spec: str, head: str, *, by_name: bool = True) -> dict | None:
         return {"code": "git-pr-spec-head-mismatch",
                 "message": f"spec {sid} does not own branch {head}"
                            + (f" (its branch record is {work})" if work else "")}
+    if sweep and sweep_owed(info.get("frontmatter") or {}):
+        return {"code": "git-pr-unswept",
+                "message": f"spec {sid} is approved by orchestrator-forced and carries no `swept` "
+                           "record: finish conclude step 6 with specs_write(verb=\"record\", "
+                           f"spec={sid}, name=\"swept\", fields={{captured, declined, date}}) "
+                           "(`captured=none` when it found nothing), then open the PR"}
     return None
 
 
@@ -567,6 +577,17 @@ def _open_azure(args) -> tuple[int, str, dict] | str:
     return number, pr["webUrl"], extra
 
 
+def _is_json(body: str) -> bool:
+    """True when the whole body is a JSON object or array — a pasted tool payload, never markdown."""
+    text = body.strip()
+    if text[:1] not in ("{", "["):
+        return False
+    try:
+        return isinstance(json.loads(text), (dict, list))
+    except ValueError:
+        return False
+
+
 def _create(args) -> int:
     cwd = os.getcwd()
     for label, value in (("base", args.base), ("head", args.head)):
@@ -586,7 +607,7 @@ def _create(args) -> int:
         return refuse({"code": "git-pr-work-item-invalid",
                        "message": "--work-item must be positive"}, args.json)
     if args.spec:
-        bad = _spec_vs_head(args.spec, args.head)
+        bad = _spec_vs_head(args.spec, args.head, sweep=True)
         if bad:
             return refuse(bad, args.json)
     if args.body == "-":
@@ -598,6 +619,12 @@ def _create(args) -> int:
                        "message": "the PR body is empty: pass --body, or --spec of a spec "
                                   "that carries a Problem, Proposal, Impact or Validation "
                                   "section; a PR is never opened without a description"},
+                      args.json)
+    if _is_json(args.body):
+        return refuse({"code": "git-pr-body-json",
+                       "message": "the PR body is a JSON value, not markdown: build it from "
+                                  "the `body` field of each section (`## <heading>` then its "
+                                  "text), or pass --spec without --body for the default body"},
                       args.json)
     if provider == "azure-boards":
         at = next((flag for flag, value in (("--title", args.title), ("--description", args.body),

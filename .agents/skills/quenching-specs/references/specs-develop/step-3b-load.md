@@ -20,7 +20,7 @@ commands together, every stage at once:
 ```text
 components_read(verb="read", path=".agents/quenching/references/specs-develop/questions.md", sections=["§Compose", "§Approval"])   # + "§Refine" where refine runs,
                                                     # + "§Who answers", + "§Gathering the evidence"
-specs_read(verb="section", spec=<id>, headings=<every heading this pass reads or writes>)   # the union, once
+specs_read(verb="section", spec=<id>, headings=["Problem", "Design", …])   # the union of every heading this pass reads or writes, once
 ```
 
 | Stage | Spec sections it reads or writes |
