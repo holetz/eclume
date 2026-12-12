@@ -24,6 +24,11 @@ def embeddings_key(recording_id: str, revision: int) -> str:
     return f"recordings/{recording_id}/r{revision}/speaker_embeddings.json"
 
 
+def listening_key(recording_id: str, revision: int) -> str:
+    """Bucket key of the revision's listening rendition (`listening.py`)."""
+    return f"recordings/{recording_id}/r{revision}/listening.ogg"
+
+
 def sha256_file(path: Path) -> str:
     """File hash in the contract format (`sha256:<hex>`)."""
     digest = hashlib.sha256()
@@ -64,3 +69,7 @@ class ArtifactStore:
         """Write a UTF-8 JSON, overwriting (reprocessing the same revision overwrites)."""
         body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
         self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType="application/json")
+
+    def put_file(self, key: str, path: Path, content_type: str) -> None:
+        """Upload a file with its content type, overwriting (reprocessing the same revision overwrites)."""
+        self.client.upload_file(str(path), self.bucket, key, ExtraArgs={"ContentType": content_type})
