@@ -181,6 +181,10 @@ class FakeWhisperX:
         self.calls.append(("assign_word_speakers", fill_nearest))
         for seg, speaker in zip(result["segments"], ["SPEAKER_01", "SPEAKER_00"], strict=True):
             seg["speaker"] = speaker
+        for word, speaker in zip(
+            result["segments"][0]["words"], ["SPEAKER_01", "SPEAKER_01", "SPEAKER_00"], strict=True
+        ):
+            word["speaker"] = speaker
         return result
 
     def diarize_module(self) -> types.ModuleType:
@@ -293,6 +297,15 @@ def test_full_pipeline_with_diarization_and_embeddings(fake: FakeWhisperX):
     assert second.words[1].start is None
     assert second.words[2].score is None  # NaN becomes absence
     assert [s for s, _ in stages] == ["asr", "asr", "align", "diarize", "diarize", "embed"]
+
+
+def test_words_keep_the_speaker_assign_word_speakers_wrote(fake: FakeWhisperX):
+    result = engine().transcribe(AUDIO, EngineOptions())
+
+    first, second = result.segments
+    assert [w.speaker for w in first.words] == ["SPEAKER_01", "SPEAKER_01", "SPEAKER_00"]
+    assert first.speaker == "SPEAKER_01"
+    assert [w.speaker for w in second.words] == [None, None, None]
 
 
 def test_without_token_degrades_to_one_speaker(fake: FakeWhisperX):
