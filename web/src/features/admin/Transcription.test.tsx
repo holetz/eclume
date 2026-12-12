@@ -56,6 +56,12 @@ describe('Transcription', () => {
     expect(within(language).getByRole('group', { name: 'Idiomas (100)' })).toBeInTheDocument()
     expect(screen.getByLabelText('Tipo de computação')).toHaveValue('int8_float16')
     expect(within(screen.getByLabelText('Tipo de computação')).queryByText(/^float16/)).not.toBeInTheDocument()
+    const decoding = screen.getByLabelText('Decodificação')
+    expect(decoding).toHaveValue('batched')
+    expect(within(decoding).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Em lote (padrão)',
+      'Sequencial, com recuo',
+    ])
     // Diarization moved off this screen.
     expect(screen.queryByLabelText(/locutores/)).not.toBeInTheDocument()
     const form = screen.getByRole('form', { name: 'Configuração de transcrição' })
@@ -67,6 +73,7 @@ describe('Transcription', () => {
     await userEvent.selectOptions(model, 'large-v3')
     await userEvent.selectOptions(language, 'en')
     await userEvent.type(screen.getByLabelText('Lote do ASR'), '2')
+    await userEvent.selectOptions(decoding, 'sequential')
     expect(save).toBeEnabled()
     await userEvent.click(save)
     expect(await screen.findByText('Configuração salva.')).toBeInTheDocument()
@@ -81,6 +88,7 @@ describe('Transcription', () => {
       default_language: 'en',
       fallback_model: 'medium',
       endpoint_url: null,
+      decoding: 'sequential',
     })
   })
 

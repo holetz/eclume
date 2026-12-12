@@ -47,6 +47,12 @@ export const COMPUTE_TYPES: readonly Option[] = [
   option('float32', () => i18n.t('admin:option.computeType.float32')),
 ]
 
+// The ASR decoding of meetings; batched is the default, sequential costs about 20% more GPU time.
+export const DECODING_MODES: readonly Option[] = [
+  option('batched', () => i18n.t('admin:option.decoding.batched')),
+  option('sequential', () => i18n.t('admin:option.decoding.sequential')),
+]
+
 export const DENOISE_METHODS: readonly Option[] = [raw('rnnoise', 'RNNoise'), raw('afftdn')]
 
 /** What a provider is for (`used_for`); each purpose has a single provider. */

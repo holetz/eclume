@@ -203,6 +203,9 @@ const admin = {
     batchHint: 'Empty: by the free VRAM.',
     fallback: 'Fallback model',
     fallbackHint: 'Used if VRAM runs out even with batch 1.',
+    decoding: 'Decoding',
+    decodingHint:
+      'Batched is the default. Sequential re-decodes a passage that comes out repeated or empty, and takes about 20% longer.',
     speakers: 'Speaker separation and identification are in <speakers>Speakers</speakers>.',
   },
   agents: {
@@ -270,6 +273,10 @@ const admin = {
     computeType: {
       int8_float16: 'int8_float16 (recommended on the GTX 1660)',
       float32: 'float32 (more VRAM)',
+    },
+    decoding: {
+      batched: 'Batched (default)',
+      sequential: 'Sequential, with fallback',
     },
     purpose: {
       summaries: 'Summaries',

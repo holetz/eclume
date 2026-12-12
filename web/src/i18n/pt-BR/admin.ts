@@ -206,6 +206,9 @@ const admin: Catalog<typeof en> = {
     batchHint: 'Vazio: pela VRAM livre.',
     fallback: 'Modelo de recuo',
     fallbackHint: 'Usado se faltar VRAM mesmo com lote 1.',
+    decoding: 'Decodificação',
+    decodingHint:
+      'Em lote é o padrão. A sequencial decodifica de novo um trecho que sai repetido ou vazio, e leva cerca de 20% a mais.',
     speakers: 'A separação e a identificação de locutores ficam em <speakers>Locutores</speakers>.',
   },
   agents: {
@@ -273,6 +276,10 @@ const admin: Catalog<typeof en> = {
     computeType: {
       int8_float16: 'int8_float16 (recomendado na GTX 1660)',
       float32: 'float32 (mais VRAM)',
+    },
+    decoding: {
+      batched: 'Em lote (padrão)',
+      sequential: 'Sequencial, com recuo',
     },
     purpose: {
       summaries: 'Resumos',
