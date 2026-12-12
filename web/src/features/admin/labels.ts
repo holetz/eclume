@@ -47,13 +47,14 @@ export const COMPUTE_TYPES: readonly Option[] = [
   option('float32', () => i18n.t('admin:option.computeType.float32')),
 ]
 
-// The ASR decoding of meetings; batched is the default, sequential costs about 20% more GPU time.
+// The ASR decoding of meetings; sequential is the default and takes about 23% more time per whole job than batched.
 export const DECODING_MODES: readonly Option[] = [
   option('batched', () => i18n.t('admin:option.decoding.batched')),
   option('sequential', () => i18n.t('admin:option.decoding.sequential')),
 ]
 
-// Whether the account's people names go to the ASR as hotwords; `auto` sends them only under a decoder that recovers.
+// Whether the account's people names go to the ASR as hotwords; `off` is the default, `auto` sends them only under a
+// decoder that recovers.
 export const PEOPLE_HOTWORDS: readonly Option[] = [
   option('auto', () => i18n.t('admin:option.peopleHotwords.auto')),
   option('on', () => i18n.t('admin:option.peopleHotwords.on')),

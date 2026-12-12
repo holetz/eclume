@@ -208,10 +208,10 @@ const admin: Catalog<typeof en> = {
     fallbackHint: 'Usado se faltar VRAM mesmo com lote 1.',
     decoding: 'Decodificação',
     decodingHint:
-      'Em lote é o padrão. A sequencial decodifica de novo um trecho que sai repetido ou vazio, e leva cerca de 20% a mais.',
+      'Sequencial é o padrão: decodifica de novo um trecho que sai repetido ou vazio, e um trabalho inteiro leva cerca de 23% a mais que em lote.',
     peopleHotwords: 'Nomes de pessoas como dicas',
     peopleHotwordsHint:
-      'Os nomes de Pessoas vão ao ASR como dicas (hotwords). Automático só os envia com a decodificação sequencial, que recupera um trecho que a dica descarrila; o glossário do tipo de agenda corrige as grafias depois da transcrição de todo modo.',
+      'Os nomes de Pessoas vão ao ASR como dicas (hotwords). Nunca é o padrão. Automático só os envia com a decodificação sequencial, que recupera um trecho que a dica descarrila; o glossário do tipo de agenda corrige as grafias depois da transcrição de todo modo.',
     speakers: 'A separação e a identificação de locutores ficam em <speakers>Locutores</speakers>.',
   },
   agents: {
@@ -286,13 +286,13 @@ const admin: Catalog<typeof en> = {
       float32: 'float32 (mais VRAM)',
     },
     decoding: {
-      batched: 'Em lote (padrão)',
-      sequential: 'Sequencial, com recuo',
+      batched: 'Em lote',
+      sequential: 'Sequencial, com recuo (padrão)',
     },
     peopleHotwords: {
-      auto: 'Automático (padrão)',
+      auto: 'Automático',
       on: 'Sempre',
-      off: 'Nunca',
+      off: 'Nunca (padrão)',
     },
     purpose: {
       summaries: 'Resumos',
