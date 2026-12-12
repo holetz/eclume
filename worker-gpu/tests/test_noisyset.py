@@ -10,7 +10,8 @@ import math
 import shutil
 import subprocess
 from array import array
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,9 +27,6 @@ from eclume_worker.noisyset import (
     parse_recipe,
     trim_silence,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 SHA = "ab" * 32
 
@@ -297,3 +295,33 @@ def test_fetch_reads_the_range_from_a_local_copy(tmp_path: Path):
     assert fetch("https://example.test/dir/clips.tar", 10, 19, {"clips.tar": copy_}) == bytes(range(10, 20))
     with pytest.raises(BuildError, match="got"):
         fetch("https://example.test/dir/clips.tar", 95, 120, {"clips.tar": copy_})
+
+
+RECIPE = Path(__file__).parent / "fixtures" / "noisy-set" / "recipe.json"
+ITEMS = ["control", "rumble", "hiss", "noisy-stretches", "far-speaker", "short-turns"]
+
+
+def test_the_committed_recipe_parses_and_every_source_is_cc0():
+    recipe = parse_recipe(json.loads(RECIPE.read_text(encoding="utf-8")))
+    assert [item.id for item in recipe.items] == ITEMS
+    assert {source.license for source in recipe.sources.values()} == {"CC0-1.0"}
+    assert all(
+        source.url.startswith("https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/")
+        for source in recipe.sources.values()
+    )
+
+
+def test_the_committed_recipe_has_two_speakers_per_item_and_generated_noise_only():
+    recipe = parse_recipe(json.loads(RECIPE.read_text(encoding="utf-8")))
+    for item in recipe.items:
+        assert {recipe.sources[turn.source].speaker for turn in item.turns} == {"A", "B"}
+        assert (item.noise is None) == (item.id == "control")
+    far = next(item for item in recipe.items if item.id == "far-speaker")
+    assert {turn.gain_db for turn in far.turns if recipe.sources[turn.source].speaker == "B"} == {-14.0}
+
+
+def test_a_source_outside_the_allow_list_fails_the_committed_recipe():
+    data = json.loads(RECIPE.read_text(encoding="utf-8"))
+    data["sources"][0]["license"] = "CC-BY-4.0"
+    with pytest.raises(RecipeError, match="allow-list"):
+        parse_recipe(data)

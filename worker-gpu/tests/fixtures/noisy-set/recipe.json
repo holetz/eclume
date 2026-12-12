@@ -1,0 +1,2101 @@
+{
+ "version": 1,
+ "description": "Noisy pt-BR regression set: CC0 Common Voice pt 17.0 clips (fsicoli mirror, pinned revision) mixed with generated noise. Generated, never committed audio.",
+ "sources": [
+  {
+   "id": "cv-19839027",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    39085568,
+    39131884
+   ],
+   "sha256": "31a0767d529251ead6c32031c8f675039bada3875b897f316e4d96b411cc8e01",
+   "text": "O grande pássaro branco roça a água."
+  },
+  {
+   "id": "cv-19372052",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    12950016,
+    12986348
+   ],
+   "sha256": "6ee2198f128b775a70c6d5bce70a0b3c7fb2fc2a4d2fcc33f1ec59239d31ef07",
+   "text": "É o selo mais valioso do mundo."
+  },
+  {
+   "id": "cv-19839054",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    39385600,
+    39417324
+   ],
+   "sha256": "85064434426548dc0398f79c2fe14bda63b75e7876c619c118c766288affbd69",
+   "text": "A verdadeira beleza está dentro."
+  },
+  {
+   "id": "cv-19372064",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    13201920,
+    13241132
+   ],
+   "sha256": "20de6d94225e09aa95c3258246160b4bfd67d2cefe764e1fcb1aa5606029a51e",
+   "text": "A carta dizia que o pagamento estava atrasado."
+  },
+  {
+   "id": "cv-19839053",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    39347200,
+    39384876
+   ],
+   "sha256": "0051b8c04a6f602435ddd78b06f10e21a93a54b28a36c22adf92737ed914ee27",
+   "text": "A economia está tremendo e afetando a China."
+  },
+  {
+   "id": "cv-19372093",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    13451776,
+    13495788
+   ],
+   "sha256": "c0a9de540038caacfc9e2af36b5e30a21cf54017f512a97da108c2af5326cc72",
+   "text": "Porque eu não vivo nem no meu passado nem no meu futuro."
+  },
+  {
+   "id": "cv-20497665",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    58573312,
+    58615980
+   ],
+   "sha256": "2f2425429b6533b12ac538419c1fb751d36db1bb98d21c5ce7ee4700d39653c2",
+   "text": "Nós não sabemos o que está na coisa confusa? você?"
+  },
+  {
+   "id": "cv-20900039",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76680192,
+    76716908
+   ],
+   "sha256": "7dd9d29c3ea57f5f850efa1b5420b814da957ab6541319d8512352f6ed863150",
+   "text": "Então, por que eles deveriam se surpreender quando vêem um?"
+  },
+  {
+   "id": "cv-20497677",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    58730496,
+    58758380
+   ],
+   "sha256": "f74f4caefd84cb9ee892fa595de5386277d67c71ec0a16f9781b8b15e27bfe96",
+   "text": "O que é esse livro que você tem aí?"
+  },
+  {
+   "id": "cv-20900028",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76372480,
+    76408236
+   ],
+   "sha256": "feec70485dff150f201c338cf78b739d06fb10626aca0ef808fd7679a65678fb",
+   "text": "homem surfando em uma onda no oceano"
+  },
+  {
+   "id": "cv-20497679",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    58802176,
+    58830636
+   ],
+   "sha256": "29450494d91b841da17b36dc0eaf7bdd811e6da3409d01bf455988c234747758",
+   "text": "Onde é essa cidade?"
+  },
+  {
+   "id": "cv-20900030",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76441600,
+    76472172
+   ],
+   "sha256": "773d04cb51ce28463dbe54cdadb9c92baadc46f7d896cc3d0cf3f67742eed695",
+   "text": "Conteúdo sugerido pelo algoritmo."
+  },
+  {
+   "id": "cv-20497697",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    58968576,
+    58995308
+   ],
+   "sha256": "57fd2c1c9a963cead3a2a8ad2b039f56b60e87bb491b088e551b176c98f5f84a",
+   "text": "Você sabe o que você vai fazer?"
+  },
+  {
+   "id": "cv-20900033",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76550656,
+    76575852
+   ],
+   "sha256": "156b59ec8b8616a6b771c2e30a9a214983e29d6509245e3068666dc8a08aea05",
+   "text": "Ele não poderia estar errado."
+  },
+  {
+   "id": "cv-20459935",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55451648,
+    55511020
+   ],
+   "sha256": "ea6944a7786d6ea992165c43177e8e683734855351bda8630dc94fea498976d7",
+   "text": "Pequeno avião com hélice girando em piloto de terra visto através das janelas"
+  },
+  {
+   "id": "cv-20900035",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76576768,
+    76614060
+   ],
+   "sha256": "14ad458b3e5b73da0b45fac303715afbd586a44b298c9967d16480c1659ae7eb",
+   "text": "Esmagando a parede de tijolos vermelhos"
+  },
+  {
+   "id": "cv-20459936",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55511552,
+    55580908
+   ],
+   "sha256": "f9710e58602a9eaaecadea9ecb8741be36d70a4c8bfdc5154d8edd4aacf8e447",
+   "text": "Tal momento dipolar oscilante pode trocar energia com uma onda eletromagnética de mesma freqüência."
+  },
+  {
+   "id": "cv-20900037",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76636160,
+    76679596
+   ],
+   "sha256": "e396ff00daa039487e91c1648f95bd0e7bdb797eb1ef6ed35ec244c0c1140949",
+   "text": "Ele também é o curinga mais bem-humorado na presença do governador."
+  },
+  {
+   "id": "cv-20459938",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55622656,
+    55663212
+   ],
+   "sha256": "99ec535b4131d50b595d5a987bf1208190cfed6025eea9325e3d3381e4ed807b",
+   "text": "Se você não parar de me seguir, vou chamar a polícia."
+  },
+  {
+   "id": "cv-20900040",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76717568,
+    76766764
+   ],
+   "sha256": "ccaeb4a90fcee34a19a97ad78c1fc0a27680c52d623cb8b4f438b0c8024b2c72",
+   "text": "Se você quer perder um amigo, ele fala sobre política para ele."
+  },
+  {
+   "id": "cv-20459942",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55732736,
+    55762348
+   ],
+   "sha256": "469fef632169599b4fb289b74989c34f5d6961a6e062925785815ae38b7f2334",
+   "text": "A baleia azul é um animal enorme."
+  },
+  {
+   "id": "cv-20900041",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76767744,
+    76805036
+   ],
+   "sha256": "90e96cd79ff4de71540e0e9ead0526a8ebf050e731584eb422239584e81db9df",
+   "text": "Você sabe que eu não contei a ninguém que eu estava vindo aqui."
+  },
+  {
+   "id": "cv-20459943",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55762944,
+    55798892
+   ],
+   "sha256": "ede19e32a2c6e2690960b36edc8a7b927f58f895b25108a3a8abc261b7875bea",
+   "text": "Eu só posso te dizer o que vi."
+  },
+  {
+   "id": "cv-20900043",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76825600,
+    76859436
+   ],
+   "sha256": "6c0aeda0090f86df8196077d98f0afa8d3d7a9ddff5434499c741f7c1ef3170c",
+   "text": "Isso é o que eu pensava também, mas pode não ser verdade."
+  },
+  {
+   "id": "cv-20459945",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55839744,
+    55865132
+   ],
+   "sha256": "29788fd30be12a7ff2aa276d13227aeb7b98dc88709267bbea9e514c3b5db418",
+   "text": "Havia risinhos do fundo."
+  },
+  {
+   "id": "cv-20900046",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76860416,
+    76884268
+   ],
+   "sha256": "80de3d0ab1da8c819e2a222870bb793a280b19bf8bd939021ae7021908fc0102",
+   "text": "Está congelando lá fora!"
+  },
+  {
+   "id": "cv-20459951",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55900160,
+    55926316
+   ],
+   "sha256": "cafac8b480b5c74ea146a924cefffa9e234a3d6b2f7157d176786ced50f34e46",
+   "text": "Este é um médico muito poderoso"
+  },
+  {
+   "id": "cv-20900048",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    76884992,
+    76908268
+   ],
+   "sha256": "ed04ec825e7b85c7231c41e3379206c87fc362565d0c58e705b624b90df6b7ac",
+   "text": "Não vai mudar os hábitos do público"
+  },
+  {
+   "id": "cv-20459952",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    55927296,
+    55974188
+   ],
+   "sha256": "eda2146766ce587eb3a6ac204a10b521d18d1804d7e1efd04ad752ad2b23b6cc",
+   "text": "Dois ciclistas param ao lado do tráfego motorizado em um cruzamento."
+  },
+  {
+   "id": "cv-19369647",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10772480,
+    10826668
+   ],
+   "sha256": "219a4b7ab530ce7781cd3025f8720e7172f96bbc25cc7bb0a2191c8e10b89e4d",
+   "text": "Como o resfriamento lento do estado gasoso quente resulta em cristais puros?"
+  },
+  {
+   "id": "cv-19288312",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    548352,
+    578540
+   ],
+   "sha256": "38f98b40f70fc1d942b13f7dd99c7724715c72bd2f2d1fa1d230c090c48ed9f6",
+   "text": "Quem pode me dizer gentilmente?"
+  },
+  {
+   "id": "cv-19369649",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10827264,
+    10874156
+   ],
+   "sha256": "5d65fd1acbd33542124e5e9b5eb02b0e1c2e95ed5a6ea022f58a6d91d8d54824",
+   "text": "Você contou a eles aquela história engraçada que você me contou ontem?"
+  },
+  {
+   "id": "cv-19288262",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1024,
+    32172
+   ],
+   "sha256": "79761a22a5292c857094885de85aeae2f630cad323bca707ec50a6e39603d319",
+   "text": "Voltando às onze horas"
+  },
+  {
+   "id": "cv-19369675",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    11287552,
+    11330412
+   ],
+   "sha256": "1dd397f4cf086b40d363c1c66b890f69af6d5564fb5355bb50c64807b47cef29",
+   "text": "Você acha que alguma vez encontraremos uma cura para o câncer?"
+  },
+  {
+   "id": "cv-19288263",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    32768,
+    77548
+   ],
+   "sha256": "8a39a9f610af5e6e3496d3ef771a77dbe76115e9bed2fe5af1d1fa5456ccc4f7",
+   "text": "Um galgo vestindo uma jaqueta amarela faz uma corrida"
+  },
+  {
+   "id": "cv-19369685",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    11477504,
+    11514988
+   ],
+   "sha256": "ab2acb8ea9a807387f283fb8d17cc35f25a44e5868a5d9d5dc30fa7e8ae2c2f9",
+   "text": "Você vai no pub esta noite? amor?"
+  },
+  {
+   "id": "cv-19288264",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    78336,
+    107564
+   ],
+   "sha256": "13bd342eaf0d8bda93c8ffa6cb6e9f7c6cf565eeda4ab31d07525d1383451326",
+   "text": "Estou tentando provar isso."
+  },
+  {
+   "id": "cv-19369630",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10299904,
+    10351020
+   ],
+   "sha256": "ec29588b09b7a0d658fcfd5b1274b7c780e2bde522f518f792904c2a8e7a4742",
+   "text": "Um homem que senta-se fazendo chapéus de palha."
+  },
+  {
+   "id": "cv-19288265",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    108544,
+    143340
+   ],
+   "sha256": "3855c0ff002d162c06ca3e2d57bd474f96bfde82cbbbcbc2987a00b6f44dd7cc",
+   "text": "Eu fui influenciado por ele desde que eu era jovem."
+  },
+  {
+   "id": "cv-19369631",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10351616,
+    10399852
+   ],
+   "sha256": "2976ef1fb27722cce96898dc81642f5863862017bf95db21593cfc1f4ae46187",
+   "text": "A semente é necessária para plantar o milho da primavera."
+  },
+  {
+   "id": "cv-19288266",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    143872,
+    184620
+   ],
+   "sha256": "ad45bcee0330713452faecb012956723341af641e34ff3f5422865190a47dde0",
+   "text": "Eles desmontaram? e o alquimista não disse nada."
+  },
+  {
+   "id": "cv-19369632",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10400768,
+    10427884
+   ],
+   "sha256": "311fce474eef72cdec336cd1a029bb85c0f4fa9a278cb8ce4a7e87b8b1a88bc9",
+   "text": "Tudo vai ser cuidado!"
+  },
+  {
+   "id": "cv-19288282",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    185344,
+    217068
+   ],
+   "sha256": "608f5b40b978df50161baba3f65989dd23856fc2c6d9f028e961b5536adb13e2",
+   "text": "Este livro é volume único."
+  },
+  {
+   "id": "cv-19369633",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10428416,
+    10472236
+   ],
+   "sha256": "057ca71927a1b7a54d9d565266e05c5c001380b98d19d5d532f32dccc7ec8eab",
+   "text": "O vagão se movia em rodas bem lubrificadas."
+  },
+  {
+   "id": "cv-19288283",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    217600,
+    263916
+   ],
+   "sha256": "c1f94a117077b9f6de49ec42bd990ecfe3e511607788e4573b33257744e34942",
+   "text": "Era o coração dele que lhe diria onde seu tesouro estava escondido."
+  },
+  {
+   "id": "cv-19369634",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10472960,
+    10515628
+   ],
+   "sha256": "9f1e636080244a50b1c86afb089691aafccfbb03d0919f9280b97cbe10a19ca5",
+   "text": "Ele gostava de disparar tiros e sentia prazer em pescar."
+  },
+  {
+   "id": "cv-19288284",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    264704,
+    320620
+   ],
+   "sha256": "d755881fed7aae82c304c49617898bcd8581d970e47ed29636f9edcbd28b260f",
+   "text": "Uma empregada de mesa em um tshirt branco que serve convidados em um restaurante."
+  },
+  {
+   "id": "cv-19369636",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    10562560,
+    10603116
+   ],
+   "sha256": "2dbc9891a1a9b8abb52f320fa0eac3acd966cdb278a90f4ddbdfb5cdf5ba6f6b",
+   "text": "Um menino leva uma bola de futebol de outro menino"
+  },
+  {
+   "id": "cv-19295039",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1882112,
+    1915564
+   ],
+   "sha256": "ae17f1c9a9e1c1a6787e3f0c422a87414de1021e116d5f5d079bd6507c833d3e",
+   "text": "Como você gosta disso?"
+  },
+  {
+   "id": "cv-21371214",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87378944,
+    87400684
+   ],
+   "sha256": "6dda068d025c065248839dab5170628aeabd8612a98a9e64741af815880b4af6",
+   "text": "Que bem vai fazer?"
+  },
+  {
+   "id": "cv-19295061",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2084864,
+    2112748
+   ],
+   "sha256": "24eea21ca13700e36518d86337187bfdd154546d2ed3118669d97451aec4356f",
+   "text": "Como calcular seqüências?"
+  },
+  {
+   "id": "cv-21371311",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87929344,
+    87953580
+   ],
+   "sha256": "363c9eddf1210d8defa9cf8b904d4d01ecb77429e84fabd53e476a392168977e",
+   "text": "Então você pode me matar também?"
+  },
+  {
+   "id": "cv-19295118",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2853888,
+    2876972
+   ],
+   "sha256": "58e842cdcb2884c017a43ec99937c9c13e72ec88210c377a9b956299f2276547",
+   "text": "Você sabe como é a minha voz?"
+  },
+  {
+   "id": "cv-21371205",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87287808,
+    87328940
+   ],
+   "sha256": "547cc4c805c3662c77cb94109d64d39ec501aa8a528039bd3fdd419ba29a68af",
+   "text": "Não ficou claro para ele como passar o tempo da manhã."
+  },
+  {
+   "id": "cv-19295025",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1746432,
+    1766828
+   ],
+   "sha256": "0ab0f4a5a7a78c03717a3be2acbe8efdb60f124dc39116dc6578570a0bd76de3",
+   "text": "Eu pertenço aqui."
+  },
+  {
+   "id": "cv-21371206",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87329792,
+    87378412
+   ],
+   "sha256": "3c06723952ddb324c9c0bfac0f3b86dd89b2fa5aaf2aad09d941588cef423aba",
+   "text": "Ninguém disse uma palavra enquanto o velho continuava."
+  },
+  {
+   "id": "cv-19295030",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1767424,
+    1790316
+   ],
+   "sha256": "f2da629c3468beb264b68b0878bb3386a08ba496e64c7078143865cb8be3049c",
+   "text": "Chá preto muito inesperado"
+  },
+  {
+   "id": "cv-21371215",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87401472,
+    87448364
+   ],
+   "sha256": "593d2a93768c3a01cd677f17370bb63b54d63159747673b30d4dc63f750d4398",
+   "text": "A escada do caminhão de bombeiros não era longa o suficiente."
+  },
+  {
+   "id": "cv-19295031",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1790976,
+    1817324
+   ],
+   "sha256": "7fa0636580b196b5d1ce1b14ed4e0a5c4ffb39d2da40777d6833d89c30ac5bce",
+   "text": "O gato pulou na mesa e derrubou o vaso."
+  },
+  {
+   "id": "cv-21371223",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87475200,
+    87502892
+   ],
+   "sha256": "6354e5e6dcb87300b61fcc0f38b1171e0ff976cc6bb3d7e844dee2aac5f6c417",
+   "text": "Há um caminho para o castelo."
+  },
+  {
+   "id": "cv-19295037",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1818112,
+    1849836
+   ],
+   "sha256": "3548a5a3705f5724cffcf0a3aa048b69f6b4b8ca808584a80e651de8ae4a0509",
+   "text": "Essa festa foi incrível."
+  },
+  {
+   "id": "cv-21371224",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87503872,
+    87537516
+   ],
+   "sha256": "b5215b8ba51227376515666271fa8b4cb600f020d207e68485a446b627095610",
+   "text": "É bom lembrar um homem do referendo escocês."
+  },
+  {
+   "id": "cv-19295038",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    1850368,
+    1881324
+   ],
+   "sha256": "96dab110b00295bf47f89e3b8d2bf793300e2e2d411e20a7062bf6bc0d8802d8",
+   "text": "Eu ouvi alguém bater na porta à noite."
+  },
+  {
+   "id": "cv-21371226",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87538176,
+    87570092
+   ],
+   "sha256": "23ffb86933d6b75a7502dc35cfedd98298f4a6c6d0b25108d500007decae07fc",
+   "text": "Nós rolamos o tronco pela colina."
+  },
+  {
+   "id": "cv-19295062",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2113536,
+    2133356
+   ],
+   "sha256": "781da8d14b4540d004c9fcecdeda81f24335cbfd27c6474a18e3303af059a737",
+   "text": "Pesquisa de cuidado"
+  },
+  {
+   "id": "cv-21371254",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87591424,
+    87613740
+   ],
+   "sha256": "6377924cce43074a6cc619f369b8d72886e1d6c01d9e1f63a34bdfaf6adfed3e",
+   "text": "Eu não te entendo."
+  },
+  {
+   "id": "cv-19295063",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2134016,
+    2164972
+   ],
+   "sha256": "f087b768fbcc75f4a4994414b8ca27046bd3d9890b2638c5f1e8046a58a12098",
+   "text": "Perdido, porém feliz"
+  },
+  {
+   "id": "cv-21371256",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87651840,
+    87687020
+   ],
+   "sha256": "32aea3e83c74e5a8fb450e4880736d901909afef58cd38a530642adf8c91712f",
+   "text": "Basta olhar para a bagunça que você fez dos meus papéis."
+  },
+  {
+   "id": "cv-19295064",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2165760,
+    2189996
+   ],
+   "sha256": "cee86b86250a4d77b33b23371ed7910698b6a38a4450d73f953a191433d2dfcd",
+   "text": "Ela também começou a chorar"
+  },
+  {
+   "id": "cv-21371263",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    87687680,
+    87719212
+   ],
+   "sha256": "2ff88e051f3d33b4d4bb09c126b57e1ce75317179087b4643b532f4a35267d29",
+   "text": "E é aí que entra o poder do amor."
+  },
+  {
+   "id": "cv-19295065",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    2190848,
+    2240236
+   ],
+   "sha256": "98c556d2061b8e7d52a811dce8f7379d64a40c201d4a266946b87c4d3b66a7dc",
+   "text": "\"Você vai me dar sua bênção?\", perguntou o menino."
+  },
+  {
+   "id": "cv-21387046",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88471040,
+    88493740
+   ],
+   "sha256": "02fa7081796f9526e6565a05be3fc134e01b2d1caf064e0e5d1f1f07dc6c69b1",
+   "text": "Como devo fazer isso?"
+  },
+  {
+   "id": "cv-19727151",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34382336,
+    34414060
+   ],
+   "sha256": "6307adcae6e0b282668b947ab02397d6130d3d7829f238ccc0cd44360bcca81d",
+   "text": "Você vai fazer isso por mim?"
+  },
+  {
+   "id": "cv-21395515",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    89648128,
+    89677356
+   ],
+   "sha256": "7455d2723c55e1f98dd33b48be062c4ff84b8a0ca7036cc15449bd788eced691",
+   "text": "Podemos nos reunir hoje?"
+  },
+  {
+   "id": "cv-19727340",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    35154944,
+    35184748
+   ],
+   "sha256": "7822f2de5181898dffcb0c2bc5906d39e5c6c39f4a12962929a9b6b909dcbc65",
+   "text": "Agora, qual é a história?"
+  },
+  {
+   "id": "cv-21395533",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    89751552,
+    89784620
+   ],
+   "sha256": "8d0c24f35eea507749a0a069fcbca18900c1e05902e03a0c6e75583236e32f76",
+   "text": "Qual é a programação do filme no bairro?"
+  },
+  {
+   "id": "cv-19727438",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    35291136,
+    35351468
+   ],
+   "sha256": "2741592c400a26d42cf15eb0bf9044f8031dd96ca2a6cc27a7f8870b6f58ecad",
+   "text": "Você está administrando uma empresa ou uma instituição de caridade?"
+  },
+  {
+   "id": "cv-21387041",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88302592,
+    88339500
+   ],
+   "sha256": "1c21a0c56457ed30ee9ab0ffe8b6476a16c4bdb539aca2ec7ec07a52145fff94",
+   "text": "Ficando cada vez mais doloroso"
+  },
+  {
+   "id": "cv-19727128",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34172928,
+    34220204
+   ],
+   "sha256": "bfa9af0657bcb8178f545a9c74e876ca090a9a613ab9581b73007093ca7a535d",
+   "text": "Você costumava ser capaz de arremessar melhor do que isso."
+  },
+  {
+   "id": "cv-21387042",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88340480,
+    88380460
+   ],
+   "sha256": "c87e86c223a8cc868eb3282fcad68c5af416fc865f030088b8dd6bd962e926d3",
+   "text": "O mergulho do cisne estava longe de ser perfeito."
+  },
+  {
+   "id": "cv-19727129",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34221056,
+    34257772
+   ],
+   "sha256": "b98924ce20a6dd525504e22510518c06eac84aed3c731b63aba01dce7ccba9c8",
+   "text": "Um grupo de pessoas lavando um caminhão."
+  },
+  {
+   "id": "cv-21387044",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88381440,
+    88419692
+   ],
+   "sha256": "12af1b514e251c6d37f3961dbc85b46c005d5fb5cee6d97704e6145aff351b61",
+   "text": "O velho provavelmente era um cigano? também."
+  },
+  {
+   "id": "cv-19727130",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34258432,
+    34292652
+   ],
+   "sha256": "3ac3da1b15d7df4310bf07c3eebdbc31122d36bf9921bff3d622cd5fb7a8a917",
+   "text": "Eu não suporto a visão de sangue."
+  },
+  {
+   "id": "cv-21387045",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88420352,
+    88470508
+   ],
+   "sha256": "ab3eede5ed71057f4f5e0095bbe54f09d63e4ff665f90d2c6de79b0fbdc2c5a4",
+   "text": "O uso de um passado ou outro varia do catalão para o espanhol."
+  },
+  {
+   "id": "cv-19727131",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34293248,
+    34333228
+   ],
+   "sha256": "a80a3ac5c9cab61080a4d159fd2f3ab28380dd08ef654a35dfee3751891b84af",
+   "text": "Um homem na beira de uma parede prestes a cair."
+  },
+  {
+   "id": "cv-21387047",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88494592,
+    88527660
+   ],
+   "sha256": "5c6127d0d8487dff5c39e34d6fc04f9b6288f793309d22dd03645fdf2eaf2b2e",
+   "text": "O cão preto e branco tem uma bola na boca."
+  },
+  {
+   "id": "cv-19727132",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34334208,
+    34381484
+   ],
+   "sha256": "948a7ce543468da86be37e70e9e69d9bb43f704ae5290b370888c66a5e01308d",
+   "text": "Este caminho é designado para veículos agrícolas."
+  },
+  {
+   "id": "cv-21387048",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88528384,
+    88557420
+   ],
+   "sha256": "2d7b8d0995147b9e858bca2d189ef9619bc18f3b08f5eb30d6fad21449b3a47f",
+   "text": "Limpe os pés no tapete antes de entrar"
+  },
+  {
+   "id": "cv-19727152",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34414592,
+    34467244
+   ],
+   "sha256": "8bfcab68ed67ee46f9de58124571161739e199155e83d7c01f6d2362a5ca9034",
+   "text": "A regra da cadeia é aplicada duas vezes a essa fórmula."
+  },
+  {
+   "id": "cv-21387049",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88558080,
+    88579052
+   ],
+   "sha256": "37b12635213f2bb6c018a13d9f9509394f3ea84e6f1293725237b4751775d65e",
+   "text": "Queremos ver você."
+  },
+  {
+   "id": "cv-19727163",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34467840,
+    34499564
+   ],
+   "sha256": "ee328a01b57c6463632db8286a9709cdb86883968082172c23f50f33543040ee",
+   "text": "Eu não escolhi essa frase."
+  },
+  {
+   "id": "cv-21387050",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    88579584,
+    88616876
+   ],
+   "sha256": "15d24eaffcda8816396af9576d6c74c8f512f703b562d62b3e43a66dbd4f4611",
+   "text": "Na verdade, não precisamos sair da estação."
+  },
+  {
+   "id": "cv-19727164",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    34500096,
+    34565036
+   ],
+   "sha256": "3dbb7185ac5e98094e0d8a0371a37d9c2ee584d5567540b038c980bb28088b8b",
+   "text": "Uma senhora com cabelo castanho segurando uma caixa com um rosto esculpido nele."
+  },
+  {
+   "id": "cv-27590748",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200048640,
+    200069420
+   ],
+   "sha256": "5009c5082ccb01eee4e0c53841098827a77ade1a8a2998529f3d20baaa1820f3",
+   "text": "Você quer dançar?"
+  },
+  {
+   "id": "cv-20463149",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56694272,
+    56728684
+   ],
+   "sha256": "ba599a9c3a8e1019995b010b62e9632413c01b8fc8fa87f1e77fae09e4ac2cca",
+   "text": "Eu poderia, por favor, te ver um minuto?"
+  },
+  {
+   "id": "cv-27590752",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200116224,
+    200135924
+   ],
+   "sha256": "2115ba32a5cf883bb2d23443a64c67b7ad4849df84b8aa7327d55e3d70337001",
+   "text": "Por que você me pergunta?"
+  },
+  {
+   "id": "cv-20463172",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56757248,
+    56781100
+   ],
+   "sha256": "35e59864b961b3b0e520493a74d797aed0fe84849862ecca72abc173373a0385",
+   "text": "Você conta mentiras?"
+  },
+  {
+   "id": "cv-27590824",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200262144,
+    200281196
+   ],
+   "sha256": "03efdbaa4d22abf6bff6c013925ca864c7429540fd6731404711121ea08382de",
+   "text": "Você quer acreditar em mim?"
+  },
+  {
+   "id": "cv-20463173",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56781824,
+    56801836
+   ],
+   "sha256": "55d1dae49af8bac10a5f451c0d04616625c35caccc16fc0623f0b2bb36d8afe3",
+   "text": "Quando você voltou?"
+  },
+  {
+   "id": "cv-27590897",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200554496,
+    200571388
+   ],
+   "sha256": "4fe5126d43b20de5cc53d57b4bd5ed91b0996b871cf508561c8f7147c5d78af3",
+   "text": "Como você sabia?"
+  },
+  {
+   "id": "cv-20463175",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56802816,
+    56824172
+   ],
+   "sha256": "876ffec4717e0b938fe1f08fe079810db6ce5d0f7346577852fea008308f8673",
+   "text": "O que você tem para reportar?"
+  },
+  {
+   "id": "cv-27590901",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200596480,
+    200619420
+   ],
+   "sha256": "579f9a0c3adc87ccebfc6ca88af21f18ac57d5c3d646866b386ac2ce253cb558",
+   "text": "Há algo faltando nos quatro pontos?"
+  },
+  {
+   "id": "cv-20463176",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56824832,
+    56850028
+   ],
+   "sha256": "edf9d884f36e2ad273c826d0a90780f22546d00e2088797f224450c0785b674d",
+   "text": "O que é isso? caro?"
+  },
+  {
+   "id": "cv-27590747",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200019968,
+    200047660
+   ],
+   "sha256": "2f324428bc1fa8d2ed958c00441b890df461b7e1c54ff032d02e91cf67a44d71",
+   "text": "Ele não podia mais lutar contra isso."
+  },
+  {
+   "id": "cv-20463019",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56275456,
+    56306988
+   ],
+   "sha256": "4e8addc25df1b9c0a6ed7dbb4e19fa3d75daa29f671ae0f461d67306780ce57c",
+   "text": "Ela era a encarregada de tudo."
+  },
+  {
+   "id": "cv-27590779",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200136704,
+    200157484
+   ],
+   "sha256": "8ef8dbff307fbb14b28c0b3ba9bcecbd7ea3a72edfe1ae480bf683e35ab897d5",
+   "text": "Fazer uma vaquinha"
+  },
+  {
+   "id": "cv-20463078",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56397824,
+    56419756
+   ],
+   "sha256": "1a5b292ab8569e63f768dde3d74d50adb302dc8fb6addea382da191b87f5fda8",
+   "text": "Era leite amargo"
+  },
+  {
+   "id": "cv-27590783",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200158208,
+    200185468
+   ],
+   "sha256": "86bdee74d8d55599f191cea480e9a90ccf9d4ecfd107a7e92241c68d93fdb150",
+   "text": "De setembro em diante, apenas surfando."
+  },
+  {
+   "id": "cv-20463115",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56420352,
+    56441324
+   ],
+   "sha256": "37fbd9d7a095e5f9f0bac1b6e1bcb5f4d7c94a209af9cbe23cd254a7678b2310",
+   "text": "Copo com água."
+  },
+  {
+   "id": "cv-27590785",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200186368,
+    200209740
+   ],
+   "sha256": "9fa15508835361826c9d58ac4d178af0c581ec144dd4836b72da7d1ddaa7c961",
+   "text": "Oito anos de experiência profissional"
+  },
+  {
+   "id": "cv-20463117",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56441856,
+    56470892
+   ],
+   "sha256": "ddb91bc86586fee88fa3cf62a4c70105a4e7db507dedc84ba66a168062cc8362",
+   "text": "Ele já está encarregado do banco."
+  },
+  {
+   "id": "cv-27590821",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200210432,
+    200235748
+   ],
+   "sha256": "9204b70e1a928f5ff6f93bcfa2641f45bc082539915abb4aa327ba1349f38cfe",
+   "text": "É uma questão que não tem transcendência."
+  },
+  {
+   "id": "cv-20463119",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56471552,
+    56499244
+   ],
+   "sha256": "d1998761f27996b74d4ea9fbadc902ee61d0d3c63851972fb33e1b58810d4eba",
+   "text": "Eu vou escrever lição de casa na sala."
+  },
+  {
+   "id": "cv-27590823",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200236544,
+    200261212
+   ],
+   "sha256": "df88ec86da5f6c029fc67a849b5d0651ea040c03227401a95c45b56cbf473987",
+   "text": "Não confie no pinguim sorridente."
+  },
+  {
+   "id": "cv-20463131",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56500224,
+    56530796
+   ],
+   "sha256": "10584010bc1141acd5eabcc9293e17ad37d3cee3670d548c367bb388affc2e2e",
+   "text": "Dois esquiadores caminham pela floresta."
+  },
+  {
+   "id": "cv-27590844",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200310272,
+    200330404
+   ],
+   "sha256": "8ec3689c2c94904d8d105c5e7e30405b9ffcb60a9b10c47984bacd89f1c7f697",
+   "text": "Uma vez pendurada"
+  },
+  {
+   "id": "cv-20463137",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56605184,
+    56630380
+   ],
+   "sha256": "43d53fffa3d494ed276d7b04c292743d2a0a743faacd5b399eb0b1049eee92ea",
+   "text": "Eu sonhei que eu era seu pai."
+  },
+  {
+   "id": "cv-27590846",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200367104,
+    200386588
+   ],
+   "sha256": "2ae2dc3af2c69ba3a040addcbb36f0c7a0653a54e9aa2b523ae6f0eb2fa43d31",
+   "text": "Ela fez isso com a cabeça."
+  },
+  {
+   "id": "cv-20463146",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56631296,
+    56656108
+   ],
+   "sha256": "cdf7a156cccf8d6e3d55fa573ded8971db2e232b536a8b8c926121814c004bec",
+   "text": "Cerca de um em vinte."
+  },
+  {
+   "id": "cv-27590848",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200387584,
+    200412036
+   ],
+   "sha256": "7969f26209c467570eaa9375d2001a50c669f12ccd3d7444ed6c79454398ca9d",
+   "text": "Isso é terra domesticada e produtiva."
+  },
+  {
+   "id": "cv-20463193",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56929280,
+    56956012
+   ],
+   "sha256": "f79b7a138b9c1094f98e9b2c71bd7cff43e883e1659d54fad1c705e77c3c333a",
+   "text": "Um homem está matando alguns peixes."
+  },
+  {
+   "id": "cv-27590864",
+   "speaker": "A",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    200500224,
+    200524460
+   ],
+   "sha256": "9973ff02bcd184d9b7b3b021b213c4fcde3ee324958bed74b91b957bd781983e",
+   "text": "Use o lápis para escrever o primeiro rascunho."
+  },
+  {
+   "id": "cv-20463195",
+   "speaker": "B",
+   "license": "CC0-1.0",
+   "url": "https://huggingface.co/datasets/fsicoli/common_voice_17_0/resolve/8262c16bf297c87a9cd88c51997c4758ed7a8ba2/audio/pt/dev/pt_dev_0.tar",
+   "range": [
+    56995328,
+    57020140
+   ],
+   "sha256": "de1233ab3072e2b850e1e904bed8e089b7fd930a2bed61b6d2f42d607bd4e2f2",
+   "text": "Eu tenho que separar o enxofre."
+  }
+ ],
+ "items": [
+  {
+   "id": "control",
+   "kind": "none (clean check in set mode)",
+   "turns": [
+    {
+     "source": "cv-19839027",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-19372052",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-19839054",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-19372064",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-19839053",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-19372093",
+     "gap_s": 0.4
+    }
+   ]
+  },
+  {
+   "id": "rumble",
+   "kind": "low-frequency rumble",
+   "turns": [
+    {
+     "source": "cv-20497665",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900039",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20497677",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-20900028",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-20497679",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900030",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20497697",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-20900033",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-20459935",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900035",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20459936",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-20900037",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-20459938",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900040",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20459942",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-20900041",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-20459943",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900043",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20459945",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-20900046",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-20459951",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-20900048",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-20459952",
+     "gap_s": 0.7
+    }
+   ],
+   "noise": {
+    "snr_db": 10,
+    "components": [
+     {
+      "color": "brown",
+      "seed": 11,
+      "lowpass_hz": 150
+     }
+    ]
+   }
+  },
+  {
+   "id": "hiss",
+   "kind": "broadband hiss",
+   "turns": [
+    {
+     "source": "cv-19369647",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19288312",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19369649",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19288262",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19369675",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19288263",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19369685",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19288264",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19369630",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19288265",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19369631",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19288266",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19369632",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19288282",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19369633",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19288283",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19369634",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19288284",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19369636",
+     "gap_s": 0.7
+    }
+   ],
+   "noise": {
+    "snr_db": 10,
+    "components": [
+     {
+      "color": "white",
+      "seed": 12
+     }
+    ]
+   }
+  },
+  {
+   "id": "noisy-stretches",
+   "kind": "repetition-prone noisy stretches",
+   "turns": [
+    {
+     "source": "cv-19295039",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371214",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295061",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-21371311",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19295118",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371205",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295025",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-21371206",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19295030",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371215",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295031",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-21371223",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19295037",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371224",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295038",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-21371226",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19295062",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371254",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295063",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-21371256",
+     "gap_s": 1.1
+    },
+    {
+     "source": "cv-19295064",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-21371263",
+     "gap_s": 0.9
+    },
+    {
+     "source": "cv-19295065",
+     "gap_s": 0.7
+    }
+   ],
+   "noise": {
+    "snr_db": 5,
+    "components": [
+     {
+      "color": "white",
+      "seed": 13
+     },
+     {
+      "color": "brown",
+      "seed": 14,
+      "lowpass_hz": 150
+     }
+    ],
+    "windows": [
+     [
+      8,
+      44
+     ],
+     [
+      58,
+      94
+     ]
+    ]
+   }
+  },
+  {
+   "id": "far-speaker",
+   "kind": "quiet distant speaker",
+   "turns": [
+    {
+     "source": "cv-21387046",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727151",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21395515",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19727340",
+     "gap_s": 1.1,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21395533",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727438",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387041",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19727128",
+     "gap_s": 1.1,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387042",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727129",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387044",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19727130",
+     "gap_s": 1.1,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387045",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727131",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387047",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19727132",
+     "gap_s": 1.1,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387048",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727152",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387049",
+     "gap_s": 0.7
+    },
+    {
+     "source": "cv-19727163",
+     "gap_s": 1.1,
+     "gain_db": -14.0,
+     "reverb": true
+    },
+    {
+     "source": "cv-21387050",
+     "gap_s": 0.6
+    },
+    {
+     "source": "cv-19727164",
+     "gap_s": 0.9,
+     "gain_db": -14.0,
+     "reverb": true
+    }
+   ],
+   "noise": {
+    "snr_db": 10,
+    "components": [
+     {
+      "color": "white",
+      "seed": 15
+     }
+    ]
+   }
+  },
+  {
+   "id": "short-turns",
+   "kind": "fused short question/answer turns",
+   "turns": [
+    {
+     "source": "cv-27590748",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463149",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590752",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463172",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590824",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463173",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590897",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463175",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590901",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463176",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590747",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463019",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590779",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463078",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590783",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463115",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590785",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463117",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590821",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463119",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590823",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463131",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590844",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463137",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590846",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463146",
+     "gap_s": 0.3
+    },
+    {
+     "source": "cv-27590848",
+     "gap_s": 0.4
+    },
+    {
+     "source": "cv-20463193",
+     "gap_s": 0.25
+    },
+    {
+     "source": "cv-27590864",
+     "gap_s": 0.2
+    },
+    {
+     "source": "cv-20463195",
+     "gap_s": 0.3
+    }
+   ],
+   "noise": {
+    "snr_db": 10,
+    "components": [
+     {
+      "color": "brown",
+      "seed": 16,
+      "lowpass_hz": 150
+     },
+     {
+      "color": "white",
+      "seed": 17,
+      "weight_db": -6
+     }
+    ]
+   }
+  }
+ ]
+}
