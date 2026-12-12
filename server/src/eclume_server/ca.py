@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -24,6 +25,10 @@ if TYPE_CHECKING:
 
 ROOT_CERT = "raiz.crt"
 ROOT_KEY = "raiz.key"
+# The root without its IP constraint, for MCP clients that refuse an `iPAddress` name constraint
+# (Claude Code's runtime answers UNSUPPORTED_CONSTRAINT_TYPE); `publish-ca` serves it as
+# /downloads/eclume-root-mcp.crt.
+TWIN_CERT = "mcp-twin.crt"
 ROOT_LIFETIME = timedelta(days=3650)
 # With no subtree of a type, names of that type are free (RFC 5280): DNS and e-mail always go in,
 # with a reserved name that does not resolve when the installation uses none.
@@ -163,6 +168,92 @@ def generate(folder: Path, host: str, names: list[str], now: datetime | None = N
     _write_private(key_path, _key_pem(key))
     cert_path.write_bytes(root.public_bytes(serialization.Encoding.PEM))
     return root
+
+
+def _der(key: ec.EllipticCurvePublicKey) -> bytes:
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def _twin_extensions(root: x509.Certificate) -> list[x509.Extension[x509.ExtensionType]]:
+    """The root's extensions in order, its name constraint without the IP subtrees."""
+    try:
+        constraints = root.extensions.get_extension_for_class(x509.NameConstraints).value
+    except x509.ExtensionNotFound:
+        raise CaError("the root has no name constraint; its clients use it as it is") from None
+    if any(isinstance(n, x509.IPAddress) for n in constraints.excluded_subtrees or []):
+        raise CaError("the root excludes an IP; dropping it would widen the root, so no twin is derived")
+    kept = [n for n in constraints.permitted_subtrees or [] if not isinstance(n, x509.IPAddress)]
+    if not kept:
+        raise CaError("without its IP subtrees the root would be unconstrained, so no twin is derived")
+    twin_constraints = x509.NameConstraints(permitted_subtrees=kept, excluded_subtrees=constraints.excluded_subtrees)
+    return [
+        x509.Extension(
+            ext.oid, ext.critical, twin_constraints if isinstance(ext.value, x509.NameConstraints) else ext.value
+        )
+        for ext in root.extensions
+    ]
+
+
+def derive_twin(root: x509.Certificate, key: ec.EllipticCurvePrivateKey) -> x509.Certificate:
+    """The root without its IP name constraints, under a new serial.
+
+    Same subject, key, validity and other extensions (so the same SKI, and Caddy's intermediate
+    chains to it); DNS and e-mail stay constrained. Refuses to emit a root left with no constraint.
+    """
+    if _der(key.public_key()) != _der(root.public_key()):
+        raise CaError("the key does not belong to the root")
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(root.subject)
+        .issuer_name(root.issuer)
+        .public_key(root.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(root.not_valid_before_utc)
+        .not_valid_after(root.not_valid_after_utc)
+    )
+    for ext in _twin_extensions(root):
+        builder = builder.add_extension(ext.value, critical=ext.critical)
+    return builder.sign(key, hashes.SHA256())
+
+
+def _is_twin_of(candidate: x509.Certificate, root: x509.Certificate) -> bool:
+    try:
+        candidate.verify_directly_issued_by(root)
+    except (ValueError, InvalidSignature):
+        return False
+    return (
+        candidate.subject == root.subject
+        and _der(candidate.public_key()) == _der(root.public_key())
+        and candidate.not_valid_before_utc == root.not_valid_before_utc
+        and candidate.not_valid_after_utc == root.not_valid_after_utc
+        and list(candidate.extensions) == _twin_extensions(root)
+    )
+
+
+def write_twin(folder: Path) -> tuple[x509.Certificate, bool]:
+    """Write `mcp-twin.crt` beside the root, keeping one already derived from it; True when written.
+
+    The twin is public: the never-overwrite rule guards the root's key, not this file.
+    """
+    cert_path, key_path = folder / ROOT_CERT, folder / ROOT_KEY
+    missing = [p.name for p in (cert_path, key_path) if not p.exists()]
+    if missing:
+        raise CaError(f"{folder} has no {', '.join(missing)}; generate the root first (ca gerar)")
+    root = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise CaError(f"{key_path.name} is not an EC key")
+    twin_path = folder / TWIN_CERT
+    if twin_path.exists():
+        current = x509.load_pem_x509_certificate(twin_path.read_bytes())
+        if _is_twin_of(current, root):
+            return current, False
+    twin = derive_twin(root, key)
+    partial = folder / f"{TWIN_CERT}.partial"
+    partial.write_bytes(twin.public_bytes(serialization.Encoding.PEM))
+    partial.chmod(0o644)
+    partial.replace(twin_path)
+    return twin, True
 
 
 def generate_proof(folder: Path, now: datetime | None = None) -> x509.Certificate:
