@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-CONTRACT_VERSION = "2.36.0"
+CONTRACT_VERSION = "2.37.0"
