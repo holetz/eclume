@@ -410,3 +410,9 @@ def test_ip_premise_server_forwarded_allow_ips_does_not_change() -> None:
     assert "--proxy-headers" in args, _IP_RISK
     assert args[args.index("--forwarded-allow-ips") + 1] == "*", _IP_RISK
     assert "command" not in SERVICES["server"], f"the server must not override the CMD. {_IP_RISK}"
+
+
+def test_redis_config_hash_label_recreates_it_when_the_acl_changes() -> None:
+    """Compose ignores `configs.content` changes: the label (set by deploy.sh) is what recreates Redis (#451)."""
+    labels = SERVICES["redis"]["labels"]
+    assert "ECLUME_REDIS_CONF_HASH" in labels["org.eclume.config-hash"]
