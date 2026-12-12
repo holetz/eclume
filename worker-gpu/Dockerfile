@@ -58,6 +58,7 @@ ENV PATH=/app/.venv/bin:$PATH \
     HOME=/tmp \
     MALLOC_ARENA_MAX=2
 
+# The preprocessing chain uses ffmpeg's `highpass`, `arnndn`, `afftdn` and `loudnorm`.
 # RNNoise model for the preprocessing (`arnndn`): conjoined-burgers from GregorR/rnnoise-models,
 # trained on general speech with ambient noise. Pinned by upstream commit and checksum. Upstream
 # declares no licence, so eclume does not redistribute it: whoever builds this image fetches it from

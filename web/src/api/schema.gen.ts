@@ -4674,11 +4674,17 @@ export interface components {
         };
         /**
          * @description Audio processing before transcription, by the GPU worker, in a fixed order: split
-         *     channels, reduce noise, normalize loudness, trim the silence at the start and end, and
-         *     compact the long silences inside. The conversion to 16 kHz mono is always done and has no
+         *     channels, high-pass the low frequencies, reduce noise, normalize loudness, trim the silence
+         *     at the start and end, and compact the long silences inside. The conversion to 16 kHz mono is always done and has no
          *     key. Timestamps remain those of the original audio.
          */
         PreprocessingSettings: {
+            /** @description Since 2.34.0. A 2-pole high-pass filter before noise reduction, which removes rumble and handling noise. The slope is fixed; only the cutoff is tuned. */
+            highpass: {
+                enabled: boolean;
+                /** @description Cutoff frequency, in Hz. */
+                frequency_hz: number;
+            };
             denoise: {
                 enabled: boolean;
                 /**
@@ -4769,6 +4775,12 @@ export interface components {
             };
             /** @description Each step is merged field by field. */
             preprocessing?: {
+                /** @description Since 2.34.0. A 2-pole high-pass filter before noise reduction, which removes rumble and handling noise. The slope is fixed; only the cutoff is tuned. */
+                highpass?: {
+                    enabled?: boolean;
+                    /** @description Cutoff frequency, in Hz. */
+                    frequency_hz?: number;
+                };
                 denoise?: {
                     enabled?: boolean;
                     /**

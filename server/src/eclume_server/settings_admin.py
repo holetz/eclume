@@ -115,6 +115,13 @@ class TrimSilencePatch(_Block):
     threshold_db: PlainFloat | None = Field(default=None, ge=-80, le=-20)
 
 
+class HighpassPatch(_Block):
+    """Preprocessing step `highpass`: a 2-pole high-pass filter before noise reduction; only the cutoff is tuned."""
+
+    enabled: bool | None = None
+    frequency_hz: PlainFloat | None = Field(default=None, ge=60, le=120)
+
+
 class CompactSilencePatch(_Block):
     """Preprocessing step `compact_silence`: cuts the long silences inside the audio down to `keep_s` per side."""
 
@@ -136,6 +143,7 @@ class PreprocessingPatch(_Block):
     The conversion to 16 kHz mono has no key: it is always done.
     """
 
+    highpass: HighpassPatch | None = None
     denoise: DenoisePatch | None = None
     loudnorm: LoudnormPatch | None = None
     trim_silence: TrimSilencePatch | None = None

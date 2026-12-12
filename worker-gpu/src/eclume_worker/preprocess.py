@@ -2,8 +2,8 @@
 """Audio preprocessing before the ASR, with the image's `ffmpeg`.
 
 The configuration arrives in `options.preprocess` (the platform's `preprocessing` block). The order
-is fixed: split channels (only two-source stereo), 48 kHz, noise reduction, loudness normalization
-and 16 kHz mono at the end; then, trimming the silence at the start and at the end, and compacting
+is fixed: split channels (only two-source stereo), 48 kHz, a 2-pole high-pass (rumble and handling
+noise), noise reduction, loudness normalization and 16 kHz mono at the end; then, trimming the silence at the start and at the end, and compacting
 the long silences in between, both measured already normalized. The processed audio lives only in
 the working directory: the bucket keeps the original, the one the user hears, and the time map
 (trim offset plus compaction cuts) takes the time marks back to it. Contract in
@@ -221,10 +221,27 @@ def _enabled(config: dict[str, Any], step: str) -> dict[str, Any] | None:
     return block if block.get("enabled") else None
 
 
+HIGHPASS_POLES = 2
+
+
+def highpass_filter(frequency_hz: float) -> str:
+    """The ffmpeg high-pass filter string: 2 poles, ffmpeg's default width (Butterworth)."""
+    return f"highpass=f={frequency_hz:g}:p={HIGHPASS_POLES}"
+
+
 def _chain(config: dict[str, Any], model: str | None, warnings: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
     """The filters after the channel choice, in the fixed order, and the record of each step."""
     filters = ["aresample=48000"]
     steps: list[dict[str, Any]] = []
+    highpass = _enabled(config, "highpass")
+    if highpass is None:
+        steps.append({"step": "highpass", "state": "skipped", "reason": "disabled"})
+    else:
+        frequency = float(highpass["frequency_hz"])
+        filters.append(highpass_filter(frequency))
+        steps.append(
+            {"step": "highpass", "state": "done", "params": {"frequency_hz": frequency, "poles": HIGHPASS_POLES}}
+        )
     denoise = _enabled(config, "denoise")
     if denoise is None:
         steps.append({"step": "denoise", "state": "skipped", "reason": "disabled"})

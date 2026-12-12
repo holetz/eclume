@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.33.0
+  version: 2.34.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -9536,12 +9536,26 @@ components:
     PreprocessingSettings:
       description: |
         Audio processing before transcription, by the GPU worker, in a fixed order: split
-        channels, reduce noise, normalize loudness, trim the silence at the start and end, and
-        compact the long silences inside. The conversion to 16 kHz mono is always done and has no
+        channels, high-pass the low frequencies, reduce noise, normalize loudness, trim the silence
+        at the start and end, and compact the long silences inside. The conversion to 16 kHz mono is always done and has no
         key. Timestamps remain those of the original audio.
       type: object
-      required: [denoise, loudnorm, trim_silence, compact_silence, split_channels]
+      required: [highpass, denoise, loudnorm, trim_silence, compact_silence, split_channels]
       properties:
+        highpass:
+          description: >-
+            Since 2.34.0. A 2-pole high-pass filter before noise reduction, which removes rumble and
+            handling noise. The slope is fixed; only the cutoff is tuned.
+          type: object
+          required: [enabled, frequency_hz]
+          properties:
+            enabled:
+              type: boolean
+            frequency_hz:
+              description: Cutoff frequency, in Hz.
+              type: number
+              minimum: 60
+              maximum: 120
         denoise:
           type: object
           required: [enabled, method, strength]
@@ -9738,6 +9752,20 @@ components:
           type: object
           additionalProperties: false
           properties:
+            highpass:
+              description: >-
+                Since 2.34.0. A 2-pole high-pass filter before noise reduction, which removes rumble and
+                handling noise. The slope is fixed; only the cutoff is tuned.
+              type: object
+              additionalProperties: false
+              properties:
+                enabled:
+                  type: boolean
+                frequency_hz:
+                  description: Cutoff frequency, in Hz.
+                  type: number
+                  minimum: 60
+                  maximum: 120
             denoise:
               type: object
               additionalProperties: false

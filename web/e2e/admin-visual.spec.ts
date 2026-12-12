@@ -94,7 +94,7 @@ test('the panel in the Design System: ink brand, badge, steps, split, indicators
   await expect(page.locator('.sidebar .tag-outline')).toHaveText('Admin')
 
   await page.goto('/admin/audio')
-  await expect(page.locator('.order-list li')).toHaveCount(6)
+  await expect(page.locator('.order-list li')).toHaveCount(7)
 
   await page.goto('/admin/tipos-de-agenda')
   await expect(page.locator('.split form')).toBeVisible()

@@ -63,10 +63,10 @@ test('sign in as admin, go through the seven screens, save on each and sign out'
   await expect(nav.getByRole('link')).toHaveText(SECTIONS)
   await expect(page.locator('.sidebar .tag-outline')).toHaveText('Admin')
 
-  // Preprocessing: six steps, 16 kHz always on; Salvar sends only `preprocessing`.
+  // Preprocessing: seven steps, 16 kHz always on; Salvar sends only `preprocessing`.
   await expect(page.getByRole('heading', { level: 1, name: 'Pré-processamento de áudio' })).toBeVisible()
   const steps = page.getByRole('list', { name: 'Etapas do pré-processamento' })
-  await expect(steps.getByRole('listitem')).toHaveCount(6)
+  await expect(steps.getByRole('listitem')).toHaveCount(7)
   await expect(steps.getByText('Sempre ligada')).toBeVisible()
   await flip(page, 'Separar canais estéreo')
   let patch = settingsPatch(page)

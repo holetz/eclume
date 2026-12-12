@@ -11,7 +11,7 @@ import { Switch } from '../../shared/Switch'
 
 type Settings = Schemas['AdminSettings']
 type Preprocessing = Schemas['PreprocessingSettings']
-type Step = 'split_channels' | 'denoise' | 'loudnorm' | 'trim_silence' | 'compact_silence'
+type Step = 'split_channels' | 'highpass' | 'denoise' | 'loudnorm' | 'trim_silence' | 'compact_silence'
 
 const FORM_ID = 'admin-audio'
 const decimal = { format: (value: number) => numberFormat('decimal', { maximumFractionDigits: 2 }).format(value) }
@@ -19,6 +19,7 @@ const decimal = { format: (value: number) => numberFormat('decimal', { maximumFr
 // The numeric parameters, within the contract's `PreprocessingSettings` limits. The field keeps the
 // typed text, so the admin can delete and retype; the number comes out at save time.
 const LIMITS = {
+  'highpass.frequency_hz': { key: 'cutoff', min: 60, max: 120, step: 1 },
   'loudnorm.target_lufs': { key: 'targetLufs', min: -30, max: -10, step: 0.5 },
   'loudnorm.true_peak_db': { key: 'truePeak', min: -9, max: 0, step: 0.1 },
   'loudnorm.lra': { key: 'lra', min: 1, max: 20, step: 0.5 },
@@ -31,8 +32,9 @@ const LIMITS = {
 type NumberField = keyof typeof LIMITS
 
 function numbersOf(preprocessing: Preprocessing): Record<NumberField, string> {
-  const { loudnorm, trim_silence: trim, compact_silence: compact } = preprocessing
+  const { highpass, loudnorm, trim_silence: trim, compact_silence: compact } = preprocessing
   return {
+    'highpass.frequency_hz': String(highpass.frequency_hz),
     'loudnorm.target_lufs': String(loudnorm.target_lufs),
     'loudnorm.true_peak_db': String(loudnorm.true_peak_db),
     'loudnorm.lra': String(loudnorm.lra),
@@ -74,6 +76,7 @@ function AudioForm({ settings }: { settings: Settings }) {
   const saved = settings.preprocessing
   const [enabled, setEnabled] = useState<Record<Step, boolean>>({
     split_channels: saved.split_channels.enabled,
+    highpass: saved.highpass.enabled,
     denoise: saved.denoise.enabled,
     loudnorm: saved.loudnorm.enabled,
     trim_silence: saved.trim_silence.enabled,
@@ -89,6 +92,7 @@ function AudioForm({ settings }: { settings: Settings }) {
   const valid = (Object.keys(LIMITS) as NumberField[]).every((field) => inLimits(field, numbers[field]))
   const body: Preprocessing = {
     split_channels: { enabled: enabled.split_channels },
+    highpass: { enabled: enabled.highpass, frequency_hz: Number(numbers['highpass.frequency_hz']) },
     denoise: { enabled: enabled.denoise, method, strength },
     loudnorm: {
       enabled: enabled.loudnorm,
@@ -109,8 +113,8 @@ function AudioForm({ settings }: { settings: Settings }) {
     },
   }
   const json = JSON.stringify(body)
-  const { split_channels, denoise, loudnorm, trim_silence, compact_silence } = saved
-  const changed = json !== JSON.stringify({ split_channels, denoise, loudnorm, trim_silence, compact_silence })
+  const { split_channels, highpass, denoise, loudnorm, trim_silence, compact_silence } = saved
+  const changed = json !== JSON.stringify({ split_channels, highpass, denoise, loudnorm, trim_silence, compact_silence })
   const canSave = valid && changed && !update.isPending
   const serverErrors = fieldErrorsOf(update.error)
 
@@ -165,13 +169,24 @@ function AudioForm({ settings }: { settings: Settings }) {
     </button>
   )
 
-  // The order the worker runs in (preprocess.py): channels, noise, loudness, 16 kHz mono, edge
+  // The order the worker runs in (preprocess.py): channels, high-pass, noise, loudness, 16 kHz mono, edge
   // silence, interior silence.
   const steps: { key: Step | 'resample'; title: string; summary: string; panel?: ReactNode }[] = [
     {
       key: 'split_channels',
       title: t('audio.split'),
       summary: t('audio.splitSummary'),
+    },
+    {
+      key: 'highpass',
+      title: t('audio.highpass'),
+      summary: t('audio.highpassSummary', { value: decimal.format(body.highpass.frequency_hz) }),
+      panel: (
+        <>
+          <div className={styles.fields3}>{numberField('highpass.frequency_hz')}</div>
+          <span className="field-hint">{t('audio.highpassHint')}</span>
+        </>
+      ),
     },
     {
       key: 'denoise',

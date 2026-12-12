@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 URL = "/api/v1/admin/settings"
 PREPROCESSING = {
+    "highpass": {"enabled": True, "frequency_hz": 80},
     "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.6},
     "loudnorm": {"enabled": True, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
     "trim_silence": {"enabled": True, "min_silence_s": 3, "threshold_db": -50},
@@ -76,6 +77,12 @@ def test_read_and_per_block_merge(admin: Api):
     assert cleared.json()["diarization"]["min_speakers"] is None
 
 
+def test_highpass_cutoff_patches_alone_and_keeps_the_toggle(admin: Api):
+    response = admin.patch(URL, json={"preprocessing": {"highpass": {"frequency_hz": 100}}})
+    assert response.status_code == 200, response.text
+    assert response.json()["preprocessing"] == {**PREPROCESSING, "highpass": {"enabled": True, "frequency_hz": 100}}
+
+
 @pytest.mark.parametrize(
     ("body", "field"),
     [
@@ -104,6 +111,11 @@ def test_read_and_per_block_merge(admin: Api):
         ({"preprocessing": {"loudnorm": {"lra": 30}}}, None),
         ({"preprocessing": {"trim_silence": {"min_silence_s": 0.5}}}, None),
         ({"preprocessing": {"trim_silence": {"threshold_db": -10}}}, None),
+        ({"preprocessing": {"highpass": {"frequency_hz": 59}}}, None),
+        ({"preprocessing": {"highpass": {"frequency_hz": 121}}}, None),
+        ({"preprocessing": {"highpass": {"frequency_hz": True}}}, "preprocessing.highpass.frequency_hz"),
+        ({"preprocessing": {"highpass": {"frequency_hz": None}}}, "preprocessing.highpass.frequency_hz"),
+        ({"preprocessing": {"highpass": None}}, "preprocessing.highpass"),
         ({"preprocessing": {"compact_silence": {"threshold_db": -10}}}, None),
         ({"preprocessing": {"compact_silence": {"min_silence_s": 0.5}}}, None),
         ({"preprocessing": {"compact_silence": {"min_silence_s": 61}}}, None),
