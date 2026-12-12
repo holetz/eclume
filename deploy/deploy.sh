@@ -588,11 +588,13 @@ export ECLUME_REDIS_CONF_HASH
 "${COMPOSE[@]}" up -d --no-build --wait --wait-timeout 120 postgres redis minio
 # The running Redis must grant the GPU worker its dictation channels: refused, the worker loops on
 # NOPERM and dictation is down. A granted subscribe blocks until the timeout; a refused one answers at once.
+# SUBSCRIBE, never PSUBSCRIBE: the ACL is `-@pubsub +subscribe …`, so the pattern form is always refused
+# (holetz/eclume#528); deploy/test_redis_aof_reload.py runs this exact command against the real ACL.
 redis_id="$(service_id redis)"
 if [[ -n "$redis_id" ]]; then
   # shellcheck disable=SC2016 # expanded inside the container
   probe="$(docker exec -e REDISCLI_AUTH="$(env_value ECLUME_REDIS_GPU_PASSWORD)" "$redis_id" sh -c \
-    'timeout 2 valkey-cli --no-auth-warning --user eclume-gpu psubscribe "eclume:gpu:dictation*" 2>&1' || true)"
+    'timeout 2 valkey-cli --no-auth-warning --user eclume-gpu subscribe "eclume:gpu:dictation" 2>&1' || true)"
   if grep -qi 'NOPERM\|no permissions' <<< "$probe"; then
     echo "The running Redis refuses eclume-gpu the dictation channels: $(head -n 1 <<< "$probe")" >&2
     exit 1
