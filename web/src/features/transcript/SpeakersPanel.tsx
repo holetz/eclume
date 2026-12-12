@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
@@ -8,6 +8,8 @@ import { errorMessage, unwrap } from '../../api/problem'
 import { PEOPLE_KEY } from '../people/queries'
 import { PersonCombobox } from '../people/PersonCombobox'
 import { transcriptKey, updateTranscriptCache } from './queries'
+import { pickSample } from './speakerSample'
+import { usePlayback, usePlaybackSelect } from './playback'
 import { speakerColorIndex, speakerName, type Speaker, type Transcript } from './segments'
 import styles from './SpeakersPanel.module.css'
 import { formatDuration } from '../../shared/format'
@@ -30,6 +32,7 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
             key={speaker.id}
             transcriptId={transcript.id}
             speaker={speaker}
+            segments={transcript.segments}
             color={speakerColorIndex(speakers, speaker.id)}
           />
         ))}
@@ -55,7 +58,49 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
   )
 }
 
-function SpeakerItem({ transcriptId, speaker, color }: { transcriptId: string; speaker: Speaker; color: number }) {
+function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['segments']; speakerId: string; name: string }) {
+  const { t } = useTranslation('transcript')
+  const { clock, seek, toggle, playing } = usePlayback()
+  const sample = pickSample(segments, speakerId)
+  const startMs = sample?.startMs ?? 0
+  const endMs = sample?.endMs ?? 0
+  // The sample is sounding while the audio plays inside its window.
+  const inside = usePlaybackSelect((ms) => ms >= startMs && ms < endMs)
+  const sounding = Boolean(sample) && playing && inside
+
+  useEffect(() => {
+    if (!sounding) return
+    // Stop by itself at the sample's end.
+    return clock.subscribe(() => {
+      if (clock.get() >= endMs) toggle()
+    })
+  }, [sounding, clock, toggle, endMs])
+
+  if (!sample) return null
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm"
+      aria-pressed={sounding}
+      aria-label={t(sounding ? 'speakers.stopSampleLabel' : 'speakers.playSampleLabel', { name })}
+      onClick={() => (sounding ? toggle() : seek(startMs, true))}
+    >
+      {t(sounding ? 'speakers.stopSample' : 'speakers.playSample')}
+    </button>
+  )
+}
+
+function SpeakerItem({
+  transcriptId,
+  speaker,
+  segments,
+  color,
+}: {
+  transcriptId: string
+  speaker: Speaker
+  segments: Transcript['segments']
+  color: number
+}) {
   const { t } = useTranslation(['transcript', 'common'])
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -188,6 +233,7 @@ function SpeakerItem({ transcriptId, speaker, color }: { transcriptId: string; s
       )}
       {idle && (
         <div className={styles.buttons}>
+          <SpeakerSample segments={segments} speakerId={speaker.id} name={name} />
           <button
             type="button"
             className="btn btn-ghost btn-sm"

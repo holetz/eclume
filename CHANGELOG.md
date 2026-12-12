@@ -101,6 +101,9 @@ v1) has its own line and each entry cites it.
 
 ### Changed
 
+- `deploy.sh`, `release-desktop.sh`, `release-mobile.sh` and `bootstrap-admin.sh` now resolve the
+  host's Docker context like `gate.sh` does (`--context`, then `ECLUME_DOCKER_CONTEXT`, then
+  `git config eclume.gateContext`), through the shared `deploy/context-lib.sh` (#380).
 - Self-hosting without the maintainer's host: `deploy/gate.sh` and `deploy/release-mobile.sh` no
   longer default the Docker context to `gpu-host` (pass `--context NAME` or set
   `ECLUME_DOCKER_CONTEXT`; without either they exit 2), `deploy/smoke_prod.py` guards production only
