@@ -120,6 +120,19 @@ describe('Agent', () => {
     expect(await within(log).findByRole('link', { name: 'prazos.csv' })).toBeInTheDocument()
   })
 
+  it('keeps the whole long title in the heading and the sidebar link for assistive technology', async () => {
+    const longTitle = 'Titulo sintetico muito longo '.repeat(4).trim()
+    const detail = { ...fixtures.agentSessionDetail(), title: longTitle }
+    mockAgent({
+      'GET /api/v1/agent/sessions': () => ({ items: [{ ...fixtures.agentSession(), title: longTitle }], next_cursor: null }),
+      'GET /api/v1/agent/sessions/:id': () => detail,
+    })
+    renderApp(`/agente/${SESSION}`)
+    expect(await screen.findByRole('heading', { level: 1, name: longTitle })).toBeInTheDocument()
+    const recent = screen.getByRole('navigation', { name: 'Conversas recentes' })
+    expect(await within(recent).findByRole('link', { name: longTitle })).toBeInTheDocument()
+  })
+
   it('attaches a file, shows it before sending and sends it along with the question', async () => {
     const http = mockAgent()
     renderApp(`/agente/${SESSION}`)
