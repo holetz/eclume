@@ -158,17 +158,22 @@ def test_a_recording_without_audio_answers_410_and_refuses_retranscription(
 ):
     owner = as_user(make_user())
     recording = transcribed(owner, services.settings)
-    redirect = owner.get(f"/api/v1/recordings/{recording['id']}/audio", follow_redirects=False)
-    location = redirect.headers["location"]
+    assert recording["listening_audio"] is True
+    audio = f"/api/v1/recordings/{recording['id']}/audio"
+    location = owner.get(audio, follow_redirects=False).headers["location"]
+    listening = owner.get(audio, params={"variant": "listening"}, follow_redirects=False).headers["location"]
     owner.patch(URL, json={"days": 1})
     _purge(services, datetime.now(UTC) + timedelta(days=5))
 
-    gone = owner.get(f"/api/v1/recordings/{recording['id']}/audio", follow_redirects=False)
-    assert gone.status_code == 410
-    assert gone.json()["code"] == "audio_deleted"
-    signed = owner.client.get(location)
-    assert signed.status_code == 410
-    assert signed.json()["code"] == "audio_deleted"
+    for params in ({}, {"variant": "listening"}):
+        gone = owner.get(audio, params=params, follow_redirects=False)
+        assert gone.status_code == 410
+        assert gone.json()["code"] == "audio_deleted"
+    for signed_url in (location, listening):
+        signed = owner.client.get(signed_url)
+        assert signed.status_code == 410
+        assert signed.json()["code"] == "audio_deleted"
+    assert owner.get(f"/api/v1/recordings/{recording['id']}").json()["listening_audio"] is False
 
     again = owner.post(f"/api/v1/recordings/{recording['id']}/retranscribe")
     assert again.status_code == 409

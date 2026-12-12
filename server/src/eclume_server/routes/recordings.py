@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -215,18 +215,37 @@ def audio_deleted() -> ApiProblemError:
     return ApiProblemError(410, "audio_deleted", "The audio of this recording was deleted by the retention policy.")
 
 
+Variant = Literal["original", "listening"]
+LISTENING: Variant = "listening"
+
+
+def _signed_parts(recording_id: UUID, expires: int, variant: Variant) -> tuple[object, ...]:
+    """What the audio URL signs: the original keeps the parts it always had; the rendition adds its name."""
+    parts: tuple[object, ...] = ("audio", recording_id, expires)
+    return (*parts, LISTENING) if variant == LISTENING else parts
+
+
 @router.get("/recordings/{recording_id}/audio", status_code=302)
-async def get_audio(recording_id: UUID, request: Request, principal: Reader, ctx: Ctx) -> RedirectResponse:
-    """Redirects to a temporary signed URL of the audio, which accepts `Range`."""
+async def get_audio(
+    recording_id: UUID, request: Request, principal: Reader, ctx: Ctx, variant: Variant = "original"
+) -> RedirectResponse:
+    """Redirects to a temporary signed URL of the audio, which accepts `Range`.
+
+    `variant=listening` signs the listening rendition when the recording has one; without it, the
+    original's URL answers.
+    """
     async with user_tx(ctx.engine, principal.user_id) as conn:
         row = await get_visible(conn, recording_id)
     if row["audio_deleted_at"] is not None:
         raise audio_deleted()
+    if row["listening_audio_key"] is None:
+        variant = "original"
     expires = int(time.time()) + AUDIO_URL_TTL_SECONDS
-    sig = sign(ctx.settings.secret_key, "audio", recording_id, expires)
+    sig = sign(ctx.settings.secret_key, *_signed_parts(recording_id, expires, variant))
     base = (ctx.settings.public_url or str(request.base_url)).rstrip("/")
+    suffix = f"&variant={LISTENING}" if variant == LISTENING else ""
     return RedirectResponse(
-        f"{base}/media/recordings/{recording_id}/audio?expires={expires}&sig={sig}", status_code=302
+        f"{base}/media/recordings/{recording_id}/audio?expires={expires}&sig={sig}{suffix}", status_code=302
     )
 
 
@@ -236,30 +255,37 @@ async def stream_audio(
     ctx: Ctx,
     expires: int | None = None,
     sig: str | None = None,
+    variant: Variant = "original",
     range_header: Annotated[str | None, Header(alias="Range")] = None,
 ) -> StreamingResponse:
-    """Serves the audio (URL signed by `GET .../audio`), with `Range` support for the player."""
+    """Serves the audio (URL signed by `GET .../audio`), with `Range` support for the player.
+
+    The listening rendition falls back to the original when it went away after the URL was signed
+    (a retranscription that made none); a purged recording answers 410 for both.
+    """
     if (
         expires is None
         or not sig
-        or not signature_matches(ctx.settings.secret_key, sig, "audio", recording_id, expires)
+        or not signature_matches(ctx.settings.secret_key, sig, *_signed_parts(recording_id, expires, variant))
     ):
         raise unauthorized("Invalid audio URL.")
     if expires < time.time():
         raise forbidden("Expired audio URL.")
+    recordings = t.recordings
     async with system_tx(ctx.engine) as conn:
         found = (
             await conn.execute(
-                select(t.recordings.c.audio_key, t.recordings.c.audio_deleted_at).where(
-                    t.recordings.c.id == recording_id
+                select(recordings.c.audio_key, recordings.c.listening_audio_key, recordings.c.audio_deleted_at).where(
+                    recordings.c.id == recording_id
                 )
             )
         ).first()
     if found is None:
         raise not_found("Recording does not exist.")
-    key, deleted_at = found
-    if key is None or deleted_at is not None:
+    original, listening, deleted_at = found
+    if original is None or deleted_at is not None:
         raise audio_deleted()
+    key = listening if variant == LISTENING and listening is not None else original
     obj = await ctx.storage.open_range(
         key, range_header if range_header and range_header.startswith("bytes=") else None
     )
