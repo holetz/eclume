@@ -19,6 +19,7 @@ from eclume_server.problems import not_found
 from eclume_server.queue import AUTO_LANGUAGE, DEFAULT_LANGUAGE
 from eclume_server.serialize import Row, requester_name, user_ref
 from eclume_server.speaker_naming import gate as gate_speakers
+from eclume_server.storage import revision_prefix
 from eclume_server.voice import (
     capture_links,
     keeps_samples,
@@ -229,6 +230,21 @@ async def _lock_open_job(
     return recording, job
 
 
+def listening_key(engine_info: dict[str, Any], recording_id: UUID, revision: int) -> str | None:
+    """The rendition key the worker reported, when it is `done` and under the job revision's prefix.
+
+    Anything else is `None`: a revision without a rendition never points at an object that the
+    pruning of other revisions removes, and a key outside the prefix is never trusted.
+    """
+    rendition = engine_info.get("rendition")
+    if not isinstance(rendition, dict) or rendition.get("state") != "done":
+        return None
+    key = rendition.get("key")
+    if not isinstance(key, str) or not key.startswith(revision_prefix(recording_id, revision)):
+        return None
+    return key
+
+
 def _obsolete(revision: int | None) -> str:
     return f"mensagem obsoleta: sem job em aberto da revisão {revision or 'mais recente'}"
 
@@ -343,6 +359,10 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
             status="transcribed",
             language=requested or language,
             duration_ms=recording["duration_ms"] or duration_ms,
+            # A recording whose audio retention already purged never takes a rendition back.
+            listening_audio_key=None
+            if recording["audio_deleted_at"]
+            else listening_key(engine_info, recording_id, job["revision"]),
             updated_at=now,
         )
     )
