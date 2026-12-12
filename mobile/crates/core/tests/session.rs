@@ -230,7 +230,7 @@ fn dropping_microphone_keeps_recording_and_becomes_markers() {
     let source = DroppingMicrophone {
         sine: Microphone(SineSource::new(48_000, 440.0, 0.4, Duration::from_secs(60))),
         opened: std::time::Instant::now(),
-        away: (Duration::from_millis(300), Duration::from_millis(6_000)),
+        away: (Duration::from_millis(300), Duration::from_millis(9_000)),
     };
     core.record(Box::new(source)).unwrap();
     std::thread::sleep(Duration::from_millis(800));
@@ -240,17 +240,37 @@ fn dropping_microphone_keeps_recording_and_becomes_markers() {
     // Less than 5 s away: no marker yet.
     assert!(session.markers.is_empty());
 
-    std::thread::sleep(Duration::from_millis(4_800));
-    core.watch().unwrap();
+    // Poll instead of sleeping a fixed time: a loaded host delays the capture thread's detection.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        core.watch().unwrap();
+        if !core.state().unwrap().session.unwrap().markers.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no \"microfone perdido\" marker within 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
     let markers = core.state().unwrap().session.unwrap().markers;
     assert_eq!(markers.len(), 1);
     assert_eq!(markers[0].note.as_deref(), Some("microfone perdido"));
 
-    std::thread::sleep(Duration::from_millis(700));
-    core.watch().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        core.watch().unwrap();
+        if core.state().unwrap().session.unwrap().markers.len() == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no \"microfone de volta\" marker within 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
     let session = core.state().unwrap().session.unwrap();
     assert_eq!(session.mic, MicState::Ok);
-    assert_eq!(session.markers.len(), 2);
     assert_eq!(
         session.markers[1].note.as_deref(),
         Some("microfone de volta")
