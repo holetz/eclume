@@ -12,6 +12,12 @@ is no model load; `--single-slot` measures the old behaviour, one model at a tim
 `--reference text.txt`, the JSON also carries `quality`: WER and CER of the recognized text against
 the reference, with the pt-BR normalization of `eclume_worker.wer`.
 
+`--set DIR --settings A.json --settings B.json` is the A/B over a built noisy set
+(`python -m eclume_worker.noisyset build`): every setting runs over every item of `DIR/manifest.json`
+on one resident engine, and the JSON carries per-item and aggregate quality and robustness metrics,
+plus a `delta` of each setting against the first. WER and CER are micro-averaged from the summed
+edit counts; the uncovered share is summed seconds over summed reference seconds.
+
 `--settings FILE` runs the audio as the worker does, with the file as the job's `options` mapping:
 `preprocess()` first (with `ECLUME_RNNOISE_MODEL`), then the engine on the processed audio. The
 report echoes the effective engine options and the preprocessing that ran, since unknown keys are
@@ -42,12 +48,12 @@ from eclume_worker.preprocess import preprocess
 from eclume_worker.robustness import loops_report, mixed_speaker_report
 from eclume_worker.storage import sha256_file
 from eclume_worker.transcript import build_transcript
-from eclume_worker.wer import EditCounts, char_counts, word_counts
+from eclume_worker.wer import EditCounts, char_counts, sum_counts, word_counts
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from eclume_engines import Engine
+    from eclume_engines import Engine, EngineResult
     from eclume_worker.coverage import Interval
     from eclume_worker.preprocess import PreprocessResult
 
@@ -62,7 +68,7 @@ class SettingError(Exception):
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """CLI arguments."""
     parser = argparse.ArgumentParser(prog="python -m eclume_worker.bench", description=__doc__.splitlines()[0])
-    parser.add_argument("audio", type=Path)
+    parser.add_argument("audio", type=Path, nargs="?")
     parser.add_argument("--engine", default="whisperx-local")
     parser.add_argument("--model")
     parser.add_argument("--compute-type")
@@ -75,6 +81,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--transcript", type=Path, help="write the transcript.raw.json to this path")
     parser.add_argument("--repeat", type=int, default=1, help="jobs in a row on the same engine (default: 1)")
     parser.add_argument("--single-slot", action="store_true", help="one model at a time, without the resident ASR")
+    parser.add_argument("--set", type=Path, dest="set_dir", help="a built noisy set (with manifest.json): A/B mode")
     parser.add_argument(
         "--settings",
         type=Path,
@@ -83,14 +90,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="JSON file shaped like the job's `options`, run through preprocess() as the worker does",
     )
     args = parser.parse_args(argv)
+    if args.set_dir is not None:
+        if args.audio is not None or args.reference or args.transcript:
+            parser.error("--set takes no audio, --reference or --transcript: the manifest holds them")
+        if not args.settings:
+            parser.error("--set needs at least one --settings file; the first is the baseline")
+        if len({path.stem for path in args.settings}) != len(args.settings):
+            parser.error("the --settings files must have distinct names")
+    elif args.audio is None:
+        parser.error("give an audio file, or --set with --settings")
+    elif len(args.settings) > 1:
+        parser.error("the single-file bench takes one --settings file")
     if args.settings:
         refused = [f"--{name.replace('_', '-')}" for name in _OPTION_FLAGS if getattr(args, name)]
         if refused:
             parser.error(
                 f"{', '.join(refused)} cannot be combined with --settings: the file is the only source of options"
             )
-        if len(args.settings) > 1:
-            parser.error("the single-file bench takes one --settings file")
     return args
 
 
@@ -143,6 +159,8 @@ def run(
     vad: Callable[[Path], list[Interval]] = silero_intervals,
 ) -> dict[str, Any]:
     """Run the engine once and return the measurements."""
+    if args.set_dir is not None:
+        return run_set(args, factory, preprocess_fn)
     engine = factory(args.engine, **_engine_kwargs(args))
     pre: PreprocessResult | None = None
     scratch = tempfile.TemporaryDirectory(prefix="bench-")
@@ -224,6 +242,153 @@ def run(
         hypothesis = " ".join(s.text for s in result.segments)
         report["quality"] = _quality(args.reference.read_text(encoding="utf-8"), hypothesis)
     return report
+
+
+_METRICS = (
+    "wer",
+    "cer",
+    "loops",
+    "loop_words",
+    "uncovered_speech_s",
+    "uncovered_speech_share",
+    "mixed_speaker_segments",
+    "mixed_speaker_share",
+)
+
+
+def _hex_digest(path: Path) -> str:
+    """The file's sha256 as plain hex, the form the manifest holds."""
+    return sha256_file(path).removeprefix("sha256:")
+
+
+def _score_item(
+    entry: dict[str, Any], result: EngineResult, pre: PreprocessResult, manifest_item: dict[str, Any]
+) -> tuple[EditCounts, EditCounts]:
+    """Fill `entry` with the item's quality and robustness against the manifest's reference and speech."""
+    hypothesis = " ".join(s.text for s in result.segments)
+    words, chars = (
+        word_counts(manifest_item["reference"], hypothesis),
+        char_counts(manifest_item["reference"], hypothesis),
+    )
+    reference = [(span["start"], span["end"]) for span in manifest_item["speech"]]
+    entry["quality"] = _quality(manifest_item["reference"], hypothesis)
+    entry["robustness"] = {
+        "loops": loops_report(result.segments),
+        "uncovered_speech": uncovered_speech(reference, word_spans(result.segments, pre.pieces())),
+        "mixed_speaker": mixed_speaker_report(result.segments),
+    }
+    return words, chars
+
+
+def _aggregate(
+    entries: list[dict[str, Any]], words: list[EditCounts], chars: list[EditCounts], processing_s: float
+) -> dict[str, Any]:
+    """One setting's numbers over the whole set, from the summed counts."""
+    wer_total, cer_total = sum_counts(words), sum_counts(chars)
+    uncovered = sum(e["robustness"]["uncovered_speech"]["uncovered_speech_s"] for e in entries)
+    speech = sum(e["robustness"]["uncovered_speech"]["reference_speech_s"] for e in entries)
+    loops = [e["robustness"]["loops"] for e in entries]
+    mixed = [e["robustness"]["mixed_speaker"]["segments"] for e in entries]
+    segments = sum(e["segments"] for e in entries)
+    mixed_total = None if all(m is None for m in mixed) else sum(m or 0 for m in mixed)
+    duration = sum(e["duration_s"] for e in entries)
+    return {
+        "wer": None if wer_total.rate is None else round(wer_total.rate, 4),
+        "cer": None if cer_total.rate is None else round(cer_total.rate, 4),
+        "wer_errors": wer_total.errors,
+        "wer_reference_len": wer_total.reference_len,
+        "loops": sum(item["count"] for item in loops),
+        "loop_words": sum(item["words"] for item in loops),
+        "uncovered_speech_s": round(uncovered, 2),
+        "reference_speech_s": round(speech, 2),
+        "uncovered_speech_share": round(uncovered / speech, 4) if speech else None,
+        "mixed_speaker_segments": mixed_total,
+        "mixed_speaker_share": None if mixed_total is None or not segments else round(mixed_total / segments, 4),
+        "segments": segments,
+        "duration_s": round(duration, 2),
+        "processing_s": round(processing_s, 2),
+        "realtime_factor": round(processing_s / duration, 4) if duration else None,
+    }
+
+
+def _delta(settings: dict[str, dict[str, Any]]) -> dict[str, dict[str, float | None]]:
+    """Each later setting's metrics minus the first one's (`None` when either side has no value)."""
+    names = list(settings)
+    base = settings[names[0]]["aggregate"]
+    out: dict[str, dict[str, float | None]] = {}
+    for name in names[1:]:
+        current = settings[name]["aggregate"]
+        out[name] = {
+            metric: None
+            if current[metric] is None or base[metric] is None
+            else round(current[metric] - base[metric], 4)
+            for metric in _METRICS
+        }
+    return out
+
+
+def run_set(
+    args: argparse.Namespace,
+    factory: Callable[..., Engine] = get_engine,
+    preprocess_fn: Callable[..., PreprocessResult] = preprocess,
+) -> dict[str, Any]:
+    """The A/B: every settings file over every item of the built set, on one resident engine."""
+    manifest_path = args.set_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    items = []
+    for item in manifest["items"]:
+        audio = args.set_dir / item["file"]
+        actual = _hex_digest(audio)
+        if actual != item["audio_sha256"]:
+            msg = f"{audio}: sha256 does not match the manifest, rebuild the set"
+            raise SettingError(msg)
+        items.append((item, audio))
+    mappings = {path.stem: load_setting(path) for path in args.settings}
+    engine = factory(args.engine, **_engine_kwargs(args))
+    settings: dict[str, dict[str, Any]] = {}
+    for name, mapping in mappings.items():
+        options = EngineOptions.from_mapping(mapping)
+        entries: list[dict[str, Any]] = []
+        words: list[EditCounts] = []
+        chars: list[EditCounts] = []
+        processing_s = 0.0
+        for item, audio in items:
+            with tempfile.TemporaryDirectory(prefix="bench-") as scratch:
+                pre = preprocess_fn(
+                    audio, Path(scratch), mapping.get("preprocess"), os.environ.get("ECLUME_RNNOISE_MODEL")
+                )
+                started = time.monotonic()
+                result = engine.transcribe(pre.paths[0], options)
+                elapsed = time.monotonic() - started
+            processing_s += elapsed
+            entry: dict[str, Any] = {
+                "id": item["id"],
+                "audio_sha256": item["audio_sha256"],
+                "duration_s": round(item["duration_s"], 2),
+                "processing_s": round(elapsed, 2),
+                "segments": len(result.segments),
+                "words": sum(len(s.words) for s in result.segments),
+                "preprocess": pre.info(),
+                "warnings": result.warnings,
+            }
+            counts = _score_item(entry, result, pre, item)
+            words.append(counts[0])
+            chars.append(counts[1])
+            entries.append(entry)
+        settings[name] = {
+            "options": dataclasses.asdict(options),
+            "aggregate": _aggregate(entries, words, chars, processing_s),
+            "items": entries,
+        }
+    engine.unload()
+    return {
+        "set": {
+            "manifest_sha256": _hex_digest(manifest_path),
+            "items": [{"id": item["id"], "audio_sha256": item["audio_sha256"]} for item, _ in items],
+        },
+        "settings": settings,
+        "delta": _delta(settings),
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:

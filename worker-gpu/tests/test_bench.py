@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import shutil
 import subprocess
@@ -230,3 +231,106 @@ def test_the_report_carries_the_robustness_block_against_the_vad_of_the_input(tm
     assert robustness["mixed_speaker"] == {"segments": 1, "share": 0.5}
     assert report["duration_s"] == 3600.0
     assert report["words"] == 6
+
+
+class SetEngine(FakeEngine):
+    """Says each item's reference with the `base` model, and a looping, truncated version with `alt`."""
+
+    def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any = None) -> EngineResult:
+        self.options = options
+        self.audio = audio_path
+        words = {"one.ogg": "um dois tres quatro", "two.ogg": "cinco seis"}[audio_path.name].split()
+        if options.model == "alt":
+            words = ["sim"] * 4 if audio_path.name == "one.ogg" else words[:1]
+        timed = [Word(w, i * 0.5, i * 0.5 + 0.5, None, "SPEAKER_00") for i, w in enumerate(words)]
+        return EngineResult(
+            "whisperx-local",
+            options.model or "base",
+            "int8",
+            "pt",
+            4.0,
+            [Segment(0.0, len(words) * 0.5, " ".join(words), "SPEAKER_00", timed)],
+            diarization_model="x",
+        )
+
+
+def _built_set(tmp_path: Path) -> Path:
+    directory = tmp_path / "set"
+    directory.mkdir()
+    entries = []
+    for name, reference, end in (("one", "um dois tres quatro", 4.0), ("two", "cinco seis", 4.0)):
+        audio = directory / f"{name}.ogg"
+        audio.write_bytes(name.encode())
+        entries.append(
+            {
+                "id": name,
+                "file": audio.name,
+                "audio_sha256": hashlib.sha256(name.encode()).hexdigest(),
+                "duration_s": 4.0,
+                "reference": reference,
+                "speech": [{"start": 0.0, "end": end, "speaker": "A", "source": "s", "text": reference}],
+            }
+        )
+    (directory / "manifest.json").write_text(json.dumps({"manifest_version": 1, "items": entries}), encoding="utf-8")
+    return directory
+
+
+def _identity_preprocess(src: Path, workdir: Path, config: Any, model: Any) -> PreprocessResult:
+    return PreprocessResult([src], 0, 1, split=False, fallback=False)
+
+
+def test_the_ab_runs_every_setting_over_every_item_on_one_engine_and_reports_the_delta(tmp_path: Path):
+    directory = _built_set(tmp_path)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"model": "base"}), encoding="utf-8")
+    alt = tmp_path / "alt.json"
+    alt.write_text(json.dumps({"model": "alt"}), encoding="utf-8")
+    engines: list[SetEngine] = []
+
+    def factory(_name: str, **kwargs: Any) -> SetEngine:
+        engines.append(SetEngine(**kwargs))
+        return engines[-1]
+
+    args = parse_args(["--set", str(directory), "--settings", str(base), "--settings", str(alt)])
+    report = run(args, factory=factory, preprocess_fn=_identity_preprocess)
+
+    assert len(engines) == 1
+    assert engines[0].unloaded
+    assert list(report["settings"]) == ["base", "alt"]
+    assert report["set"]["manifest_sha256"] == hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+    assert [i["id"] for i in report["set"]["items"]] == ["one", "two"]
+    aggregate = report["settings"]["base"]["aggregate"]
+    assert (aggregate["wer"], aggregate["loops"], aggregate["uncovered_speech_s"]) == (0.0, 0, 5.0)
+    alt_aggregate = report["settings"]["alt"]["aggregate"]
+    # 6 reference words: "sim x4" replaces four words (4 substitutions) and "cinco" drops "seis" (1 deletion).
+    assert alt_aggregate["wer_errors"] == 5
+    assert alt_aggregate["wer"] == round(5 / 6, 4)
+    assert alt_aggregate["loops"] == 1
+    assert alt_aggregate["mixed_speaker_segments"] == 0
+    assert report["delta"] == {"alt": {**report["delta"]["alt"], "wer": round(5 / 6, 4), "loops": 1}}
+    assert report["delta"]["alt"]["uncovered_speech_s"] == 0.5
+    item = report["settings"]["alt"]["items"][0]
+    assert item["audio_sha256"] == report["set"]["items"][0]["audio_sha256"]
+    assert report["settings"]["alt"]["options"]["model"] == "alt"
+
+
+def test_a_set_whose_audio_does_not_match_its_manifest_is_refused(tmp_path: Path):
+    directory = _built_set(tmp_path)
+    (directory / "one.ogg").write_bytes(b"tampered")
+    setting = _setting(tmp_path, model="base")
+    with pytest.raises(SettingError, match="sha256"):
+        run(parse_args(["--set", str(directory), "--settings", str(setting)]), factory=_factory)
+
+
+def test_set_mode_argument_rules(tmp_path: Path):
+    setting = str(_setting(tmp_path, model="base"))
+    for argv in (
+        ["--set", str(tmp_path)],
+        ["--set", str(tmp_path), "--settings", setting, str(tmp_path / "a.ogg")],
+        ["--set", str(tmp_path), "--settings", setting, "--settings", setting],
+        [str(tmp_path / "a.ogg"), "--settings", setting, "--settings", str(tmp_path / "b.json")],
+        [],
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            parse_args(argv)
+        assert excinfo.value.code == 2
