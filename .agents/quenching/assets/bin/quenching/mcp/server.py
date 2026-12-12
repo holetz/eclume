@@ -15,6 +15,7 @@ and the in-process dispatch, so a tool behaves the same under either.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import io
 import json
@@ -254,10 +255,12 @@ def serve(root: str, surface, stdin=None, stdout=None) -> int:
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     lines = iter(stdin)
     counter = [0]
+    pending: collections.deque = collections.deque()
 
     def ask(message: str):
         """Server-to-client `elicitation/create`, read synchronously: the loop is serial, so the
-        next line answering this id is the human's reply. Anything else meanwhile is dropped."""
+        next line answering this id is the human's reply. Any other line meanwhile is queued and
+        handled after the reply, in arrival order; nothing is dropped."""
         counter[0] += 1
         request_id = f"elicit-{counter[0]}"
         _emit(stdout, {"jsonrpc": "2.0", "id": request_id, "method": "elicitation/create",
@@ -269,14 +272,27 @@ def serve(root: str, surface, stdin=None, stdout=None) -> int:
             try:
                 reply = json.loads(line)
             except ValueError:
+                pending.append(line)  # the loop answers it with a parse error, in its turn
                 continue
             if isinstance(reply, dict) and reply.get("id") == request_id:
                 result = reply.get("result")
                 return result if isinstance(result, dict) else {"action": "cancel"}
+            pending.append(line)
         return {"action": "cancel"}
 
+    def incoming():
+        """The queued lines first, then the stream: what `ask` set aside is handled in order."""
+        while True:
+            if pending:
+                yield pending.popleft()
+                continue
+            try:
+                yield next(lines)
+            except StopIteration:
+                return
+
     session = Session(ask=ask)
-    for line in lines:
+    for line in incoming():
         line = line.strip()
         if not line:
             continue

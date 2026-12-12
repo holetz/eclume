@@ -59,12 +59,51 @@ BLOCKED_REASON_RE = re.compile(r"—\s*blocked\s*:\s*(.+?)\s*$", re.IGNORECASE)
 DESCOPED_RE = re.compile(r"—\s*descoped\s*:", re.IGNORECASE)
 
 
+FILES_QUOTES = "\"'`"
+_QUOTED_ENTRY_RE = re.compile(r"^([\"'`])(.*)\1(\s*\([^()]*\))?$")
+
+
+def _unquote(entry: str) -> str:
+    """`"a.py"`, `'a.py'` or `` `a.py` `` → `a.py`, the annotation kept: `"a.py" (new)` →
+    `a.py (new)`. Only a quote that wraps the whole path is removed."""
+    m = _QUOTED_ENTRY_RE.match(entry)
+    if not m:
+        return entry
+    return m.group(2).strip() + (" " + m.group(3).strip() if m.group(3) else "")
+
+
+def files_unreadable(entry: str) -> str | None:
+    """Why one parsed `files:` entry cannot be read as a path, or None.
+
+    What `_split_files` could not normalise is left here: a `[` or `]` without its pair (a
+    list bracket the line did not close) or a quote at either end. `app/[id].tsx` is
+    balanced and reads as a path."""
+    if entry.count("[") != entry.count("]"):
+        return "an unpaired `[` or `]`"
+    path = FILES_ANNOTATION_RE.sub("", entry)
+    if path[:1] in FILES_QUOTES or path[-1:] in FILES_QUOTES:
+        return "a stray quote"
+    return None
+
+
 def _split_files(val: str) -> list[str]:
     """Comma-split that respects parentheses: a comma inside `(…)` belongs to the same
     entry, so a comment like `a.md (descartável, revertido ao fim)` reads as ONE path
     instead of two invented ones the executor could not tell from real paths. Depth is
     tracked, never counted: an unbalanced `(` simply keeps the rest of the line one
-    entry. Stdlib-only."""
+    entry. Stdlib-only.
+
+    The list form `[a, b]` is read too: a value wrapped whole in `[` `]` loses them before
+    the split, and each entry loses the quotes that wrap it (`"a"`, `'a'`, `` `a` ``).
+    Without it the first path carried the `[` and the last the `]`. What still cannot be
+    read is reported by `files_unreadable`."""
+    val = val.strip()
+    if val.startswith("[") and val.endswith("]"):
+        val = val[1:-1]
+    return [_unquote(e) for e in _split_paren(val)]
+
+
+def _split_paren(val: str) -> list[str]:
     out: list[str] = []
     depth = 0
     start = 0

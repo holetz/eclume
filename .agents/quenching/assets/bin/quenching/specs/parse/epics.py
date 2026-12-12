@@ -430,7 +430,8 @@ def deprecation_findings(info: dict) -> list[dict]:
     """The retired back-reference: a `epic:` key on a member is ignored by derivation and
     reported once, as a warning, so the document is not left carrying a second truth."""
     ref = epic_ref(info["frontmatter"])
-    if not ref:
+    # The remedy edits the spec, and an archived spec is never rewritten: not reported there.
+    if not ref or info.get("phase") == "archive":
         return []
     sid = str(info["id"])
     return [{"code": "sp-epic-key-deprecated", "severity": "warn",

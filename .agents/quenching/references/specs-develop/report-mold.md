@@ -217,7 +217,7 @@ The exit code decides the tone, never the line's presence:
 | Exit | The line | The next-step block |
 | --- | --- | --- |
 | `0` | `<peak> / <budget> (<role>) — <remaining> left` | unchanged — the next stage is an offer |
-| `1` | `<peak> / <budget> (<role>) — <over> over budget` | the `→` line recommends the next stage **in a new session**, with the exact command — `→ /quenching-specs execute 41   — in a new session: this one is over its budget`; a question the command already asks carries that recommendation as option A of its decision sheet, marked recommended — or first and marked "(Recommended)" on the menu the human asked for |
+| `1` | `<peak> / <budget> (<role>) — <over> over budget` | the `→` line recommends the next stage **in a new session**, with the exact command — `→ /quenching-specs execute 41   — in a new session: this one is over its budget`; a question the command already asks carries that recommendation as option A of its decision sheet, first and marked "(Recommended)" |
 | `2` | `Session: unmeasured — <code>` | unchanged — an offer, never a recommendation without a number |
 
 - **The stage end triggers the read; the number decides only the tone.** Nothing stops, nothing is
@@ -266,8 +266,13 @@ Next step
   in its own body) — develop it now, with or without questions, or stop here. `/quenching-specs status`
   prints the block and stops — no plan, no "shall I". The form is identical across the three;
   only what follows it differs.
-- **A report carrying §The residual sheet** prints that sheet above this block and ends the turn
-  after it; the `→` line is the sheet's D1 option A, never a second recommendation.
+- **A next step that waits on the human is also asked.** Where a flow ends and the choice of what
+  to run is theirs, the candidates are one question, the `→` line first — delivered per
+  [questions.md](.agents/quenching/references/specs-develop/questions.md)
+  §The four shared mechanics §1, after the report. A read-only view
+  (`/quenching-specs status`) and an `autonomous` run ask nothing.
+- **A report carrying §The residual sheet** prints that sheet's context above this block and asks
+  it after the report; the `→` line is the sheet's D1 option A, never a second recommendation.
 
 <!-- rationale -->
 
@@ -326,29 +331,34 @@ names — reading the tag at session start and still reporting in English.
 `/quenching-specs conclude`, `orchestrate`, `autopilot` and the router's §Declared autonomy — and
 the only place a residual reaches the human. What counts as a residual, and who cannot ask, are
 owned by [questions.md](.agents/quenching/references/specs-develop/questions.md) §The residual
-sheet; this is the block's literal shape, printed in the conversation language (pt-BR below):
+sheet; how it is asked — the client's question tool where it exists, prose otherwise — by
+§The four shared mechanics §1 of the same file, loaded before asking. This is the block's literal
+shape in the prose fallback, in the conversation language (pt-BR below):
 
 ```
 Pendências para você — responda `D1 A · D2 A …`; correções livres podem vir depois.
 
 ### D1 — PR #851 aguardando merge
 O gate passou e o CI está verde; nada mais muda o branch.
-- **A (recomendada):** mergear agora — a spec só arquiva depois do merge. próximo: `/quenching-git merge 2345`
-- **B:** revisar o diff antes. próximo: `git diff origin/develop...plan/2345-end-of-spec-decision-sheet`
+- **A (recomendada):** mergear agora — impacto: a spec arquiva depois do merge. próximo: `/quenching-git merge 2345`
+- **B:** revisar o diff antes — impacto: o merge espera a sua leitura. próximo: `git diff origin/develop...plan/2345-end-of-spec-decision-sheet`
 
 ### D2 — tension: o lint aceita a seção vazia
 …
 ```
 
 - **One `### D<n>` per residual**, each with its context, `A (recomendada)` first with the reasoning
-  in its own text, and a `próximo:` carrying the exact command of each option — runnable as printed,
+  in its own text, one line of impact per option, and a `próximo:` carrying the exact command of each option — runnable as printed,
   the real id substituted. An option no command closes reads `próximo: nenhum — <what the human
   decides>`.
 - **Independent items travel together**; an item whose question depends on another's answer is named
   as waiting for it, as §1 of `questions.md` says.
 - **The `→` line of the next-step block is D1's option A command**, so the two never disagree; with
   no residual, the block is omitted whole and the next-step block stands alone.
-- **The sheet ends the turn** in an interactive run. Under `autonomous` it is printed in the final
+- **With a question tool**, the body prints each `### D<n>` with its context alone, and the options —
+  impact and `próximo:` in each description — are asked after the report, `D` order, one question per
+  `Dn`. Information that asks nothing stays in the report.
+- **In the prose fallback the sheet ends the turn** of an interactive run. Under `autonomous` it is printed in the final
   report and stops nothing; a sub-agent returns its items as the compact `NOTE: needs-human: D1 …`
   lines and the conductor prints them here.
 

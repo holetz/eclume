@@ -118,15 +118,19 @@ def _read_bytes(path: str) -> bytes | None:
         return None
 
 
+_GATE_OUTPUT = ("gate*.log", "gate*.exit")
+
+
 def _is_gate_log(entry: str) -> bool:
     """Whether `entry` is a gate log straight under the root `.quenching/` — `gate.log`,
-    `gate-<id>.log` — the output of a verification already run (spec 2348).
+    `gate-<id>.log` — the output of a verification already run (spec 2348), or the exit file a
+    detached gate writes beside it, `gate-<id>.exit` (spec 2412).
 
-    A glob the anchored rules cannot express: they stay literal by contract, so the one pattern
-    lives here instead of widening `shared.regenerablePaths`."""
+    A glob the anchored rules cannot express: they stay literal by contract, so the patterns
+    live here instead of widening `shared.regenerablePaths`."""
     parts = _parts(entry)
     return (len(parts) == 2 and parts[0] == ".quenching"
-            and fnmatch.fnmatch(parts[1], "gate*.log"))
+            and any(fnmatch.fnmatch(parts[1], glob) for glob in _GATE_OUTPUT))
 
 
 def _is_workspace_seed(path: str, entry: str) -> bool:

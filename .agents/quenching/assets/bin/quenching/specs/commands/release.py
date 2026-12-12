@@ -9,7 +9,7 @@ from quenching.common.config import infer_release_branch, load_config
 from quenching.common.modules import distribution_findings, load_manifest
 from quenching.specs.commands.output import Emitter
 from quenching.specs.release import (
-    SEMVER_RE, bump_release_artifacts, dirty_paths, regenerate_copies, repo_release_artifacts,
+    SEMVER_RE, bump_release_artifacts, dirty_paths, regenerate_copies, repo_release_artifacts, rollback_release,
 )
 
 
@@ -72,6 +72,24 @@ def cmd_release(args, root: str, out: Emitter) -> int:
                                                    "— the release commit carries only the "
                                                    "release: " + ", ".join(dirty)})
 
+    try:
+        with open(os.path.join(repo, "CHANGELOG.md"), "rb") as fh:
+            changelog = fh.read()
+    except OSError:
+        changelog = None
+
+    def refuse(code: str, message: str, **extra) -> int:
+        """Exit 2 AFTER undoing what this run wrote, so a re-run starts from the entry state;
+        when the undo itself fails the payload says `partial: true` and names what is left."""
+        failures = rollback_release(repo, changelog)
+        if failures:
+            extra.update(partial=True, rollbackFailures=failures)
+            message += " — rollback incomplete, the tree is partially altered: " + "; ".join(failures)
+        else:
+            extra["partial"] = False
+            message += " — everything this run wrote was undone; nothing was bumped"
+        return out.emit_err(args.json, {"code": code, "exit": 2, "message": message, **extra})
+
     result = bump_release_artifacts(repo, new_version)
     if not result["ok"]:
         return out.emit_err(args.json, {"code": "sp-release-drift", "exit": 2,
@@ -79,9 +97,7 @@ def cmd_release(args, root: str, out: Emitter) -> int:
 
     failed = regenerate_copies(repo)
     if failed:
-        return out.emit_err(args.json, {"code": "sp-release-regenerate-failed", "exit": 2,
-                                        "message": f"regeneration failed at {failed} — the bump "
-                                                   "is uncommitted in the tree; no commit, no tag"})
+        return refuse("sp-release-regenerate-failed", f"regeneration failed at {failed}")
 
     # Generators must not remove a package's delivery route between the preflight and the tag.
     try:
@@ -89,29 +105,37 @@ def cmd_release(args, root: str, out: Emitter) -> int:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         findings = [str(exc)]
     if findings:
-        return out.emit_err(args.json, {"code": "sp-release-distribution-failed", "exit": 2,
-                                        "message": "; ".join(findings)
-                                        + " — the bump is uncommitted; no commit, no tag"})
+        return refuse("sp-release-distribution-failed", "; ".join(findings))
 
     # The tree was clean but for the CHANGELOG, so everything dirty now belongs to the release.
     code, _, err = _git_run(repo, "add", "-A")
     if code != 0:
-        return out.emit_err(args.json, {"code": "sp-release-git-failed", "exit": 2,
-                                        "step": "add", "message": f"git add failed: {err}"})
+        return refuse("sp-release-git-failed", f"git add failed: {err}", step="add")
     subject = f"release: {result['oldVersion']} -> {new_version}"
     # The branch protection githooks let only a release write the primary directly.
     env = {**os.environ, "QUENCHING_RELEASE": "1"}
     code, _, err = _git_run(repo, "commit", "-m", subject, env=env)
     if code != 0:
-        return out.emit_err(args.json, {"code": "sp-release-git-failed", "exit": 2,
-                                        "step": "commit", "message": f"git commit failed: {err}"})
+        return refuse("sp-release-git-failed", f"git commit failed: {err}", step="commit")
     # `git commit`'s own output is the summary, not a hash — report HEAD's bare hash so the
     # release command's self-check can compare it to `rev-parse <version>^{commit}`.
     commit_hash = _git(repo, "rev-parse", "HEAD").strip()
     code, _, err = _git_run(repo, "tag", "-a", new_version, "-m", subject, env=env)
     if code != 0:
+        # The release commit is undone only while it is still HEAD and on no remote branch;
+        # otherwise it may already be someone's base and is left for the release skill.
+        head = _git(repo, "rev-parse", "HEAD").strip()
+        published = _git(repo, "branch", "-r", "--contains", commit_hash).strip()
+        if head == commit_hash and not published:
+            code, _, soft_err = _git_run(repo, "reset", "--soft", "HEAD~1")
+            if code == 0:
+                return refuse("sp-release-git-failed", f"git tag failed: {err}", step="tag")
+            err = f"{err} (and reset --soft failed: {soft_err.strip()})"
         return out.emit_err(args.json, {"code": "sp-release-git-failed", "exit": 2,
-                                        "step": "tag", "message": f"git tag failed: {err}"})
+                                        "step": "tag", "partial": True, "commit": commit_hash,
+                                        "message": f"git tag failed: {err} — the release commit "
+                                                   f"{commit_hash[:7]} stays on {primary} untagged "
+                                                   "(published or no longer HEAD); not undone"})
 
     out.emit(args.json,
              {"ok": True, "oldVersion": result["oldVersion"], "newVersion": new_version,

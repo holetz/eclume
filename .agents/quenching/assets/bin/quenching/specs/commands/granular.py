@@ -21,7 +21,7 @@ from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, _match_heading, fold
 from quenching.specs.parse.handoff import current_handoff_section, parse_handoff
 from quenching.specs.parse.sections import section_state, stray_headings
 from quenching.specs.parse.tasks import TAIL_RE
-from quenching.specs.parse.text import body_after_frontmatter
+from quenching.specs.parse.text import body_after_frontmatter, strip_comments
 from quenching.specs.schema import canonical_headings, headings_for_moment, section_guidance
 
 
@@ -531,8 +531,11 @@ def cmd_show(args, root: str, out: Emitter) -> int:
            "stage": info["stage"], "phase": info["phase"], "folder": info["folder"],
            "path": display_locator(info["path"], root), "view": view}
     if view == "full":
-        obj["document"] = info["text"]
-        obj["lines"] = len(info["text"].splitlines())
+        # The template's guidance comment is not data: `section` strips it, and so does the
+        # whole-document read every scout and verifier pays for.
+        doc = strip_comments(info["text"])
+        obj["document"] = doc
+        obj["lines"] = len(doc.splitlines())
     elif view == "slice":
         obj["tasks"] = tasks
     else:

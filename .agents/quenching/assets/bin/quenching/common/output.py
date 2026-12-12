@@ -25,6 +25,7 @@ but a code does not, because callers filter on it.
 
 import argparse
 import json
+import re
 import sys
 
 OK, FINDINGS, REFUSAL, USAGE = 0, 1, 2, 3
@@ -72,10 +73,13 @@ def _positionals(tokens: list[str], parser: argparse.ArgumentParser) -> list[str
     return found
 
 
-def fold_option(argv: list[str], parser: argparse.ArgumentParser, verbs, flag: str) -> list[str]:
+def fold_option(argv: list[str], parser: argparse.ArgumentParser, verbs, flag: str,
+                id_shaped: str | None = None) -> list[str]:
     """`argv` with `flag V` (or `flag=V`) after one of `verbs` moved into that verb's first
     positional, so a caller may pass the id either way to a verb that takes it positionally.
-    The same value given both ways counts once; two different values refuse as a usage error."""
+    The same value given both ways counts once; two different values refuse as a usage error.
+    A lone positional that differs counts as the next slot's value (`discover --spec 6 text`),
+    unless it matches `id_shaped`: that one is a second id and refuses too."""
     index = 0
     while index < len(argv) and argv[index].startswith("-"):
         action = parser._option_string_actions.get(argv[index].split("=", 1)[0])
@@ -98,7 +102,9 @@ def fold_option(argv: list[str], parser: argparse.ArgumentParser, verbs, flag: s
         return argv
     given = _positionals(rest, verb)
     slots = sum(1 for a in verb._actions if not a.option_strings)
-    if len(set(values)) > 1 or (given and given[0] != values[0] and len(given) >= slots):
+    stray = given and given[0] != values[0] and (
+        len(given) >= slots or (id_shaped is not None and re.fullmatch(id_shaped, given[0])))
+    if len(set(values)) > 1 or stray:
         verb.error(f"the {flag.lstrip('-')} was given twice and differs "
                    f"({', '.join([*given[:1], *values])})")
     head = argv[:index + 1]

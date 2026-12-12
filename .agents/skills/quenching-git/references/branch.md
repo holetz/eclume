@@ -49,8 +49,9 @@ step 4, only the worktree itself. **Done when:** the ID (or its absence) and any
 existing `branch:` record are resolved.
 
 ### 3. Take the worktree — only from the base, and with nothing to ask
-If the current branch is already different from the resolved base, report that the checkout is
-already isolated and carry it forward; do not cut a second branch or worktree. If it is the base,
+If the current branch is neither the resolved base nor, under `flow: integration`,
+`releaseBranch`, report that the checkout is already isolated and carry it forward; do not cut a
+second branch or worktree. On either of the two — the release branch is never a work ref —
 the form is **Worktree**, unasked, and the worktree is a **slot**: a reusable `../<repo>-slot-<n>`
 that outlives the spec, so its `.venv` and caches are not rebuilt — or rescanned by an on-access
 antivirus — for every spec. State the base branch (from step 1), the branch name that will be
@@ -64,7 +65,7 @@ displayed verbatim too. There is no decision sheet on the form.
 
 **A plain branch is the human's override, and only theirs.** When the request says so in its own
 words — "no worktree", "just a branch", "use this checkout" — run `git checkout -b <branch>` in this
-checkout instead, and skip the setup: there is no new tree to prepare. Never offer the two as a
+checkout instead (on the release branch, `git checkout -b <branch> --no-track origin/<base>`), and skip the setup: there is no new tree to prepare. Never offer the two as a
 choice, never pick Branch because the target looks awkward, and never fall back to it after a
 `git worktree add` failure: a failed cut is reported verbatim and the run stops, because a silent
 branch would leave the build in the main checkout. **Done when:** the form is resolved — Worktree by
