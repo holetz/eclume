@@ -230,7 +230,6 @@ v1) has its own line and each entry cites it.
   `local` it is the `local` root, and the twin goes out as `eclume-root-proxima-mcp.crt`. No
   migration and no variable. The twin limits only DNS and e-mail and shares the root's key: trust it
   only where Claude Code runs (runbook, "Root CA on the clients"; #501).
-
 - **Migration** `045_listening_rendition`, not destructive: adds the nullable
   `recordings.listening_audio_key` with a CHECK that a recording whose audio retention deleted
   keeps no rendition. Existing recordings have none until they are transcribed again, and play the
