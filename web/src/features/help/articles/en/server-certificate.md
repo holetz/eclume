@@ -3,9 +3,9 @@ title: Why the device asks about the certificate
 topic: conectar
 pages: [app-desktop, app-movel, mcp]
 related: [link-a-device, connect-mcp-assistant, install-desktop-app]
-terms: [certificate, HTTPS, security, fingerprint, CA, trust, browser warning, certificate change, next root]
+terms: [certificate, HTTPS, security, fingerprint, CA, trust, browser warning, certificate change, next root, Claude Code, NODE_EXTRA_CA_CERTS]
 order: 5
-updated: 2026-10-01
+updated: 2026-12-11
 ---
 This server uses a certificate of its own, not one from a public authority. The connection is
 encrypted just the same, but each device needs to know it is talking to the right server.
@@ -28,6 +28,19 @@ The browser and Claude Desktop trust the certificate when the computer trusts it
 Download the root at [/downloads/eclume-root.crt](/downloads/eclume-root.crt) and install it as a
 trusted authority in the system. Whoever administers the server has the step-by-step for each system.
 
+## Claude Code
+
+Claude Code trusts this server's root when the `NODE_EXTRA_CA_CERTS` variable points at it.
+Download [the root](/downloads/eclume-root.crt), keep the file in a fixed place and add its full
+path to the `env` of `~/.claude/settings.json`:
+
+```json
+"env": { "NODE_EXTRA_CA_CERTS": "/full/path/to/eclume-root.crt" }
+```
+
+Then restart Claude Code: it only reads the variable when it opens. Exporting the variable in the
+terminal before opening Claude Code also works.
+
 ## Phone browser
 
 The app's **Open on the web** opens the recording in the Android browser, which also needs to trust
@@ -46,3 +59,5 @@ app that fell behind shows **"The server certificate changed"**: sign in or pair
 
 In the browser and Claude Desktop, also install [the next root](/downloads/eclume-root-proxima.crt)
 when whoever administers the server says so, beside the current one. After the change, the old one can go.
+In Claude Code, the variable points at a single file: put both roots in it
+(`cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`) and point at that file.

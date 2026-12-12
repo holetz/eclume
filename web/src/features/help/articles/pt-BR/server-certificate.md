@@ -3,9 +3,9 @@ title: Por que o aparelho pergunta sobre o certificado
 topic: conectar
 pages: [app-desktop, app-movel, mcp]
 related: [link-a-device, connect-mcp-assistant, install-desktop-app]
-terms: [certificado, HTTPS, segurança, impressão digital, CA, confiar, aviso do navegador, troca do certificado, próxima raiz]
+terms: [certificado, HTTPS, segurança, impressão digital, CA, confiar, aviso do navegador, troca do certificado, próxima raiz, Claude Code, NODE_EXTRA_CA_CERTS]
 order: 5
-updated: 2026-10-01
+updated: 2026-12-11
 ---
 Este servidor usa um certificado próprio, e não um certificado de uma autoridade pública. A
 conexão é cifrada do mesmo jeito, mas cada aparelho precisa saber que está falando com o servidor
@@ -29,6 +29,19 @@ O navegador e o Claude Desktop confiam no certificado quando o computador confia
 Baixe a raiz em [/downloads/eclume-root.crt](/downloads/eclume-root.crt) e instale como
 autoridade confiável no sistema. Quem administra o servidor tem o passo a passo de cada sistema.
 
+## Claude Code
+
+O Claude Code confia na raiz deste servidor quando a variável `NODE_EXTRA_CA_CERTS` aponta para
+ela. Baixe [a raiz](/downloads/eclume-root.crt), guarde o arquivo num lugar fixo e acrescente ao
+`env` de `~/.claude/settings.json` o caminho completo dele:
+
+```json
+"env": { "NODE_EXTRA_CA_CERTS": "/caminho/completo/eclume-root.crt" }
+```
+
+Depois, reinicie o Claude Code: ele só lê a variável quando abre. Exportar a variável no terminal
+antes de abrir o Claude Code também funciona.
+
 ## Navegador do celular
 
 O **Abrir na web** do app abre a gravação no navegador do Android, que também precisa confiar na
@@ -48,3 +61,5 @@ para trás mostra **"O certificado do servidor mudou"**: entre ou pareie de novo
 
 No navegador e no Claude Desktop, instale também [a próxima raiz](/downloads/eclume-root-proxima.crt)
 quando quem administra o servidor avisar, ao lado da atual. Depois da troca, a antiga pode sair.
+No Claude Code, a variável aponta para um arquivo só: junte as duas raízes nele
+(`cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`) e aponte para esse arquivo.
