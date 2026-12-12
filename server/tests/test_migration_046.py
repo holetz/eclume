@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from eclume_server_testing.harness import Services
 
 # The version just before this one; `until` compares versions as text.
-PREVIOUS = "044_segment_split"
+PREVIOUS = "045_listening_rendition"
 VERSION = "046_sequential_decoding_default"
 
 
