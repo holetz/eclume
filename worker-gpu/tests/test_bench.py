@@ -7,12 +7,12 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
-from eclume_engines import EngineOptions, EngineResult, Segment
+from eclume_engines import EngineOptions, EngineResult, Segment, Word
 from eclume_worker.bench import SettingError, load_setting, main, parse_args, run
 from eclume_worker.preprocess import PreprocessResult, preprocess
 
@@ -21,6 +21,7 @@ SCHEMA = json.loads((Path(__file__).parents[2] / "contracts" / "transcript.schem
 
 class FakeEngine:
     name = "whisperx-local"
+    segments: ClassVar[list[Segment]] = [Segment(0.0, 1.0, "Oi.", "SPEAKER_00")]
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -37,7 +38,7 @@ class FakeEngine:
             compute_type="int8_float16",
             language="pt",
             duration_s=3600.0,
-            segments=[Segment(0.0, 1.0, "Oi.", "SPEAKER_00")],
+            segments=self.segments,
             batch_size=16,
             peak_vram_mb=3100,
             warnings=["diarization_skipped_no_token"],
@@ -60,7 +61,7 @@ def test_benchmark_measures_and_writes_the_transcript(tmp_path: Path, monkeypatc
         engines.append(FakeEngine(**kwargs))
         return engines[-1]
 
-    report = run(parse_args([str(audio), "--no-diarize", "--transcript", str(output)]), factory=factory)
+    report = run(parse_args([str(audio), "--no-diarize", "--transcript", str(output)]), factory=factory, vad=_vad)
 
     [engine] = engines
     assert engine.kwargs == {"device": "cuda", "hf_token": None, "batch_size": None, "keep_asr_resident": True}
@@ -75,6 +76,10 @@ def test_benchmark_measures_and_writes_the_transcript(tmp_path: Path, monkeypatc
     Draft202012Validator(SCHEMA, format_checker=FormatChecker()).validate(json.loads(output.read_text()))
 
 
+def _vad(audio: Path) -> list[tuple[float, float]]:
+    return [(0.0, 1.0)]
+
+
 def _factory(name: str, **kwargs: Any) -> FakeEngine:
     return FakeEngine(**kwargs)
 
@@ -82,7 +87,7 @@ def _factory(name: str, **kwargs: Any) -> FakeEngine:
 def test_benchmark_without_reference_has_no_quality(tmp_path: Path):
     audio = tmp_path / "bench.ogg"
     audio.write_bytes(b"OggS")
-    assert "quality" not in run(parse_args([str(audio), "--no-diarize"]), factory=_factory)
+    assert "quality" not in run(parse_args([str(audio), "--no-diarize"]), factory=_factory, vad=_vad)
 
 
 def test_benchmark_measures_wer_and_cer_against_the_reference(tmp_path: Path):
@@ -91,7 +96,7 @@ def test_benchmark_measures_wer_and_cer_against_the_reference(tmp_path: Path):
     reference = tmp_path / "ref.txt"
     reference.write_text("Oi, tudo.", encoding="utf-8")
 
-    report = run(parse_args([str(audio), "--no-diarize", "--reference", str(reference)]), factory=_factory)
+    report = run(parse_args([str(audio), "--no-diarize", "--reference", str(reference)]), factory=_factory, vad=_vad)
 
     assert report["quality"]["wer"] == {
         "rate": 0.5,
@@ -132,7 +137,9 @@ def test_settings_run_the_engine_on_the_preprocessed_audio_and_echo_what_ran(tmp
         return engines[-1]
 
     setting = _setting(tmp_path, embeddings=False, preprocess={"denoise": {"enabled": False}})
-    report = run(parse_args([str(audio), "--settings", str(setting)]), factory=factory, preprocess_fn=fake_preprocess)
+    report = run(
+        parse_args([str(audio), "--settings", str(setting)]), factory=factory, preprocess_fn=fake_preprocess, vad=_vad
+    )
 
     assert calls == [(audio, {"denoise": {"enabled": False}}, "/models/rnnoise.rnnn")]
     assert engines[0].audio == processed
@@ -183,3 +190,43 @@ def test_every_production_preprocess_key_is_a_step_preprocess_runs(tmp_path: Pat
     assert set(config) <= set(steps)
     assert steps["denoise"]["state"] == "done"
     assert steps["loudnorm"]["state"] == "done"
+
+
+class LoopingEngine(FakeEngine):
+    segments: ClassVar[list[Segment]] = [
+        Segment(
+            0.0,
+            2.0,
+            "sim sim sim sim",
+            "SPEAKER_00",
+            [Word("sim", i * 0.5, i * 0.5 + 0.5, None, "SPEAKER_00") for i in range(4)],
+        ),
+        Segment(
+            2.0,
+            4.0,
+            "ola tudo",
+            "SPEAKER_01",
+            [Word("ola", 2.0, 3.0, None, "SPEAKER_01"), Word("tudo", 3.0, 4.0, None, "SPEAKER_00")],
+        ),
+    ]
+
+
+def test_the_report_carries_the_robustness_block_against_the_vad_of_the_input(tmp_path: Path):
+    audio = tmp_path / "bench.ogg"
+    audio.write_bytes(b"OggS")
+    heard: list[Path] = []
+
+    def vad(path: Path) -> list[tuple[float, float]]:
+        heard.append(path)
+        return [(0.0, 4.0), (10.0, 14.0)]
+
+    report = run(parse_args([str(audio)]), factory=lambda _name, **kwargs: LoopingEngine(**kwargs), vad=vad)
+
+    assert heard == [audio]
+    robustness = report["robustness"]
+    assert robustness["loops"] == {"count": 1, "words": 4, "runs": [{"phrase_words": 1, "repeats": 4, "words": 4}]}
+    assert robustness["uncovered_speech"]["uncovered_speech_s"] == 4.0
+    assert robustness["uncovered_speech"]["uncovered_speech_share"] == 0.5
+    assert robustness["mixed_speaker"] == {"segments": 1, "share": 0.5}
+    assert report["duration_s"] == 3600.0
+    assert report["words"] == 6

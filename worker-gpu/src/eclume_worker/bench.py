@@ -37,7 +37,9 @@ from typing import TYPE_CHECKING, Any
 from eclume_engines import EngineOptions, get_engine
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.vram import VramMonitor
+from eclume_worker.coverage import silero_intervals, uncovered_speech, word_spans
 from eclume_worker.preprocess import preprocess
+from eclume_worker.robustness import loops_report, mixed_speaker_report
 from eclume_worker.storage import sha256_file
 from eclume_worker.transcript import build_transcript
 from eclume_worker.wer import EditCounts, char_counts, word_counts
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from eclume_engines import Engine
+    from eclume_worker.coverage import Interval
     from eclume_worker.preprocess import PreprocessResult
 
 
@@ -137,6 +140,7 @@ def run(
     args: argparse.Namespace,
     factory: Callable[..., Engine] = get_engine,
     preprocess_fn: Callable[..., PreprocessResult] = preprocess,
+    vad: Callable[[Path], list[Interval]] = silero_intervals,
 ) -> dict[str, Any]:
     """Run the engine once and return the measurements."""
     engine = factory(args.engine, **_engine_kwargs(args))
@@ -201,6 +205,14 @@ def run(
         "words": sum(len(s.words) for s in result.segments),
         "speakers": len({s.speaker for s in result.segments if s.speaker is not None}),
         "warnings": result.warnings,
+        "robustness": {
+            "loops": loops_report(result.segments),
+            # The reference speech is the VAD of the original input, never of the processed audio under test.
+            "uncovered_speech": uncovered_speech(
+                vad(args.audio), word_spans(result.segments, pre.pieces() if pre else None)
+            ),
+            "mixed_speaker": mixed_speaker_report(result.segments),
+        },
     }
     if pre is not None:
         report["setting"] = {
