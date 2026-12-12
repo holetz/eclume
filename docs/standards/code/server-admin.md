@@ -7,7 +7,7 @@ tags: [code, server, admin, configuracao, segredos, usuarios, saude, cli]
 timestamp: 2026-10-01
 audience: both
 authority: current
-source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121
+source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121, holetz/eclume#471
 maintainer: holetz
 ---
 
@@ -74,9 +74,15 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   `min_speakers ≤ max_speakers`; a JSON boolean in any numeric field (integer or float, in every block and
   preprocessing step) is a 422 instead of silently becoming `1`/`1.0` (`asr.batch_size`, `quotas.*`);
   `"4"` and `4.0` are still accepted; `endpoint_url` required with `engine: openai-compatible`;
+  `asr.decoding` only `batched` or `sequential`, and `null` refused (holetz/eclume#471);
   `voice_identification.enabled` requires `diarization.enabled` (the voiceprint is per speaker), checked
   only when the `PATCH` touches one of the two blocks: an old state that breaks it does not lock the editing of
   another block. Cross-field rules hold over the merged state, not only over what was sent.
+- **ASR decoding:** `asr.decoding` goes to the worker as `options.decoding`; `batched` is the default,
+  backfilled where the key was absent by migration 041 (holetz/eclume#471; `asr` has no column
+  default, migration 008's `INSERT` seeds it). `sequential` re-decodes a window whose output fails a
+  check, at about 20% more GPU time; it applies to every engine's form, and only `whisperx-local`
+  reads it ([jobs-transcricao.md](../api/jobs-transcricao.md)).
 - **Automatic language:** `asr.default_language: "auto"` sends `options.language = null`, and the
   engine detects the language of each recording.
 - **The server default is the last resort:** `asr.default_language` only holds when neither the file

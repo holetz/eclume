@@ -1,6 +1,7 @@
 {
   "asr": {
-    "model": "large-v3"
+    "model": "large-v3",
+    "decoding": "sequential"
   },
   "preprocessing": {
     "highpass": {

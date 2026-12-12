@@ -176,7 +176,18 @@ against the current admin preprocessing too (the platform's `preprocessing` bloc
 an admin changed it, and the A/B should start from what runs. The output echoes each setting's effective
 engine options and the preprocessing that ran, because unknown keys are ignored and a typo must not pass
 as "no change". `--settings` refuses the per-option flags (`--model`, `--compute-type`, `--batch-size`,
-`--no-diarize`, `--no-embeddings`) and a setting with `split_channels` enabled, since the set is mono.
+`--no-diarize`, `--no-embeddings`, `--decoding`) and a setting with `split_channels` enabled, since the set is mono.
+
+**Decoding A/B (holetz/eclume#471).** `--decoding sequential` runs the single-file bench with faster-whisper's
+own `transcribe` on the resident model instead of the batched pass (default `batched`); with `--settings`, the
+file's `"decoding"` key is the switch, so two settings files that differ only in it run both modes on the same
+audio and model. The single-file report carries `decoding` (the mode that ran, `null` for an engine with none)
+beside `batch_size` (`null` in sequential), and each setting's echoed `options` carries it in set mode.
+
+```bash
+python -m eclume_worker.bench /bench/bench-1h.ogg --no-diarize --decoding sequential
+python -m eclume_worker.bench --set /data/noisy-set --settings batched.json --settings sequential.json
+```
 
 Reading the JSON: `set` holds the manifest hash and each item's `audio_sha256`, so two runs can prove they
 used the same audio. `settings.<name>.aggregate` has the numbers over the whole set, `settings.<name>.items`
@@ -272,6 +283,43 @@ without raising WER on the set, with the clean fixture no worse. Under the produ
 is neutral on WER: evidence for the RNNoise decision, which stays the maintainer's and is not changed here.
 The differences are a few words over 878 reference words, inside the set's resolution, so the high-pass is a
 safe default rather than a measured quality gain.
+
+#### Decoding A/B (#471)
+
+Measured on the GPU host (GTX 1660 SUPER) on 2026-12-12 under the same conditions as the high-pass A/B above
+(deployed `eclume-worker-gpu` image with this branch's `eclume_worker` and `eclume_engines` on `PYTHONPATH`,
+throwaway container with `--network none` and `HF_HUB_OFFLINE=1`, models read-only, the production worker idle
+throughout, no Hugging Face token, so no diarization). The set was rebuilt from the recipe (manifest
+`1e73d9ad…`). Both settings are `production.json` with `highpass` at 80 Hz (the platform default since
+migration 040); the second adds `"decoding": "sequential"`. The batched baseline reproduced the high-pass A/B's
+80 Hz row exactly.
+
+| Setting | `wer` | `cer` | `loops` | `uncovered_speech_s` | Segments |
+| --- | --- | --- | --- | --- | --- |
+| batched (baseline) | 0.1219 | 0.0919 | 0 | 13.82 (3.3%) | 116 |
+| sequential | 0.0968 | 0.0592 | 0 | 11.74 (2.8%) | 125 |
+
+Per item, WER batched / sequential: `control` 0 / 0, `rumble` 0.0256 / 0.0154, `hiss` 0.0184 / 0.0184,
+`noisy-stretches` 0.2329 / 0.2534, `far-speaker` 0.3373 / 0.2012, `short-turns` 0.0506 / 0.0506. Sequential
+recovers the 2.13 s `noisy-stretches` left uncovered and keeps `far-speaker`'s 11.7 s; its gain is mostly the
+quiet far speaker. The clean fixture `two-voices.ogg` (single-file bench, reference from the recipe's six
+sentences): WER 0 and 47 words in both modes; 0 s uncovered in batched, 2.16 s (one stretch, 9.2% of the speech)
+in sequential, where the aligner placed the same words differently.
+
+Time, on the LibriVox hour (`bench-1h.ogg`, single-file bench without diarization, each mode in its own process
+so both load the models):
+
+| Mode | Processing of 1 h | Real-time factor | Min per hour of audio | Peak VRAM | Uncovered speech (Silero VAD) |
+| --- | --- | --- | --- | --- | --- |
+| batched | 299 s | 0.084 | 5.01 | 3,593 MiB | 31.1 s (0.9%), 7 stretches |
+| sequential | 471 s | 0.131 | 7.89 | 4,198 MiB | 26.8 s (0.8%), 12 stretches |
+
+Sequential costs +172 s per hour of audio on ASR and alignment (+57%); with diarization's ~180 s per hour
+(above; batch 4 took 517 s with diarization) the whole job grows by about +33%, above the ~25% the spec set as
+the budget for making it the default.
+Neither mode looped on any input. **Batched stays the default**, as the spec ships it: sequential improves the
+noisy set's WER and coverage, but the time budget and the listening check stay open before the default switch,
+which is the maintainer's call.
 
 ## Image
 

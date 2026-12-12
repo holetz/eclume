@@ -81,6 +81,7 @@ class FakeWhisperX:
         # A fresh exception each time: a reused one keeps its traceback, and the traceback keeps the model.
         self.oom_error: Callable[[], Exception] = lambda: RuntimeError("CUDA failed with error out of memory")
         self.hotwords: list[str | None] = []  # the hotwords the ASR saw in each transcribe
+        self.model_calls: list[dict[str, Any]] = []  # the kwargs of each `WhisperModel.transcribe`
         self.models: list[tuple[str, weakref.ref]] = []  # (role, weak reference) of each model created
 
     def track(self, kind: str, model: Any) -> Any:
@@ -108,15 +109,19 @@ class FakeWhisperX:
         fake = self
 
         class Model:
-            """The `faster_whisper.WhisperModel` under the pipeline, which dictation calls."""
+            """The `faster_whisper.WhisperModel` under the pipeline: dictation and sequential decoding call it."""
 
             def transcribe(self, audio: Any, **kw: Any) -> tuple[Any, Any]:
                 fake.calls.append(("dictation", kw))
+                fake.model_calls.append(kw)
                 if model in fake.oom_models:
                     msg = "CUDA failed with error out of memory"
                     raise RuntimeError(msg)
-                segments = [types.SimpleNamespace(text=" Olá, tudo bem? "), types.SimpleNamespace(text=" ")]
-                return iter(segments), types.SimpleNamespace(language=kw["language"] or "en")
+                segments = [
+                    types.SimpleNamespace(start=0.0, end=30.0, text=" Olá, tudo bem? "),
+                    types.SimpleNamespace(start=30.0, end=45.0, text=" "),
+                ]
+                return iter(segments), types.SimpleNamespace(language=kw["language"] or "en", duration=90.0)
 
         class Pipeline:
             options = FakeAsrOptions()
@@ -655,6 +660,100 @@ def test_hotwords_go_back_to_normal_when_the_asr_runs_out_of_memory(monkeypatch:
 def test_job_options_carry_the_vocabulary():
     assert EngineOptions.from_mapping({"vocabulary": ["Ana", " ", "Bia"]}).vocabulary == ("Ana", "Bia")
     assert EngineOptions.from_mapping({}).vocabulary == ()
+
+
+# -- sequential decoding ------------------------------------------------------------------------
+
+
+SEQUENTIAL = EngineOptions(decoding="sequential", diarize=False)
+
+
+def test_sequential_decodes_on_the_resident_model_with_explicit_parameters(fake: FakeWhisperX):
+    result = engine().transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, vocabulary=("Zorvane", "Kelitra")))
+
+    assert fake.names() == ["load_audio", "load_model", "dictation", "load_align_model", "align"]
+    assert fake.model_calls == [
+        {
+            "language": "pt",
+            "hotwords": "Zorvane Kelitra",
+            "beam_size": 5,
+            "vad_filter": True,
+            "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+            "compression_ratio_threshold": 2.4,
+            "log_prob_threshold": -1.0,
+            "no_speech_threshold": 0.6,
+            "condition_on_previous_text": False,
+            "without_timestamps": False,
+            "word_timestamps": False,
+        }
+    ]
+    assert result.decoding == "sequential"
+    assert result.batch_size is None
+    assert [s.text for s in result.segments] == ["Olá, tudo bem?", "Tudo ótimo."]  # the aligner's words
+
+
+def test_sequential_hands_the_batched_shape_to_the_aligner(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX):
+    seen: list[list[dict]] = []
+    align = fake.align
+    monkeypatch.setattr(
+        sys.modules["whisperx"], "align", lambda segments, *a, **kw: seen.append(segments) or align(segments, *a, **kw)
+    )
+    engine().transcribe(AUDIO, SEQUENTIAL)
+    assert seen == [
+        [{"start": 0.0, "end": 30.0, "text": " Olá, tudo bem? "}, {"start": 30.0, "end": 45.0, "text": " "}]
+    ]
+
+
+def test_sequential_leaves_the_pipeline_options_untouched(fake: FakeWhisperX):
+    eng = engine()
+    eng.transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, vocabulary=("Zorvane",)))
+    eng.transcribe(AUDIO, EngineOptions(diarize=False))
+    assert [kw["hotwords"] for kw in fake.model_calls] == ["Zorvane"]
+    assert fake.hotwords == [None]  # the next batched job saw no term of the previous one
+    assert fake.names().count("load_model") == 1
+
+
+def test_sequential_reports_progress_from_segment_ends(fake: FakeWhisperX):
+    stages: list[tuple[str, float]] = []
+    engine().transcribe(AUDIO, SEQUENTIAL, lambda s, p: stages.append((s, p)))
+    assert [p for s, p in stages if s == "asr"] == [pytest.approx(100 / 3), 50.0, 100.0]
+
+
+def test_sequential_detects_the_language(fake: FakeWhisperX):
+    result = engine().transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, language=None))
+    assert fake.model_calls[0]["language"] is None
+    assert result.language == "en"
+    assert dict(fake.calls)["load_align_model"][0] == "en"
+
+
+def test_batched_path_is_untouched(fake: FakeWhisperX):
+    result = engine().transcribe(AUDIO, EngineOptions(diarize=False))
+    assert "dictation" not in fake.names()
+    assert fake.model_calls == []
+    assert result.decoding == "batched"
+    assert result.batch_size == 4
+
+
+def test_sequential_oom_goes_straight_to_the_fallback_model(monkeypatch: pytest.MonkeyPatch):
+    fake = FakeWhisperX(oom_models={"large-v3-turbo"})
+    install(monkeypatch, fake)
+    result = engine().transcribe(AUDIO, SEQUENTIAL)
+    loads = [args[0] for name, args in fake.calls if name == "load_model"]
+    assert loads == ["large-v3-turbo", "medium"]
+    assert len(fake.model_calls) == 2
+    assert "transcribe" not in fake.names()
+    assert result.model == "medium"
+    assert result.batch_size is None
+    assert result.warnings == [WARN_FALLBACK_MEDIUM]
+
+
+def test_sequential_oom_on_the_fallback_fails_with_out_of_memory(monkeypatch: pytest.MonkeyPatch):
+    fake = FakeWhisperX(oom_models={"large-v3-turbo", "medium"})
+    install(monkeypatch, fake)
+    with pytest.raises(EngineError) as info:
+        engine().transcribe(AUDIO, SEQUENTIAL)
+    assert info.value.code == "out_of_memory"
+    assert len(fake.model_calls) == 2
 
 
 # -- dictation ----------------------------------------------------------------------------------

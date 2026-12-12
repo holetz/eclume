@@ -148,6 +148,8 @@ def transcribe_options(
         "batch_size": asr.get("batch_size"),
         "fallback_model": asr.get("fallback_model"),
         "endpoint_url": asr.get("endpoint_url"),
+        # The ASR decoding mode; an old worker ignores it, and a missing key decodes batched.
+        "decoding": asr.get("decoding"),
         "diarize": bool(diarization.get("enabled")),
         "diarization_model": diarization.get("model"),
         # Voiceprint only with voice identification turned on for the platform and the account keeping

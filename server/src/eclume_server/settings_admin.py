@@ -79,6 +79,8 @@ class AsrPatch(_Block):
     default_language: str | None = Field(default=None, pattern=r"^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})*)$")
     fallback_model: str | None = Field(default=None, min_length=1)
     endpoint_url: BaseUrl = None
+    # `sequential` re-decodes a window whose output fails a check (temperature fallback); `null` is refused.
+    decoding: Literal["batched", "sequential"] | None = None
 
 
 class DiarizationPatch(_Block):

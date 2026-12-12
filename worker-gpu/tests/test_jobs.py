@@ -140,6 +140,8 @@ class FakeEngine:
             diarization_model="pyannote/speaker-diarization-community-1",
             embedding_model="pyannote/wespeaker-voxceleb-resnet34-LM",
             batch_size=16,
+            # Only whisperx-local has a decoding mode to choose.
+            decoding=options.decoding if self.name == "whisperx-local" else None,
             peak_vram_mb=2500,
             warnings=["example"],
         )
@@ -524,6 +526,31 @@ def test_admin_options_reach_the_engine(tmp_path: Path):
     run_job(ctx, {"batch_size": 2, "fallback_model": "small", "diarization_model": "pyannote/x"})
     [(_, options, _)] = factory.created[0].calls
     assert (options.batch_size, options.fallback_model, options.diarization_model) == (2, "small", "pyannote/x")
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({"decoding": "sequential"}, "sequential"), ({"decoding": "batched"}, "batched"), ({}, "batched")],
+    ids=["sequential", "batched", "old-job"],
+)
+def test_admin_decoding_reaches_the_engine_and_engine_info(tmp_path: Path, options: dict, expected: str):
+    factory = Factory()
+    ctx = make_ctx(tmp_path, factory=factory)
+    run_job(ctx, options)
+    [(_, engine_options, _)] = factory.created[0].calls
+    assert engine_options.decoding == expected
+    [(_, args, _)] = ctx["redis"].jobs
+    assert args[3]["decoding"] == expected
+
+
+def test_forced_engine_keeps_decoding_and_records_null(tmp_path: Path):
+    factory = Factory()
+    ctx = make_ctx(tmp_path, factory=factory, engine="cpu")
+    run_job(ctx, {"engine": "whisperx-local", "decoding": "sequential"})
+    [(_, engine_options, _)] = factory.created[0].calls
+    assert engine_options.decoding == "sequential"
+    [(_, args, _)] = ctx["redis"].jobs
+    assert args[3]["decoding"] is None
 
 
 def test_automatic_language_reaches_the_engine_as_null_and_comes_out_detected(tmp_path: Path):

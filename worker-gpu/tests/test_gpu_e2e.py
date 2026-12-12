@@ -1,7 +1,7 @@
 """Integration on the GPU host against the `eclume-gpu-test` compose (Redis, MinIO and the worker up).
 
 Skipped without `ECLUME_GPU_E2E=1`. In the host gate the `gpu-e2e` pillar (`deploy/gpu-e2e.sh`)
-brings up the compose, sets the variable and runs these 2 tests without skips; by hand, on the host:
+brings up the compose, sets the variable and runs these 3 tests without skips; by hand, on the host:
 
     docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gpu-test.yml up -d --build --wait
     remote-run . 'ECLUME_GPU_E2E=1 uv run pytest worker-gpu/tests/test_gpu_e2e.py -v -s'
@@ -103,6 +103,8 @@ def test_transcribes_the_two_voice_dialogue():
     assert e_key == f"recordings/{recording_id}/r1/speaker_embeddings.json"
     assert info["engine"] == "whisperx-local"
     assert info["model"] == "large-v3-turbo"
+    # A job enqueued without `decoding` (old server or requeue) decodes batched.
+    assert info["decoding"] == "batched"
     assert info["duration_ms"] > 25_000
     pre = info["preprocess"]
     steps = {step["step"]: step for step in pre["steps"]}
@@ -140,6 +142,31 @@ def test_transcribes_the_two_voice_dialogue():
     assert extra["progress"]["pct"] == "100"
     assert extra["progress"]["started_at"] == info["started_at"]
     assert 0 < extra["ttl"] <= 86_400
+
+
+def test_transcribes_the_fixture_with_sequential_decoding():
+    recording_id = str(uuid.uuid4())
+    audio_key = f"orgs/e2e/users/e2e/{recording_id}.ogg"
+    client = s3()
+    client.upload_file(str(FIXTURE), BUCKET, audio_key)
+
+    options = {"language": "pt", "diarize": False, "embeddings": False, "decoding": "sequential"}
+    job, _ = asyncio.run(enqueue_and_wait(recording_id, audio_key, options))
+
+    assert job.function == "ingest_transcript", job.args
+    _, t_key, _, info = job.args
+    print(json.dumps(info, ensure_ascii=False, indent=2))  # noqa: T201 — short benchmark record
+    # The installed faster-whisper accepts every explicit decode parameter of the sequential path.
+    assert info["engine"] == "whisperx-local"
+    assert info["decoding"] == "sequential"
+    assert info["batch_size"] is None
+    transcript = json.loads(client.get_object(Bucket=BUCKET, Key=t_key)["Body"].read())
+    schema = json.loads((ROOT / "contracts" / "transcript.schema.json").read_text())
+    Draft202012Validator(schema, format_checker=FormatChecker()).validate(transcript)
+    words = [w for s in transcript["segments"] for w in s.get("words", [])]
+    assert words
+    # Word times come from the WhisperX aligner, as in batched.
+    assert sum(w["start_ms"] is not None for w in words) / len(words) > 0.9
 
 
 def test_missing_audio_yields_transcription_failed():

@@ -6,7 +6,7 @@ import { errorMessage } from '../../api/problem'
 import { AdminPageHead } from './AdminPageHead'
 import { ExternalDataNotice } from './ExternalDataNotice'
 import styles from './Admin.module.css'
-import { COMPUTE_TYPES, ENGINES, lastChangeText, MODELS, optionalInt } from './labels'
+import { COMPUTE_TYPES, DECODING_MODES, ENGINES, lastChangeText, MODELS, optionalInt } from './labels'
 import { useAdminSettings, useUpdateSettings } from './queries'
 import { AUTO_LANGUAGE, whisperLanguages } from '../../lib/languages'
 
@@ -43,6 +43,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
   const [batchSize, setBatchSize] = useState(settings.asr.batch_size?.toString() ?? '')
   const [fallbackModel, setFallbackModel] = useState(settings.asr.fallback_model ?? '')
   const [endpoint, setEndpoint] = useState(settings.asr.endpoint_url ?? '')
+  const [decoding, setDecoding] = useState(settings.asr.decoding)
   // What was saved last: the notice holds until the form changes again.
   const [sent, setSent] = useState<string | null>(null)
   // Rebuilt on each render, so the names follow the active locale.
@@ -55,6 +56,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
     compute: useId(),
     batch: useId(),
     fallback: useId(),
+    decoding: useId(),
     models: useId(),
   }
   const remote = engine === 'openai-compatible'
@@ -67,6 +69,7 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
     default_language: language,
     fallback_model: fallbackModel.trim() || null,
     endpoint_url: endpoint.trim() || null,
+    decoding,
   }
   // With no saved language, the server uses Portuguese: the form starts from it.
   const current = { ...settings.asr, default_language: settings.asr.default_language ?? 'pt' }
@@ -177,6 +180,25 @@ function TranscriptionForm({ settings }: { settings: Settings }) {
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="field">
+              <label htmlFor={ids.decoding}>{t('transcription.decoding')}</label>
+              <select
+                id={ids.decoding}
+                className="input"
+                value={decoding}
+                onChange={(e) => setDecoding(e.target.value as Asr['decoding'])}
+              >
+                {!DECODING_MODES.some((option) => option.value === decoding) && (
+                  <option value={decoding}>{decoding}</option>
+                )}
+                {DECODING_MODES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint">{t('transcription.decodingHint')}</span>
             </div>
             <div className="field">
               <label htmlFor={ids.batch}>{t('transcription.batch')}</label>

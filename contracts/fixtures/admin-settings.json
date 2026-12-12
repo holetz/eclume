@@ -6,7 +6,8 @@
     "batch_size": null,
     "default_language": "pt",
     "fallback_model": "medium",
-    "endpoint_url": null
+    "endpoint_url": null,
+    "decoding": "batched"
   },
   "diarization": {
     "enabled": true,
