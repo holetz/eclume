@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.36.0
+  version: 2.37.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -2781,6 +2781,78 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /api/v1/transcripts/{transcript_id}/segments/{segment_id}/split:
+    parameters:
+    - $ref: '#/components/parameters/TranscriptId'
+    - name: segment_id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      tags:
+      - transcripts
+      operationId: splitSegment
+      summary: Split a segment in two at a word
+      description: 'Since 2.37.0. Splits the segment before the word at index `at_word` of its `words`.
+        The first
+
+        part keeps the segment''s `id`, `position` and `start_ms` and ends at its last timed word; the
+
+        second part takes the smallest free id `<id>-<k>` (k >= 2), the next position, starts at its
+
+        first timed word and keeps the segment''s `end_ms`. Each part keeps its words, its text is
+
+        its words joined by one space, and its `confidence` is the mean of its words'' confidence
+
+        when any carries one. Each part takes `first_speaker_id` / `second_speaker_id`, or the
+
+        segment''s speaker when absent. Recomputes `talk_ms`, bumps the `revision` and, like
+
+        `mergeSpeakers`, releases a recording waiting for speaker names.
+
+
+        `base_revision` is the transcript `revision` the client read; if it changed meanwhile, 409
+
+        `transcript_changed` and nothing is written. 422 when `at_word` is outside
+
+        `1..len(words) - 1`, when the segment has no `words` (a corrected text discards them) or a
+
+        side has no timed word, or when a speaker does not exist in the transcript.
+
+        '
+      security:
+      - sessionCookie: []
+      - pat:
+        - transcripts:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SegmentSplit'
+            examples:
+              dividir:
+                $ref: '#/components/examples/SegmentSplitRequest'
+      responses:
+        '200':
+          description: Transcript after the split, without `words`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationFailed'
   /api/v1/transcripts/{transcript_id}/summaries:
@@ -6182,9 +6254,10 @@ components:
         - `invalid_reset_link` (2.18.0)\n- `unsupported_media_type` (2.23.0)\n- `audio_deleted` (2.29.0)\n\
         - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being\n  transcribed,\
         \ or at another point while a split of it is open\n- `audio_too_long`, `dictation_unavailable`,\
-        \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- catalogued\
-        \ in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the\n  route does not\
-        \ accept), `error` (any other HTTP error with no specific code),\n  `tag_exists`, `skill_exists`,\
+        \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- `transcript_changed`\
+        \ (2.37.0): a segment split over a transcript `revision` that is\n  no longer the current one\n\
+        - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the\n  route\
+        \ does not accept), `error` (any other HTTP error with no specific code),\n  `tag_exists`, `skill_exists`,\
         \ `builtin_field` (title and tags cannot be deleted),\n  `fallback_agenda_type` (the fallback\
         \ agenda type cannot be deleted), `not_auto` (the\n  field has no automatic value to accept),\
         \ `too_many_files` (the Agent conversation's\n  attachment limit), `action_not_proposed`, `action_expired`,\
@@ -6233,6 +6306,7 @@ components:
       - rewrite_unavailable
       - rewrite_failed
       - shortcut_taken
+      - transcript_changed
       - error
     Problem:
       description: RFC 9457 error. The client decides by `code`, never by `title`.
@@ -8372,6 +8446,30 @@ components:
           type: string
           maxLength: 20000
         speaker_id:
+          type: string
+          pattern: ^S[0-9]+$
+    SegmentSplit:
+      description: Since 2.37.0. Where to split a segment, and the speaker of each part.
+      type: object
+      required:
+      - base_revision
+      - at_word
+      properties:
+        base_revision:
+          description: The transcript `revision` the client read.
+          type: integer
+          minimum: 1
+        at_word:
+          description: Index in the segment's `words` of the first word of the second part, from 1 to
+            `len(words) - 1`.
+          type: integer
+          minimum: 1
+        first_speaker_id:
+          description: Speaker of the first part; absent keeps the segment's speaker.
+          type: string
+          pattern: ^S[0-9]+$
+        second_speaker_id:
+          description: Speaker of the second part; absent keeps the segment's speaker.
           type: string
           pattern: ^S[0-9]+$
     VoiceSample:
@@ -14842,6 +14940,12 @@ components:
       value:
         text: Três turmas de 12 gestores. A primeira começa em outubro, com as lideranças da produção,
           que é onde o turnover está mais alto.
+    SegmentSplitRequest:
+      summary: Split a segment before its fifth word, the second part to S2
+      value:
+        base_revision: 3
+        at_word: 4
+        second_speaker_id: S2
     SummaryPage:
       summary: Minutes ready
       value:
