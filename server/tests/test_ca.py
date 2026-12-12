@@ -304,6 +304,14 @@ def test_write_twin_writes_keeps_and_rewrites(tmp_path: Path):
     assert not list(tmp_path.glob("*.partial"))
 
 
+def test_write_twin_replaces_an_unreadable_file(tmp_path: Path):
+    generate(tmp_path, "192.0.2.10", [])
+    (tmp_path / "mcp-twin.crt").write_text("not a certificate")
+    twin, written = write_twin(tmp_path)
+    assert written
+    assert _load(tmp_path / "mcp-twin.crt") == twin
+
+
 def test_write_twin_without_a_root_refuses(tmp_path: Path):
     with pytest.raises(CaError, match="generate the root first"):
         write_twin(tmp_path)

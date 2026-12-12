@@ -245,8 +245,11 @@ def write_twin(folder: Path) -> tuple[x509.Certificate, bool]:
         raise CaError(f"{key_path.name} is not an EC key")
     twin_path = folder / TWIN_CERT
     if twin_path.exists():
-        current = x509.load_pem_x509_certificate(twin_path.read_bytes())
-        if _is_twin_of(current, root):
+        try:
+            current = x509.load_pem_x509_certificate(twin_path.read_bytes())
+        except ValueError:
+            current = None
+        if current is not None and _is_twin_of(current, root):
             return current, False
     twin = derive_twin(root, key)
     partial = folder / f"{TWIN_CERT}.partial"
