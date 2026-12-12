@@ -3,7 +3,7 @@
 #
 #   bash deploy/bootstrap-admin.sh --context NAME --email E [--name NAME]
 #
-# The context (or $ECLUME_DOCKER_CONTEXT) and the e-mail (or $ECLUME_ADMIN_EMAIL) have no default.
+# The context (or $ECLUME_DOCKER_CONTEXT, or git config eclume.gateContext) and the e-mail (or $ECLUME_ADMIN_EMAIL) have no default.
 #
 # The password is generated ON THE HOST, in <ECLUME_DATA_DIR>/secrets/admin-password (600), and goes
 # to `eclume-server admin create --password-stdin` through a pipe: it is never written on the workstation.
@@ -12,6 +12,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=deploy/context-lib.sh
+source "$ROOT/deploy/context-lib.sh"
 
 CONTEXT="${ECLUME_DOCKER_CONTEXT:-}"
 EMAIL="${ECLUME_ADMIN_EMAIL:-}"
@@ -25,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-[[ -n "$CONTEXT" ]] || { echo "Missing the host Docker context: --context NAME or ECLUME_DOCKER_CONTEXT." >&2; exit 2; }
+resolve_host_context
 [[ -n "$EMAIL" ]] || { echo "Missing the admin e-mail: --email E or ECLUME_ADMIN_EMAIL." >&2; exit 2; }
 
 export DOCKER_CONTEXT="$CONTEXT"

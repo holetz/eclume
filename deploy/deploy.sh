@@ -10,7 +10,7 @@
 #   --plan            only shows what it would do (read-only): SHA in production and target, the
 #                     product version and the tag the deploy would create, commits between them,
 #                     pending migrations, env × host, busy GPU and the gate state.
-#   --context         Docker context of the host (or $ECLUME_DOCKER_CONTEXT); required, no default.
+#   --context         Docker context of the host (or $ECLUME_DOCKER_CONTEXT, or `git config eclume.gateContext`); required, no default.
 #   --no-gpu          host without an NVIDIA GPU: adds deploy/docker-compose.cpu.yml (transcription
 #                     worker on the cpu engine, no GPU reservation and no diarization).
 #   --services        services whose images to build (default: server caddy worker-gpu; `web` is
@@ -30,6 +30,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=deploy/context-lib.sh
+source "$ROOT/deploy/context-lib.sh"
 
 CONTEXT="${ECLUME_DOCKER_CONTEXT:-}"
 NO_GPU=0
@@ -95,7 +97,7 @@ for i in "${!BUILD[@]}"; do
 done
 [[ "$NO_BUILD" -eq 0 && -z "$ROLLBACK" ]] || BUILD=()
 # No default: an implicit context would publish on someone else's host.
-[[ -n "$CONTEXT" ]] || { echo "Missing the host's Docker context: --context NAME or ECLUME_DOCKER_CONTEXT." >&2; exit 2; }
+resolve_host_context
 
 # Remote context: DOCKER_CONTEXT holds for every docker/compose below; DOCKER_HOST would override it.
 export DOCKER_CONTEXT="$CONTEXT"
