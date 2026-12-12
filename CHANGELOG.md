@@ -56,6 +56,13 @@ v1) has its own line and each entry cites it.
   whose output comes out repeated or skips speech, on the same resident model, at about a third more
   time per job on the host GPU; batched stays the default, and `engine_info.decoding` records the mode that ran
   (contract 2.35.0, #471).
+- A glossary per agenda type: after the type is settled, the server corrects near spellings of the
+  glossary's proper names and terms, and of the account's people names, in the timed segments of
+  the transcript, keeping each replaced ASR spelling on the word (`original`, transcript schema
+  1.3) and never touching a segment edited by hand. The admin chooses at Admin › Transcription
+  whether people names also go to the ASR as hotwords (automatic: only with sequential decoding);
+  `engine_info.vocabulary` and `engine_info.correction` record counts and hashes, never the terms
+  (contract 2.36.0, #473).
 
 ### Fixed
 
