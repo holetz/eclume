@@ -2,10 +2,78 @@
   "backend": "github",
   "specs": {
     "workItemTypes": {
-      "epic": {"description": "Groups specs into dependency waves; the record of one round of work."},
-      "feature": {"description": "A new capability or a new proof (pillar, end-to-end test)."},
-      "bug": {"description": "Wrong behavior in existing code."},
-      "chore": {"description": "Maintenance, tests and hygiene with no user-facing behavior change.", "default": true}
+      "epic": {
+        "description": "Groups specs into dependency waves; the record of one round of work."
+      },
+      "feature": {
+        "description": "A new capability or a new proof (pillar, end-to-end test)."
+      },
+      "bug": {
+        "description": "Wrong behavior in existing code."
+      },
+      "chore": {
+        "description": "Maintenance, tests and hygiene with no user-facing behavior change.",
+        "default": true
+      }
+    },
+    "chat": {
+      "budgetUsd": 0.5,
+      "model": "sonnet",
+      "timeoutSeconds": 300
+    },
+    "estimate": {
+      "writeOnly": []
+    }
+  },
+  "shared": {
+    "autonomy": {
+      "claimMinutes": 45,
+      "livenessMinutes": 20,
+      "maxLaunches": 40,
+      "maxWorkers": 3,
+      "merge": "policy",
+      "runAloneUpTo": "low"
+    },
+    "components": {
+      "usageWindowDays": 60
+    },
+    "contextBudgets": {
+      "conductor": 150000,
+      "main": 200000,
+      "worker": 200000
+    },
+    "okfValidate": {
+      "ignoreGlobs": [],
+      "warnAsError": false
+    },
+    "workHost": {
+      "minFreeGb": 10,
+      "protectedPaths": [],
+      "pullBack": [],
+      "remoteRoot": "~/work",
+      "syncExclude": [
+        ".git",
+        "node_modules",
+        ".venv",
+        "target"
+      ],
+      "syncFlags": [
+        "-az",
+        "--checksum"
+      ]
+    },
+    "profiles": {
+      "installed": [
+        "specs",
+        "knowledge",
+        "design",
+        "components",
+        "ops",
+        "proof",
+        "toolchain",
+        "delivery",
+        "opensource"
+      ]
     }
   }
 }
