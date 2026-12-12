@@ -333,3 +333,31 @@ def test_talk_ms_is_the_sum_of_each_speakers_segment_durations():
     for segment in doc["segments"]:
         totals[segment["speaker_id"]] = totals.get(segment["speaker_id"], 0) + segment["end_ms"] - segment["start_ms"]
     assert {s["id"]: s["talk_ms"] for s in doc["speakers"]} == totals == {"S1": 1000, "S2": 1200}
+
+
+def test_a_smoothed_word_keeps_its_own_speaker_id_in_the_raw():
+    words = words_of(
+        ("Uh", 1.0, 1.2, "SPEAKER_01"),
+        ("so", 1.3, 1.5, "SPEAKER_00"),
+        ("yes", 1.6, 2.0, "SPEAKER_00"),
+        ("ok", 2.4, 2.8, "SPEAKER_01"),
+        ("sure", 2.9, 3.4, "SPEAKER_01"),
+    )
+    result = split_result(words, embeddings={})
+    result.segments.append(Segment(5.0, 6.0, "Hi.", "SPEAKER_01", [], 0.9))
+
+    doc = assemble(result)
+
+    assert_valid(doc)
+    assert [(s["speaker_id"], [w["speaker_id"] for w in s["words"]]) for s in doc["segments"][:2]] == [
+        ("S1", ["S2", "S1", "S1"]),
+        ("S2", ["S2", "S2"]),
+    ]
+
+
+def test_a_word_without_a_label_or_with_a_label_owning_no_segment_has_no_speaker_id():
+    words = words_of(("Do", 1.0, 1.2, "SPEAKER_00"), ("you", 1.3, 1.5, None), ("fix", 1.6, 2.0, "SPEAKER_09"))
+    doc = assemble(split_result(words))
+
+    assert [w.get("speaker_id") for w in doc["segments"][0]["words"]] == ["S1", None, None]
+    assert all("speaker_id" not in w for w in assemble(result_of(diarized=False))["segments"][0]["words"])

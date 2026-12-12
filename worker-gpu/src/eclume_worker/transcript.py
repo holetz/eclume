@@ -161,7 +161,7 @@ def _segment_speakers(segments: list[Segment], mapping: dict[str | None, str]) -
     return ids
 
 
-def _word(word: Word, pieces: list[tuple[int, int]]) -> dict[str, Any]:
+def _word(word: Word, pieces: list[tuple[int, int]], mapping: dict[str | None, str]) -> dict[str, Any]:
     start = None if word.start is None else to_original(pieces, _ms(word.start))
     end = None if word.end is None else to_original(pieces, _ms(word.end))
     if start is not None and end is not None:
@@ -169,6 +169,8 @@ def _word(word: Word, pieces: list[tuple[int, int]]) -> dict[str, Any]:
     out: dict[str, Any] = {"text": word.text, "start_ms": start, "end_ms": end}
     if word.score is not None:
         out["confidence"] = round(word.score, 4)
+    if word.speaker is not None and word.speaker in mapping:
+        out["speaker_id"] = mapping[word.speaker]
     return out
 
 
@@ -212,7 +214,7 @@ def build_transcript(  # noqa: PLR0913 — all keyword-only: the job metadata
         if segment.confidence is not None:
             out["confidence"] = round(min(1.0, max(0.0, segment.confidence)), 4)
         if segment.words:
-            out["words"] = [_word(w, pieces) for w in segment.words]
+            out["words"] = [_word(w, pieces, mapping) for w in segment.words]
         segments.append(out)
 
     speakers = [
