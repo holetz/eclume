@@ -83,6 +83,8 @@ const transcript = {
     marker: 'Marker at {{time}}',
     markerNote: 'Marker at {{time}}: {{note}}',
     speed: 'Speed {{rate}}',
+    listening: 'Enhanced audio',
+    listeningHint: 'Loudness, noise and voices balanced for listening. Off, the original audio plays as it was uploaded.',
     loadFailed: 'The audio did not load.',
     format: 'This browser does not play eclume audio (Ogg Opus). Open the recording in Chrome, Edge or Firefox.',
   },

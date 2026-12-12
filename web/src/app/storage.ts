@@ -13,6 +13,8 @@ export const STORAGE_KEYS = {
   notifyOutcomes: 'eclume-aviso-navegador',
   firstStepsDismissed: 'eclume-primeiros-passos-dispensado',
   agendaTypesSeen: 'eclume-tipos-de-agenda-visto',
+  /** `original` when this browser chose the uploaded audio over the listening rendition; absent, the rendition. */
+  playbackVariant: 'eclume-audio-variante',
 } as const
 
 export function readStored(key: string): string | null {

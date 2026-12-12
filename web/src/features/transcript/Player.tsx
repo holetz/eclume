@@ -1,4 +1,4 @@
-import { Pause, Play } from 'lucide-react'
+import { AudioLines, Pause, Play } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { currentMarkerId, hms, type Marker } from './markers'
@@ -7,11 +7,13 @@ import styles from './RecordingPage.module.css'
 
 /**
  * The DS compact player: play/pause, the time, the track (drag or keyboard through the `range`) with one
- * tick per marker, the duration and the speed.
+ * tick per marker, the duration, the speed and, when the recording has a listening rendition, the switch
+ * between it and the original.
  */
 export function Player({ markers }: { markers: Marker[] }) {
   const { t } = useTranslation(['transcript', 'common'])
-  const { durationMs, playing, rate, seek, toggle, cycleRate, error, retry } = usePlayback()
+  const { durationMs, playing, rate, seek, toggle, cycleRate, error, retry, listening, variant, setVariant } =
+    usePlayback()
   const currentMs = usePlaybackTime()
   const current = currentMarkerId(markers, currentMs)
   const percent = (ms: number) => (durationMs > 0 ? Math.min(100, (ms / durationMs) * 100) : 0)
@@ -67,6 +69,18 @@ export function Player({ markers }: { markers: Marker[] }) {
         >
           {rateLabel(rate)}
         </button>
+        {listening && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-pressed={variant === 'listening'}
+            title={t('player.listeningHint')}
+            onClick={() => setVariant(variant === 'listening' ? 'original' : 'listening')}
+          >
+            <AudioLines size={16} aria-hidden />
+            {t('player.listening')}
+          </button>
+        )}
       </div>
       {error === 'network' && (
         <p className="alert alert-error" role="alert">
