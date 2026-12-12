@@ -516,6 +516,12 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   or the end of the audio) is decoded again once, without `hotwords`, with the same parameters and
   `clip_timestamps`; the invented segments are replaced and the new ones are placed by start time
   (`hint_hallucination_redecoded`, holetz/eclume#492). A window with no speech stays empty.
+  faster-whisper ends a segment at every timestamp token, so one sentence can come out as several
+  short segments; before alignment the engine joins a segment that does not end a sentence (`.`,
+  `?`, `!`, `…`) to the next one while the silence between them is under 1.5 s and the joined span
+  stays within 30 s (`sentence_merge`, holetz/eclume#494). A blank segment is never joined. Words,
+  their times and their per-word speaker come out of alignment and diarization as before; the
+  segment's own speaker follows from its words.
   Progress comes from each segment's end over the audio's duration, inside the `asr` band. There is
   no batch to halve: an OOM unloads and goes straight to the fallback model (`fallback_medium`,
   never `batch_size_reduced`); an OOM on the fallback fails with `out_of_memory`. Alignment,
