@@ -866,3 +866,25 @@ def test_dictation_out_of_memory_is_an_engine_error(fake: FakeWhisperX):
         engine().dictate(AUDIO, EngineOptions())
 
     assert raised.value.code == "out_of_memory"
+
+
+def test_sequential_joins_the_fragments_of_a_sentence_before_the_aligner(fake: FakeWhisperX):
+    fake.scripted = [
+        [
+            (0.0, 3.0, " A gente precisa"),
+            (3.1, 6.0, " Revisar o orçamento"),
+            (6.1, 9.0, " Ainda hoje."),
+            (9.5, 12.0, " Combinado."),
+        ]
+    ]
+    seen: list[list[dict]] = []
+    sys.modules["whisperx"].align = lambda segments, *_a, **_kw: seen.append(segments) or {"segments": []}
+
+    engine().transcribe(AUDIO, SEQUENTIAL)
+
+    assert seen == [
+        [
+            {"start": 0.0, "end": 9.0, "text": " A gente precisa Revisar o orçamento Ainda hoje."},
+            {"start": 9.5, "end": 12.0, "text": " Combinado."},
+        ]
+    ]
