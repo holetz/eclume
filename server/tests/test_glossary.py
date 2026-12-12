@@ -208,3 +208,20 @@ def test_nothing_to_rewrite_returns_none_and_a_rerun_is_idempotent():
     sentence = "ontem fomos a Zorvanda"
     text, fixed, _ = _correct(sentence, _words(sentence), "Zorvanta")
     assert _correct(text, fixed, "Zorvanta") is None
+
+
+def test_a_term_already_written_keeps_its_words_and_a_second_pass_changes_nothing():
+    terms = correction_terms(["Quelmira Tusk"])
+    sentence = "A Quelmyra Tusk falou."
+    words = _words(sentence)
+    first = correct_segment(sentence, words, terms, set())
+    assert first is not None
+    assert first[0] == "A Quelmira Tusk falou."
+    # Run again over its own output: "Quelmira" alone scores near the full name, yet sits inside it.
+    assert correct_segment(first[0], first[1], terms, set()) is None
+
+
+def test_part_of_a_name_alone_is_never_expanded_to_the_whole_name():
+    terms = correction_terms(["Quelmira Tusk"])
+    sentence = "Falei com a Quelmira ontem."
+    assert correct_segment(sentence, _words(sentence), terms, set()) is None

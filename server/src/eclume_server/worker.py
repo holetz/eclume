@@ -45,6 +45,7 @@ from eclume_server.db.session import make_runtime_engine, system_tx
 from eclume_server.dictation import RewriteListener
 from eclume_server.dispatch import dispatch_waiting, next_for_recording
 from eclume_server.fields import run_fill_fields
+from eclume_server.glossary import correct_recording, record_correction
 from eclume_server.pipeline import GONE, STALE, current_revision, set_step
 from eclume_server.previews import run_preview
 from eclume_server.queue import (
@@ -271,8 +272,25 @@ async def _run_step(
         return f"falhou: {INTERNAL_ERROR}"
 
 
+async def _correct(ctx: dict[str, Any], recording_id: str, revision: int) -> None:
+    """The proper-noun correction once the type is settled; a failure is logged and recorded, never raised."""
+    try:
+        async with system_tx(ctx["engine"]) as conn:
+            info = await correct_recording(conn, UUID(recording_id), revision)
+    except Exception as exc:
+        log.exception("detect_agenda_type %s: the proper-noun correction failed", recording_id)
+        try:
+            async with system_tx(ctx["engine"]) as conn:
+                await record_correction(conn, UUID(recording_id), revision, {"error": type(exc).__name__})
+        except Exception:
+            log.exception("detect_agenda_type %s: the correction failure was not recorded", recording_id)
+        return
+    if info is not None:
+        log.info("detect_agenda_type %s: %d proper-noun spans corrected", recording_id, info["corrected"])
+
+
 async def detect_agenda_type(ctx: dict[str, Any], recording_id: str, revision: int) -> str:
-    """Choose and apply the revision's agenda type (or the fallback one) and move on to the fields."""
+    """Choose and apply the revision's agenda type (or the fallback one), correct the proper nouns, then the fields."""
     result = await _run_step(ctx, "agenda_type", recording_id, revision, run_detect)
     if result not in {GONE, STALE}:
         # Skipped or failed, the recording gets the fallback type: the summary always has a type. Not
@@ -282,6 +300,7 @@ async def detect_agenda_type(ctx: dict[str, Any], recording_id: str, revision: i
                 await ensure_type(conn, UUID(recording_id))
         except Exception:
             log.exception("detect_agenda_type %s: the fallback type was not applied", recording_id)
+        await _correct(ctx, recording_id, revision)
         await _enqueue_step(ctx, "fill_fields", recording_id, revision)
     log.info("detect_agenda_type %s (revision %d): %s", recording_id, revision, result)
     return result

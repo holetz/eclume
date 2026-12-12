@@ -8,14 +8,25 @@ docs/standards/code/processamento-automatico.md.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import func, select, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB
+
+from eclume_server.db import tables as t
+from eclume_server.pipeline import current_revision
+from eclume_server.transcripts import bump_revision
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+    from uuid import UUID
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
 # Provisional: the value measured on the recording that motivated the correction (#473); re-measured on
 # the noisy regression set. A candidate is rewritten when its best score reaches it.
@@ -47,11 +58,11 @@ class Term:
 
 @dataclass(frozen=True)
 class Match:
-    """Tokens `[start, end)` of a segment's words to be rewritten to `term`."""
+    """Tokens `[start, end)` of a segment's words to be rewritten to `term` (`None`: kept as written)."""
 
     start: int
     end: int
-    term: Term
+    term: Term | None
     score: float
 
 
@@ -166,14 +177,19 @@ def find_matches(
 
     A window is never rewritten when it already equals a term after folding, when it folds to fewer than
     `MIN_FOLDED_CHARS` characters, when it is one token whose folded form the transcript writes in
-    lowercase (`common`), or when two terms tie for its best score.
+    lowercase (`common`), or when two terms tie for its best score. A window that already equals a term,
+    or whole consecutive words of one (a first name alone), keeps its tokens: it takes part in the
+    overlap resolution as a span left as written, so a shorter window inside it is never rewritten.
     """
     if not terms:
         return []
-    exact = {term.folded for term in terms}
+    written = {" ".join(words) for term in terms for words in _sub_phrases(term.folded.split())}
     found: list[Match] = []
     for start, end, candidate in _windows(tokens, max(term.words for term in terms)):
-        if candidate in exact or len(candidate) < MIN_FOLDED_CHARS or (end - start == 1 and candidate in common):
+        if candidate in written:
+            found.append(Match(start=start, end=end, term=None, score=1.0))
+            continue
+        if len(candidate) < MIN_FOLDED_CHARS or (end - start == 1 and candidate in common):
             continue
         if (best := _best(candidate, terms, threshold)) is not None:
             found.append(Match(start=start, end=end, term=best[0], score=best[1]))
@@ -184,7 +200,14 @@ def find_matches(
         if not span & taken:
             taken |= span
             chosen.append(match)
-    return sorted(chosen, key=lambda m: m.start)
+    return sorted((match for match in chosen if match.term is not None), key=lambda m: m.start)
+
+
+def _sub_phrases(words: list[str]) -> Iterator[list[str]]:
+    """Every run of consecutive words of a term, the whole term included."""
+    for size in range(1, len(words) + 1):
+        for offset in range(len(words) - size + 1):
+            yield words[offset : offset + size]
 
 
 def _replacement(words: list[dict[str, Any]], term: Term) -> list[dict[str, Any]]:
@@ -251,7 +274,7 @@ def correct_segment(
     for match in find_matches(tokens, terms, common, threshold):
         span = " ".join(tokens[match.start : match.end])
         position = _find_span(text, span, cursor)
-        if position < 0:
+        if position < 0 or match.term is None:
             continue
         replacement = _replacement(words[match.start : match.end], match.term)
         out_words += [*words[done : match.start], *replacement]
@@ -261,3 +284,106 @@ def correct_segment(
     if not corrected:
         return None
     return "".join([*out_text, text[cursor:]]), [*out_words, *words[done:]], corrected
+
+
+def vocabulary_sha256(terms: list[Term]) -> str:
+    r"""The hash of the correction vocabulary: the terms in order, joined by `\n`, UTF-8."""
+    return hashlib.sha256("\n".join(term.text for term in terms).encode()).hexdigest()
+
+
+async def record_correction(conn: AsyncConnection, recording_id: UUID, revision: int, info: dict[str, Any]) -> None:
+    """Merge `info` as `engine_info.correction` of the revision's transcription job."""
+    jobs = t.transcription_jobs.c
+    merged = func.coalesce(jobs.engine_info, type_coerce({}, JSONB)).op("||")(type_coerce({"correction": info}, JSONB))
+    await conn.execute(
+        update(t.transcription_jobs)
+        .where(jobs.recording_id == recording_id, jobs.revision == revision)
+        .values(engine_info=merged)
+    )
+
+
+async def correct_recording(
+    conn: AsyncConnection, recording_id: UUID, revision: int, threshold: float = CORRECTION_THRESHOLD
+) -> dict[str, Any] | None:
+    """Apply the proper-noun correction to the revision's transcript, once its agenda type is settled.
+
+    The vocabulary is the type's glossary followed by the account's people names. The segments are
+    locked and rewritten in this transaction; a change bumps the transcript's revision, so `?since=`
+    clients and the desktop's synced folder see it. What ran is merged into the job's `engine_info` as
+    `correction`: counts, the vocabulary hash, the threshold and the spans rewritten, never terms or text.
+    `None` (and nothing written) when the recording is gone, the revision is no longer the current one or
+    there is no transcript.
+    """
+    recording = (
+        (
+            await conn.execute(
+                select(t.recordings.c.owner_id, t.recordings.c.agenda_type_id).where(t.recordings.c.id == recording_id)
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if recording is None or await current_revision(conn, recording_id) != revision:
+        return None
+    transcript_id = (
+        await conn.execute(select(t.transcripts.c.id).where(t.transcripts.c.recording_id == recording_id))
+    ).scalar()
+    if transcript_id is None:
+        return None
+    glossary: list[str] = []
+    if recording["agenda_type_id"] is not None:
+        glossary = list(
+            (
+                await conn.execute(
+                    select(t.agenda_types.c.glossary).where(t.agenda_types.c.id == recording["agenda_type_id"])
+                )
+            ).scalar()
+            or []
+        )
+    people = (
+        await conn.execute(
+            select(t.people.c.name)
+            .where(t.people.c.owner_id == recording["owner_id"])
+            .order_by(t.people.c.sort_name, t.people.c.id)
+        )
+    ).scalars()
+    own = correction_terms(glossary)
+    terms = correction_terms(glossary, people)
+    sg = t.segments.c
+    segments = (
+        (
+            await conn.execute(
+                select(sg.segment_id, sg.text, sg.words)
+                .where(sg.transcript_id == transcript_id)
+                .order_by(sg.position)
+                .with_for_update()
+            )
+        )
+        .mappings()
+        .all()
+    )
+    common = lowercase_words(segment["text"] or "" for segment in segments)
+    corrected = 0
+    for segment in segments:
+        fixed = correct_segment(segment["text"] or "", segment["words"], terms, common, threshold)
+        if fixed is None:
+            continue
+        text, words, spans = fixed
+        await conn.execute(
+            update(t.segments)
+            .where(sg.transcript_id == transcript_id, sg.segment_id == segment["segment_id"])
+            .values(text=text, words=words)
+        )
+        corrected += spans
+    if corrected:
+        await bump_revision(conn, transcript_id)
+    info = {
+        "glossary_terms": len(own),
+        "people_terms": len(terms) - len(own),
+        "sha256": vocabulary_sha256(terms),
+        "threshold": threshold,
+        "corrected": corrected,
+        "agenda_type_id": str(recording["agenda_type_id"]) if recording["agenda_type_id"] else None,
+    }
+    await record_correction(conn, recording_id, revision, info)
+    return info
