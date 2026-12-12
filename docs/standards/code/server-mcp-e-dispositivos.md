@@ -4,10 +4,10 @@ title: MCP server and device linking
 description: How the server serves assistants and devices — the MCP server at /mcp (mcp 2.x SDK, stateless streamable HTTP, Bearer eclp_ through the BearerGate, tools × scopes, a tool error that names the scope), the scope groups of the MCP Connection screen, the device credential (login by e-mail and password or a 6-character pairing code with the QR link), the attempt limit, the public /server descriptor with the fingerprint of the root CA and of the next one, and the own root with name constraints and the announced rotation.
 resource: server/src/eclume_server/mcp_server/**, server/src/eclume_server/ca.py, server/src/eclume_server/devices.py, server/src/eclume_server/ratelimit.py, server/src/eclume_server/server_info.py, server/src/eclume_server/routes/devices.py, server/src/eclume_server/routes/server_info.py, server/src/eclume_server/db/migrations/015_dispositivos_e_mcp.sql, server/src/eclume_server/db/migrations/017_dispositivo_le_resumo.sql, server/src/eclume_server/operations.py
 tags: [code, server, mcp, dispositivos, pareamento, tokens, escopos]
-timestamp: 2026-10-05
+timestamp: 2026-12-12
 audience: both
 authority: current
-source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145
+source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145, holetz/eclume#479
 maintainer: holetz
 ---
 
@@ -233,7 +233,7 @@ swaps it in as the pinned one by `rename` — with no new sign-in and no new pai
 announced next one follows today's path ("O certificado do servidor mudou"). There is no trust in
 two roots at the same time: the next root only becomes the pinned one, never adds to it. The rotation order
 (apps with support published → announce → window → switch → desktop release → retire) is in the
-runbook ([deploy-producao.md](../../project/deploy-producao.md), "CA raiz nos clientes").
+runbook ([deploy-producao.md](../../project/deploy-producao.md#rotation-to-the-restricted-root), "Rotation to the restricted root").
 
 **Address embedded in the installer.** Today's Tauri packaging embeds it in the **build**: the
 `desktop-release.yml` passes `ECLUME_SERVER_URL` and `ECLUME_SERVER_CA_SHA256` (repository
