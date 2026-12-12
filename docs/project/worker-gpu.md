@@ -219,6 +219,25 @@ on exit) while the production worker was idle; the recipe's clips were read from
 Voice tar, and each clip's sha256 matched. Baseline `production.json` against the same file with
 `denoise.enabled: false`, run twice in a row with the same built set.
 
+**Giving the bench container the token.** The production worker gets its Hugging Face token from a file mount,
+and a bench container built from the description above has none: `whisperx-local` then logs "no Hugging Face
+token: transcribing without diarization" and the report's `mixed_speaker_segments` is `null` (WER, CER, loops
+and uncovered speech stay valid, but the mixed-speaker metric cannot be compared). Mount the host file
+read-only at the path `resolve_hf_token` reads by default; `--network none` is unaffected because the file is
+local:
+
+```bash
+docker --context gpu-host run --rm --gpus all --network none -e HF_HUB_OFFLINE=1 \
+  -v /srv/eclume/models:/models:ro \
+  -v /srv/eclume/secrets/hf_token:/run/secrets/hf_token:ro \
+  eclume-worker-gpu:dev python -m eclume_worker.bench --set ... --settings ...
+```
+
+To keep the file elsewhere, mount it anywhere and set `ECLUME_HF_TOKEN_FILE` to that path. Never pass the token
+as `-e HF_TOKEN=...` or on the command line (it would show in `docker inspect` and the process list), and never
+paste it into a recipe, report or log. Before trusting an A/B, check that `mixed_speaker_segments` is not `null`
+and that the output has no "no Hugging Face token" line; otherwise the run was undiarized.
+
 | Quantity | Value |
 | --- | --- |
 | Set | 6 items, 507.1 s of audio, 422.4 s of reference speech, 878 reference words, 1.84 MiB built (recipe: 58 KB) |
@@ -331,6 +350,12 @@ the speech after it (holetz/eclume#492). With the listening check and the time b
 decision closes: **sequential with `people_hotwords: off` is the platform default**, set by migration 046 on
 every installation still on the shipped `batched` + `auto` pair; `batched` stays available at
 Admin › Transcription.
+
+**The guard (holetz/eclume#492).** With hints on, the sequential pass also looks for a hint name repeated 3 or
+more times in one segment and for a segment cut mid-sentence before 10 s or more of silence, and decodes those
+windows again without the hints (warning `hint_hallucination_redecoded`). It is covered by unit tests over
+segments shaped like the failure, not by a GPU run: whether `auto` is safe again under the guard is still to be
+measured on the 69-minute recording, so the default stays `off`.
 
 ## Image
 

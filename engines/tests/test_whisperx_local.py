@@ -22,6 +22,7 @@ from eclume_engines.whisperx_local import (
     WARN_BATCH_REDUCED,
     WARN_FALLBACK_MEDIUM,
     WARN_FLOAT16_REJECTED,
+    WARN_HINT_REDECODED,
     WARN_NO_ACCESS,
     WARN_NO_TOKEN,
     WhisperXLocalEngine,
@@ -82,6 +83,8 @@ class FakeWhisperX:
         self.oom_error: Callable[[], Exception] = lambda: RuntimeError("CUDA failed with error out of memory")
         self.hotwords: list[str | None] = []  # the hotwords the ASR saw in each transcribe
         self.model_calls: list[dict[str, Any]] = []  # the kwargs of each `WhisperModel.transcribe`
+        # Segments (start, end, text) the next `WhisperModel.transcribe` calls return, one list per call.
+        self.scripted: list[list[tuple[float, float, str]]] = []
         self.models: list[tuple[str, weakref.ref]] = []  # (role, weak reference) of each model created
 
     def track(self, kind: str, model: Any) -> Any:
@@ -121,6 +124,8 @@ class FakeWhisperX:
                     types.SimpleNamespace(start=0.0, end=30.0, text=" Olá, tudo bem? "),
                     types.SimpleNamespace(start=30.0, end=45.0, text=" "),
                 ]
+                if fake.scripted:
+                    segments = [types.SimpleNamespace(start=a, end=b, text=t) for a, b, t in fake.scripted.pop(0)]
                 return iter(segments), types.SimpleNamespace(language=kw["language"] or "en", duration=90.0)
 
         class Pipeline:
@@ -728,6 +733,64 @@ def test_sequential_detects_the_language(fake: FakeWhisperX):
     assert fake.model_calls[0]["language"] is None
     assert result.language == "en"
     assert dict(fake.calls)["load_align_model"][0] == "en"
+
+
+def test_sequential_decodes_a_hint_hallucination_again_without_the_hints(fake: FakeWhisperX):
+    fake.scripted = [
+        [
+            (0.0, 8.0, " A reunião começou."),
+            (8.0, 11.0, " Zorvane Kelitra Kelitra Kelitra Kelitra"),
+            (40.0, 45.0, " Seguimos."),
+        ],
+        [(9.0, 15.0, " O Zorvane concordou."), (20.0, 30.0, " E fechamos o ponto.")],
+    ]
+    seen: list[list[dict]] = []
+    sys.modules["whisperx"].align = lambda segments, *_a, **_kw: seen.append(segments) or {"segments": []}
+
+    result = engine().transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, vocabulary=("Zorvane Kelitra",)))
+
+    first, second = fake.model_calls
+    assert first["hotwords"] == "Zorvane Kelitra"
+    assert "clip_timestamps" not in first
+    assert second["hotwords"] is None
+    assert second["clip_timestamps"] == [8.0, 40.0]
+    assert second["beam_size"] == 5  # the same decode parameters
+    assert [s["text"] for s in seen[0]] == [
+        " A reunião começou.",
+        " O Zorvane concordou.",
+        " E fechamos o ponto.",
+        " Seguimos.",
+    ]
+    assert WARN_HINT_REDECODED in result.warnings
+
+
+def test_sequential_decodes_the_gap_after_a_truncated_chunk_again(fake: FakeWhisperX):
+    fake.scripted = [
+        [(0.0, 6.0, " Eu queria falar do"), (30.0, 45.0, " Fim.")],
+        [(10.0, 20.0, " orçamento do ano.")],
+    ]
+
+    result = engine().transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, vocabulary=("Zorvane",)))
+
+    assert fake.model_calls[1]["clip_timestamps"] == [6.0, 30.0]
+    assert fake.model_calls[1]["hotwords"] is None
+    assert WARN_HINT_REDECODED in result.warnings
+
+
+def test_sequential_without_a_flagged_window_decodes_once(fake: FakeWhisperX):
+    result = engine().transcribe(AUDIO, dataclasses.replace(SEQUENTIAL, vocabulary=("Zorvane",)))
+
+    assert len(fake.model_calls) == 1
+    assert WARN_HINT_REDECODED not in result.warnings
+
+
+def test_sequential_without_vocabulary_never_decodes_again(fake: FakeWhisperX):
+    fake.scripted = [[(0.0, 6.0, " Eu queria falar do"), (30.0, 45.0, " Fim.")]]
+
+    result = engine().transcribe(AUDIO, SEQUENTIAL)
+
+    assert len(fake.model_calls) == 1
+    assert WARN_HINT_REDECODED not in result.warnings
 
 
 def test_batched_path_is_untouched(fake: FakeWhisperX):

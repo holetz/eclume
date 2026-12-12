@@ -259,6 +259,9 @@ services:
     # Valkey (BSD-3-Clause) speaks the Redis protocol; the service keeps the `redis` name and URLs.
     # The command must be `valkey-server` (not its Redis-named symlink): only then the entrypoint drops root.
     command: ["valkey-server", "/usr/local/etc/redis/redis.conf"]
+    # Compose does not recreate a container when only `configs.content` changes (the ACL). The label is
+    # part of the compose config-hash, and `deploy.sh` sets it to the hash of the config (holetz/eclume#451).
+    labels: {org.eclume.config-hash: "${ECLUME_REDIS_CONF_HASH:-}"}
     configs:
       - source: redis-conf
         target: /usr/local/etc/redis/redis.conf
