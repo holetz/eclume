@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from eclume_engines import EngineOptions, get_engine
+from eclume_engines import EngineOptions, Turn, get_engine
 from eclume_engines.base import EngineError
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.vram import PeakVram, initial_batch_size
@@ -204,7 +204,7 @@ class FakeWhisperX:
             def __call__(self, audio: Any, **kw: Any) -> Any:
                 fake.calls.append(("diarize", kw))
                 kw["progress_callback"](100.0)
-                df = "diarize_df"
+                df = {"start": [0.5, 2.0], "end": [1.9, 4.25], "speaker": ["SPEAKER_01", "SPEAKER_00"]}
                 if kw["return_embeddings"]:
                     return df, {"SPEAKER_00": [0.1, 0.2], "SPEAKER_01": [0.3, 0.4]}
                 return df
@@ -302,6 +302,7 @@ def test_full_pipeline_with_diarization_and_embeddings(fake: FakeWhisperX):
     assert second.words[1].start is None
     assert second.words[2].score is None  # NaN becomes absence
     assert [s for s, _ in stages] == ["asr", "asr", "align", "diarize", "diarize", "embed"]
+    assert result.turns == [Turn(0.5, 1.9, "SPEAKER_01"), Turn(2.0, 4.25, "SPEAKER_00")]
 
 
 def test_words_keep_the_speaker_assign_word_speakers_wrote(fake: FakeWhisperX):
@@ -321,12 +322,14 @@ def test_without_token_degrades_to_one_speaker(fake: FakeWhisperX):
     assert result.diarization_model is None
     assert result.embedding_model is None
     assert all(s.speaker is None for s in result.segments)
+    assert result.turns == []
 
 
 def test_without_requested_diarization_no_warning(fake: FakeWhisperX):
     result = engine(token=None).transcribe(AUDIO, EngineOptions(diarize=False))
     assert result.warnings == []
     assert "DiarizationPipeline" not in fake.names()
+    assert result.turns == []
 
 
 def test_diarization_without_embeddings(fake: FakeWhisperX):
@@ -470,6 +473,7 @@ def test_without_access_to_the_gated_model_degrades(
     assert result.diarization_model is None
     assert result.speaker_embeddings == {}
     assert all(s.speaker is None for s in result.segments)
+    assert result.turns == []
 
 
 def test_asr_stays_resident_between_jobs_and_the_stage_leaves(fake: FakeWhisperX):

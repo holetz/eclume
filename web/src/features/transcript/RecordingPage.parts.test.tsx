@@ -8,7 +8,10 @@ import { mockTranscriptApi, RECORDING_ID as RECORDING } from '../../test/transcr
 
 beforeAll(() => preloadRoute('/gravacoes/x'))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  window.localStorage.clear()
+})
 
 function audio() {
   return screen.getByLabelText('Áudio da gravação') as HTMLAudioElement
@@ -78,6 +81,69 @@ describe('player and markers', () => {
     fireEvent.error(audio())
     expect(screen.getByText(/^Este navegador não toca o áudio do eclume \(Ogg Opus\)/)).toHaveAttribute('role', 'alert')
     expect(within(player).getByRole('button', { name: 'Tocar' })).toBeDisabled()
+  })
+
+  it('plays the listening rendition by default, and the original without one, with no toggle', async () => {
+    mockTranscriptApi()
+    const { unmount } = renderApp(`/gravacoes/${RECORDING}`)
+    const player = await screen.findByRole('group', { name: 'Player' })
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio?variant=listening`)
+    expect(within(player).getByRole('button', { name: 'Áudio realçado' })).toHaveAttribute('aria-pressed', 'true')
+    unmount()
+
+    const recording = { ...fixtures.recordingTranscribed(), listening_audio: false }
+    mockTranscriptApi({ 'GET /api/v1/recordings/:id': () => recording })
+    renderApp(`/gravacoes/${RECORDING}`)
+    const plain = await screen.findByRole('group', { name: 'Player' })
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio`)
+    expect(within(plain).queryByRole('button', { name: 'Áudio realçado' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the original when this browser chose it', async () => {
+    window.localStorage.setItem('eclume-audio-variante', 'original')
+    mockTranscriptApi()
+    renderApp(`/gravacoes/${RECORDING}`)
+    const player = await screen.findByRole('group', { name: 'Player' })
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio`)
+    expect(within(player).getByRole('button', { name: 'Áudio realçado' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('switches the audio mid-play at the same instant, speed and play state, keeping the automatic renewal', async () => {
+    const user = userEvent.setup()
+    mockTranscriptApi()
+    renderApp(`/gravacoes/${RECORDING}`)
+    const player = await screen.findByRole('group', { name: 'Player' })
+    fireEvent.loadedMetadata(audio())
+    await user.click(within(player).getByRole('button', { name: 'Tocar' }))
+    fireEvent.play(audio())
+    fireEvent.playing(audio())
+    await user.click(within(player).getByRole('button', { name: 'Velocidade 1×' }))
+    await user.click(within(player).getByRole('button', { name: 'Velocidade 1,25×' }))
+    audio().currentTime = 65
+    fireEvent.timeUpdate(audio())
+    vi.mocked(audio().play).mockClear()
+
+    const toggle = within(player).getByRole('button', { name: 'Áudio realçado' })
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio`)
+    expect(window.localStorage.getItem('eclume-audio-variante')).toBe('original')
+    // The new source loads from the start, at the default speed.
+    audio().currentTime = 0
+    audio().playbackRate = 1
+    fireEvent.loadedMetadata(audio())
+    expect(audio().currentTime).toBe(65)
+    expect(audio().playbackRate).toBe(1.5)
+    expect(audio().play).toHaveBeenCalled()
+
+    // The switch did not spend the automatic renewal: an expiry still renews once, on the chosen variant.
+    fireEvent.error(audio())
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio?renovacao=1`)
+    expect(screen.queryByText('O áudio não carregou.')).not.toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(audio().getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio?variant=listening&renovacao=1`)
+    expect(window.localStorage.getItem('eclume-audio-variante')).toBe('listening')
   })
 
   it('seeks through the track and cycles the speed', async () => {

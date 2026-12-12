@@ -86,6 +86,8 @@ const transcript: Catalog<typeof en> = {
     marker: 'Marcador em {{time}}',
     markerNote: 'Marcador em {{time}}: {{note}}',
     speed: 'Velocidade {{rate}}',
+    listening: 'Áudio realçado',
+    listeningHint: 'Volume, ruído e vozes equilibrados para ouvir. Desligado, toca o áudio original, como foi enviado.',
     loadFailed: 'O áudio não carregou.',
     format: 'Este navegador não toca o áudio do eclume (Ogg Opus). Abra a gravação no Chrome, no Edge ou no Firefox.',
   },

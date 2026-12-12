@@ -69,6 +69,13 @@ v1) has its own line and each entry cites it.
   split comes before a text fix. A split over a transcript that changed meanwhile is refused with
   409 `transcript_changed` and writes nothing; migration `044_segment_split` lets the API insert the
   new segment (contract 2.37.0, #475).
+- Enhanced audio for listening: the GPU worker makes a denoised, loud copy of each recording with
+  the speakers levelled, on the original's timeline, and the recording page plays it by default;
+  the "Áudio realçado" toggle beside the speed switches to the original, and each browser keeps the
+  choice. The uploaded original stays the source for retranscription, the split and voice samples,
+  and audio retention deletes both. `GET /recordings/{id}/audio` takes `variant` and `Recording`
+  gains `listening_audio`; migration `045_listening_rendition` stores the rendition's key
+  (contract 2.38.0, #481).
 
 ### Fixed
 
@@ -211,6 +218,11 @@ v1) has its own line and each entry cites it.
 - **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
   '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
   copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
+- **Migration** `045_listening_rendition`, not destructive: adds the nullable
+  `recordings.listening_audio_key` with a CHECK that a recording whose audio retention deleted
+  keeps no rendition. Existing recordings have none until they are transcribed again, and play the
+  original. No variable; the server and the GPU worker deploy together, and an old worker sends no
+  rendition. Contract 2.38.0 (#481).
 
 ## [0.2.0] - 2026-10-03
 

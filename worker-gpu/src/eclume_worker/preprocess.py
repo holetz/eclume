@@ -4,9 +4,12 @@
 The configuration arrives in `options.preprocess` (the platform's `preprocessing` block). The order
 is fixed: split channels (only two-source stereo), 48 kHz, a 2-pole high-pass (rumble and handling
 noise), noise reduction, loudness normalization and 16 kHz mono at the end; then, trimming the silence at the start and at the end, and compacting
-the long silences in between, both measured already normalized. The processed audio lives only in
-the working directory: the bucket keeps the original, the one the user hears, and the time map
-(trim offset plus compaction cuts) takes the time marks back to it. Contract in
+the long silences in between, both measured already normalized. The processed audio the ASR hears
+lives only in the working directory, and the time map (trim offset plus compaction cuts) takes the
+time marks back to the original's timeline. Before the trim, each chain output is kept whole as
+`full.N.wav` (`PreprocessResult.full_paths`): denoised and normalized on the original's timeline,
+it is where the listening rendition starts (`listening.py`). The bucket keeps the original
+untouched, beside the rendition, never replaced by it. Contract in
 docs/standards/api/jobs-transcricao.md.
 
 The container is chosen from the initial bytes, in an allow list, and reaches `ffprobe` and
@@ -21,6 +24,7 @@ import bisect
 import json
 import math
 import re
+import shutil
 import subprocess
 import time
 import wave
@@ -96,6 +100,9 @@ class PreprocessResult:
     time_map: list[tuple[int, int]] = field(default_factory=list)
     # The duration of the processed audio the ASR hears (ms).
     processed_ms: int | None = None
+    # The chain's output before the trim and the compaction, one per path, on the original's
+    # timeline; empty on the format-only fallback (no denoise, no normalization).
+    full_paths: list[Path] = field(default_factory=list)
 
     def pieces(self) -> list[tuple[int, int]]:
         """The time map, never empty: without cuts, one piece at the trim offset."""
@@ -488,6 +495,21 @@ def _compact(paths: list[Path], config: dict[str, Any], timeout: float) -> tuple
     return [(first * _FRAME_MS, end * _FRAME_MS) for first, end in kept], step
 
 
+def _keep_whole(paths: list[Path]) -> list[Path]:
+    """A hard link (a copy where linking fails) of each chain output, before the trim replaces it.
+
+    `_trim` and `_keep_only` swap new files into `paths`, so the link keeps the pre-trim content.
+    """
+    whole = [path.with_name(path.name.replace("pre.", "full.", 1)) for path in paths]
+    for path, target in zip(paths, whole, strict=True):
+        target.unlink(missing_ok=True)
+        try:
+            target.hardlink_to(path)
+        except OSError:
+            shutil.copyfile(path, target)
+    return whole
+
+
 def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: str | None) -> PreprocessResult:
     """Process `src` for the ASR; without a configuration (old server), only convert the format.
 
@@ -532,6 +554,7 @@ def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: s
             msg = f"o áudio não abre nem só convertido: {_tail(failed.stderr)}"
             raise PreprocessError(msg)
     steps += chain_steps
+    full_paths = [] if fallback else _keep_whole(paths)
     offset, trim_step = _trim(paths, config, timeout)
     steps.append(trim_step)
     offset_ms = round(offset * 1000)
@@ -550,6 +573,7 @@ def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: s
         offset_ms=time_map[0][1] if time_map else offset_ms,
         time_map=time_map,
         processed_ms=processed_ms,
+        full_paths=full_paths,
         channels=channels,
         split=len(paths) > 1,
         fallback=fallback,

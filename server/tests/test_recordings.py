@@ -9,7 +9,7 @@ import redis
 from sqlalchemy import text
 
 from eclume_server_testing.api import audio_bytes, upload_file
-from eclume_server_testing.fakes import drain_storage, run_cpu, transcribed
+from eclume_server_testing.fakes import LISTENING_AUDIO, drain_storage, run_cpu, run_gpu, transcribed
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
@@ -280,6 +280,72 @@ def test_audio_redirects_to_signed_url_with_range(as_user: Callable[[Account], A
     assert partial.content == data[100:200]
     assert partial.headers["content-range"] == f"bytes 100-199/{len(data)}"
     assert api.client.get(location.replace("sig=", "sig=0")).status_code == 401
+
+
+def _audio_url(api: Api, recording_id: str, **params: str) -> str:
+    redirect = api.get(f"/api/v1/recordings/{recording_id}/audio", params=params, follow_redirects=False)
+    assert redirect.status_code == 302, redirect.text
+    return redirect.headers["location"]
+
+
+def test_listening_variant_redirects_to_its_own_signed_url_with_range(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    data = audio_bytes(5100)
+    recording = upload_file(api, data)
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    rid = recording["id"]
+    assert api.get(f"/api/v1/recordings/{rid}").json()["listening_audio"] is True
+
+    original = _audio_url(api, rid)
+    explicit = _audio_url(api, rid, variant="original")
+    listening = _audio_url(api, rid, variant="listening")
+    assert "variant=" not in original
+    assert "variant=" not in explicit
+    assert listening.startswith(f"https://testserver/media/recordings/{rid}/audio?")
+    assert listening.endswith("&variant=listening")
+    api.client.cookies.clear()
+    assert api.client.get(original).content == data
+    whole = api.client.get(listening)
+    assert whole.status_code == 200
+    assert whole.content == LISTENING_AUDIO
+    assert whole.headers["content-type"] == "audio/ogg; codecs=opus"
+    partial = api.client.get(listening, headers={"Range": "bytes=10-49"})
+    assert partial.status_code == 206
+    assert partial.content == LISTENING_AUDIO[10:50]
+    assert partial.headers["content-range"] == f"bytes 10-49/{len(LISTENING_AUDIO)}"
+
+    # Each variant is signed apart: the name cannot be swapped on a signed URL, either way.
+    assert api.client.get(original + "&variant=listening").status_code == 401
+    assert api.client.get(listening.removesuffix("&variant=listening")).status_code == 401
+    assert api.client.get(listening.replace("variant=listening", "variant=original")).status_code == 401
+
+
+def test_listening_variant_falls_back_to_the_original(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    data = audio_bytes(5200)
+    recording = upload_file(api, data)
+    rid = recording["id"]
+    # Before any rendition exists, the listening variant is the original's URL.
+    assert api.get(f"/api/v1/recordings/{rid}").json()["listening_audio"] is False
+    assert "variant=" not in _audio_url(api, rid, variant="listening")
+
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    signed = _audio_url(api, rid, variant="listening")
+    # A retranscription without a rendition takes it away after the URL was signed: the original plays.
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings, rendition="skipped")
+    run_cpu(services.settings)
+    assert api.get(f"/api/v1/recordings/{rid}").json()["listening_audio"] is False
+    api.client.cookies.clear()
+    fallback = api.client.get(signed)
+    assert fallback.status_code == 200
+    assert fallback.content == data
 
 
 def test_worker_progress_shows_in_the_job(

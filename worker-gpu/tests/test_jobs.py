@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
-from eclume_engines import EngineError, EngineOptions, EngineResult, Segment, Word, logs
+from eclume_engines import EngineError, EngineOptions, EngineResult, Segment, Turn, Word, logs
 from eclume_worker import jobs
 from eclume_worker.config import WorkerConfig
 from eclume_worker.jobs import EngineRegistry, parse_revision, transcribe
@@ -32,6 +32,7 @@ class FakePreprocess:
     duration_ms: int | None = None
     time_map: list[tuple[int, int]] = field(default_factory=list)
     split: bool = False
+    fallback: bool = False
     error: Exception | None = None
     calls: list[tuple[dict[str, Any] | None, str | None]] = field(default_factory=list)
 
@@ -46,10 +47,11 @@ class FakePreprocess:
             paths.append(copy)
         return PreprocessResult(
             paths=paths,
+            full_paths=[] if self.fallback else [workdir / f"full.{n}.wav" for n in range(len(paths))],
             offset_ms=self.offset_ms,
             channels=2 if self.split else 1,
             split=self.split,
-            fallback=False,
+            fallback=self.fallback,
             steps=[{"step": "resample", "state": "done"}],
             ffmpeg_version="6.1",
             duration_ms=self.duration_ms,
@@ -62,6 +64,44 @@ class FakePreprocess:
 def pre(monkeypatch: pytest.MonkeyPatch) -> FakePreprocess:
     fake = FakePreprocess()
     monkeypatch.setattr(jobs, "preprocess", fake)
+    return fake
+
+
+RENDITION = {
+    "ms": 1200,
+    "duration_ms": 15_000,
+    "lufs": -16.1,
+    "true_peak_db": -2.0,
+    "bitrate_kbps": 32,
+    "turns": 2,
+    "gained_turns": 1,
+    "max_gain_db": 6.5,
+    "split": False,
+    "highpass": "shared",
+}
+
+
+@dataclass
+class FakeRender:
+    """`listening.render` without ffmpeg: write a stand-in file and record the request."""
+
+    error: Exception | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def __call__(
+        self, full_paths: list[Path], turns: list[Turn], pieces: Any, steps: Any, target: Path, **kw: Any
+    ) -> dict:
+        self.calls.append({"full_paths": full_paths, "turns": turns, "pieces": pieces, "target": target, **kw})
+        if self.error is not None:
+            raise self.error
+        target.write_bytes(b"OggS-listening")
+        return dict(RENDITION)
+
+
+@pytest.fixture(autouse=True)
+def renderer(monkeypatch: pytest.MonkeyPatch) -> FakeRender:
+    fake = FakeRender()
+    monkeypatch.setattr(jobs, "render", fake)
     return fake
 
 
@@ -91,10 +131,12 @@ class FakeRedis:
 
 
 class FakeStore:
-    def __init__(self, *, fail_download: bool = False, fail_upload: bool = False) -> None:
+    def __init__(self, *, fail_download: bool = False, fail_upload: bool = False, fail_file: bool = False) -> None:
         self.fail_download = fail_download
         self.fail_upload = fail_upload
+        self.fail_file = fail_file
         self.saved: dict[str, dict] = {}
+        self.files: dict[str, tuple[bytes, str]] = {}
 
     def download(self, key: str, dest: Path) -> None:
         if self.fail_download:
@@ -107,6 +149,12 @@ class FakeStore:
             msg = "AccessDenied"
             raise RuntimeError(msg)
         self.saved[key] = document
+
+    def put_file(self, key: str, path: Path, content_type: str) -> None:
+        if self.fail_upload or self.fail_file:
+            msg = "AccessDenied"
+            raise RuntimeError(msg)
+        self.files[key] = (path.read_bytes(), content_type)
 
 
 class FakeEngine:
@@ -145,6 +193,7 @@ class FakeEngine:
             decoding=options.decoding if self.name == "whisperx-local" else None,
             peak_vram_mb=2500,
             warnings=["example"],
+            turns=[Turn(0.0, 2.0, "SPEAKER_00"), Turn(2.0, 4.0, "SPEAKER_01")],
         )
 
     def unload(self) -> None:
@@ -219,6 +268,10 @@ def test_success_writes_artifacts_and_enqueues_ingest(tmp_path: Path):
     assert info["realtime_factor"] is not None
     assert info["started_at"] == ctx["redis"].hashes[f"eclume:progress:{RECORDING}"]["started_at"]
     assert info["started_at"].endswith("Z")
+    # The listening rendition sits beside the revision's other artifacts.
+    l_key = f"recordings/{RECORDING}/r3/listening.ogg"
+    assert info["rendition"] == {"state": "done", "key": l_key, **RENDITION}
+    assert ctx["store"].files == {l_key: (b"OggS-listening", "audio/ogg; codecs=opus")}
 
     history = ctx["redis"].history
     assert history[-1] == ("upload", 100)
@@ -378,9 +431,53 @@ def test_unexpected_error_becomes_internal_error(tmp_path: Path):
     assert ctx["redis"].jobs[0][0] == "transcription_failed"
 
 
-def test_upload_failure(tmp_path: Path):
+def test_upload_failure(tmp_path: Path, renderer: FakeRender):
     ctx = make_ctx(tmp_path, store=FakeStore(fail_upload=True))
     assert run_job(ctx)["error_code"] == "upload_failed"
+    # The transcript failed first: no rendition is rendered or stored.
+    assert renderer.calls == []
+    assert ctx["store"].files == {}
+
+
+def test_the_rendition_starts_from_the_whole_processed_audio_and_the_turns(
+    tmp_path: Path, pre: FakePreprocess, renderer: FakeRender
+):
+    pre.offset_ms = 2000
+    pre.time_map = [(0, 2000), (3000, 20_000)]
+    pre.duration_ms = 30_000
+    run_job(make_ctx(tmp_path), {})
+    [call] = renderer.calls
+    assert [path.name for path in call["full_paths"]] == ["full.0.wav"]
+    assert call["turns"] == [Turn(0.0, 2.0, "SPEAKER_00"), Turn(2.0, 4.0, "SPEAKER_01")]
+    assert call["pieces"] == [(0, 2000), (3000, 20_000)]
+    assert call["duration_ms"] == 30_000
+    assert call["target"].name == "listening.ogg"
+
+
+@pytest.mark.parametrize("store", [FakeStore(), FakeStore(fail_file=True)], ids=["render", "upload"])
+def test_a_rendition_failure_is_a_warning_and_the_job_completes(tmp_path: Path, renderer: FakeRender, store: FakeStore):
+    if not store.fail_file:
+        renderer.error = RuntimeError("ffmpeg exploded")
+    ctx = make_ctx(tmp_path, store=store)
+    assert run_job(ctx)["status"] == "done"
+    [(name, args, _)] = ctx["redis"].jobs
+    assert name == "ingest_transcript"
+    info = args[3]
+    assert info["rendition"]["state"] == "failed"
+    assert info["rendition"]["error"].startswith("RuntimeError: ")
+    assert "key" not in info["rendition"]
+    assert info["warnings"][-1] == "rendition_failed"
+    assert ctx["store"].files == {}
+
+
+def test_without_denoise_the_rendition_is_skipped(tmp_path: Path, pre: FakePreprocess, renderer: FakeRender):
+    pre.fallback = True
+    ctx = make_ctx(tmp_path)
+    assert run_job(ctx)["status"] == "done"
+    info = ctx["redis"].jobs[0][1][3]
+    assert info["rendition"] == {"state": "skipped", "reason": "preprocess_fallback"}
+    assert renderer.calls == []
+    assert "rendition_failed" not in info["warnings"]
 
 
 def test_engine_forced_by_the_environment_wins_over_options(tmp_path: Path):
@@ -622,7 +719,7 @@ def test_maps_the_times_through_the_compaction_cuts(tmp_path: Path, pre: FakePre
     assert args[3]["preprocess"]["processed_ms"] == 4000
 
 
-def test_separated_channels_run_the_asr_per_channel(tmp_path: Path, pre: FakePreprocess):
+def test_separated_channels_run_the_asr_per_channel(tmp_path: Path, pre: FakePreprocess, renderer: FakeRender):
     pre.split = True
     factory = Factory()
     ctx = make_ctx(tmp_path, factory=factory)
@@ -634,6 +731,10 @@ def test_separated_channels_run_the_asr_per_channel(tmp_path: Path, pre: FakePre
     assert [s["speaker_id"] for s in transcript["segments"]] == ["S1", "S2", "S1", "S2"]
     embeddings = ctx["store"].saved[f"recordings/{RECORDING}/r3/speaker_embeddings.json"]
     assert sorted(embeddings["speaker_embeddings"]) == ["S1", "S2"]
+    # Both whole channels reach the rendition, which mixes them with no per-turn gain.
+    [call] = renderer.calls
+    assert [path.name for path in call["full_paths"]] == ["full.0.wav", "full.1.wav"]
+    assert call["turns"] == []
 
 
 def test_audio_that_does_not_open_fails_in_preprocessing(tmp_path: Path, pre: FakePreprocess):

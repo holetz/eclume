@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
+from eclume_worker.listening import TARGET_LUFS, measure
+
 pytestmark = pytest.mark.skipif(os.environ.get("ECLUME_GPU_E2E") != "1", reason="requires the eclume-gpu-test compose")
 
 ROOT = Path(__file__).parents[2]
@@ -71,7 +73,22 @@ async def enqueue_and_wait(recording_id: str, audio_key: str, options: dict) -> 
         await pool.aclose()
 
 
-def test_transcribes_the_two_voice_dialogue():
+def _check_rendition(client: Any, rendition: dict, recording_id: str, tmp_path: Path) -> None:
+    """The listening rendition: beside the revision's artifacts, on the original's timeline, at the target loudness."""
+    assert rendition["state"] == "done", rendition
+    assert rendition["key"] == f"recordings/{recording_id}/r1/listening.ogg"
+    assert (rendition["highpass"], rendition["split"]) == ("shared", False)
+    head = client.head_object(Bucket=BUCKET, Key=rendition["key"])
+    assert head["ContentType"] == "audio/ogg; codecs=opus"
+    listening = tmp_path / "listening.ogg"
+    client.download_file(BUCKET, rendition["key"], str(listening))
+    out = measure(listening, timeout=120)
+    assert abs(out["duration_ms"] - measure(FIXTURE, timeout=120)["duration_ms"]) <= 20
+    assert out["lufs"] == pytest.approx(TARGET_LUFS, abs=1.0)
+    assert out["true_peak_db"] <= -1.0
+
+
+def test_transcribes_the_two_voice_dialogue(tmp_path: Path):
     recording_id = str(uuid.uuid4())
     audio_key = f"orgs/e2e/users/e2e/{recording_id}.ogg"
     client = s3()
@@ -136,6 +153,8 @@ def test_transcribes_the_two_voice_dialogue():
     else:
         assert len(transcript["speakers"]) == 2
         assert set(embeddings["speaker_embeddings"]) == {"S1", "S2"}
+
+    _check_rendition(client, info["rendition"], recording_id, tmp_path)
 
     assert extra["progress"]["revision"] == "1"
     assert extra["progress"]["stage"] == "upload"

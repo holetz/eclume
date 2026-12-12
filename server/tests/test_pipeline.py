@@ -270,14 +270,55 @@ def test_retranscription_deletes_previous_revision_artifacts(
             obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket, Prefix=f"recordings/{rid}/").get("Contents", [])
         )
 
-    assert listed() == [f"recordings/{rid}/r1/transcript.raw.json"]
+    assert listed() == [f"recordings/{rid}/r1/listening.ogg", f"recordings/{rid}/r1/transcript.raw.json"]
     # An old key, without a revision, goes too.
     s3.put_object(Bucket=bucket, Key=f"recordings/{rid}/transcript.raw.json", Body=b"{}")
 
     assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
     run_gpu(services.settings)
     run_cpu(services.settings)
-    assert listed() == [f"recordings/{rid}/r2/transcript.raw.json"]
+    assert listed() == [f"recordings/{rid}/r2/listening.ogg", f"recordings/{rid}/r2/transcript.raw.json"]
+
+
+def _listening_key(services: Services, recording_id: str) -> str | None:
+    async def go(conn: object) -> str | None:
+        query = text("SELECT listening_audio_key FROM recordings WHERE id = :r")
+        return (await conn.execute(query, {"r": recording_id})).scalar()  # type: ignore[attr-defined]
+
+    return run(services.sql(go))
+
+
+def test_ingestion_stores_the_revisions_rendition_key(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    rid = upload_file(api, audio_bytes(3950))["id"]
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) == f"recordings/{rid}/r1/listening.ogg"
+
+    # A revision without a rendition clears it: the previous one is pruned with its revision.
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings, rendition="skipped")
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) is None
+
+    # A key outside the job revision's prefix is never trusted.
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings, rendition="foreign")
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) is None
+    assert api.get(f"/api/v1/recordings/{rid}").json()["status"] == "transcribed"
+
+
+def test_an_old_worker_without_a_rendition_leaves_none(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    rid = upload_file(api, audio_bytes(3960))["id"]
+    run_gpu(services.settings, legacy=True)
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) is None
 
 
 def _flaky_read(monkeypatch: pytest.MonkeyPatch, failures: int) -> list[str]:

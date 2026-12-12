@@ -217,7 +217,8 @@ describe('recording page', () => {
     expect(within(items[1]).getByText('Locutor 2')).toBeInTheDocument()
     expect(within(items[0]).getByRole('button', { name: /Ouvir a partir de 00:00:03/ })).toBeInTheDocument()
     const audio = screen.getByLabelText('Áudio da gravação') as HTMLAudioElement
-    expect(audio.getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio`)
+    // The fixture has a listening rendition: it plays by default.
+    expect(audio.getAttribute('src')).toBe(`/api/v1/recordings/${RECORDING}/audio?variant=listening`)
   })
 
   it('clicking a segment seeks and plays the player and highlights the segment', async () => {

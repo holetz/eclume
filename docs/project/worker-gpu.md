@@ -361,7 +361,10 @@ Pré-processamento and that arrives in `options.preprocess`. The order and the r
     -c 'test -s "$ECLUME_RNNOISE_MODEL" && ffmpeg -hide_banner -filters | grep -E "arnndn|loudnorm|silencedetect"'
   ```
 
-- The treated audio stays only in `ECLUME_WORK_DIR` and leaves with the job; the bucket keeps the original.
+- The treated audio the ASR hears stays only in `ECLUME_WORK_DIR` and leaves with the job. The bucket keeps
+  the original and, beside it, the listening rendition `r{revision}/listening.ogg` (holetz/eclume#481),
+  made from the whole treated audio before the trim; the rule is in
+  [jobs-transcricao.md](/docs/standards/api/jobs-transcricao.md#listening-rendition).
 - The tests (`worker-gpu/tests/test_preprocess.py`) use synthetic `lavfi` audio and run where
   `ffmpeg` exists (the host, `remote-run`); without it, they skip.
 

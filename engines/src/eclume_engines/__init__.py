@@ -12,6 +12,7 @@ from eclume_engines.base import (
     EngineOptions,
     EngineResult,
     Segment,
+    Turn,
     Word,
 )
 from eclume_engines.factory import DEFAULT_ENGINE, ENGINES, UnknownEngineError, get_engine
@@ -26,6 +27,7 @@ __all__ = [
     "EngineOptions",
     "EngineResult",
     "Segment",
+    "Turn",
     "UnknownEngineError",
     "Word",
     "__version__",

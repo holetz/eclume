@@ -409,6 +409,15 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   transaction's user (`serialize.requester_name`), the only one RLS lets through.
 - `GET /recordings/{id}/audio` redirects (302) to `/media/recordings/{id}/audio?expires=&sig=`,
   served by the API with `Range` from MinIO — outside `/api/v1`, opaque to the client.
+- **Listening rendition** (contract 2.38.0, holetz/eclume#481). `recordings.listening_audio_key`
+  (migration 045) holds the key of the current revision's `recordings/{id}/r{revision}/listening.ogg`,
+  set by the ingestion from `engine_info.rendition` (see jobs-transcricao.md) and `NULL` without one;
+  `Recording.listening_audio` is whether it is set. `GET /recordings/{id}/audio?variant=listening`
+  signs `("audio", id, expires, "listening")` and redirects to the media URL with `&variant=listening`;
+  without a rendition it answers with the original's URL. The original's signature keeps its parts,
+  so its URLs from before 2.38.0 hold, and a variant cannot be swapped on a signed URL (401). The
+  media route streams the rendition with `Range` and falls back to the original when the key became
+  `NULL` after signing (a retranscription that made none).
 
 ## Recording: date, kind and markers
 
@@ -544,14 +553,18 @@ meetings recorded back to back or a recording left running; contract in
   `recorded_at`, which the user controls.
 - **The purge** selects due recordings under the system role and, per recording, in one short
   transaction under a row lock re-checks the predicate (so a job that appeared meanwhile is
-  honoured), sets `audio_key = NULL` and `audio_deleted_at = now()` together (a CHECK keeps the
-  two in agreement) and inserts the key into `storage_deletions`; the existing drain removes the
-  object and retries until the bucket lets go. A recording with a `queued` or `running` job is
-  skipped until the next run. Only the audio object goes: the derived artefacts under
-  `recordings/{id}/`, the transcript, summary, chat, markers and voiceprints stay.
+  honoured), sets `audio_key = NULL`, `listening_audio_key = NULL` and `audio_deleted_at = now()`
+  together (CHECKs keep the three in agreement: no audio key and no rendition once deleted) and
+  inserts both keys into `storage_deletions`; the existing drain removes the objects and retries
+  until the bucket lets go. A recording with a `queued` or `running` job is skipped until the next
+  run. Only the audio goes, the original and its listening rendition (the same personal audio):
+  the other derived artefacts under `recordings/{id}/`, the transcript, summary, chat, markers and
+  voiceprints stay. Deleting the recording already takes the rendition with the `recordings/{id}/`
+  prefix.
 - **A recording without audio** is the single state `audio_deleted_at IS NOT NULL`, exposed as
   `Recording.audio_deleted_at`. Both audio routes (`GET /recordings/{id}/audio` and the signed
-  media URL) answer `410` with code `audio_deleted`; `start_next_revision` refuses with `409`
+  media URL), for either variant, answer `410` with code `audio_deleted`, and
+  `Recording.listening_audio` is `false`; `start_next_revision` refuses with `409`
   `audio_deleted`, which covers retranscribe and the retry of a failed job; the voice
   identification adds no sample from it (see identificacao-por-voz.md). Every reader of
   `audio_key` treats `NULL` as gone.
