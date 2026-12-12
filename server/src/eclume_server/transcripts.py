@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 SCHEMA_VERSION = "1.2"
 _SPEAKER_ID = re.compile(r"^S[0-9]+$")
+_WORD_FIELDS = ("text", "start_ms", "end_ms", "confidence")
 log = logging.getLogger(__name__)
 
 
@@ -48,6 +49,13 @@ def _int(value: Any, default: int = 0) -> int:  # noqa: ANN401 — JSON do worke
         return max(0, round(float(value)))
     except (TypeError, ValueError):
         return default
+
+
+def _words(words: Any) -> list[dict[str, Any]] | None:  # noqa: ANN401 — JSON do worker
+    """The words of a raw segment reduced to the contract's `Word` fields; a raw-only key is dropped."""
+    if not isinstance(words, list):
+        return None
+    return [{key: word[key] for key in _WORD_FIELDS if key in word} for word in words if isinstance(word, dict)]
 
 
 def normalize_raw(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
@@ -79,7 +87,7 @@ def normalize_raw(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[
             "end_ms": max(start, _int(segment.get("end_ms"), start)),
             "text": str(segment.get("text") or "").strip(),
             "confidence": segment.get("confidence"),
-            "words": segment.get("words"),
+            "words": _words(segment.get("words")),
         }
         segments.append(body)
     segments.sort(key=lambda s: (s["start_ms"], s["end_ms"]))
