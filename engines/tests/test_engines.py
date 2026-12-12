@@ -32,6 +32,7 @@ def test_options_from_the_job_dict():
             "fallback_model": "medium",
             "diarization_model": None,
             "hf_token_encrypted": "v1:ignored-by-the-engine",
+            "decoding": "sequential",
         }
     )
     assert opts == EngineOptions(
@@ -44,6 +45,7 @@ def test_options_from_the_job_dict():
         max_speakers=4,
         batch_size=2,
         fallback_model="medium",
+        decoding="sequential",
     )
 
 
@@ -52,6 +54,21 @@ def test_empty_options_use_the_defaults():
     assert EngineOptions.from_mapping({}).language == "pt"
     # `language: null` is automatic language: the engine detects it.
     assert EngineOptions.from_mapping({"language": None}).language is None
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, "batched"),
+        ({"decoding": None}, "batched"),
+        ({"decoding": "batched"}, "batched"),
+        ({"decoding": "sequential"}, "sequential"),
+        ({"decoding": "hybrid"}, "batched"),
+    ],
+    ids=["absent", "null", "batched", "sequential", "unknown"],
+)
+def test_decoding_reads_absent_or_unknown_as_batched(options: dict, expected: str):
+    assert EngineOptions.from_mapping(options).decoding == expected
 
 
 def test_factory_refuses_an_unknown_engine():

@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 type ProgressFn = Callable[[str, float], None]
 """Progress callback: `(step, step_pct)`, with step one of `asr`, `align`, `diarize` or `embed`."""
 
+# Decoding modes of the ASR (`decoding` job option); an absent or unknown value is `batched`.
+BATCHED = "batched"
+SEQUENTIAL = "sequential"
+DECODING_MODES = (BATCHED, SEQUENTIAL)
+
 # Error codes an engine may raise; the worker adds the download and upload ones.
 AUDIO_DECODE_FAILED = "audio_decode_failed"
 OUT_OF_MEMORY = "out_of_memory"
@@ -52,6 +57,9 @@ class EngineOptions:
     diarization_model: str | None = None
     # Account terms (people's names) the ASR should favour; they apply to this job only.
     vocabulary: tuple[str, ...] = ()
+    # `batched` (one beam pass per VAD chunk) or `sequential` (faster-whisper's own `transcribe`,
+    # with temperature fallback); engines with no mode to choose ignore it.
+    decoding: str = BATCHED
 
     @classmethod
     def from_mapping(cls, options: Mapping[str, Any] | None) -> EngineOptions:
@@ -75,6 +83,7 @@ class EngineOptions:
             fallback_model=options.get("fallback_model") or None,
             diarization_model=options.get("diarization_model") or None,
             vocabulary=tuple(str(term) for term in options.get("vocabulary") or () if str(term).strip()),
+            decoding=options["decoding"] if options.get("decoding") in DECODING_MODES else BATCHED,
         )
 
 
@@ -117,6 +126,8 @@ class EngineResult:
     diarization_model: str | None = None
     embedding_model: str | None = None
     batch_size: int | None = None
+    # The decoding mode that ran; `None` for engines with no mode to choose.
+    decoding: str | None = None
     peak_vram_mb: int | None = None
     warnings: list[str] = field(default_factory=list)
 
