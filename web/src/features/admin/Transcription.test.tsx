@@ -59,16 +59,17 @@ describe('Transcription', () => {
     const decoding = screen.getByLabelText('Decodificação')
     expect(decoding).toHaveValue('batched')
     expect(within(decoding).getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'Em lote (padrão)',
-      'Sequencial, com recuo',
+      'Em lote',
+      'Sequencial, com recuo (padrão)',
     ])
     const hotwords = screen.getByLabelText('Nomes de pessoas como dicas')
     expect(hotwords).toHaveValue('auto')
     expect(within(hotwords).getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'Automático (padrão)',
+      'Automático',
       'Sempre',
-      'Nunca',
+      'Nunca (padrão)',
     ])
+    expect(hotwords).toHaveAccessibleDescription(/Nunca é o padrão/)
     expect(hotwords).toHaveAccessibleDescription(/só os envia com a decodificação sequencial/)
     // Diarization moved off this screen.
     expect(screen.queryByLabelText(/locutores/)).not.toBeInTheDocument()

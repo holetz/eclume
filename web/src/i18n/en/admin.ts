@@ -205,10 +205,10 @@ const admin = {
     fallbackHint: 'Used if VRAM runs out even with batch 1.',
     decoding: 'Decoding',
     decodingHint:
-      'Batched is the default. Sequential re-decodes a passage that comes out repeated or empty, and takes about 20% longer.',
+      'Sequential is the default: it re-decodes a passage that comes out repeated or empty, and a whole job takes about 23% longer than batched.',
     peopleHotwords: 'People names as hotwords',
     peopleHotwordsHint:
-      'The names in People are sent to the ASR as hotwords. Automatic sends them only with sequential decoding, which recovers a passage the hint derails; the agenda type glossary corrects spellings after the transcript either way.',
+      'The names in People are sent to the ASR as hotwords. Never is the default. Automatic sends them only with sequential decoding, which recovers a passage the hint derails; the agenda type glossary corrects spellings after the transcript either way.',
     speakers: 'Speaker separation and identification are in <speakers>Speakers</speakers>.',
   },
   agents: {
@@ -283,13 +283,13 @@ const admin = {
       float32: 'float32 (more VRAM)',
     },
     decoding: {
-      batched: 'Batched (default)',
-      sequential: 'Sequential, with fallback',
+      batched: 'Batched',
+      sequential: 'Sequential, with fallback (default)',
     },
     peopleHotwords: {
-      auto: 'Automatic (default)',
+      auto: 'Automatic',
       on: 'Always',
-      off: 'Never',
+      off: 'Never (default)',
     },
     purpose: {
       summaries: 'Summaries',

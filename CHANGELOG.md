@@ -157,6 +157,10 @@ v1) has its own line and each entry cites it.
 - The GPU worker's audio test fixture is now about 30 s of speech by two real speakers from
   Common Voice (CC0), in place of Piper synthetic voices whose licence did not allow a public
   repository; `make-test-audio.sh fixture` rebuilds it from pinned clips (#351).
+- Sequential decoding with people names off as hotwords is the platform default: it removes the
+  loops and dropped quiet speech of batched decoding, at about 23% more time per whole job. An
+  installation still on the shipped batched + automatic pair moves to it; batched stays available
+  at Admin › Transcription (contract 2.38.1, #493).
 
 ### Deprecated
 
@@ -225,6 +229,12 @@ v1) has its own line and each entry cites it.
 - **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
   '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
   copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
+- **Migration** `046_sequential_decoding_default`, not destructive: sets `decoding: "sequential"`
+  and `people_hotwords: "off"` in `platform_settings.asr` where the row still holds the shipped pair
+  (`batched` with `auto`, or either key absent), keeping every other key and any other combination
+  the admin chose. An admin who chose `batched` with `auto` on purpose is moved too: set them back
+  at Admin › Transcription. No variable; the server and the GPU worker deploy together, since an old
+  worker ignores `decoding` and decodes batched. Contract 2.38.1 (#493).
 - **New download** `/downloads/eclume-root-mcp.crt`, for Claude Code: with `ECLUME_TLS_CA=eclume` the
   deploy writes `secrets/ca/mcp-twin.crt` (`eclume-server ca twin`) and `publish-ca` serves it; with
   `local` it is the `local` root, and the twin goes out as `eclume-root-proxima-mcp.crt`. No

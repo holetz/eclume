@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.38.0
+  version: 2.38.1
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -9742,17 +9742,19 @@ components:
         decoding:
           description: >-
             Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass
-            per speech chunk, the default) or `sequential` (re-decodes a window whose output fails
-            a check, at about 20% more GPU time). Other engines ignore it. Clients ignore unknown
-            values.
+            per speech chunk) or `sequential` (re-decodes a window whose output fails a check, at
+            about 23% more time per whole job). `sequential` is the platform default since 2.38.1
+            (`batched` was before it and stays available). Other engines ignore it. Clients ignore
+            unknown values.
           type: string
           enum: [batched, sequential]
         people_hotwords:
           description: >-
             Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as
-            hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is
-            `sequential`, the mode that re-decodes a chunk a bad hint collapsed. Dictation always
-            sends them. Clients ignore unknown values.
+            hotwords: `on` always, `off` never, `auto` only when `decoding` is `sequential`, the
+            mode that re-decodes a chunk a bad hint collapsed. `off` is the platform default since
+            2.38.1 (`auto` was before it). Dictation always sends them. Clients ignore unknown
+            values.
           type: string
           enum: [auto, "on", "off"]
 
