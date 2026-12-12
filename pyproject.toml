@@ -10,7 +10,7 @@
 
 [tool.uv]
 package = false
-required-version = ">=0.13.12,<0.14"
+required-version = ">=0.11.21,<0.12"
 
 [tool.uv.workspace]
 members = ["engines", "server", "worker-gpu"]
