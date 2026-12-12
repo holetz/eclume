@@ -278,6 +278,7 @@ def _engine_info(
         "model": result.model,
         "compute_type": result.compute_type,
         "batch_size": result.batch_size,
+        "decoding": result.decoding,
         "language": result.language,
         "duration_ms": round(result.duration_s * 1000),
         "processing_ms": round(processing_s * 1000),
