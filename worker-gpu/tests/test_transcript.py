@@ -167,3 +167,197 @@ def test_only_non_finite_embeddings_leaves_no_model():
 def test_speaker_map_covers_every_segment(*, diarized: bool):
     mapping = speaker_map(result_of(diarized=diarized))
     assert set(mapping.values()) <= {"S1", "S2"}
+
+
+# --- the split at word-level speaker changes ---------------------------------------------------
+
+
+def words_of(*spec: tuple[str, float | None, float | None, str | None]) -> list[Word]:
+    return [Word(text, start, end, 0.5, speaker) for text, start, end, speaker in spec]
+
+
+def split_result(
+    words: list[Word],
+    *,
+    speaker: str | None = "SPEAKER_00",
+    embeddings: dict[str, list[float]] | None = None,
+) -> EngineResult:
+    timed = [w for w in words if w.start is not None]
+    segment = Segment(
+        timed[0].start,
+        timed[-1].end,
+        " ".join(w.text for w in words),
+        speaker,
+        words,
+        0.5,  # type: ignore[arg-type]
+    )
+    return EngineResult(
+        engine="whisperx-local",
+        model="large-v3-turbo",
+        compute_type="int8_float16",
+        language="pt",
+        duration_s=20.0,
+        segments=[segment],
+        speaker_embeddings=embeddings or {},
+    )
+
+
+def question_and_answer(*, answer_speaker: str | None = "SPEAKER_01") -> list[Word]:
+    return words_of(
+        ("Do", 1.0, 1.2, "SPEAKER_00"),
+        ("you", 1.3, 1.5, "SPEAKER_00"),
+        ("agree?", 1.6, 2.0, "SPEAKER_00"),
+        ("Yes,", 2.4, 2.8, answer_speaker),
+        ("I", 2.9, 3.0, answer_speaker),
+        ("do.", 3.1, 3.6, answer_speaker),
+    )
+
+
+def test_a_change_in_the_middle_of_a_segment_splits_it():
+    doc = assemble(split_result(question_and_answer()))
+
+    assert_valid(doc)
+    first, second = doc["segments"]
+    assert [s["id"] for s in doc["segments"]] == ["seg-0001", "seg-0002"]
+    assert (first["speaker_id"], first["text"], first["start_ms"], first["end_ms"]) == (
+        "S1",
+        "Do you agree?",
+        1000,
+        2000,
+    )
+    assert (second["speaker_id"], second["text"], second["start_ms"], second["end_ms"]) == (
+        "S2",
+        "Yes, I do.",
+        2400,
+        3600,
+    )
+    assert [w["text"] for w in second["words"]] == ["Yes,", "I", "do."]
+    assert second["confidence"] == 0.5
+
+
+def test_a_short_run_at_either_end_joins_its_neighbour():
+    start = words_of(("Uh", 1.0, 1.2, "SPEAKER_01"), ("so", 1.3, 1.5, "SPEAKER_00"), ("yes", 1.6, 2.0, "SPEAKER_00"))
+    end = words_of(("so", 1.0, 1.4, "SPEAKER_00"), ("yes", 1.5, 2.0, "SPEAKER_00"), ("ok", 2.1, 2.3, "SPEAKER_01"))
+    for words in (start, end):
+        doc = assemble(split_result(words))
+        assert len(doc["segments"]) == 1
+        assert doc["segments"][0]["speaker_id"] == "S1"
+        assert doc["segments"][0]["text"] == " ".join(w.text for w in words)
+
+
+def test_a_short_run_between_two_speakers_joins_the_closer_neighbour():
+    words = words_of(
+        ("one", 1.0, 1.4, "SPEAKER_00"),
+        ("two", 1.5, 1.9, "SPEAKER_00"),
+        ("hm", 2.6, 2.8, "SPEAKER_01"),
+        ("three", 2.9, 3.3, "SPEAKER_02"),
+        ("four", 3.4, 3.8, "SPEAKER_02"),
+    )
+    doc = assemble(split_result(words))
+
+    assert [(s["text"], s["speaker_id"]) for s in doc["segments"]] == [("one two", "S1"), ("hm three four", "S2")]
+
+
+def test_a_long_enough_run_is_kept():
+    words = words_of(
+        ("one", 1.0, 1.4, "SPEAKER_00"),
+        ("two", 1.5, 1.9, "SPEAKER_00"),
+        ("well", 2.0, 2.8, "SPEAKER_01"),
+        ("three", 3.0, 3.4, "SPEAKER_00"),
+        ("four", 3.5, 3.9, "SPEAKER_00"),
+    )
+    assert len(assemble(split_result(words))["segments"]) == 3
+
+
+def test_untimed_and_unlabelled_words_inherit_and_stay_inside_the_bounds():
+    words = words_of(
+        ("Do", 1.0, 1.2, "SPEAKER_00"),
+        ("you", 1.3, 1.5, None),
+        ("2026", None, None, None),
+        ("agree?", 1.6, 2.0, "SPEAKER_00"),
+        ("Yes,", 2.4, 2.8, "SPEAKER_01"),
+        ("sure", None, None, None),
+        ("I", 2.9, 3.0, "SPEAKER_01"),
+        ("do.", 3.1, 3.6, "SPEAKER_01"),
+    )
+    doc = assemble(split_result(words))
+
+    assert_valid(doc)
+    first, second = doc["segments"]
+    assert [w["text"] for w in first["words"]] == ["Do", "you", "2026", "agree?"]
+    assert [w["text"] for w in second["words"]] == ["Yes,", "sure", "I", "do."]
+    for segment in doc["segments"]:
+        for word in segment["words"]:
+            if word["start_ms"] is not None:
+                assert segment["start_ms"] <= word["start_ms"] <= word["end_ms"] <= segment["end_ms"]
+
+
+def test_no_diarization_and_one_channel_do_not_split():
+    undiarized = split_result(question_and_answer(answer_speaker=None), speaker=None)
+    for word in undiarized.segments[0].words:
+        word.speaker = None
+    assert len(assemble(undiarized)["segments"]) == 1
+
+    channel = split_result(question_and_answer(answer_speaker="SPEAKER_00"))
+    assert len(assemble(channel)["segments"]) == 1
+
+
+def test_a_segment_left_with_one_run_is_emitted_as_it_was():
+    result = split_result(question_and_answer(answer_speaker="SPEAKER_00"))
+    segment = result.segments[0]
+
+    only = assemble(result)["segments"][0]
+
+    assert (only["text"], only["start_ms"], only["end_ms"], only["confidence"]) == (segment.text, 1000, 3600, 0.5)
+
+
+def test_a_speaker_who_wins_speech_only_after_the_split_gets_an_id_and_an_embedding():
+    result = split_result(
+        question_and_answer(),
+        embeddings={"SPEAKER_00": [0.1, 0.2], "SPEAKER_01": [0.3, 0.4]},
+    )
+    result.segments.append(Segment(10.0, 11.0, "Ok.", "SPEAKER_00", [], 0.9))
+
+    doc = assemble(result)
+
+    assert_valid(doc)
+    assert [s["id"] for s in doc["speakers"]] == ["S1", "S2"]
+    assert build_embeddings(result)["speaker_embeddings"] == {"S1": [0.1, 0.2], "S2": [0.3, 0.4]}
+    assert speaker_map(result) == {"SPEAKER_00": "S1", "SPEAKER_01": "S2"}
+
+
+def test_talk_ms_is_the_sum_of_each_speakers_segment_durations():
+    doc = assemble(split_result(question_and_answer()))
+
+    totals: dict[str, int] = {}
+    for segment in doc["segments"]:
+        totals[segment["speaker_id"]] = totals.get(segment["speaker_id"], 0) + segment["end_ms"] - segment["start_ms"]
+    assert {s["id"]: s["talk_ms"] for s in doc["speakers"]} == totals == {"S1": 1000, "S2": 1200}
+
+
+def test_a_smoothed_word_keeps_its_own_speaker_id_in_the_raw():
+    words = words_of(
+        ("Uh", 1.0, 1.2, "SPEAKER_01"),
+        ("so", 1.3, 1.5, "SPEAKER_00"),
+        ("yes", 1.6, 2.0, "SPEAKER_00"),
+        ("ok", 2.4, 2.8, "SPEAKER_01"),
+        ("sure", 2.9, 3.4, "SPEAKER_01"),
+    )
+    result = split_result(words, embeddings={})
+    result.segments.append(Segment(5.0, 6.0, "Hi.", "SPEAKER_01", [], 0.9))
+
+    doc = assemble(result)
+
+    assert_valid(doc)
+    assert [(s["speaker_id"], [w["speaker_id"] for w in s["words"]]) for s in doc["segments"][:2]] == [
+        ("S1", ["S2", "S1", "S1"]),
+        ("S2", ["S2", "S2"]),
+    ]
+
+
+def test_a_word_without_a_label_or_with_a_label_owning_no_segment_has_no_speaker_id():
+    words = words_of(("Do", 1.0, 1.2, "SPEAKER_00"), ("you", 1.3, 1.5, None), ("fix", 1.6, 2.0, "SPEAKER_09"))
+    doc = assemble(split_result(words))
+
+    assert [w.get("speaker_id") for w in doc["segments"][0]["words"]] == ["S1", None, None]
+    assert all("speaker_id" not in w for w in assemble(result_of(diarized=False))["segments"][0]["words"])

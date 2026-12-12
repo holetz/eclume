@@ -388,7 +388,9 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   `ingest_transcript` and `transcription_failed` delete the hash only when they close the job.
 - **Tolerant ingestion.** The raw is read with defaults for whatever is missing and ignoring what
   is unknown; a speaker id outside `S<n>` is renumbered in order of appearance, and the same map
-  applies to the embeddings. With the job already `succeeded`, `ingest_transcript` does nothing.
+  applies to the embeddings. A word keeps only the contract's fields (`text`, `start_ms`, `end_ms`,
+  `confidence`): any other word key, such as the raw-only `speaker_id`, never reaches the database
+  or `?include=words`. With the job already `succeeded`, `ingest_transcript` does nothing.
 - **Queue wait** (`queue_status.py`, holetz/eclume#117). `Job.queue` is computed on read
   (`render`), only for the recordings with a `queued` job without progress, once per response: a
   `ZRANGE` of `eclume:gpu`, the presence of the heartbeat, the last seen and, for the held ones, a
@@ -439,6 +441,14 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   fields only the server knows (`id`, `title`, `owner`, `recorded_at`, `source`, `created_at`,
   `updated_at`) come out **provisional**, only so the file validates against the schema; ingestion
   ignores them.
+- **Word-level speaker split.** The worker cuts each segment where the per-word speaker changes,
+  after merging into its neighbour (the one across the smaller time gap) any run shorter than 2
+  words and 0.6 s. Each piece takes its text from its words and its times from its first and last
+  timed word; the speakers `S<n>` are numbered over the pieces, in order of first speech, and
+  `talk_ms` and the embeddings follow them. Without diarization, and with one channel's words, there
+  is nothing to split. Each raw word may carry a **raw-only** `speaker_id` (`S<n>`): its own
+  diarization label before the smoothing, omitted when the word has none or its label owns no piece.
+  Transcripts already stored are not re-split; retranscribing applies the split.
 - **Embeddings.** The file is always written, keyed by the raw's ids:
   `{"embedding_model": "pyannote/wespeaker-voxceleb-resnet34-LM", "dimension": 256,
   "speaker_embeddings": {"S1": [...]}}`. Without diarization, `speaker_embeddings` is `{}`, and

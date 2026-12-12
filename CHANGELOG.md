@@ -74,6 +74,10 @@ v1) has its own line and each entry cites it.
 - The GPU worker recycles itself when the host's `systemctl daemon-reload` takes the GPU away from
   its container, so the next recording no longer fails with "no CUDA-capable device"; the host's
   permanent fix (NVIDIA's `/dev/char` udev rule) is in host-setup.md (#455).
+- A transcript segment is now cut where the speaker changes inside it, so a turn no longer carries
+  the next speaker's first words; a run shorter than 2 words and 0.6 s at a turn boundary joins its
+  neighbour. Each raw word may carry its own `speaker_id`, which the server drops on ingestion;
+  recordings already transcribed keep their segments until re-transcribed (#472).
 
 ### Changed
 
