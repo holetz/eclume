@@ -14,6 +14,10 @@ stays, until the worker's idle unload. `keep_asr_resident=False` goes back to th
 
 `dictate` runs a short clip on that resident ASR from a second thread, beside a running
 `transcribe`: CTranslate2 interleaves the two callers between batches.
+
+`decoding="sequential"` decodes a meeting with faster-whisper's own `transcribe` on that same
+resident model (`pipeline.model`), with temperature fallback and the compression-ratio, log-prob
+and no-speech checks the batched pass never applies; alignment and diarization are unchanged.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from eclume_engines.base import (
     AUDIO_DECODE_FAILED,
     DIARIZATION_FAILED,
     OUT_OF_MEMORY,
+    SEQUENTIAL,
     EngineError,
     EngineOptions,
     EngineResult,
@@ -74,6 +79,21 @@ WARN_BATCH_REDUCED = "batch_size_reduced"
 WARN_FLOAT16_REJECTED = "compute_type_float16_rejected"
 WARN_ALIGN_UNAVAILABLE = "alignment_unavailable"
 
+# Decode parameters of the sequential mode, explicit so a faster-whisper upgrade cannot change
+# them silently. The temperature fallback re-decodes a window whose output fails a check (a
+# repetition loop trips the compression ratio); words are left to the WhisperX aligner.
+SEQUENTIAL_DECODE: dict[str, Any] = {
+    "beam_size": 5,
+    "vad_filter": True,
+    "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+    "compression_ratio_threshold": 2.4,
+    "log_prob_threshold": -1.0,
+    "no_speech_threshold": 0.6,
+    "condition_on_previous_text": False,
+    "without_timestamps": False,
+    "word_timestamps": False,
+}
+
 
 @contextmanager
 def _hotwords(pipeline: Any, vocabulary: tuple[str, ...]) -> Iterator[None]:  # noqa: ANN401 — WhisperX pipeline
@@ -104,6 +124,47 @@ class DictationResult:
 
 def _noop(_stage: str, _pct: float) -> None:
     return None
+
+
+def _decode_sequential(
+    model: Any,  # noqa: ANN401 — faster-whisper `WhisperModel`
+    audio: Any,  # noqa: ANN401
+    options: EngineOptions,
+    progress: ProgressFn,
+) -> dict[str, Any]:
+    """Sequential decode, in the batched pipeline's result shape (`segments` and `language`).
+
+    The account terms go as a call argument: `pipeline.options` stays untouched.
+    """
+    segments, info = model.transcribe(
+        audio, language=options.language, hotwords=" ".join(options.vocabulary) or None, **SEQUENTIAL_DECODE
+    )
+    duration = float(info.duration)
+    result: list[dict[str, Any]] = []
+    for segment in segments:  # the generator decodes as it is consumed
+        result.append({"start": segment.start, "end": segment.end, "text": segment.text})
+        if duration > 0:
+            progress("asr", min(100.0, segment.end / duration * 100))
+    return {"segments": result, "language": info.language}
+
+
+def _decode(
+    pipeline: Any,  # noqa: ANN401 — WhisperX pipeline
+    audio: Any,  # noqa: ANN401
+    options: EngineOptions,
+    batch: int | None,
+    progress: ProgressFn,
+) -> dict[str, Any]:
+    """One ASR pass in the job's decoding mode: sequential with no batch, else batched."""
+    if batch is None:
+        return _decode_sequential(pipeline.model, audio, options, progress)
+    with _hotwords(pipeline, options.vocabulary):
+        return pipeline.transcribe(
+            audio,
+            batch_size=batch,
+            language=options.language,
+            progress_callback=lambda pct: progress("asr", pct),
+        )
 
 
 class WhisperXLocalEngine:
@@ -309,6 +370,7 @@ class WhisperXLocalEngine:
             diarization_model=diarization_model,
             embedding_model=EMBEDDING_MODEL if embeddings else None,
             batch_size=batch_size,
+            decoding=options.decoding,
             peak_vram_mb=peak.mb,
             warnings=warnings,
         )
@@ -353,7 +415,12 @@ class WhisperXLocalEngine:
         options: EngineOptions,
         progress: ProgressFn,
         warnings: list[str],
-    ) -> tuple[dict[str, Any], str, str, int]:
+    ) -> tuple[dict[str, Any], str, str, int | None]:
+        """Decode with the requested model, halving the batch on OOM, then with the fallback one.
+
+        Sequential decoding has no batch (`None`): an OOM goes straight to the fallback model.
+        """
+        sequential = options.decoding == SEQUENTIAL
         requested = options.model or DEFAULT_MODEL
         fallback = options.fallback_model or FALLBACK_MODEL
         models = [requested] if requested == fallback else [requested, fallback]
@@ -365,18 +432,12 @@ class WhisperXLocalEngine:
             if model == fallback and model != requested:
                 logger.warning("Persistent OOM with %s; falling back to %s", requested, fallback)
                 warnings.append(WARN_FALLBACK_MEDIUM)
-            batch = first_batch
+            batch = None if sequential else first_batch
             while True:
                 pipeline = None  # `_load_asr` can also blow up: no model from the previous round survives
                 try:
                     pipeline, compute_type = self._load_asr(whisperx, model, compute_types, options.language)
-                    with _hotwords(pipeline, options.vocabulary):
-                        result = pipeline.transcribe(
-                            audio,
-                            batch_size=batch,
-                            language=options.language,
-                            progress_callback=lambda pct: progress("asr", pct),
-                        )
+                    result = _decode(pipeline, audio, options, batch, progress)
                 except EngineError:
                     raise
                 except Exception as exc:
@@ -387,13 +448,14 @@ class WhisperXLocalEngine:
                 # Only the OOM gets here, already outside the `except`: the traceback died with `exc` and does not hold the model.
                 pipeline = None
                 self.unload()
-                if batch == 1:
+                if batch in {None, 1}:
                     break
                 batch = max(1, batch // 2)
                 logger.warning("OOM in the ASR (%s); trying batch_size=%d", model, batch)
                 if WARN_BATCH_REDUCED not in warnings:
                     warnings.append(WARN_BATCH_REDUCED)
-        raise EngineError(OUT_OF_MEMORY, f"VRAM insuficiente mesmo com batch_size=1 e o modelo {fallback}")
+        floor = "decodificação sequencial" if sequential else "batch_size=1"
+        raise EngineError(OUT_OF_MEMORY, f"VRAM insuficiente mesmo com {floor} e o modelo {fallback}")
 
     def _align(
         self,
