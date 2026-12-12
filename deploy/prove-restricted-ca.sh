@@ -5,7 +5,7 @@
 # outside it, and checks `curl`. With the servers up, install the disposable root in the user store
 # and open both addresses in Chrome, Edge and Firefox: the first opens, the second is refused. Enter
 # stops the servers; then remove the disposable root (command printed at the end). Write the result
-# under the spec's `## Discoveries`. Runbook: docs/project/deploy-producao.md, "CA raiz".
+# under the spec's `## Discoveries`. Runbook: docs/project/deploy-producao.md, "Root CA on the clients".
 # Variable: ECLUME_PROOF_CA (folder of the disposable root; default a temporary one). ECLUME_PROVA_CA
 # is the deprecated pt-BR name, still read.
 set -euo pipefail

@@ -334,8 +334,8 @@ else
 fi
 
 # --- HTTPS CA: the active one (ECLUME_TLS_CA) and the own root with a name constraint ---------------
-# Rotation in three steps (announce, switch, retire): docs/project/deploy-producao.md, "CA raiz nos
-# clientes". A tree without the `eclume` CA (a --rollback to before it) does not use the own root.
+# Rotation in three steps (announce, switch, retire): docs/project/deploy-producao.md, "Rotation to
+# the restricted root". A tree without the `eclume` CA (a --rollback to before it) does not use the own root.
 TLS_CA=""
 [[ ! -f "$ENV_FILE" ]] || TLS_CA="$(env_value ECLUME_TLS_CA)"
 TLS_CA="${TLS_CA:-local}"
