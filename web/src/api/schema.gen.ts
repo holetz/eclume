@@ -3907,6 +3907,8 @@ export interface components {
             identify: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Order in the user's list. */
@@ -3932,6 +3934,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
         };
@@ -3949,6 +3953,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Without a value, the end of the list. */
@@ -3968,6 +3974,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions?: string;
             position?: number;
@@ -3995,6 +4003,8 @@ export interface components {
             identify: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Order in the user's list. */
@@ -4016,6 +4026,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions: string;
             /** @description Without a value, the end of the list. */
@@ -4037,6 +4049,8 @@ export interface components {
             identify?: string;
             /** @description Tags added to the automatic ones when the type is applied. */
             default_tags?: string[];
+            /** @description Since 2.36.0. Proper nouns of this type's recordings (places, organisations, activities). Once the type is settled, the server rewrites a capitalized word of the transcript that closely resembles a term, or one of the account's people names, to that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring case) dropped on write. */
+            glossary?: string[];
             /** @description Instructions of the summary, in Markdown; the server appends the transcript. */
             summary_instructions?: string;
             position?: number;

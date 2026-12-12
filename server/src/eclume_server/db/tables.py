@@ -300,6 +300,8 @@ def _agenda_type_columns() -> list[Column]:
         Column("summary_instructions", Text),
         # 021_tipo_de_agenda_padrao
         Column("title_instructions", Text, server_default=FetchedValue()),
+        # 043_agenda_type_glossary
+        Column("glossary", ARRAY(Text), server_default=FetchedValue()),
         _ts("created_at", server_default=FetchedValue()),
         _ts("updated_at", server_default=FetchedValue()),
     ]

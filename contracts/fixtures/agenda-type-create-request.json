@@ -6,5 +6,8 @@
   "default_tags": [
     "mentoria"
   ],
+  "glossary": [
+    "Zorvanta"
+  ],
   "summary_instructions": "## Temas\nUm item por tema tratado.\n\n## Combinados\nUm item por combinado, com prazo quando dito."
 }

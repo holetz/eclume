@@ -24,6 +24,8 @@ MENTORING = {
     "title_pattern": "Mentoria · {assunto}",
     "identify": "Conversa de acompanhamento com uma pessoa mentorada.",
     "default_tags": ["mentoria"],
+    # The draft carries the type's glossary (invented terms); the preview does not apply it.
+    "glossary": ["Zorvanta"],
     "summary_instructions": "## Temas\nUm item por tema.",
 }
 

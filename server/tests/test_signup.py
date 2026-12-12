@@ -55,6 +55,7 @@ def test_signup_opens_the_session_with_the_notice_accepted_and_the_agenda_types(
     user_id = api.get("/api/v1/me").json()["user"]["id"]
     types = agenda_types(services, UUID(user_id))
     assert [t["name"] for t in types] == ["Geral", "Reunião de equipe", "1:1", "Conversa com cliente", "Nota de voz"]
+    assert all(t["glossary"] == [] for t in types)
 
     # Login with the signup password works.
     client.cookies.clear()

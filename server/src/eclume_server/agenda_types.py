@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlalchemy import func, select, update
 
 from eclume_server.agents.extraction import MAX_INSTRUCTIONS, MAX_TAG, MIN_CONFIDENCE, TypeSpec, detect_type
@@ -29,8 +29,26 @@ if TYPE_CHECKING:
     from eclume_server.serialize import Row
 
 Tag = Annotated[str, Field(min_length=1, max_length=MAX_TAG)]
+# The glossary's caps only bound the proper-noun correction's matching cost (`glossary.py`).
+MAX_GLOSSARY_TERMS = 100
+MAX_GLOSSARY_TERM = 80
+
+
+def _collapse(value: object) -> object:
+    return " ".join(value.split()) if isinstance(value, str) else value
+
+
+GlossaryTerm = Annotated[str, BeforeValidator(_collapse), Field(min_length=1, max_length=MAX_GLOSSARY_TERM)]
 # Cannot be null in a PATCH (the others accept `null`, which clears).
-REQUIRED = ("name", "summary_instructions", "identify", "default_tags", "position", "title_instructions")
+REQUIRED = (
+    "name",
+    "summary_instructions",
+    "identify",
+    "default_tags",
+    "position",
+    "title_instructions",
+    "glossary",
+)
 # The subject rule when neither the type nor the fallback has one (the built-in title's factory rule).
 DEFAULT_TITLE_RULE = (
     "Um título curto, de até 8 palavras, que diga do que a conversa tratou. Sem data nem nomes de pessoas."
@@ -47,6 +65,7 @@ class AgendaTypeDraft(BaseModel):
     title_instructions: str = Field(default="", max_length=MAX_INSTRUCTIONS)
     identify: str = Field(default="", max_length=MAX_INSTRUCTIONS)
     default_tags: list[Tag] = Field(default_factory=list, max_length=20)
+    glossary: list[GlossaryTerm] = Field(default_factory=list, max_length=MAX_GLOSSARY_TERMS)
     summary_instructions: str = Field(min_length=1, max_length=MAX_INSTRUCTIONS)
 
 
@@ -66,6 +85,7 @@ class AgendaTypePatch(BaseModel):
     title_instructions: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
     identify: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
     default_tags: list[Tag] | None = Field(default=None, max_length=20)
+    glossary: list[GlossaryTerm] | None = Field(default=None, max_length=MAX_GLOSSARY_TERMS)
     summary_instructions: str | None = Field(default=None, min_length=1, max_length=MAX_INSTRUCTIONS)
     position: int | None = Field(default=None, ge=0)
 
@@ -91,6 +111,7 @@ def agenda_type_json(row: Row) -> dict[str, Any]:
         "title_instructions": row["title_instructions"],
         "identify": row["identify"],
         "default_tags": list(row["default_tags"]),
+        "glossary": list(row["glossary"]),
         "summary_instructions": row["summary_instructions"],
         "position": row["position"],
         "fallback": bool(row.get("is_fallback", False)),
@@ -104,10 +125,19 @@ def default_agenda_type_json(row: Row) -> dict[str, Any]:
     return {**body, "include_for_new_users": row["include_for_new_users"]}
 
 
+def unique_terms(terms: list[str]) -> list[str]:
+    """The glossary without repeats ignoring case, in the order written (whitespace already collapsed)."""
+    seen: dict[str, str] = {}
+    for term in terms:
+        seen.setdefault(term.casefold(), term)
+    return list(seen.values())
+
+
 def create_values(body: AgendaTypeDraft) -> dict[str, Any]:
-    """The values of a new type, with deduplicated tags (`position` resolved by the inserter)."""
+    """The values of a new type, with deduplicated tags and glossary (`position` resolved by the inserter)."""
     values = body.model_dump()
     values["default_tags"] = list(dict.fromkeys(values["default_tags"]))
+    values["glossary"] = unique_terms(values["glossary"])
     return values
 
 
@@ -121,6 +151,8 @@ def changes_of(body: AgendaTypePatch) -> dict[str, Any]:
             raise invalid_field(field, "cannot be null")
     if "default_tags" in values:
         values["default_tags"] = list(dict.fromkeys(values["default_tags"]))
+    if "glossary" in values:
+        values["glossary"] = unique_terms(values["glossary"])
     return values
 
 

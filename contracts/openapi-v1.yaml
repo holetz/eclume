@@ -7995,7 +7995,17 @@ components:
 
     AgendaType:
       type: object
-      required: [id, name, title_pattern, identify, default_tags, summary_instructions, position, title_instructions, fallback]
+      required:
+        - id
+        - name
+        - title_pattern
+        - identify
+        - default_tags
+        - glossary
+        - summary_instructions
+        - position
+        - title_instructions
+        - fallback
       properties:
         id:
           type: string
@@ -8028,6 +8038,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8075,6 +8098,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8113,6 +8149,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8155,6 +8204,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8177,7 +8239,17 @@ components:
 
     DefaultAgendaType:
       type: object
-      required: [id, name, title_pattern, identify, default_tags, summary_instructions, position, include_for_new_users, title_instructions]
+      required:
+        - id
+        - name
+        - title_pattern
+        - identify
+        - default_tags
+        - glossary
+        - summary_instructions
+        - position
+        - include_for_new_users
+        - title_instructions
       properties:
         id:
           type: string
@@ -8210,6 +8282,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8254,6 +8339,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
@@ -8299,6 +8397,19 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        glossary:
+          description: >-
+            Since 2.36.0. Proper nouns of this type's recordings (places, organisations,
+            activities). Once the type is settled, the server rewrites a capitalized word of the
+            transcript that closely resembles a term, or one of the account's people names, to
+            that term; the decoder never sees them. Whitespace is collapsed and repeats (ignoring
+            case) dropped on write.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 80
         summary_instructions:
           description: Instructions of the summary, in Markdown; the server appends the transcript.
           type: string
