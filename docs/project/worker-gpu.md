@@ -7,7 +7,7 @@ tags: [worker-gpu, whisperx, gpu, benchmark, runbook]
 timestamp: 2026-10-01
 audience: both
 authority: current
-source: holetz/eclume#8, holetz/eclume#12, holetz/eclume#26, holetz/eclume#33
+source: holetz/eclume#8, holetz/eclume#12, holetz/eclume#26, holetz/eclume#33, holetz/eclume#476
 maintainer: holetz
 ---
 
@@ -140,6 +140,65 @@ The LibriVox reference text is not in the repository; whoever measures supplies 
 omit or add passages, which inflates the WER: the number serves to compare configurations
 (`compute_type`, fallback model, WhisperX version) on the same audio/text pair, not as an
 absolute value. There is not yet a baseline WER measured on the host.
+
+### Noisy regression set
+
+A short pt-BR set that reproduces the failures a clean benchmark hides, so that a candidate change (a
+decoding option, a preprocessing step, a smoothing stage) is judged by the same audio before and after.
+Six items, about 8.5 minutes in all: a clean `control` (the six clips of `two-voices.ogg`), `rumble`
+(brown noise low-passed below 150 Hz, 10 dB SNR), `hiss` (white noise, 10 dB), `noisy-stretches` (hiss and
+rumble together at 5 dB over two stretches of 36 s), `far-speaker` (one speaker 14 dB down with synthetic
+room reverb, hiss at 10 dB) and `short-turns` (turns of 1 to 3 s with gaps of 0.2 to 0.4 s). Two pt-BR speakers
+alternate in each item, and the questions are the interrogative sentences of the corpus.
+
+The audio is **generated, never committed**. `worker-gpu/tests/fixtures/noisy-set/recipe.json` pins every
+clip (URL, byte range, sha256, speaker label, reference sentence and license) and declares the noise as
+generated (color, band, seed). Every speech source is a Common Voice pt 17.0 clip under CC0-1.0; the recipe
+validator refuses any other license or a missing sha256, and noise is never a file. The set holds no
+production or private recording, and no real person's content other than the CC0 donors'; provenance is in
+[fixtures-provenance.md](fixtures-provenance.md).
+
+```bash
+# Build: fetches the clips by byte range (or from a local copy with --local), checks each sha256,
+# writes one .ogg per item (Opus mono 16 kHz, 32 kbps) and manifest.json.
+python -m eclume_worker.noisyset build --recipe worker-gpu/tests/fixtures/noisy-set/recipe.json --out /data/noisy-set
+
+# A/B: the first --settings file is the baseline. Each file is the job's `options` mapping.
+python -m eclume_worker.bench --set /data/noisy-set \
+  --settings worker-gpu/tests/fixtures/noisy-set/production.json --settings candidate.json
+```
+
+`production.json` mirrors the platform defaults (the engine's default model and compute type, diarization on
+with the server's speaker limits, embeddings off, and the `039_compact_silence.sql` preprocessing). Each
+settings file goes through `preprocess()` with `ECLUME_RNNOISE_MODEL` and then the engine, as a job does,
+and word times go back to the original timeline. Before an A/B that decides a default, run the baseline
+against the current admin preprocessing too (the platform's `preprocessing` block): the two differ only if
+an admin changed it, and the A/B should start from what runs. The output echoes each setting's effective
+engine options and the preprocessing that ran, because unknown keys are ignored and a typo must not pass
+as "no change". `--settings` refuses the per-option flags (`--model`, `--compute-type`, `--batch-size`,
+`--no-diarize`, `--no-embeddings`) and a setting with `split_channels` enabled, since the set is mono.
+
+Reading the JSON: `set` holds the manifest hash and each item's `audio_sha256`, so two runs can prove they
+used the same audio. `settings.<name>.aggregate` has the numbers over the whole set, `settings.<name>.items`
+the same per item, and `delta.<name>` each later setting minus the first, per metric. A negative delta
+on `wer`, `loops`, `uncovered_speech_s` or `mixed_speaker_segments` is an improvement. The numbers compare
+settings on the same set; they are not an absolute WER target.
+
+| Metric | Definition |
+| --- | --- |
+| `loops`, `loop_words` | Maximal runs where a phrase of 1 to 8 words (after the `wer` normalization) repeats 4 or more times back to back, counted across segment boundaries, and the words they hold. |
+| `uncovered_speech_s`, `uncovered_speech_share` | Stretches of 2 s or more inside the reference speech that no transcribed word overlaps, in seconds and as a share of the reference speech. A word without times covers its segment's span. |
+| `wer`, `cer` | The pt-BR normalization and counts of [Text quality](#text-quality-wer-and-cer), micro-averaged: summed edit counts over summed reference length, never a mean of per-item rates. |
+| `mixed_speaker_segments`, `mixed_speaker_share` | Segments whose words carry more than one speaker; `null` when diarization did not run. |
+
+The reference speech for coverage never depends on the setting under test. On a set item it is the
+manifest's placed clips (ground truth from construction); on a single audio it is the Silero VAD bundled with
+faster-whisper, run with its default options on the original input. The single-file bench carries the same
+metrics in a `robustness` block, and every existing key of its JSON is unchanged.
+
+A private recording (for example, the one that motivated these metrics) is measured as a local check that its
+owner runs outside the repository with the single-file bench; its audio, transcript and bench output are never
+committed.
 
 ## Image
 
