@@ -7,7 +7,7 @@ tags: [api, jobs, arq, redis, worker, transcricao]
 timestamp: 2026-10-05
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145
+source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
 maintainer: holetz
 ---
 
@@ -123,6 +123,12 @@ arguments:
     passes them to the ASR as `hotwords` during that job and restores the original options at the
     end, even on error: the resident model does not reload and one account's term does not reach
     the next. The `openai-compatible` engine ignores them.
+- Added by holetz/eclume#471 (additive, optional):
+  - `decoding` — `batched` or `sequential`, copied from `platform_settings.asr.decoding`. Absent or
+    unknown (an old job, a requeue of one, an old server) means `batched`, today's behaviour; an
+    old worker ignores the key. Only `whisperx-local` reads it; `cpu` and `openai-compatible` have
+    no mode to choose. The job's stored `options` keep the requested mode, so a requeue decodes the
+    same way. Dictation never receives it: it already decodes sequentially with its own call.
 
 ## Preprocessing
 
@@ -425,7 +431,8 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 - **Engine.** `ECLUME_ENGINE`, when set in the worker's process, forces the engine (dev without a
   GPU and E2E: `cpu`). Empty, `options.engine` applies, and failing it, `whisperx-local`. A forced
   engine different from `options.engine` ignores the job's `model`, `compute_type`, `batch_size`
-  and `fallback_model` — they belong to the engine the admin chose — and uses its own defaults. The
+  and `fallback_model` — they belong to the engine the admin chose — and uses its own defaults. It
+  does not reset `decoding`: the forced engine ignores it and `engine_info.decoding` is `null`. The
   `cpu` engine does not diarize, and the raw comes out with one speaker.
 - **Resident ASR.** In `whisperx-local`, the ASR stays loaded between jobs, next to a slot for the
   step's model (alignment or diarization). Before loading a step's model with less than
@@ -436,6 +443,22 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   (`ECLUME_MODEL_IDLE_SECONDS`, 300 s).
   `ECLUME_KEEP_ASR_RESIDENT=0` goes back to one model at a time. The heartbeat declares the
   resident ones.
+- **Decoding.** `batched` (the default) decodes each VAD chunk of up to 30 s in one beam pass
+  (`batch_size`, halved on OOM down to 1, then the fallback model). `sequential` runs
+  faster-whisper's own `transcribe` on the **resident ASR's own model** — the `WhisperModel` the
+  WhisperX pipeline already holds, so no second model loads and the resident slot, the idle unload
+  and the VRAM budget are unchanged. Its parameters are explicit in the call, never library
+  defaults: `beam_size=5`, Silero VAD (`vad_filter`), `temperature` 0.0 to 1.0 in steps of 0.2 as
+  the fallback, `compression_ratio_threshold=2.4`, `log_prob_threshold=-1.0`,
+  `no_speech_threshold=0.6`, `condition_on_previous_text=False`, segment timestamps and no word
+  timestamps — the WhisperX aligner places the words, as in batched. A window whose output fails a
+  check (a repetition loop, a low log-probability) is decoded again at the next temperature. The
+  account's `vocabulary` goes as the call's `hotwords`, and the pipeline's options stay untouched.
+  Progress comes from each segment's end over the audio's duration, inside the `asr` band. There is
+  no batch to halve: an OOM unloads and goes straight to the fallback model (`fallback_medium`,
+  never `batch_size_reduced`); an OOM on the fallback fails with `out_of_memory`. Alignment,
+  diarization and embeddings run on the result exactly as after batched. It costs about 20% more
+  GPU time per job.
 - **Language.** The engine receives only the language of `language` (`pt-BR` → `pt`), and the raw
   stores the value received; with `language: null`, the engine detects and the raw stores the
   detected one.
@@ -475,7 +498,8 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 |---|---|
 | `started_at` | the job's start (RFC 3339 UTC), the same as the progress hash's |
 | `preprocess` | `{steps: [{step, state, params?, reason?, error?, cuts?, removed_ms?}], ms, offset_ms, processed_ms, channels, split, fallback, warnings, ffmpeg_version}`: what the preprocessing did; `highpass` done carries `params: {frequency_hz, poles: 2}` and comes after `split_channels`, before `denoise`; `compact_silence` done carries `cuts` and `removed_ms`, and `processed_ms` is the length of the audio the ASR heard |
-| `engine`, `model`, `compute_type`, `batch_size` | how the ASR ran (the model falls back to `medium` on a persistent OOM) |
+| `engine`, `model`, `compute_type`, `batch_size` | how the ASR ran (the model falls back to `medium` on a persistent OOM); `batch_size` is `null` in sequential decoding |
+| `decoding` | the decoding mode that ran, `batched` or `sequential` (holetz/eclume#471); `null` for an engine with no mode (`cpu`, `openai-compatible`, and a forced engine); per-channel runs carry the first channel's |
 | `language` | the language passed to the engine, or the detected one with automatic language |
 | `duration_ms` | the audio's duration |
 | `processing_ms`, `job_ms` | the engine's time and the job's total time, with download and upload |
