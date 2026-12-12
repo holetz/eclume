@@ -6,6 +6,9 @@ import { unwrap } from '../../api/problem'
 
 export type Person = Schemas['Person']
 
+/** Longest person name the API accepts (contract v1 `PersonCreate.name` / `PersonPatch.name`). */
+export const PERSON_NAME_MAX = 200
+
 export const PEOPLE_KEY = ['people'] as const
 const PAGE = 25
 

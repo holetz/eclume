@@ -10,7 +10,7 @@ import { PageHead } from '../../app/PageHead'
 import { AutoAssignCard } from './AutoAssignCard'
 import { PERSON_COLUMNS, readPersonColumns, savePersonColumns, type PersonColumn } from './columns'
 import styles from './People.module.css'
-import { useCreatePerson, usePeople, usePersonFacets, type Person } from './queries'
+import { PERSON_NAME_MAX, useCreatePerson, usePeople, usePersonFacets, type Person } from './queries'
 import { formatDate } from '../../shared/format'
 
 export function PeoplePage() {
@@ -151,6 +151,7 @@ function NewPersonRow({ span }: { span: number }) {
           className="input"
           placeholder={t('list.newName')}
           aria-label={t('list.newName')}
+          maxLength={PERSON_NAME_MAX}
           value={name}
           onChange={(event) => {
             setName(event.target.value)
