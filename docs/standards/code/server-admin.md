@@ -112,7 +112,9 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   `min_silence_s` 1–60, `keep_s` 0–5; enabled at −40/3/0.5 by migration 039, holetz/eclume#439) and
   `split_channels` (`enabled`). The conversion
   to 16 kHz mono has no key. It goes whole to the worker in `options.preprocess`; the order and the
-  treatment are in the [jobs contract](../api/jobs-transcricao.md#preprocessing).
+  treatment are in the [jobs contract](../api/jobs-transcricao.md#preprocessing). A new preprocessing
+  step also moves the step counts the web e2e pins: `web/e2e/admin.spec.ts` (the steps list) and
+  `web/e2e/admin-visual.spec.ts` (`.order-list li`).
 - **It holds for the next jobs.** The worker does not read the database: `transcribe_options` builds the
   `transcribe` `options` from `platform_settings` in a single place (`recordings.insert_job`),
   used by the completed upload, by retranscription and by retry. Finished transcripts do not change.
