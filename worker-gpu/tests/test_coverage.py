@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
+import types
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
 from eclume_engines import Segment, Word
-from eclume_worker.coverage import merge, uncovered_speech, word_spans
+from eclume_worker.coverage import merge, silero_intervals, uncovered_speech, word_spans
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _words(*spans: tuple[float, float]) -> list[Segment]:
@@ -63,3 +74,43 @@ def test_word_times_go_back_through_the_preprocessing_pieces():
     assert spans == [(0.0, 5.0), (25.0, 30.0)]
     result = uncovered_speech([(0, 5), (25, 30)], spans)
     assert result["uncovered_speech_s"] == 0.0
+
+
+class _Samples:
+    """Just enough of a numpy array for the adapter: a size and the dtype conversions."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def astype(self, _dtype: str) -> _Samples:
+        return self
+
+    def __truediv__(self, _divisor: float) -> _Samples:
+        return self
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg on PATH")
+def test_the_silero_adapter_decodes_with_ffmpeg_and_returns_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    source = tmp_path / "tone.wav"
+    subprocess.run(  # noqa: S603
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=2:r=16000", str(source)],  # noqa: S607
+        check=True,
+    )
+    heard: list[Any] = []
+
+    def get_speech_timestamps(samples: _Samples) -> list[dict[str, int]]:
+        heard.append(samples)
+        return [{"start": 16000, "end": 32000}]
+
+    numpy = types.SimpleNamespace(
+        int16="int16",
+        float32="float32",
+        frombuffer=lambda raw, dtype: _Samples(len(raw) // 2) if dtype == "int16" else None,
+    )
+    vad = types.SimpleNamespace(get_speech_timestamps=get_speech_timestamps)
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(vad=vad))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+
+    assert silero_intervals(source) == [(1.0, 2.0)]
+    assert heard[0].size == 32000

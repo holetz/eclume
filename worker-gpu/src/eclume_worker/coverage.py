@@ -9,6 +9,7 @@ preprocessing pieces first.
 
 from __future__ import annotations
 
+import subprocess
 from typing import TYPE_CHECKING, Any
 
 from eclume_worker.preprocess import SAMPLE_RATE, to_original
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 type Interval = tuple[float, float]
 
 MIN_UNCOVERED_S = 2.0
+_DECODE_TIMEOUT_S = 3600
 
 
 def merge(intervals: Sequence[Interval]) -> list[Interval]:
@@ -95,9 +97,16 @@ def uncovered_speech(
 
 
 def silero_intervals(audio: Path) -> list[Interval]:
-    """Reference speech of an audio: faster-whisper's Silero VAD with its default options."""
-    from faster_whisper.audio import decode_audio  # noqa: PLC0415 — heavy and optional: only the bench needs it
+    """Reference speech of an audio: faster-whisper's Silero VAD with its default options.
+
+    The input is decoded with ffmpeg rather than `faster_whisper.audio.decode_audio`: the PyAV in the
+    GPU image rejects the `metadata_errors` argument that function passes to `av.open`.
+    """
+    import numpy as np  # noqa: PLC0415 — heavy and optional: only the bench needs it
     from faster_whisper.vad import get_speech_timestamps  # noqa: PLC0415
 
-    samples = decode_audio(str(audio), sampling_rate=SAMPLE_RATE)
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(audio)]
+    command += ["-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"]
+    raw = subprocess.run(command, capture_output=True, check=True, timeout=_DECODE_TIMEOUT_S).stdout  # noqa: S603
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     return [(chunk["start"] / SAMPLE_RATE, chunk["end"] / SAMPLE_RATE) for chunk in get_speech_timestamps(samples)]
