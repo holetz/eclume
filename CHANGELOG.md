@@ -186,6 +186,10 @@ v1) has its own line and each entry cites it.
   with `read -s`, to a file only the user can read. It registers eclume for every folder (user
   scope) with a `headersHelper` that reads that file, and warns that Claude Code trusts the
   server's own CA only through `NODE_EXTRA_CA_CERTS` (#469).
+- Claude Code can trust a server that issues from its own root again. Claude Code refuses a root
+  that limits IP addresses, so the deploy now derives a twin of the root without that limit (DNS
+  and e-mail names stay limited), served at `/downloads/eclume-root-mcp.crt`; the MCP connection
+  screen and the help point Claude Code at it (#501).
 
 ### For those who host
 
@@ -231,6 +235,11 @@ v1) has its own line and each entry cites it.
   the admin chose. An admin who chose `batched` with `auto` on purpose is moved too: set them back
   at Admin › Transcription. No variable; the server and the GPU worker deploy together, since an old
   worker ignores `decoding` and decodes batched. Contract 2.38.1 (#493).
+- **New download** `/downloads/eclume-root-mcp.crt`, for Claude Code: with `ECLUME_TLS_CA=eclume` the
+  deploy writes `secrets/ca/mcp-twin.crt` (`eclume-server ca twin`) and `publish-ca` serves it; with
+  `local` it is the `local` root, and the twin goes out as `eclume-root-proxima-mcp.crt`. No
+  migration and no variable. The twin limits only DNS and e-mail and shares the root's key: trust it
+  only where Claude Code runs (runbook, "Root CA on the clients"; #501).
 - **Migration** `045_listening_rendition`, not destructive: adds the nullable
   `recordings.listening_audio_key` with a CHECK that a recording whose audio retention deleted
   keeps no rendition. Existing recordings have none until they are transcribed again, and play the

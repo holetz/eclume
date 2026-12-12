@@ -6,6 +6,9 @@
 # and open both addresses in Chrome, Edge and Firefox: the first opens, the second is refused. Enter
 # stops the servers; then remove the disposable root (command printed at the end). Write the result
 # under the spec's `## Discoveries`. Runbook: docs/project/deploy-producao.md, "Root CA on the clients".
+# Not for Claude Code: its runtime (Bun, BoringSSL) refuses any root with an IP name constraint, the
+# inside leaf included (UNSUPPORTED_CONSTRAINT_TYPE). It trusts the twin without the IP constraint
+# (`eclume-server ca twin`), published as /downloads/eclume-root-mcp.crt (holetz/eclume#501).
 # Variable: ECLUME_PROOF_CA (folder of the disposable root; default a temporary one). ECLUME_PROVA_CA
 # is the deprecated pt-BR name, still read.
 set -euo pipefail
