@@ -790,7 +790,7 @@ export interface paths {
         };
         /**
          * Recording audio (redirect)
-         * @description Redirects to a temporary URL of the audio, which accepts `Range` for the player. Since 2.29.0, 410 (`code: audio_deleted`) when retention has already erased the audio; the signed address answers the same.
+         * @description Redirects to a temporary URL of the audio, which accepts `Range` for the player. Since 2.29.0, 410 (`code: audio_deleted`) when retention has already erased the audio; the signed address answers the same. Since 2.38.0, `variant` picks the uploaded original or the listening rendition (loud, denoised, speakers levelled; Opus, `audio/ogg`), signed apart; a recording without a rendition (`listening_audio: false`) serves the original for either.
          */
         get: operations["getRecordingAudio"];
         put?: never;
@@ -3501,6 +3501,8 @@ export interface components {
              * @description Since 2.29.0. When the retention policy deleted the audio; `null` while it exists. The server always sends it. A recording without audio refuses playback (410) and retranscription (409), both with `code: audio_deleted`.
              */
             audio_deleted_at?: string | null;
+            /** @description Since 2.38.0. Whether the current revision has a listening rendition, served by the audio route with `variant=listening`. The server always sends it; `false` without one, after a retranscription that made none, and once retention erased the audio. */
+            listening_audio?: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -4728,12 +4730,12 @@ export interface components {
              */
             endpoint_url: string | null;
             /**
-             * @description Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass per speech chunk) or `sequential` (re-decodes a window whose output fails a check, at about 23% more time per whole job). `sequential` is the platform default since 2.37.1 (`batched` was before it and stays available). Other engines ignore it. Clients ignore unknown values.
+             * @description Since 2.35.0. How the `whisperx-local` engine decodes meetings: `batched` (one beam pass per speech chunk) or `sequential` (re-decodes a window whose output fails a check, at about 23% more time per whole job). `sequential` is the platform default since 2.38.1 (`batched` was before it and stays available). Other engines ignore it. Clients ignore unknown values.
              * @enum {string}
              */
             decoding: "batched" | "sequential";
             /**
-             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. `off` is the platform default since 2.37.1 (`auto` was before it). Dictation always sends them. Clients ignore unknown values.
+             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. `off` is the platform default since 2.38.1 (`auto` was before it). Dictation always sends them. Clients ignore unknown values.
              * @enum {string}
              */
             people_hotwords: "auto" | "on" | "off";
@@ -6660,7 +6662,10 @@ export interface operations {
     };
     getRecordingAudio: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Since 2.38.0. `original` (the default): the uploaded audio, as received. `listening`: the rendition made for listening when the recording has one, else the original. */
+                variant?: "original" | "listening";
+            };
             header?: never;
             path: {
                 recording_id: components["parameters"]["RecordingId"];

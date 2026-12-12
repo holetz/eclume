@@ -258,7 +258,7 @@ A checkbox MAY carry indented metadata lines directly beneath it:
 
 | Key | What it carries | Why execute wants it |
 | --- | --- | --- |
-| `files:` | comma-separated paths this task may touch; a comma inside parentheses never separates — a trailing `(…)` that is not a reserved annotation is refused with `sp-files-annotation`. Exactly two are reserved: `(new)` marks a path about to be created, `(operational)` declares a task that writes no repository file and is exclusive | bounds the work; **declaring it is what permits the task to be handed to an executor sub-agent**, and it is what makes a `[P]` marker checkable |
+| `files:` | comma-separated paths this task may touch; a comma inside parentheses never separates — a trailing `(…)` that is not a reserved annotation is refused with `sp-files-annotation`. A list wrapped whole in `[` `]` and quotes wrapping a path are read; an entry still unreadable is refused with `sp-files-unreadable`. Exactly two are reserved: `(new)` marks a path about to be created, `(operational)` declares a task that writes no repository file and is exclusive | bounds the work; **declaring it is what permits the task to be handed to an executor sub-agent**, and it is what makes a `[P]` marker checkable |
 | `pattern:` | an existing file to imitate | the cheapest context an executor can be given — one path beats three paragraphs of description |
 | `cwd:` | the directory, relative to the repo root, `verify:` runs from | **absent means exactly today's behaviour** — the session's or worktree's root. Write it only when the task's own `verify:` cannot resolve from there (a plugin-internal tool that only resolves from `quenching/`) |
 | `verify:` | the command that proves the task done | run under the spec's `verification` policy; a task with no `verify:` falls back to `## Validation`. Runs from the task's declared `cwd:`, or the default when absent |
@@ -280,6 +280,13 @@ covers and left out of the declaration is an out-of-scope diff and a FAIL — th
 the reason the question *which tests does this touch?* belongs beside `[P]`, `files:` and `pattern:`
 while the task is being written. Declare the test beside the implementation it proves.
 
+**A task that edits a deploy source declares the copy the deploy rewrites.** In a repository that
+deploys its own `quenching/` (`cq deploy --target . --write`), a path under `quenching/assets/`,
+`quenching/references/` or `quenching/skills/` has a generated copy under `.agents/` (and
+`.claude/skills/` for a skill), and the execute chain stages only the declared `files:`. Declare
+both now: after `approved`, `## Tasks` is append-only and the missing copy costs an extra task.
+`validate` warns `sp-deploy-mirror-undeclared` on an open task that leaves out a copy existing on disk.
+
 **A task that writes no repository file declares `files: (operational)`.** The marker IS the whole
 `files:` — never combined with a path, which `validate` refuses as `sp-files-operational` — and its
 only proof is the `verify:`, whose absence is the `sp-operational-no-verify` warning. It is how a
@@ -293,8 +300,13 @@ no `files:` line parses to the same `[]`, and only the flag tells the two apart.
 the live task that delivered the work (`- [x] 1.3 Root por chamada (dropped → 1.6)`). `validate`
 refuses a target that is missing, the task itself or another dropped task (`sp-dropped-target`), and
 the readers that hand a task on carry `dropped: "<id>"`. The verifier excuses the abandoned task's
-missing sha only when the replacement is checked and carries its own; never point the abandoned task
-at the replacement's commit.
+missing sha only when the replacement is checked and carries its own, or is checked and
+`(operational)`: that is how a checked task that wrote no file, and can no longer take the marker
+under the append-only rule, is anchored — append an operational task and descope the old one with
+`replaced_by=<id>`. Never point the abandoned task at the replacement's commit, nor at the
+conclude's. A task descoped with no replacement here (`show` reports `"descoped": true`, `dropped`
+null; a target in another spec stays in the reason) owes no sha: its reason in `## Outcome` is the
+record.
 
 **Declare the source, not the mirror.** A task lists in `files:` what it edits. What the deploy
 regenerates from it (the mirrors under `.agents/`, `.claude/`, `.opencode/` and the deploy manifest)

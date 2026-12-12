@@ -41,6 +41,14 @@ never a pre-existing error — through the self-review and the commit. The basel
 with no code yet does not run over an adopted attempt; the report says so. A single path outside
 that set keeps the refusal above.
 
+**A clean tree whose interrupted attempt is already committed.** On a resume, the commits after the
+last checked task's `commit:` whose subject names the next open task's id, every path inside that
+same set, are that task's attempt set aside as a WIP commit. Adopt them with no amend, reset,
+rebase or question: record `decision: adopted committed attempt of <task>: <shas>`, then run its
+`verify:`. Green → check the task with `commit=` the newest of those shas and `subject=` its
+subject verbatim; red → finish the task, commit the rest under the task's subject, and check on
+that new sha. A commit with one path outside that set is not an attempt: stop and report it.
+
 Not a git repo → no isolation, no commits. Say that once, run the rest of the loop normally, and
 never `git init` a repo on the human's behalf.
 
@@ -157,14 +165,26 @@ Two rules bound the loop:
 
 **`--block` requires `--reason`** (the tool refuses without one).
 
-**A regression test's RED is measured in a base worktree, never with `git stash`.** To prove a
-test fails without the fix, add a worktree of the base (`git worktree add --detach .quenching/red <base>`; `--detach` because the base is checked out in the primary), copy the
-test in and run it there: the base does not contain the fix, so the test fails with no patch to
-apply (a reverse patch of the production diff cannot apply to a tree that lacks it). The stash,
-checkout or reset this replaces would erase other agents' work in the shared checkout. Record the
-result as one evidence line in the task's report: `RED: <test> fails without <fix> (copied test, base worktree)`.
+**A regression test's RED is measured in a base worktree, never with `git stash`.** Add a worktree
+of the base (`git worktree add --detach .quenching/red <base>`; `--detach` because the primary holds
+the base), copy the test in and run it there: the base lacks the fix, so the test fails with no patch
+to apply. A stash, checkout or reset would erase other agents' work. Record one evidence line:
+`RED: <test> fails without <fix> (copied test, base worktree)`.
 
-**Run the copied test with `PYTHONDONTWRITEBYTECODE=1`** (and `-p no:cacheprovider` under pytest), so no ignored `__pycache__` or `.pytest_cache` is written and the removal below needs no `--force`.
+**Run the copied test with `PYTHONDONTWRITEBYTECODE=1`** (and `-p no:cacheprovider` under pytest), so
+no ignored cache blocks the removal. A Python test runs from `.quenching/red` on the base source with
+the worktree's interpreter: `PYTHONPATH="$PWD/<src>" PYTHONDONTWRITEBYTECODE=1 "$WORKTREE/.venv/bin/python" -m pytest -p no:cacheprovider <test>`
+(`<src>` the base's import root). Never `uv run` there (a fresh `.venv` without dev dependencies),
+nor the venv alone (its editable install imports the fixed source: a false pass).
+`PYTHONPATH="$PWD/<src>" "$WORKTREE/.venv/bin/python" -c 'import <module>; print(<module>.__file__)'`
+must print a path under `.quenching/red`, or the proof is void.
+
+**A JS package's copied test needs its installed dependencies** (`node_modules/` is ignored):
+install them in the spec's worktree when absent (`npm --prefix <pkg> ci`), link them from its root
+with an absolute target, `ln -s "$PWD/<pkg>/node_modules" .quenching/red/<pkg>/node_modules`, and run
+`npm --prefix .quenching/red/<pkg> test`. **Delete the link before the removal** with
+`rm .quenching/red/<pkg>/node_modules` (no `-r`, no trailing slash): `git worktree remove` refuses
+the untracked link.
 
 **Remove the RED worktree before returning**, never with `--force` and only at the fixed path you created: make the tree match the base again (delete the copied test if it is new; when it overwrote a file that already exists in the base, rewrite that file with `git -C .quenching/red cat-file --filters HEAD:<file> > .quenching/red/<file>`, never checkout or restore; the filters restore checkout bytes, including EOL and configured smudge conversions), run `git worktree remove .quenching/red`, then `rmdir .quenching` if empty. A leftover worktree or empty `.quenching/` under the spec's worktree keeps `retire` from retiring it.
 

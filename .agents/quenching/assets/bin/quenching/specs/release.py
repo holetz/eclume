@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from quenching.common.git import _git
+from quenching.common.git import _git, _git_run
 from quenching.common.io import read_text, write_text
 from quenching.common.modules import distribution_findings, load_manifest, release_artifacts
 
@@ -127,6 +127,37 @@ def dirty_paths(repo: str) -> list[str]:
         if path:
             paths.append(path)
     return paths
+
+
+def rollback_release(repo: str, changelog: bytes | None) -> list[str]:
+    """Undo what a refused release wrote: unstage, restore every tracked path to HEAD, delete
+    the untracked ones, and put CHANGELOG.md back to the exact bytes it had before the verb ran
+    (the one edit the human brought). Returns the steps that failed, empty when the tree is
+    back to its entry state."""
+    failures: list[str] = []
+    code, _, err = _git_run(repo, "reset", "-q")
+    if code != 0:
+        failures.append(f"reset: {err.strip()}")
+    for rel in dirty_paths(repo):
+        if rel == "CHANGELOG.md":
+            continue
+        tracked, _, _ = _git_run(repo, "ls-files", "--error-unmatch", "--", rel)
+        if tracked == 0:
+            code, _, err = _git_run(repo, "restore", "--source=HEAD", "--worktree", "--", rel)
+            if code != 0:
+                failures.append(f"restore {rel}: {err.strip()}")
+        else:
+            try:
+                os.remove(os.path.join(repo, rel))
+            except OSError as exc:
+                failures.append(f"remove {rel}: {exc}")
+    if changelog is not None:
+        try:
+            with open(os.path.join(repo, "CHANGELOG.md"), "wb") as fh:
+                fh.write(changelog)
+        except OSError as exc:
+            failures.append(f"CHANGELOG.md: {exc}")
+    return failures
 
 
 def regenerate_copies(repo: str) -> str | None:

@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { readStored, STORAGE_KEYS, writeStored } from '../../app/storage'
 import { i18n } from '../../i18n'
-import { createPlaybackClock, PlaybackContext, RATES, type Playback, type PlaybackError } from './playback'
+import {
+  createPlaybackClock,
+  PlaybackContext,
+  RATES,
+  type Playback,
+  type PlaybackError,
+  type PlaybackVariant,
+} from './playback'
 
 interface PlaybackProviderProps {
   recordingId: string
@@ -10,18 +18,41 @@ interface PlaybackProviderProps {
   startMs?: number | null
   /** The audio has already been deleted by retention: there is no `<audio>` nor a request to the route, which answers 410. */
   audioDeleted?: boolean
+  /** The recording has a listening rendition (`Recording.listening_audio`). */
+  listening?: boolean
   children: ReactNode
 }
 
 const OPUS = 'audio/ogg; codecs=opus'
 
+/** The rendition, unless this browser chose the original. */
+function storedVariant(): PlaybackVariant {
+  return readStored(STORAGE_KEYS.playbackVariant) === 'original' ? 'original' : 'listening'
+}
+
+function audioSrc(recordingId: string, variant: PlaybackVariant, renewal: number): string {
+  const params = new URLSearchParams()
+  if (variant === 'listening') params.set('variant', 'listening')
+  if (renewal) params.set('renovacao', String(renewal))
+  const query = params.toString()
+  return `/api/v1/recordings/${recordingId}/audio${query ? `?${query}` : ''}`
+}
+
 /**
  * Holds the recording's single `<audio>` and exposes time, state and commands through the context. The `src` is the
  * API route, which answers 302 to a signed URL valid for 1 h: when it expires mid-listening, the
  * `<audio>` error asks for a new signature (another `src`) and resumes from the same instant, playing if it
- * was playing, once on its own; if it fails again, the error goes to the player.
+ * was playing, once on its own; if it fails again, the error goes to the player. With a listening rendition, it
+ * plays by default (`?variant=listening`); switching the variant reloads the `src` at the same instant.
  */
-export function PlaybackProvider({ recordingId, durationMs, startMs = null, audioDeleted = false, children }: PlaybackProviderProps) {
+export function PlaybackProvider({
+  recordingId,
+  durationMs,
+  startMs = null,
+  audioDeleted = false,
+  listening = false,
+  children,
+}: PlaybackProviderProps) {
   const audioRef = useRef<HTMLAudioElement>(null)
   const [clock] = useState(() => createPlaybackClock(startMs ?? 0))
   const [loadedMs, setLoadedMs] = useState<number | null>(null)
@@ -29,7 +60,9 @@ export function PlaybackProvider({ recordingId, durationMs, startMs = null, audi
   const [rate, setRate] = useState<number>(1)
   const [error, setError] = useState<PlaybackError | null>(null)
   const [renewal, setRenewal] = useState(0)
-  const src = `/api/v1/recordings/${recordingId}/audio${renewal ? `?renovacao=${renewal}` : ''}`
+  const [chosen, setChosen] = useState<PlaybackVariant>(storedVariant)
+  const variant: PlaybackVariant = listening ? chosen : 'original'
+  const src = audioSrc(recordingId, variant, renewal)
   // Whether the person wanted to listen (played and did not pause), to resume playing after the renewal.
   const wantsPlay = useRef(false)
   const loaded = useRef(false)
@@ -66,6 +99,20 @@ export function PlaybackProvider({ recordingId, durationMs, startMs = null, audi
     resumeAt.current = audio ? audio.currentTime * 1000 : null
     setRenewal((count) => count + 1)
   }, [])
+
+  const setVariant = useCallback(
+    (next: PlaybackVariant) => {
+      if (!listening || next === variant) return
+      writeStored(STORAGE_KEYS.playbackVariant, next)
+      // The new `src` loads from scratch: its metadata resumes the instant, the speed and the play state,
+      // like the renewal, but without spending the automatic one.
+      const audio = audioRef.current
+      resumeAt.current = audio ? audio.currentTime * 1000 : null
+      wantsPlay.current = playing
+      setChosen(next)
+    },
+    [listening, variant, playing],
+  )
 
   const retry = useCallback(() => {
     setError(null)
@@ -107,8 +154,11 @@ export function PlaybackProvider({ recordingId, durationMs, startMs = null, audi
       cycleRate,
       error,
       retry,
+      listening,
+      variant,
+      setVariant,
     }),
-    [clock, loadedMs, durationMs, playing, rate, seek, toggle, cycleRate, error, retry],
+    [clock, loadedMs, durationMs, playing, rate, seek, toggle, cycleRate, error, retry, listening, variant, setVariant],
   )
 
   return (

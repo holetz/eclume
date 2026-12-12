@@ -173,7 +173,7 @@
     body.append(h("p", {}, stagePill(stageOf(sp)), " ", h("span", { class: "meta" }, sp.date || "")), progressBar(sp.progress));
     for (const sec of r.sections) {
       if (sec.state !== "filled") continue;
-      body.append(h("section", {}, h("h3", {}, sec.heading), h("pre", {}, sec.body)));
+      body.append(h("section", {}, h("h3", {}, sec.heading), window.QMarkdown.render(sec.body, h)));
     }
     if (r.tasks.length) {
       body.append(h("section", {}, h("h3", {}, "Tarefas"), h("ul", {}, r.tasks.map((t) =>

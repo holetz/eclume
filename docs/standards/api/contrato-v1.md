@@ -172,9 +172,9 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   text discards them) or a side has no timed word, and on an unknown speaker. Nothing is written on
   any refusal. `ProblemCode` gains `transcript_changed`; `transcript.schema.json` does not change.
   All additive. Minor.
-- **Decoding defaults (2.37.1, `admin`):** the `AsrSettings.decoding` and
+- **Decoding defaults (2.38.1, `admin`):** the `AsrSettings.decoding` and
   `AsrSettings.people_hotwords` descriptions name `sequential` and `off` as the platform defaults
-  (holetz/eclume#493, set by migration 045); `batched` and `auto` stay valid values. Only
+  (holetz/eclume#493, set by migration 046); `batched` and `auto` stay valid values. Only
   descriptions change: no enum, schema, route or validation. Patch, with no effect for clients.
 - **Chat over the base (2.7.0, `base-chat`):** `POST /base-chat` (202, with the question and up to
   10 history messages, which the client keeps) and `GET /base-chat/{chat_id}` (poll until `done` or

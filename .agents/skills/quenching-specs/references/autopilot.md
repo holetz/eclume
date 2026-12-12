@@ -6,7 +6,7 @@ allowed-tools: Bash(cq:*), Bash(cq.cmd:*), Bash(git:*), Bash, Read, Grep, Glob, 
 
 **Input**: `$ARGUMENTS` — no flag runs **ONE round** (steps 1–8) and stops. `--until-dry` repeats
 rounds until the queue runs dry; `--until <date-time with offset>` (e.g. `2026-10-09T07:00-03:00`)
-repeats them until the deadline (and still stops at a dry queue). `--max-launches <n>` sets the
+repeats them until the deadline (and still stops at a dry queue). `--max-workers <n>` sets the worker ceiling, within 1–8, the range the key takes; without it the ceiling is `shared.autonomy.maxWorkers` (default **3**), and a valid flag wins over the key. A value outside 1–8 is ignored, the key's ceiling applies, and the final report names it. `--max-launches <n>` sets the
 launch ceiling; without it the ceiling is `shared.autonomy.maxLaunches` from `config_read(verb="show", effective=true)`
 (default **40**, provisional: it is fixed only after the human reads the measurement of the last three runs), and the flag wins over the key. `--max-tree-tokens <n>` sets an opt-in ceiling on the tokens measured per
 model across the tree, with **no default**: without it nothing is read or compared. Optionally focus areas as in `/quenching-specs improve`.
@@ -45,7 +45,7 @@ non-`cq`, non-`git` command is run.
   Each brief forbids `git stash`, `checkout`, `switch`, `reset`, `restore`, `rebase`, `clean`,
   `commit --amend` and force-push. After every agent returns, audit `git status --short`,
   `git stash list` and `git worktree list`; any change is reported, never silently reverted.
-- **Cost.** At most 3 workers at a time; each brief ≤ 1,500 characters, each return ≤ 800 words.
+- **Cost.** At most `maxWorkers` workers at a time (`--max-workers <n>` within 1–8, else `shared.autonomy.maxWorkers`, default 3; a valid flag wins over the key, one outside 1–8 is ignored and named in the report); each brief ≤ 1,500 characters, each return ≤ 800 words.
   Wait for completion notifications instead of polling. One correctness review per epic, never per
   spec. The conductor reads summaries, never diffs or file dumps.
 - **The launch ceiling binds the whole tree.** Every `Agent`/`Task` launched in the run counts —
@@ -138,8 +138,7 @@ round's start ref: `git rev-parse main`.
 a fix spec, or an authorized cut from `origin/<base>` — and recorded.
 
 ### 2. Queue
-List the loose specs — open, in no epic — plus the open members of epics of earlier rounds
-(`Autopilot <date> — rodada <n>`) and of the "decide with the human" epics, with `specs_read(verb="list")`, and the store's
+List the loose specs — open, in no epic — plus the open members of epics of earlier rounds (`Autopilot <date> — rodada <n>`), of the "decide with the human" epics and of **every other open epic** of the store, with `specs_read(verb="list")`, and the store's
 errors with `specs_read(verb="validate", by_code=true)` — never unfiltered: the whole store's warnings run to ~118k chars. Before any of them enters or is developed, one `quenching-spec-scout` per batch proves
 it is still relevant against the current code and the `shared.guidance.autopilot` of step 1, and classifies it
 `relevant`, `superseded` (another spec or merge already absorbed the pain: cite it), `stale` (a cited `path:line` or command no longer exists) or `needs-human`:
@@ -152,7 +151,13 @@ it is still relevant against the current code and the `shared.guidance.autopilot
   an expired or terminal lease does not keep it out;
 - otherwise it joins this round's queue.
 
-**Done when:** every loose spec and every open member of an earlier round is queued, abandoned with evidence, or in the human epic.
+**Open epics.** For each open epic, `specs_read(verb="epic_progress", epic=<id>)` decides:
+
+- every member terminal (`done` or `dropped`) → close the epic: `## Outcome` with the progress read, then `specs_write(verb="promote", spec=<epic>, outcome="done")` when any member is `done`, `outcome="abandoned"` when all are `dropped`;
+- a "decide with the human" epic with an open member → stays open, its members are not queued;
+- otherwise its open members join the queue **through the epic**: the epic keeps its waves and is reused as is by steps 4–5, never re-composed.
+
+**Done when:** every loose spec and every open member of an open epic is queued, abandoned with evidence, or in the human epic, and every epic with only terminal members is closed.
 
 ### 3. Map
 Only when the queue is short (fewer than three specs): run the mapping of
@@ -164,6 +169,7 @@ The map is ephemeral, under `<ephemeral area>/autopilot/<date>/`.
 **Done when:** the candidates kept are listed with evidence, or the map found none.
 
 ### 4. Composition
+**An epic taken from the queue is reused as it stands** — its waves are already declared; composition creates a composite only for the loose members, and the reused epic receives the round's dated bullets in its `## Design` as below.
 **Mechanical capture, by default.** When the queue and the kept candidates already decide the
 members (title, `complexity`, dependencies), this session creates the composite and the members
 itself: search by title in `specs_read(verb="list")` first
@@ -190,6 +196,7 @@ name the composite and the bullet instead of restating it. Check the result with
 this round's decisions, and `validate` raises no `sp-link-*` finding.
 
 ### 5. Orchestrate
+A reused queue epic follows the same two modes below.
 **Economy mode.** An epic with **at most 2 members, every one `low` or `medium`**, runs without
 `quenching-spec-orchestrator`: this session launches `quenching-spec-runner` →
 `quenching-spec-verifier` for each member and, after the PASS, publishes it itself
@@ -209,13 +216,13 @@ prompts of the same type share a cacheable prefix; the gain BETWEEN distinct age
 measured in this repository — the table of `context-discipline.md` §The prompt cache is a
 per-harness measurement measures generations inside one agent — and `components_read(verb="session_cache")` is
 the measurement that would confirm or refute it. Two members with a
-dependency run in series; without one, in parallel (never more than 3 workers). Every launch counts
+dependency run in series; without one, in parallel (never more than `maxWorkers` workers). Every launch counts
 in `launches`, and the ceilings of the invariants above bind it. No new grant: this session already
 holds `Agent` and `Task`.
 **Otherwise** (3 or more members, or any `high`/`xhigh`), start `quenching-spec-orchestrator` on
 the epic with the word `autonomous`, the base branch and the deadline (≤ 1,500 characters), its
 brief ordered the same way: the fixed sentence and the word `autonomous` first, the epic id, the
-base branch, the deadline and the decision last.
+base branch, the deadline and the decision last, with `maxWorkers=<n>` (the ceiling above) beside the epic id.
 Apply **Liveness** to every worker, in either mode. A spec returned `blocked` with a `needs-human:`
 note takes the resume rule of the invariants: answered inside the measured window, it goes back to
 the same agent by `SendMessage`; otherwise it moves to the human epic. `failed` or `continue` is
@@ -268,5 +275,8 @@ this session took as the delegated owner; specs in flight at the deadline, as `c
 state; second stalls; and the tokens the run spent per model and agent type, read with
 `components_read(verb="session_cost")` and never summed across tiers; and the
 conductor's own `cq` share, `cqShell` against `cqMcp` and the `fellToShell` verbs, read from
-`components_read(verb="session_digest")`.
+`components_read(verb="session_digest")`. The report ends on `report-mold.md` §The residual sheet,
+printed ready since no human is in the run: every stall, `continue`, `needs-human` NOTE, open PR and
+owed cleanup is a `D<n>` with option A recommended and the exact next command, per
+[questions.md](.agents/quenching/references/specs-develop/questions.md) §The residual sheet.
 **Done when:** the report is printed.

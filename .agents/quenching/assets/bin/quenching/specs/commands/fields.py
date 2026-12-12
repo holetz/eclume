@@ -9,9 +9,11 @@ from __future__ import annotations
 import datetime
 import json
 
+from quenching.common.config import GitFlowRefusal
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, read_one
-from quenching.specs.parse.fields import (scalar_break, set_frontmatter_key,
+from quenching.specs.parse.fields import (drop_frontmatter_record, scalar_break,
+                                          set_frontmatter_key,
                                           set_frontmatter_record, set_frontmatter_title)
 from quenching.specs.parse.records import record_keys
 from quenching.specs.schema import (DEFAULT_VERIFICATION, MERGE_NO_PR_STRATEGIES,
@@ -100,6 +102,26 @@ def cmd_title(args, root: str, out: Emitter) -> int:
              {"ok": True, "id": info["id"], "title": title, "previous": current or None},
              f"{info['id']} — title: {title}")
     return 0
+
+
+def _release_work_refusal(root: str, work: str) -> dict | None:
+    """Why `branch.work` may not be `work`, or `None` when it may.
+
+    Under the integration flow the primary only receives the promote, so a checkout standing on it
+    is not isolated: adopting it would build the spec straight onto the release branch."""
+    from quenching.git.base import branch_flow   # deferred: `quenching.git` imports `cmd_record`
+
+    try:
+        flow = branch_flow(root)
+    except GitFlowRefusal:
+        return None   # a flow that cannot resolve already stops the build at `git base`
+    primary = flow["releaseBranch"]
+    if flow["flow"] != "integration" or work != primary:
+        return None
+    return {"code": "sp-record-branch-release", "work": work, "base": flow["base"],
+            "releaseBranch": primary,
+            "message": f"`{primary}` is the release branch and never a spec's work ref — cut a "
+                       f"worktree from `origin/{flow['base']}` (`/quenching-git branch <id>`)"}
 
 
 def record_field_value_error(rspec: dict, k: str, v: str) -> str | None:
@@ -317,6 +339,12 @@ def cmd_record(args, root: str, out: Emitter) -> int:
                      f"refused: {err}")
             return 2
         merged[k] = v
+        if args.name == "branch" and k == "work":
+            refusal = _release_work_refusal(root, v)
+            if refusal:
+                out.emit(args.json, {"ok": False, "record": args.name, **refusal},
+                         f"refused: {refusal['message']}")
+                return 2
     if (args.name == "merge" and merged.get("pr")
             and merged.get("strategy") in MERGE_NO_PR_STRATEGIES):
         out.emit(args.json,
@@ -350,7 +378,12 @@ def cmd_record(args, root: str, out: Emitter) -> int:
     # The schema's field order, so a record reads the same however it was assembled and a
     # re-stamp never reshuffles what a human wrote.
     ordered = {k: merged[k] for k in fields if k in merged}
-    backend.write_spec(info, set_frontmatter_record(info["text"], args.name, ordered))
+    text = set_frontmatter_record(info["text"], args.name, ordered)
+    if supersede is not None:
+        # A rebuilt branch carries a new diff: the old head's review signature does not cover it,
+        # so the conclude reads the diff again and re-stamps `reviewed`.
+        text = drop_frontmatter_record(text, "reviewed")
+    backend.write_spec(info, text)
     out.emit(args.json,
              {"ok": True, "id": info["id"], "record": args.name, "value": ordered},
              f"{info['id']} — {args.name}: "

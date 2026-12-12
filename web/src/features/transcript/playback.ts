@@ -5,6 +5,9 @@ import { activeLocale } from '../../i18n'
 
 export const RATES = [1, 1.25, 1.5, 2] as const
 
+/** The audio played: the uploaded original or the listening rendition (contract 2.38.0). */
+export type PlaybackVariant = 'original' | 'listening'
+
 /**
  * The audio's instant, outside the context: it changes 4×/s on `timeupdate`, and only those who read it through the store
  * (`usePlaybackTime`, `usePlaybackSelect`) render per tick.
@@ -50,6 +53,15 @@ export interface Playback {
   error: PlaybackError | null
   /** Asks for a new signature and resumes from the same instant. */
   retry: () => void
+  /** Whether the recording has a listening rendition: without one, `variant` is always `original`. */
+  listening: boolean
+  /** The audio playing now. */
+  variant: PlaybackVariant
+  /**
+   * Swaps the audio and resumes at the same instant, speed and play state; the choice holds for the
+   * next recordings in this browser.
+   */
+  setVariant: (variant: PlaybackVariant) => void
 }
 
 export type PlaybackError = 'network' | 'format'

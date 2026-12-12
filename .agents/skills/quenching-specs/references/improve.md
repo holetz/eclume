@@ -24,9 +24,10 @@ never builds anything; building is `/quenching-specs orchestrate` or `/quenching
   `git stash list` and `git worktree list`; any change is reported, never silently reverted.
 - **Cost discipline.** At most 3 agents at a time, each briefed in ≤1,500 characters, each returning
   ≤800 words. The orchestrating session reads summaries, not file dumps.
-- **The map is ephemeral.** Write it under the target's declared durable-ignored area (the root
-  harness line `Ephemeral writes: <path>`), else the session scratchpad: `<area>/improve/<date>/`.
-  Specs carry the durable record; the map is not committed.
+- **The map is ephemeral.** Write it in the work area's `improve/<date>/`, the path
+  `git_write(verb="workarea", subject="improve")` returns (the primary checkout's `shared.workArea`;
+  undeclared, the legacy `.quenching/improve/<date>/`). Specs carry the durable record; the map is
+  not committed.
 
 ## Workflow
 

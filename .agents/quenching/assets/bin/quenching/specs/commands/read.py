@@ -118,9 +118,16 @@ def service_row(info: dict, cfg: dict) -> dict:
 
 
 def cmd_list(args, root: str, out: Emitter) -> int:
+    no_fetch = getattr(args, "no_fetch", False)
+    refusal = _no_fetch_refusal(args, root, None)
+    if refusal:
+        return out.emit_err(args.json, refusal)
     backend, err = open_backend(root)
     if err:
         return out.emit_err(args.json, err)
+    refusal = _no_fetch_refusal(args, root, backend)
+    if refusal:
+        return out.emit_err(args.json, refusal)
     phase = getattr(args, "phase", None)
     cfg = load_specs_config(root)
     flt = scope_filters(args, root, cfg)
@@ -138,12 +145,12 @@ def cmd_list(args, root: str, out: Emitter) -> int:
             listed = [s for s in listed if _matches(infos[s["id"]], cfg, flt, pflt)]
         total = len(listed)
         listed, page = _window(listed, args)
-        snap = claims.snapshot(root) if listed else None
+        snap = claims.snapshot(root) if listed and not no_fetch else None
         rows = [{
             "id": s["id"], "title": s.get("title", ""), "phase": s["phase"],
             "state": s.get("state"), "path": display_locator(s["path"], root),
             "records": s.get("records", []),
-            "claim": claims.reading(snap, s["id"], s["phase"] == "archive"),
+            "claim": None if snap is None else claims.reading(snap, s["id"], s["phase"] == "archive"),
             **epic_meta(s["id"], {"epic": s.get("epic"), "workItemType": s.get("workItemType")}),
             **({**scope_row(spec_scope(infos[s["id"]], cfg)), **plan_row(infos[s["id"]]),
                 **service_row(infos[s["id"]], cfg)}
@@ -243,6 +250,28 @@ def _next_phase(phase: str, schema: dict | None = None) -> str | None:
     return seq[seq.index(phase) + 1] if phase in seq and seq.index(phase) + 1 < len(seq) else None
 
 
+def _no_fetch_refusal(args, root: str, backend) -> dict | None:
+    """What `--no-fetch` refuses, for `status` and `list`. Without a backend: the config alone
+    decides (opening a github backend resolves the repo through the API and writes its cache,
+    and `--no-fetch` promises neither); with one: the local ref must already exist."""
+    if not getattr(args, "no_fetch", False):
+        return None
+    if backend is None:
+        cfg = load_config(root)
+        declared_git = cfg.get("data", {}).get("backend") == "git"
+        if not declared_git and not cfg.get("unknownBackend") \
+                and cfg.get("provider") in ("github", "azure-boards"):
+            return {"code": "sp-no-local-read", "exit": 2,
+                    "message": f"--no-fetch needs the git store; the '{cfg['provider']}' backend has "
+                               "no local copy to read, so it would have to use the network"}
+        return None
+    if not backend.has_local_ref():
+        return {"code": "sp-no-local-ref", "exit": 2,
+                "message": f"--no-fetch reads the local ref '{backend.tracking_ref}', which does not "
+                           "exist here; run a command without --no-fetch once to fetch the store"}
+    return None
+
+
 def cmd_status(args, root: str, out: Emitter) -> int:
     if getattr(args, "epic", None):
         if args.spec:
@@ -253,25 +282,15 @@ def cmd_status(args, root: str, out: Emitter) -> int:
         return out.emit_err(args.json, {"code": "sp-no-target", "exit": 2,
                                         "message": "pass --spec <id>, or --epic <id>"})
     no_fetch = getattr(args, "no_fetch", False)
-    if no_fetch:
-        # Decided from the local config alone: opening a github backend resolves the repo through
-        # the API and writes its cache, and `--no-fetch` promises neither.
-        cfg = load_config(root)
-        declared_git = cfg.get("data", {}).get("backend") == "git"
-        if not declared_git and not cfg.get("unknownBackend") \
-                and cfg.get("provider") in ("github", "azure-boards"):
-            return out.emit_err(args.json, {
-                "code": "sp-no-local-read", "exit": 2,
-                "message": f"--no-fetch needs the git store; the '{cfg['provider']}' backend has no "
-                           "local copy to read, so it would have to use the network"})
+    refusal = _no_fetch_refusal(args, root, None)
+    if refusal:
+        return out.emit_err(args.json, refusal)
     backend, err = open_backend(root)
     if err:
         return out.emit_err(args.json, err)
-    if no_fetch and not backend.has_local_ref():
-        return out.emit_err(args.json, {
-            "code": "sp-no-local-ref", "exit": 2,
-            "message": f"--no-fetch reads the local ref '{backend.tracking_ref}', which does not exist "
-                       "here; run a command without --no-fetch once to fetch the store"})
+    refusal = _no_fetch_refusal(args, root, backend)
+    if refusal:
+        return out.emit_err(args.json, refusal)
     info, err = read_one(backend, args.spec, out)
     if err:
         return out.emit_err(args.json, err)

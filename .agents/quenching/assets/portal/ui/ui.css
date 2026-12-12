@@ -256,7 +256,22 @@ button.ghost { background: transparent; border: 1px solid var(--control-line); c
 .detail { overflow-y: auto; flex: 1 1 auto; max-width: 900px; }
 .detail section { margin-bottom: var(--space-5); }
 .detail h3 { margin: 0 0 var(--space-2); font-size: var(--step-1); }
-.detail pre { white-space: pre-wrap; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-4); font-family: var(--font-mono); font-size: var(--step--1); }
+.md { overflow-wrap: anywhere; max-width: 72ch; }
+.md h4, .md h5 { font-size: var(--step-0); margin: var(--space-5) 0 var(--space-1); }
+.md p { margin: var(--space-2) 0; }
+.md ul, .md ol { margin: var(--space-2) 0; padding-left: 20px; list-style: disc; }
+.md ol { list-style: decimal; }
+.md li { margin: 2px 0; }
+.md li.task { list-style: none; margin-left: -20px; }
+.md code { font-family: var(--font-mono); font-size: var(--step--1); background: var(--surface-2); padding: 1px 4px; border-radius: var(--radius-0); }
+.md pre { background: var(--surface-2); padding: var(--space-4); border-radius: var(--radius-1); overflow-x: auto; }
+.md pre code { padding: 0; background: none; }
+.md blockquote { margin: var(--space-3) 0; padding: var(--space-3) var(--space-4); background: var(--surface-2); border-radius: var(--radius-1); }
+.md table { margin: var(--space-3) 0; font-size: var(--step--1); border: 1px solid var(--line); border-collapse: collapse; }
+.md th, .md td { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); text-align: left; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: var(--space-5) 0; }
+.md a { color: var(--info); }
+.md del { color: var(--muted); }
 .queues { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-4); flex: 1 1 auto; min-height: 0; }
 .queue { display: flex; flex-direction: column; min-height: 0; background: var(--surface-2); border-radius: var(--radius-3); }
 .queue h3 { margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--step-0); }

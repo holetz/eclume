@@ -89,7 +89,7 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   available. It applies to every engine's form, and only `whisperx-local` reads it
   ([jobs-transcricao.md](../api/jobs-transcricao.md)).
 - **People names as hotwords:** `asr.people_hotwords` (`auto`, backfilled by migration 042; `on`;
-  `off`, the platform default since migration 045, holetz/eclume#493) gates the account's people
+  `off`, the platform default since migration 046, holetz/eclume#493) gates the account's people
   names that go to the ASR as `vocabulary` (holetz/eclume#473). Hotwords are a soft prompt: a name
   the audio does not support can derail a batched decode, so `auto` sends them only when the
   decoder recovers a derailed passage, today `asr.decoding = "sequential"`

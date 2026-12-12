@@ -26,9 +26,10 @@ the `<!-- rules -->` half where a section carries the marker, and returns the wh
 so, where it does not.
 
 **Every step is a file of its own.** This body is the index: it carries the doctrine, the batching
-contract and the invariants every stage obeys. A step runs only after its file is loaded —
-`components_read(verb="read", path=".agents/skills/quenching-specs/references/specs-develop/<file>")` —
-and that file loads the `§` sections its own step uses, never the whole pass up front.
+contract and the invariants every stage obeys. A step runs only after its file is loaded whole,
+with the client's file reader (`Read`) on `.agents/skills/quenching-specs/references/specs-develop/<file>`
+(`components_read(verb="read")` without `sections` returns only its heading index), and that file
+loads the `§` sections its own step uses, never the whole pass up front.
 
 ## Where the rest lives
 

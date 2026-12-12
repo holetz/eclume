@@ -1,4 +1,4 @@
--- 045_sequential_decoding_default — sequential decoding with the people-name hints off is the platform default
+-- 046_sequential_decoding_default — sequential decoding with the people-name hints off is the platform default
 -- (holetz/eclume#493).
 --
 -- Batched decoding loops and drops quiet speech, and sequential decoding with `auto` turns on the people-name

@@ -39,5 +39,17 @@ deploy/.env.prod
 deploy/.deploy.lock
 deploy/.deploy.lock.d/
 
+# Private keys and credential files never enter the tree; the test CAs under fixtures/ are public
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+!**/fixtures/*.pem
+credentials.json
+secrets.json
+token.json
+
 # quenching runtime state (Codex run logs, session scratch); not source
 .quenching/

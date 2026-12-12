@@ -120,8 +120,15 @@ def source_sha256(path: Path) -> str:
 def _abbr_definition(definition: str) -> str:
     definition = MARKDOWN_LINK.sub(r"\1", definition)
     definition = re.sub(r"<[^>]+>", "", definition)
-    definition = re.sub(r"[`*_~]", "", definition)
-    return html.unescape(_flatten(definition))
+    # Code spans keep their content verbatim (a path like `quenching/agents/*.md` loses no `*`);
+    # emphasis markers are stripped only outside them.
+    parts = re.split(r"(`+)(.+?)\1", definition)
+    out: list[str] = []
+    for i in range(0, len(parts), 3):
+        out.append(re.sub(r"[`*_~]", "", parts[i]))
+        if i + 2 < len(parts):
+            out.append(parts[i + 2])
+    return html.unescape(_flatten("".join(out)))
 
 
 def _abbr_supported(term: str) -> bool:

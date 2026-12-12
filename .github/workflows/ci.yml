@@ -299,7 +299,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: holetz/quenching
-          ref: 218fd13254f5b5317fd4365df643485244090733 # 8.1.2
+          ref: e71b1d507c26e5a37165ad386c10b17109e03064 # 8.5.0
           path: .quenching
       # Outside the eclume tree, so the check does not sweep quenching.
       - run: |

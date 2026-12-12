@@ -25,6 +25,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=deploy/context-lib.sh
+source "$ROOT/deploy/context-lib.sh"
 
 CONTEXT="${ECLUME_DOCKER_CONTEXT:-}"
 REPO=holetz/eclume
@@ -55,9 +57,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$CONTEXT" ]] || CONTEXT="$(git config --get eclume.gateContext || true)"
-[[ -n "$CONTEXT" ]] || {
-  echo "Missing the host's Docker context: --context NAME, ECLUME_DOCKER_CONTEXT, or git config eclume.gateContext <name>." >&2; exit 2; }
+resolve_host_context
 SHA="$(git rev-parse --verify "$REF^{commit}")"
 [[ -z "$PILLARS" || "$ALL" -eq 0 ]] || { echo "--all and --pillars do not go together." >&2; exit 2; }
 if [[ -n "$PILLARS" ]]; then

@@ -26,9 +26,9 @@ more: `reconcile` already released it in the row it archived (`slot.released`) �
 remote base, unlocked, its `.venv` kept warm for the next spec. A `slot.released: false` row keeps
 the slot held and carries its reason (a dirty tree, ignored files no `shared.regenerablePaths`
 entry covers): report it and leave the slot standing. A spec **already archived** before this
-reconcile ran has no archive row; its slot comes back in the payload's `slots.released` list instead
-— `released` when `git_read(verb="stale")`'s evidence holds (HEAD in `origin/<base>`, clean, nobody inside),
-`kept` with the blockers otherwise — so no manual `git_write(verb="worktree_release")` is needed.
+reconcile ran has no archive row; its slot comes back in the payload's `slots` instead:
+`slots.released` when `git_read(verb="stale")`'s evidence holds (HEAD in `origin/<base>`, clean, nobody inside),
+`slots.kept` with the blockers otherwise (a kept slot is never listed under `released`) — so no manual `git_write(verb="worktree_release")` is needed.
 
 A spec built in a worktree that is **not** a slot (cut before slots existed) is retired instead,
 with no question and no extra flag. The recorded fact is the `branch` record (`work`, `base`) and

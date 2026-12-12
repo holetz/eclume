@@ -2,7 +2,8 @@
 
 Download the audio, preprocess it (`preprocess.py`), run the engine in a thread (once per channel,
 with separated channels), write the revision's `transcript.raw.json` and `speaker_embeddings.json`
-to the bucket and enqueue `ingest_transcript` on `eclume:default`. On failure, enqueue
+to the bucket, render the listening rendition (`listening.py`) beside them, and enqueue
+`ingest_transcript` on `eclume:default`. On failure, enqueue
 `transcription_failed` with the stage where it stopped and return without re-raising: the retry is
 the server's decision, not arq's. Both returns carry the revision in the `_job_id`
 (`{job}:{recording_id}:{revision}`); the arguments are the usual ones.
@@ -34,10 +35,11 @@ from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.logs import job_context
 from eclume_worker import __version__
 from eclume_worker.config import DEFAULT_QUEUE
+from eclume_worker.listening import CONTENT_TYPE, render
 from eclume_worker.preprocess import PreprocessError, PreprocessResult, preprocess
 from eclume_worker.progress import ProgressReporter, overall_pct, progress_key
 from eclume_worker.secrets import SecretError, open_secret
-from eclume_worker.storage import ArtifactStore, embeddings_key, sha256_file, transcript_key
+from eclume_worker.storage import ArtifactStore, embeddings_key, listening_key, sha256_file, transcript_key
 from eclume_worker.transcript import build_embeddings, build_transcript
 
 if TYPE_CHECKING:
@@ -52,6 +54,8 @@ AUDIO_DOWNLOAD_FAILED = "audio_download_failed"
 UPLOAD_FAILED = "upload_failed"
 INTERNAL_ERROR = "internal_error"
 WARN_HF_TOKEN_UNDECRYPTABLE = "hf_token_undecryptable"  # noqa: S105 — warning code, not a secret
+WARN_RENDITION_FAILED = "rendition_failed"
+_ERROR_TAIL = 600
 # How often the running job checks for the cancellation request.
 CANCEL_POLL_S = 5.0
 ENGINE_BUSY = "engine_busy"
@@ -288,6 +292,7 @@ def _engine_info(  # noqa: PLR0913 — one key per argument
     pre: PreprocessResult,
     *,
     vocabulary: tuple[str, ...],
+    rendition: dict[str, Any],
 ) -> dict[str, Any]:
     return {
         "preprocess": pre.info(),
@@ -308,6 +313,7 @@ def _engine_info(  # noqa: PLR0913 — one key per argument
         "embedding_model": result.embedding_model,
         "warnings": list(result.warnings),
         "vocabulary": _vocabulary_info(vocabulary),
+        "rendition": rendition,
         "worker_version": __version__,
     }
 
@@ -355,6 +361,8 @@ def _asr(run: Callable[..., EngineResult], paths: list[Path], options: EngineOpt
         duration_s=max(r.duration_s for r in results),
         warnings=list(dict.fromkeys(w for r in results for w in r.warnings)),
         peak_vram_mb=max((r.peak_vram_mb for r in results if r.peak_vram_mb is not None), default=None),
+        # Each channel's turns share no speaker scale with the other's: the rendition mixes without them.
+        turns=[],
     )
 
 
@@ -421,7 +429,7 @@ async def _cancelled(redis: Any, reporter: ProgressReporter) -> dict:  # noqa: A
     return {"status": "cancelled"}
 
 
-async def _run(  # noqa: PLR0913 — the job, the progress reporter the failure also reads, and the cancellation
+async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the failure also reads, and the cancellation; the stages in order
     ctx: dict[str, Any],
     recording_id: str,
     audio_key: str,
@@ -496,9 +504,18 @@ async def _run(  # noqa: PLR0913 — the job, the progress reporter the failure 
         await asyncio.to_thread(store.put_json, e_key, build_embeddings(result))
     except Exception as exc:
         raise JobFailedError(UPLOAD_FAILED, f"falha ao gravar os artefatos: {exc}") from exc
+    rendition = await _rendition(
+        store, pre, result, recording_id=recording_id, revision=reporter.revision, workdir=workdir, stop=stop
+    )
 
     info = _engine_info(
-        result, processing_s, time.monotonic() - started, reporter.started_at, pre, vocabulary=engine_options.vocabulary
+        result,
+        processing_s,
+        time.monotonic() - started,
+        reporter.started_at,
+        pre,
+        vocabulary=engine_options.vocabulary,
+        rendition=rendition,
     )
     _checkpoint(stop)
     # 100 before the return: the server deletes the hash on ingest, and a later write would recreate it.
@@ -514,6 +531,41 @@ async def _run(  # noqa: PLR0913 — the job, the progress reporter the failure 
     )
     logger.info("recording %s transcribed: %s", recording_id, info)
     return {"status": "done", "transcript_key": t_key, "embeddings_key": e_key, "engine_info": info}
+
+
+async def _rendition(  # noqa: PLR0913 — the job state the render and its upload need
+    store: ArtifactStore,
+    pre: PreprocessResult,
+    result: EngineResult,
+    *,
+    recording_id: str,
+    revision: int,
+    workdir: Path,
+    stop: threading.Event,
+) -> dict[str, Any]:
+    """Render and upload the listening rendition; its `engine_info.rendition` record.
+
+    Skipped when the shared chain fell back to format only (lifting un-denoised audio lifts the
+    hiss); any failure adds the `rendition_failed` warning and never fails the job: the player then
+    plays the original.
+    """
+    if pre.fallback or not pre.full_paths:
+        return {"state": "skipped", "reason": "preprocess_fallback"}
+    key = listening_key(recording_id, revision)
+    target = workdir / "listening.ogg"
+    try:
+        record = await asyncio.to_thread(
+            render, pre.full_paths, result.turns, pre.pieces(), pre.steps, target, duration_ms=pre.duration_ms
+        )
+        _checkpoint(stop)
+        await asyncio.to_thread(store.put_file, key, target, CONTENT_TYPE)
+    except JobCancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — any rendition failure degrades to the original, never fails the job
+        logger.warning("recording %s: the listening rendition failed: %s", recording_id, exc)
+        result.warnings.append(WARN_RENDITION_FAILED)
+        return {"state": "failed", "error": f"{type(exc).__name__}: {exc}"[-_ERROR_TAIL:]}
+    return {"state": "done", "key": key, **record}
 
 
 def _platform_hf_token(config: WorkerConfig, encrypted: str | None) -> tuple[str | None, list[str]]:

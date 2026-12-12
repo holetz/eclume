@@ -69,6 +69,13 @@ v1) has its own line and each entry cites it.
   split comes before a text fix. A split over a transcript that changed meanwhile is refused with
   409 `transcript_changed` and writes nothing; migration `044_segment_split` lets the API insert the
   new segment (contract 2.37.0, #475).
+- Enhanced audio for listening: the GPU worker makes a denoised, loud copy of each recording with
+  the speakers levelled, on the original's timeline, and the recording page plays it by default;
+  the "Áudio realçado" toggle beside the speed switches to the original, and each browser keeps the
+  choice. The uploaded original stays the source for retranscription, the split and voice samples,
+  and audio retention deletes both. `GET /recordings/{id}/audio` takes `variant` and `Recording`
+  gains `listening_audio`; migration `045_listening_rendition` stores the rendition's key
+  (contract 2.38.0, #481).
 
 ### Fixed
 
@@ -101,6 +108,9 @@ v1) has its own line and each entry cites it.
 
 ### Changed
 
+- `deploy.sh`, `release-desktop.sh`, `release-mobile.sh` and `bootstrap-admin.sh` now resolve the
+  host's Docker context like `gate.sh` does (`--context`, then `ECLUME_DOCKER_CONTEXT`, then
+  `git config eclume.gateContext`), through the shared `deploy/context-lib.sh` (#380).
 - Self-hosting without the maintainer's host: `deploy/gate.sh` and `deploy/release-mobile.sh` no
   longer default the Docker context to `gpu-host` (pass `--context NAME` or set
   `ECLUME_DOCKER_CONTEXT`; without either they exit 2), `deploy/smoke_prod.py` guards production only
@@ -150,7 +160,7 @@ v1) has its own line and each entry cites it.
 - Sequential decoding with people names off as hotwords is the platform default: it removes the
   loops and dropped quiet speech of batched decoding, at about 23% more time per whole job. An
   installation still on the shipped batched + automatic pair moves to it; batched stays available
-  at Admin › Transcription (contract 2.37.1, #493).
+  at Admin › Transcription (contract 2.38.1, #493).
 
 ### Deprecated
 
@@ -215,12 +225,17 @@ v1) has its own line and each entry cites it.
 - **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
   '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
   copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
-- **Migration** `045_sequential_decoding_default`, not destructive: sets `decoding: "sequential"`
+- **Migration** `046_sequential_decoding_default`, not destructive: sets `decoding: "sequential"`
   and `people_hotwords: "off"` in `platform_settings.asr` where the row still holds the shipped pair
   (`batched` with `auto`, or either key absent), keeping every other key and any other combination
   the admin chose. An admin who chose `batched` with `auto` on purpose is moved too: set them back
   at Admin › Transcription. No variable; the server and the GPU worker deploy together, since an old
-  worker ignores `decoding` and decodes batched. Contract 2.37.1 (#493).
+  worker ignores `decoding` and decodes batched. Contract 2.38.1 (#493).
+- **Migration** `045_listening_rendition`, not destructive: adds the nullable
+  `recordings.listening_audio_key` with a CHECK that a recording whose audio retention deleted
+  keeps no rendition. Existing recordings have none until they are transcribed again, and play the
+  original. No variable; the server and the GPU worker deploy together, and an old worker sends no
+  rendition. Contract 2.38.0 (#481).
 
 ## [0.2.0] - 2026-10-03
 

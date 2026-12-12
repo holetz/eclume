@@ -70,9 +70,13 @@ else the `base` that `git_read(verb="base")` returned above — the declared
 (`git-flow-collision`, `git-flow-branch-missing`) stops the build before any cut, with the
 payload's `remedy`.
 
-**Not on the base → adopt the current branch, and skip the cut.** `git branch --show-current`
-disagreeing with the resolved base means the human already answered the isolation question at
-checkout. Show the inference on the same line as the confirmation, before stamping —
+**Under the integration flow (`flow: integration`), `releaseBranch` counts as the base** for
+isolation: a checkout standing on it is never adopted and takes the two routes below, cut from the
+resolved base. `record branch` refuses it as `work` (`sp-record-branch-release`).
+
+**Not on the base nor the release branch → adopt the current branch, and skip the cut.**
+`git branch --show-current` disagreeing with both means the human already answered the isolation
+question at checkout. Show the inference on the same line as the confirmation, before stamping —
 `base: main — inferred; this branch was not cut by this command` — and stamp:
 
 ```text
@@ -82,7 +86,7 @@ specs_write(verb="record", spec=<id>, name="branch", fields={"base": "<resolved 
 Never derive `base` from `git merge-base` or `--fork-point`; they answer a commit, not a branch
 name.
 
-**On the base with the work ref alive and unclaimed → take a slot over it, unasked, never a
+**On the base (or release branch) with the work ref alive and unclaimed → take a slot over it, unasked, never a
 second branch.** `git_write(verb="worktree_acquire", branch=<work ref>, base=<base>)`
 switches a free slot (or a new one under `shared.worktreeSlots.max`) to the work ref, links the
 declared shared paths and runs the declared `worktreeSetup` — displayed verbatim, as every cut does —
@@ -92,7 +96,7 @@ inside it. A ref already checked out in a slot returns that slot. **Nothing is s
 `git-worktree-slots-timeout` stop and tell the human the limit was reached — never cut a worktree
 outside the slots.
 
-**On the base branch, with nothing to check out → hand off to `/quenching-git branch`**, which
+**On the base (or release) branch, with nothing to check out → hand off to `/quenching-git branch`**, which
 cuts the worktree from the remote base (its cost stated, `worktreeSetup`, the `branch:` record and
 the branch's `quenching-specs:` marking). It is a worktree by default and asks nothing about the
 form; a plain branch happens only when this run's input asked for one in the human's own words.
@@ -132,7 +136,10 @@ builds in. Green → go on to step 3. Red → **stop**: report the task, the com
 and write nothing, until the cause is classified. Reproduce the failure in the base worktree
 (`.quenching/red`): it reproduces there → pre-existing, and the route of **5i** applies; it does not →
 the regression belongs to the task that caused it, not to the conclude gate, and nothing is fixed
-here. Nothing checked yet → run the baseline once, before any code: the first task's `verify:` (the narrowest `## Validation` command when it has none), skipping a command that spends billed sessions and saying so in the report. A red there is the base's by construction (clean tree, setup already run): route **5i** directly, no `.quenching/red` worktree — unless it only names code this task itself will create, which is the task's own RED.
+here. Then, on a clean tree, commits after that task's `commit:` naming the next open task are its
+committed attempt: close it per
+[execution.md](.agents/quenching/references/specs-execute/execution.md) §The precondition, never
+by amend or reset. Nothing checked yet → run the baseline once, before any code, scoped: only the first task's `files:` tests, else the narrowest `## Validation` command; never `--affected` (an empty diff runs the whole suite) and never its whole `verify:` (the post-code `verify:` runs it whole), skipping a command that spends billed sessions and saying so in the report. A red there is the base's by construction (clean tree, setup already run): route **5i** directly, no `.quenching/red` worktree — unless it only names code this task itself will create, which is the task's own RED.
 
 **Done when:** the tree is clean or its diff was adopted as the next task's interrupted attempt, the build is reserved (or stopped `held-by:`, or reported
 unreserved on exit 2), the worktree (or the requested branch) has been taken or found

@@ -125,6 +125,15 @@ def short_branch(name: str) -> str:
     return name[len(_HEADS_PREFIX):] if name.startswith(_HEADS_PREFIX) else name
 
 
+def _text(data: bytes | str | None) -> str:
+    """Captured output read as text mode would: UTF-8, `errors="replace"`, universal newlines."""
+    if not data:
+        return ""
+    if isinstance(data, bytes):
+        data = data.decode("utf-8", "replace")
+    return data.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _git_run(cwd: str, *argv: str, stdin: str | None = None,
              env: dict[str, str] | None = None) -> tuple[int, str, str]:
     """Exit code, stdout AND stderr of one git command — the two halves `_git` throws away.
@@ -137,16 +146,19 @@ def _git_run(cwd: str, *argv: str, stdin: str | None = None,
 
     A cwd that does not exist is `127` and no subprocess, where `_git` falls back to `"."`.
     That fallback is harmless when the answer is only ever read as a fact; here it would run
-    `git worktree add` in whatever directory the process happens to sit in."""
+    `git worktree add` in whatever directory the process happens to sit in.
+
+    `stdin` crosses the pipe as UTF-8 bytes: a text-mode pipe writes `\\n` as `os.linesep`, so on
+    Windows `git mktree` would name the entry `lease.json\\r`. The output keeps the text-mode
+    contract (UTF-8, `errors="replace"`, `\\r\\n` and `\\r` read as `\\n`)."""
     import subprocess
     if not os.path.isdir(cwd):
         return 127, "", f"not a directory: {cwd}"
     seconds = git_timeout_s()
     try:
-        out = subprocess.run(["git", *argv], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             timeout=seconds,
-                             cwd=cwd, input=stdin, env=env)
-        return out.returncode, out.stdout, out.stderr
+        out = subprocess.run(["git", *argv], capture_output=True, timeout=seconds, cwd=cwd,
+                             input=None if stdin is None else stdin.encode("utf-8"), env=env)
+        return out.returncode, _text(out.stdout), _text(out.stderr)
     except subprocess.TimeoutExpired:
         return 124, "", timeout_message(argv, seconds)
     except (OSError, ValueError, subprocess.SubprocessError) as e:   # noqa: BLE001

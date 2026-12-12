@@ -70,40 +70,42 @@ Every stage of the pass obeys all four.
   stays off the sheet, waits for the reply, and is chosen in light of what was just said rather
   than from a list written in advance.
 
-**The decision sheet is the default form of every question put to the human.** It is prose in the
-turn, not a tool payload, and its shape is fixed:
+**Every question put to the human is a decision sheet, delivered as a sequence of questions.** A
+pending item, a next step the human must choose or run, an owner decision and a discovery that asks
+for a resolution are all `D<n>` of a sheet; what is only information stays in the report and is never
+asked. Each option carries **one line of impact**, and **the recommendation is option A**, listed
+first, marked as recommended, with its reasoning in A's own text.
 
-1. **An opening line with the reply format** — `D1 A · D2 A · D3 B …` — saying free corrections
-   may follow it.
-2. **One `### D<n> — <title>` per decision**: the context (how it is today, why it matters), a
-   table where one helps, and the options `A (recommended)` / `B` / `C`, each stating its
-   consequence. **The recommendation is option A**, listed first, with its reasoning in A's own
-   text.
-3. **The dependencies declared** — a decision appears early only when it depends on no earlier
-   one; a dependent decision is named as waiting for the next sheet.
-4. **A closing "what I fix without asking, unless you veto" block** — the numbered corrections the
-   evidence already settles, each with its evidence.
+**Delivery: the client's question tool where it exists** — `AskUserQuestion` in Claude Code,
+`question` in OpenCode. In this order:
 
-**The sheet ends the turn.** It is an explicit stop: nothing after it runs until the human replies.
-**A reply that does not resolve every `Dn` without ambiguity is asked again** — a new sheet
-carrying only the unresolved `Dn` — and is never filled in by default. A free correction in the
-reply is an answer like any other and names its section (§4).
+1. **The context in prose first** — one `### D<n> — <title>` per decision with how it is today and
+   why it matters, a table where one helps, and the "what I fix without asking, unless you veto"
+   block, each correction with its evidence. The options go to the tool and are not repeated here.
+2. **The tool call**: one question per `Dn`, in order, its options as above, the recommended one
+   first and marked "(Recommended)". The tool's own free-text answer carries a correction or a veto.
+3. **A sheet larger than one call takes goes in consecutive calls**, in `D` order, until every `Dn`
+   is asked. A decision that depends on an earlier answer is named as waiting and asked after it.
+
+**The fallback is the same sheet in prose** — used when the client has no question tool, or the call
+is refused, fails or is dismissed. It opens with the reply format (`D1 A · D2 A …`, free corrections
+may follow), lists under each `### D<n>` the options `A (recommended)` / `B` / `C` with their impact
+line, declares the dependencies and closes on the veto block. **The sheet ends the turn**: nothing
+after it runs until the human replies.
+
+**An answer that does not resolve every `Dn` without ambiguity is asked again** — only the unresolved
+`Dn` — and is never filled in by default. A free correction is an answer like any other and names its
+section (§4).
 
 **The labels follow the declared conversation language** — the one tag the root harness line
-declares. In a pt-BR conversation they read `A (recomendada)` and "O que corrijo sem pedir, salvo se
-você vetar"; the structure does not change.
+declares. In a pt-BR conversation they read `A (recomendada)`, "(Recomendada)" and "O que corrijo sem
+pedir, salvo se você vetar"; the structure does not change.
 
-**`AskUserQuestion` is the menu, used only when the human asks for one.** Its grant stays in
-`allowed-tools` as the proof that the gate exists; the sheet is that same gate in another form.
-When the human asks for the menu, the recommended option is listed first and marked
-"(Recommended)", and the grouping rule above still decides what travels together.
-
-**A sub-agent without the `AskUserQuestion` grant never asks.** It returns `STATE: blocked` with
-`NOTE: needs-human:` carrying the sheet, and the conductor presents it. **A sub-agent that holds the
-AskUserQuestion grant is the exception:** it carries the sheet inside one `AskUserQuestion` call
-(each `Dn` a question, the recommended option first and marked "(Recommended)", the reasoning in its
-description), because that call is its only channel to the human, and it does not end the turn on
-prose. Declared autonomy and the simple track ask nothing, sheet or menu.
+**A sub-agent without a question tool never asks.** It returns `STATE: blocked` with
+`NOTE: needs-human:` carrying the sheet, and the conductor presents it as above. **A sub-agent that
+holds one** asks through it, the context in each question's text and option descriptions, and does
+not end the turn on prose, because that call is its only channel to the human. Declared autonomy and
+the simple track ask nothing.
 
 Which shape a stage takes is a property of the stage, stated with it:
 
@@ -112,6 +114,7 @@ Which shape a stage takes is a property of the stage, stated with it:
 | [discoveries](#discoveries) | grouped | every line is independent, and all of them take the same fixed set of three resolutions |
 | [compose](#compose) | sequential to shape, grouped to close | what is actually wrong decides which shapes are worth tabling at all; once a shape is on the page, the remaining headings do not move one another |
 | [refine](#refine) | sequential | a criticism once answered rewrites the next one |
+| [end of a spec](#the-residual-sheet) | grouped | what a finished or stopped run leaves behind is a set of independent items, each with its own next command |
 
 Every question carries **an inline recommendation and the reasoning behind it**, so the human can
 answer in one letter:
@@ -138,12 +141,11 @@ overreached, not because it closes a leak.
 The recommendation is not a formality. A pass that hands the human a bare question list has moved
 the work rather than done it — the command is supposed to arrive with an opinion.
 
-The sheet replaced the menu as the default because the menu limited the dialogue: four questions
-per call, a few options each and no room for the context a decision needs. In session 76eec84e the
-human rejected a four-question `AskUserQuestion` and asked for the decisions listed with their
-recommendations and detail, to answer them all at once in text. The sheet is that answer, made
-the default. The grant stays because the lints read it as proof of the gate, not as a promise of
-the tool's form.
+Spec 1754 made the prose sheet the default because a bare menu cut the context a decision needs:
+in session 76eec84e the human rejected a four-question `AskUserQuestion` and asked for the decisions
+with recommendations and detail. Spec 2421 reverses the delivery and keeps that reason: the owner
+wants to answer each item as a question with options, so the context is printed in prose before the
+call and only the choice goes through the tool.
 
 ### 2. Accumulate; apply in ONE edit per pass
 
@@ -192,6 +194,42 @@ An answer with no destination is conversation, and conversation is what gets sum
 each answer arrives, record which canonical section it belongs to — that mapping IS the
 consolidated edit, and an answer that maps to nothing is either out of scope (route it, per the
 body's guardrails) or was not worth asking.
+
+## The residual sheet
+
+<!-- rules -->
+**At the end of a specs flow, every residual item that asks the human for an action or a decision
+reaches them as the §1 decision sheet — a sequence of questions, never a prose list.** The end of a flow is any terminal report
+of `/quenching-specs execute` (finished or paused), `/quenching-specs conclude`, `orchestrate`,
+`autopilot` and the router's §Declared autonomy. The residuals are:
+
+- an open `tension:` in `## Discoveries`, a `decision:` that changed scope or a contract and asks to
+  be ratified, a `declined:` that leaves a cost behind;
+- a blocked task, a residual `## Open Decisions` entry, a `## Outcome` still missing;
+- a PR waiting for its merge, a post-merge step still owed (`/quenching-git cleanup`, a `needs-human`
+  row of the reconcile), a target acceptance `not performed`;
+- a spec the sweep captured that waits for a go;
+- the next step itself, where the report leaves the human to choose or run it.
+
+Each one is a `D<n>` of the §1 sheet: the context in one or two lines, the options with the
+recommended one as **option A** and its reasoning in A's own text, and **the exact next command**
+of each option, runnable as printed (the real id substituted, never `<id>`). The block's literal
+shape is `report-mold.md` §The residual sheet. An item that asks nothing of the human — a
+`decision:` the evidence already closed, a stage that passed — stays in the block that already
+reports it and never pads the sheet.
+
+**Who cannot ask returns the sheet already shaped.** A sub-agent without a question tool
+returns each item as one compact line —
+`NOTE: needs-human: D1 <question> | A (recommended): <option> — <why> | B: <option> | next: <exact command>`
+— labels following the conversation language, and the conductor presents those lines as one sheet.
+**Under `autonomous`**, with no human in the run, the final report carries the sheet ready, asks
+nothing and stops nothing on its account; the human answers it when they read the report.
+
+<!-- rationale -->
+The develop pass arrives with an opinion; the end of a spec used to hand the human a bare list of
+discoveries, blocked tasks and pending steps, and leave them to work out how to continue — the very
+"moved the work rather than done it" this section refuses for questions. Asked on 2026-12-07 (spec
+2345): residuals follow the same rite as development, with the recommendation of how to continue.
 
 ## Who answers, and who is argued with — the calculated pass
 
@@ -629,8 +667,12 @@ Two uses delegate that reading to a sub-agent, and they do not share one tool pr
 and before refine does where compose did not run. It is the only mandatory reading of the two: a
 cross-file dependency map gathered before anything is asked, never in place of asking. It is asked
 for **one table** — every file the proposal's own area touches or is touched by, and what breaks or
-goes orphaned if it changes — which lands **dated** in `### Mapa de dependências` under `## Design`.
-A spec is swept **at most once**, and never for having crossed a `complexity` level: a spec looks
+goes orphaned if it changes — which lands **dated** in `### Mapa de dependências` under `## Design`. For each behavior the
+proposal changes or inverts (an output, an error message, a default, a refusal), the request also
+demands a `grep` of the tests for the assertions on that behavior — the old literal, the
+`assertNotIn`/`assertEqual` that pins it — and every test found is a row of the table: it is a
+`files:` entry of the task that changes the contract, because `## Tasks` is append-only after
+`approved`. A spec is swept **at most once**, and never for having crossed a `complexity` level: a spec looks
 small exactly while nobody has read its dependencies. Its sub-agent runs the **wider** profile —
 read-only in full, everything but `Edit`, `Write`, `NotebookEdit` and `Agent`, `Bash` included —
 because a dependency map is exactly the aggregate a `grep`/`gh`/`cq` call produces, and the narrower

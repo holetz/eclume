@@ -22,6 +22,7 @@ PARSE HONESTY (per-doc; WARN — this checker naming its own misread)
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from quenching.common.frontmatter import frontmatter_anomalies, frontmatter_block, parse_frontmatter
 from quenching.knowledge.schema import (
@@ -416,7 +417,10 @@ GLOSSARY_MAX_WORDS = 70
 
 
 def _glossary_key(term: str) -> str:
-    return re.sub(r"[^a-z0-9 ]", "", term.casefold())
+    """Sort and duplicate key: an accented letter counts as its base letter."""
+    decomposed = unicodedata.normalize("NFKD", term.casefold())
+    base = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]", "", base)
 
 
 def check_glossary(text: str) -> list[tuple[str, str, str]]:

@@ -1,4 +1,4 @@
-"""Migration 045: sequential decoding with the people-name hints off becomes the platform default."""
+"""Migration 046: sequential decoding with the people-name hints off becomes the platform default."""
 
 from __future__ import annotations
 
@@ -20,13 +20,13 @@ if TYPE_CHECKING:
 
 # The version just before this one; `until` compares versions as text.
 PREVIOUS = "044_segment_split"
-VERSION = "045_sequential_decoding_default"
+VERSION = "046_sequential_decoding_default"
 
 
 @pytest.fixture(scope="module")
 def url(services: Services) -> Iterator[str]:
     del services  # only for the test services check
-    database = f"eclume_mig045_{secrets.token_hex(4)}"
+    database = f"eclume_mig046_{secrets.token_hex(4)}"
     target = DATABASE_URL.rsplit("/", 1)[0] + f"/{database}"
 
     async def admin(statement: str) -> None:
