@@ -545,6 +545,7 @@ def test_preprocessing_goes_into_options_and_becomes_a_step(
     recording = upload_file(api, audio_bytes(3200))
     ((_, _, options),) = run_gpu(services.settings)
     assert options["preprocess"] == {
+        "highpass": {"enabled": True, "frequency_hz": 80},
         "denoise": {"enabled": True, "method": "rnnoise", "strength": 0.6},
         "loudnorm": {"enabled": True, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
         "trim_silence": {"enabled": True, "min_silence_s": 3, "threshold_db": -50},
