@@ -242,6 +242,6 @@ fn mock_since_listing_feeds_watermark() {
         .library(Some("2026-01-01T00:00:00Z"))
         .unwrap();
     // The contract example ends before the watermark: no retroactive notification.
-    let mut mark = Watermark::starting(chrono::Utc::now());
+    let mut mark = Watermark::starting(jiff::Timestamp::now());
     assert!(mark.take(&items).is_empty());
 }

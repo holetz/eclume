@@ -417,21 +417,22 @@ pub fn cursor_from(items: &[LibraryRecording], margin_secs: i64) -> Option<Strin
     items
         .iter()
         .filter_map(|item| item.updated_at.as_deref())
-        .filter_map(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .filter_map(|text| text.parse::<jiff::Timestamp>().ok())
         .max()
-        .map(|latest| {
-            (latest.with_timezone(&chrono::Utc) - chrono::Duration::seconds(margin_secs))
-                .format("%Y-%m-%dT%H:%M:%SZ")
-                .to_string()
+        .and_then(|latest| {
+            latest
+                .checked_sub(jiff::SignedDuration::from_secs(margin_secs))
+                .ok()
         })
+        .map(|cursor| cursor.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 /// An RFC 3339 timestamp in milliseconds since the Unix epoch; `None` if the text is not a date.
 /// Compares actual dates: as text, "…:05Z" comes after "…:05.5Z".
 pub fn instant_ms(text: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(text)
+    text.parse::<jiff::Timestamp>()
         .ok()
-        .map(|at| at.timestamp_millis())
+        .map(|at| at.as_millisecond())
 }
 
 /// Whether a read with `?since=cached` already includes everything one with `?since=wanted` would
@@ -442,35 +443,31 @@ pub fn since_covers(cached: &str, wanted: &str) -> bool {
 
 /// A timestamp in milliseconds since the Unix epoch as RFC 3339 (UTC), for a `?since=`.
 pub fn rfc3339_from_ms(ms: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    jiff::Timestamp::from_millisecond(ms)
+        .ok()
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 /// A recording's start (`recorded_at`, RFC 3339) in `zone`, as `AAAA-MM-DDTHH:MM:SS`.
-pub fn start_in<Tz>(recorded_at: &str, zone: &Tz) -> Option<String>
-where
-    Tz: chrono::TimeZone,
-    Tz::Offset: std::fmt::Display,
-{
-    chrono::DateTime::parse_from_rfc3339(recorded_at)
-        .ok()
-        .map(|at| {
-            at.with_timezone(zone)
-                .format("%Y-%m-%dT%H:%M:%S")
-                .to_string()
-        })
+pub fn start_in(recorded_at: &str, zone: &jiff::tz::TimeZone) -> Option<String> {
+    let at: jiff::Timestamp = recorded_at.parse().ok()?;
+    Some(
+        at.to_zoned(zone.clone())
+            .strftime("%Y-%m-%dT%H:%M:%S")
+            .to_string(),
+    )
 }
 
 /// Like [`start_in`] with a fixed offset in seconds east of UTC (Brasilia: `-10800`).
 pub fn start_at_offset(recorded_at: &str, east_seconds: i32) -> Option<String> {
-    let zone = chrono::FixedOffset::east_opt(east_seconds)?;
-    start_in(recorded_at, &zone)
+    let offset = jiff::tz::Offset::from_seconds(east_seconds).ok()?;
+    start_in(recorded_at, &jiff::tz::TimeZone::fixed(offset))
 }
 
 /// A recording's start in this computer's time zone: provides the folder month and filename in the
 /// synced folder, matching the time the user sees.
 pub fn local_start(recorded_at: &str) -> Option<String> {
-    start_in(recorded_at, &chrono::Local)
+    start_in(recorded_at, &jiff::tz::TimeZone::system())
 }
 
 #[cfg(test)]
@@ -528,7 +525,7 @@ mod tests {
 
     #[test]
     fn local_start_uses_time_zone_and_changes_month_with_it() {
-        let brasilia = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let brasilia = jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(-3));
         assert_eq!(
             start_in("2026-09-18T14:00:05Z", &brasilia).as_deref(),
             Some("2026-09-18T11:00:05")
@@ -539,7 +536,7 @@ mod tests {
             Some("2026-09-30T23:30:00")
         );
         assert_eq!(
-            start_in("2026-09-18T14:00:05.250000Z", &chrono::Utc).as_deref(),
+            start_in("2026-09-18T14:00:05.250000Z", &jiff::tz::TimeZone::UTC).as_deref(),
             Some("2026-09-18T14:00:05")
         );
         assert_eq!(start_in("lixo", &brasilia), None);

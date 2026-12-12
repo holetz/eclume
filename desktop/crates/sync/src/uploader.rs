@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{anyhow, Context, Result};
-use chrono::{Local, SecondsFormat, TimeZone, Utc};
 use eclume_recorder::{Kind, Marker, Queue, QueuedRecording, Source, Uploader};
+use jiff::{tz::TimeZone, Timestamp};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Capture, MarkerInput, UploadCreate};
@@ -90,10 +90,9 @@ impl HttpUploader {
             size_bytes: size,
             sha256,
             title: recording.title.clone(),
-            recorded_at: Utc
-                .timestamp_millis_opt(recording.started_at)
-                .single()
-                .map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            recorded_at: Timestamp::from_second(recording.started_at.div_euclid(1000))
+                .ok()
+                .map(|at| at.to_string()),
             recorded_at_source: recording.recorded_at_source,
             kind: recording.kind,
             agenda_type_id: recording.agenda_type_id.clone(),
@@ -171,12 +170,15 @@ pub fn filename(recording: &QueuedRecording) -> String {
             .unwrap_or("ogg");
         return format!("{name}.{ext}");
     }
-    let when = Local
-        .timestamp_millis_opt(recording.started_at)
-        .single()
+    let when = Timestamp::from_millisecond(recording.started_at)
+        .ok()
         .map_or_else(
             || recording.id.clone(),
-            |at| at.format("%Y-%m-%d %H-%M").to_string(),
+            |at| {
+                at.to_zoned(TimeZone::system())
+                    .strftime("%Y-%m-%d %H-%M")
+                    .to_string()
+            },
         );
     let what = match (recording.kind, recording.meeting_app.as_deref()) {
         (Kind::Note, _) => "nota",
