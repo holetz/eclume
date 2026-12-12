@@ -58,6 +58,12 @@ def _repeats_a_hint(text: str, hints: frozenset[str]) -> bool:
     return False
 
 
+def _unfinished(text: str) -> bool:
+    """Words that stop short of the end of a sentence; a blank segment says nothing."""
+    text = text.strip()
+    return bool(text) and not text.endswith(_SENTENCE_END)
+
+
 def _gap_after(segments: Sequence[dict[str, Any]], index: int, audio_end: float) -> float:
     following = segments[index + 1]["start"] if index + 1 < len(segments) else audio_end
     return float(following) - float(segments[index]["end"])
@@ -76,9 +82,7 @@ def redecode_windows(segments: Sequence[dict[str, Any]], vocabulary: Sequence[st
         following = float(segments[index + 1]["start"]) if index + 1 < len(segments) else audio_end
         if _repeats_a_hint(segment["text"], hints):
             windows.append(Window(float(segment["start"]), following, (index,)))
-        elif (
-            not segment["text"].rstrip().endswith(_SENTENCE_END) and _gap_after(segments, index, audio_end) >= MIN_GAP_S
-        ):
+        elif _unfinished(segment["text"]) and _gap_after(segments, index, audio_end) >= MIN_GAP_S:
             windows.append(Window(float(segment["end"]), following))
     return _merge(windows)
 

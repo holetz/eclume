@@ -67,6 +67,12 @@ def test_a_short_gap_after_an_unfinished_sentence_is_left_alone():
     assert redecode_windows(segments, VOCABULARY, audio_end=12.0) == []
 
 
+def test_a_blank_segment_is_not_a_truncated_sentence():
+    segments = [seg(0.0, 6.0, " Fim da fala."), seg(6.0, 8.0, "  "), seg(40.0, 41.0, " Voltei.")]
+
+    assert redecode_windows(segments, VOCABULARY, audio_end=41.0) == []
+
+
 def test_the_last_segment_counts_the_gap_to_the_end_of_the_audio():
     segments = [seg(0.0, 6.0, " Eu queria falar sobre o")]
 
