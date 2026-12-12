@@ -200,6 +200,44 @@ A private recording (for example, the one that motivated these metrics) is measu
 owner runs outside the repository with the single-file bench; its audio, transcript and bench output are never
 committed.
 
+#### Run-to-run tolerance
+
+Measured on the GPU host (GTX 1660 SUPER) on 2026-12-12 with the deployed `eclume-worker-gpu` image and its
+cached models, in a throwaway container (`--network none`, `HF_HUB_OFFLINE=1`, models mounted read-only, removed
+on exit) while the production worker was idle; the recipe's clips were read from a local copy of the Common
+Voice tar, and each clip's sha256 matched. Baseline `production.json` against the same file with
+`denoise.enabled: false`, run twice in a row with the same built set.
+
+| Quantity | Value |
+| --- | --- |
+| Set | 6 items, 507.1 s of audio, 422.4 s of reference speech, 878 reference words, 1.84 MiB built (recipe: 58 KB) |
+| Build | 24 s, 123 clips fetched and checked |
+| One A/B (two settings, the whole set) | 229 s and 227 s of wall time, about 114 s per setting; engine time 83 to 116 s per setting (real-time factor 0.16 to 0.23) |
+| Clean fixture `two-voices.ogg`, single-file bench | 36 s; 0 loops, 0.0 s uncovered of 23.4 s of reference speech (100% covered), 0 mixed-speaker segments |
+| Spread between the two runs | 0 on every metric: `wer`, `cer`, `loops`, `uncovered_speech_s` and `mixed_speaker_segments`, in the aggregate and in each of the six items |
+
+| Metric | `production` | `no-denoise` | `delta` |
+| --- | --- | --- | --- |
+| `wer` | 0.1241 | 0.1253 | +0.0012 |
+| `cer` | 0.0927 | 0.0931 | +0.0004 |
+| `loops` | 0 | 0 | 0 |
+| `uncovered_speech_s` | 13.82 (3.3%) | 15.00 (3.6%) | +1.18 |
+| `mixed_speaker_segments` | 13 of 117 (11.1%) | 15 of 117 (12.8%) | +2 |
+
+**Stated tolerance: none (exact).** On the same host, image, models and built audio, two passes gave identical
+counts, so any difference between two settings is the setting, not noise. The tolerance holds only while
+`set.items[].audio_sha256` is unchanged: a different ffmpeg or Opus build can change the encoded audio, and the
+A/B must be re-run on both settings together, never compared with an older run. The delta of turning denoising
+off is small (+0.0012 WER, +1.18 s uncovered, +2 mixed segments) and reproducible. The items that carry
+the signal are `far-speaker` (WER 0.349, 11.7 s uncovered, 6 mixed segments of 16) and `noisy-stretches`
+(WER 0.226); the production decoding loops on none of the six items, so a decoding candidate (#471) shows its
+effect on `loops` only if it introduces loops, and the loop evidence of the recording that motivated this set stays
+a local check.
+
+Evidence for the owner's decisions: the set is small enough to keep out of the repository (1.84 MiB, built in 24 s
+from a 58 KB recipe) and one A/B takes about 4 minutes of the GPU, so a gate cadence of "on demand, before a
+default changes" costs one such run per candidate. The host's gate does not run it.
+
 ## Image
 
 `worker-gpu/Dockerfile` is built on the host, from the repository root:
