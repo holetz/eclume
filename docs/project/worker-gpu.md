@@ -238,6 +238,41 @@ Evidence for the owner's decisions: the set is small enough to keep out of the r
 from a 58 KB recipe) and one A/B takes about 4 minutes of the GPU, so a gate cadence of "on demand, before a
 default changes" costs one such run per candidate. The host's gate does not run it.
 
+#### High-pass cutoff A/B (#474)
+
+Measured on the GPU host (GTX 1660 SUPER) on 2026-12-12 under the same conditions as the run-to-run
+tolerance above (deployed `eclume-worker-gpu` image with this branch's `eclume_worker` and `eclume_engines` on `PYTHONPATH`,
+throwaway container with `--network none` and `HF_HUB_OFFLINE=1`, models read-only, a watchdog that stops
+it if the production worker picks up a job, the production worker idle throughout). The set was rebuilt from
+the recipe and the `production.json` baseline reproduced the tolerance run's numbers exactly. No Hugging
+Face token was mounted, so the engine ran without diarization and `mixed_speaker_segments` is not measured;
+WER, CER, loops and uncovered speech do not depend on diarization. Each setting is `production.json` with
+`highpass` off, at 80 Hz or at 100 Hz (2 poles), with RNNoise at 0.6 (production) or off.
+
+| Setting | `wer` | `cer` | `loops` | `uncovered_speech_s` |
+| --- | --- | --- | --- | --- |
+| RNNoise 0.6, high-pass off (baseline) | 0.1241 | 0.0927 | 0 | 13.82 (3.3%) |
+| RNNoise 0.6, 80 Hz | 0.1219 | 0.0919 | 0 | 13.82 (3.3%) |
+| RNNoise 0.6, 100 Hz | 0.1287 | 0.0929 | 0 | 13.80 (3.3%) |
+| RNNoise off, high-pass off | 0.1253 | 0.0931 | 0 | 15.00 (3.6%) |
+| RNNoise off, 80 Hz | 0.1241 | 0.0952 | 0 | 15.00 (3.6%) |
+| RNNoise off, 100 Hz | 0.1196 | 0.0917 | 0 | 14.32 (3.4%) |
+
+Per item, with RNNoise 0.6, WER off / 80 Hz / 100 Hz: `control` 0 / 0 / 0, `rumble` 0.0308 / 0.0256 /
+0.0359, `hiss` 0.0184 in all three, `noisy-stretches` 0.226 / 0.2329 / 0.2466, `far-speaker` 0.3491 /
+0.3373 / 0.3432, `short-turns` 0.0506 / 0.0506 / 0.057. The clean fixture `two-voices.ogg` (single-file
+bench, reference from the recipe's six sentences, RNNoise 0.6): WER 0 and 0 s uncovered off and at 80 Hz;
+WER 0 but 2.16 s uncovered (one stretch, 9.2% of the speech) at 100 Hz.
+
+**Decision: 80 Hz stays.** The spec's rule lets 100 Hz replace 80 only if it lowers loops and uncovered speech
+without raising WER on the set, with the clean fixture no worse. Under the production chain (RNNoise 0.6),
+100 Hz raises WER (+0.0068 over 80 Hz, +0.0046 over off), leaves loops at 0 and uncovered speech within
+0.02 s, and loses 2.16 s of the clean fixture; 80 Hz lowers WER by 0.0022 against off (the `rumble` and
+`far-speaker` items) and is neutral on the clean fixture. With RNNoise off, 100 Hz scores best (0.1196) and 80 Hz
+is neutral on WER: evidence for the RNNoise decision, which stays the maintainer's and is not changed here.
+The differences are a few words over 878 reference words, inside the set's resolution, so the high-pass is a
+safe default rather than a measured quality gain.
+
 ## Image
 
 `worker-gpu/Dockerfile` is built on the host, from the repository root:
@@ -262,8 +297,8 @@ docker --context gpu-host build -t eclume-worker-gpu:dev -f worker-gpu/Dockerfil
 
 ## Preprocessing
 
-Before the ASR, the job treats the audio with the image's `ffmpeg` (Debian bookworm, 5.1, with `arnndn`,
-`afftdn`, `loudnorm`, `silencedetect`, `atrim` and `pan`), per the configuration the admin defines in
+Before the ASR, the job treats the audio with the image's `ffmpeg` (Debian bookworm, 5.1, with `highpass`,
+`arnndn`, `afftdn`, `loudnorm`, `silencedetect`, `atrim` and `pan`), per the configuration the admin defines in
 Pré-processamento and that arrives in `options.preprocess`. The order and the rules are in the
 [jobs contract](../standards/api/jobs-transcricao.md#preprocessing).
 

@@ -2,7 +2,7 @@
 --
 -- `platform_settings.preprocessing.highpass` runs on the GPU worker right after the 48 kHz resample and
 -- before noise reduction: a 2-pole filter that removes rumble and handling noise below `frequency_hz`
--- (60-120 Hz; 80 until the A/B on the noisy set settles it). Enabled by default; a worker that does not
+-- (60-120 Hz; 80, kept over 100 by the A/B on the noisy set). Enabled by default; a worker that does not
 -- find the key skips the step. Contract in docs/standards/api/jobs-transcricao.md; ranges in
 -- docs/standards/code/server-admin.md.
 
