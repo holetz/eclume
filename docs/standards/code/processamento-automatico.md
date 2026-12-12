@@ -138,7 +138,7 @@ of the types it gets.
 ## Agenda types
 
 `agenda_types` belongs to the user: name, `title_pattern`, `title_instructions` ("como escrever o
-assunto" (how to write the subject)), `identify` ("como identificar" (how to identify)), `default_tags`, `summary_instructions` and `position`.
+assunto" (how to write the subject)), `identify` ("como identificar" (how to identify)), `default_tags`, `glossary`, `summary_instructions` and `position`.
 They replace the summary templates: migration `009` converted each template into its owner's type, with the
 same id.
 
@@ -152,6 +152,12 @@ same id.
 - **Subject rule** (`title_instructions`): the rule the agent follows for the automatic title
   (`{assunto}`). Empty, the fallback type's applies; also empty, the factory one
   (`DEFAULT_TITLE_RULE`). The admin also writes it in the default types they distribute.
+- **Glossary** (`glossary`, holetz/eclume#473, migration `043`): the proper names and terms of this
+  kind of conversation, spelled as they should come out. `text[] NOT NULL DEFAULT '{}'` on
+  `agenda_types` and `default_agenda_types`; up to 100 terms of 1–80 characters, whitespace
+  collapsed and deduplicated case-insensitively on write (the first spelling stays). The admin's
+  default types carry it to new accounts like the rest; it is account vocabulary, so a default
+  glossary never holds personal data. It feeds the proper-noun correction below, never the ASR.
 
 - **The admin's default types** (`default_agenda_types`, platform-wide, admin session only): those
   marked `include_for_new_users` are copied into each new account by
@@ -257,6 +263,32 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
   and the reason. Skipped or failed, the worker applies the fallback one to the recording without a type (`ensure_type`,
   which does not stop the chain if it fails): the summary always has a type.
 - The result is applied with origin `auto`, without the title, which waits for the fields.
+- **Proper-noun correction** (`glossary.correct_recording`, holetz/eclume#473): once the type is
+  settled (detected, chosen by the user or the fallback from `ensure_type`), and before
+  `fill_fields`, the transcript of the current revision is corrected against the type's `glossary`
+  followed by the account's people names by `sort_name`, deduplicated case-insensitively. The
+  decoder prompt's 50-term ceiling does not apply here.
+  - **Matching** (pure functions in `glossary.py`): folding is NFKD without combining marks,
+    casefold and collapsed whitespace. Candidates are runs of capitalized tokens of a segment's
+    `words` (a lowercase particle of up to 3 letters may sit inside; a run never crosses
+    punctuation), in windows of 1..k tokens, k being the longest term's word count. The score is
+    `difflib.SequenceMatcher.ratio` over the folded strings; a window is rewritten to its single
+    best term at `CORRECTION_THRESHOLD` (0.75, provisional) or above. It is never rewritten when it
+    folds to fewer than 4 characters, when it is one token the same transcript writes in lowercase
+    elsewhere (the transcript is the common-word evidence), or when two terms tie for its best
+    score. A window that already equals a term, or whole consecutive words of one (a first name
+    alone), keeps its tokens. Overlaps resolve longest window first, then highest score.
+  - **Rewrite:** only segments with `words`; a segment a person edited (`words = null`) or one the
+    aligner could not time stays as written. k words replaced by a term of k words keep each word's
+    timing; otherwise the span becomes one word entry with the first start, the last end and the
+    lowest confidence. Edge punctuation survives. `text` gets the same replacement at the span's
+    position, searched forward; a span not found in `text` is skipped whole. Each corrected word
+    carries `original`, the ASR spelling (transcript schema 1.3). A change bumps the transcript's
+    `revision`, so `?since=` clients see it; a second pass changes nothing.
+  - **Trace:** `engine_info.correction` of the revision's job holds the counts, the vocabulary hash,
+    the threshold, the spans rewritten and the type ([jobs-transcricao.md](../api/jobs-transcricao.md));
+    never a term or a sentence. A failure is logged, recorded as `{"error": "<class>"}`, and
+    `fill_fields` runs all the same.
 
 ### The automatic summary by type
 
