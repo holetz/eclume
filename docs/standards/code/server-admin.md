@@ -84,7 +84,10 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   server → `pt`) is in [jobs-transcricao.md](../api/jobs-transcricao.md). `GET
   /me/transcription` returns the default in `platform_default` for the clients to name it
   ("Padrão do servidor: Português").
-- **`preprocessing` block:** `denoise` (`enabled`, `method` `rnnoise`/`afftdn`, `strength` 0–1),
+- **`preprocessing` block:** `highpass` (`enabled`, `frequency_hz` 60–120 Hz; a 2-pole filter before
+  noise reduction, the slope fixed and only the cutoff tuned; enabled at 80 Hz by migration 040,
+  holetz/eclume#474; the range is the narrowest that holds the 80 and 100 Hz candidates and v1 never
+  tightens it), `denoise` (`enabled`, `method` `rnnoise`/`afftdn`, `strength` 0–1),
   `loudnorm` (`target_lufs` −30 to −10, `true_peak_db` −9 to 0, `lra` 1–20), `trim_silence`
   (`min_silence_s` 1–30, `threshold_db` −80 to −20), `compact_silence` (`threshold_db` −80 to −20,
   `min_silence_s` 1–60, `keep_s` 0–5; enabled at −40/3/0.5 by migration 039, holetz/eclume#439) and
