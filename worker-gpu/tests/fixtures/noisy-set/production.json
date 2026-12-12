@@ -1,0 +1,16 @@
+{
+  "language": "pt",
+  "model": "large-v3-turbo",
+  "compute_type": "int8_float16",
+  "diarize": true,
+  "embeddings": false,
+  "min_speakers": null,
+  "max_speakers": null,
+  "preprocess": {
+    "denoise": {"enabled": true, "method": "rnnoise", "strength": 0.6},
+    "loudnorm": {"enabled": true, "target_lufs": -16, "true_peak_db": -1.5, "lra": 11},
+    "trim_silence": {"enabled": true, "min_silence_s": 3, "threshold_db": -50},
+    "compact_silence": {"enabled": true, "threshold_db": -40, "min_silence_s": 3, "keep_s": 0.5},
+    "split_channels": {"enabled": false}
+  }
+}

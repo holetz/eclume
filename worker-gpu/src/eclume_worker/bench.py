@@ -11,14 +11,23 @@ worker does) and lists each one's time in `runs_s`: with the ASR resident, from 
 is no model load; `--single-slot` measures the old behaviour, one model at a time. With
 `--reference text.txt`, the JSON also carries `quality`: WER and CER of the recognized text against
 the reference, with the pt-BR normalization of `eclume_worker.wer`.
+
+`--settings FILE` runs the audio as the worker does, with the file as the job's `options` mapping:
+`preprocess()` first (with `ECLUME_RNNOISE_MODEL`), then the engine on the processed audio. The
+report echoes the effective engine options and the preprocessing that ran, since unknown keys are
+ignored and a typo must not pass as "no change". `tests/fixtures/noisy-set/production.json` is the
+production-equivalent baseline.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
+import os
 import sys
+import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
@@ -28,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from eclume_engines import EngineOptions, get_engine
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.vram import VramMonitor
+from eclume_worker.preprocess import preprocess
 from eclume_worker.storage import sha256_file
 from eclume_worker.transcript import build_transcript
 from eclume_worker.wer import EditCounts, char_counts, word_counts
@@ -36,6 +46,14 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from eclume_engines import Engine
+    from eclume_worker.preprocess import PreprocessResult
+
+
+_OPTION_FLAGS = ("model", "compute_type", "batch_size", "no_diarize", "no_embeddings")
+
+
+class SettingError(Exception):
+    """A settings file the bench refuses."""
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -54,7 +72,39 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--transcript", type=Path, help="write the transcript.raw.json to this path")
     parser.add_argument("--repeat", type=int, default=1, help="jobs in a row on the same engine (default: 1)")
     parser.add_argument("--single-slot", action="store_true", help="one model at a time, without the resident ASR")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--settings",
+        type=Path,
+        action="append",
+        default=[],
+        help="JSON file shaped like the job's `options`, run through preprocess() as the worker does",
+    )
+    args = parser.parse_args(argv)
+    if args.settings:
+        refused = [f"--{name.replace('_', '-')}" for name in _OPTION_FLAGS if getattr(args, name)]
+        if refused:
+            parser.error(
+                f"{', '.join(refused)} cannot be combined with --settings: the file is the only source of options"
+            )
+        if len(args.settings) > 1:
+            parser.error("the single-file bench takes one --settings file")
+    return args
+
+
+def load_setting(path: Path) -> dict[str, Any]:
+    """A settings file: the job's `options` mapping. A setting that splits channels is refused, the audio is mono."""
+    try:
+        options = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        msg = f"{path}: {error}"
+        raise SettingError(msg) from error
+    if not isinstance(options, dict):
+        msg = f"{path}: expected a JSON object shaped like the job's options"
+        raise SettingError(msg)
+    if ((options.get("preprocess") or {}).get("split_channels") or {}).get("enabled"):
+        msg = f"{path}: split_channels is enabled and the set is mono"
+        raise SettingError(msg)
+    return options
 
 
 def _quality(reference: str, hypothesis: str) -> dict[str, Any]:
@@ -72,32 +122,52 @@ def _quality(reference: str, hypothesis: str) -> dict[str, Any]:
     return {"wer": block(word_counts(reference, hypothesis)), "cer": block(char_counts(reference, hypothesis))}
 
 
-def run(args: argparse.Namespace, factory: Callable[..., Engine] = get_engine) -> dict[str, Any]:
+def _engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    if args.engine != "whisperx-local":
+        return {}
+    return {
+        "device": args.device,
+        "hf_token": resolve_hf_token(),
+        "batch_size": args.batch_size,
+        "keep_asr_resident": not args.single_slot,
+    }
+
+
+def run(
+    args: argparse.Namespace,
+    factory: Callable[..., Engine] = get_engine,
+    preprocess_fn: Callable[..., PreprocessResult] = preprocess,
+) -> dict[str, Any]:
     """Run the engine once and return the measurements."""
-    kwargs: dict[str, Any] = {}
-    if args.engine == "whisperx-local":
-        kwargs = {
-            "device": args.device,
-            "hf_token": resolve_hf_token(),
-            "batch_size": args.batch_size,
-            "keep_asr_resident": not args.single_slot,
-        }
-    engine = factory(args.engine, **kwargs)
-    options = EngineOptions(
-        language=args.language,
-        model=args.model,
-        compute_type=args.compute_type,
-        diarize=not args.no_diarize,
-        embeddings=not args.no_embeddings,
-    )
+    engine = factory(args.engine, **_engine_kwargs(args))
+    pre: PreprocessResult | None = None
+    scratch = tempfile.TemporaryDirectory(prefix="bench-")
+    audio = args.audio
+    if args.settings:
+        mapping = load_setting(args.settings[0])
+        options = EngineOptions.from_mapping(mapping)
+        pre = preprocess_fn(
+            args.audio, Path(scratch.name), mapping.get("preprocess"), os.environ.get("ECLUME_RNNOISE_MODEL")
+        )
+        audio = pre.paths[0]
+    else:
+        options = EngineOptions(
+            language=args.language,
+            model=args.model,
+            compute_type=args.compute_type,
+            diarize=not args.no_diarize,
+            embeddings=not args.no_embeddings,
+        )
     free_before = VramMonitor().free_mb()
     runs_s = []
     for _ in range(max(1, args.repeat)):
         started = time.monotonic()
-        result = engine.transcribe(args.audio, options)
+        result = engine.transcribe(audio, options)
         runs_s.append(round(time.monotonic() - started, 2))
     processing_s = runs_s[0]
     engine.unload()
+    if scratch is not None:
+        scratch.cleanup()
 
     if args.transcript is not None:
         document = build_transcript(
@@ -105,8 +175,10 @@ def run(args: argparse.Namespace, factory: Callable[..., Engine] = get_engine) -
             recording_id=str(uuid.uuid5(uuid.NAMESPACE_URL, str(args.audio))),
             revision=1,
             content_hash=sha256_file(args.audio),
-            language=args.language,
+            language=options.language or result.language,
             now=datetime.now(UTC),
+            time_map=pre.pieces() if pre else None,
+            duration_ms=pre.duration_ms if pre else None,
         )
         args.transcript.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -130,6 +202,12 @@ def run(args: argparse.Namespace, factory: Callable[..., Engine] = get_engine) -
         "speakers": len({s.speaker for s in result.segments if s.speaker is not None}),
         "warnings": result.warnings,
     }
+    if pre is not None:
+        report["setting"] = {
+            "name": args.settings[0].stem,
+            "options": dataclasses.asdict(options),
+            "preprocess": pre.info(),
+        }
     if args.reference is not None:
         hypothesis = " ".join(s.text for s in result.segments)
         report["quality"] = _quality(args.reference.read_text(encoding="utf-8"), hypothesis)
@@ -139,7 +217,11 @@ def run(args: argparse.Namespace, factory: Callable[..., Engine] = get_engine) -
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
-    report = run(parse_args(argv))
+    try:
+        report = run(parse_args(argv))
+    except SettingError as error:
+        sys.stderr.write(f"bench: {error}\n")
+        return 2
     sys.stdout.write(json.dumps(report, ensure_ascii=False) + "\n")
     return 0
 
