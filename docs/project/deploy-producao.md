@@ -491,6 +491,13 @@ rotation below.
 Three steps, each with a check. The order matters: the apps only cross the switchover by themselves if
 they have already stored the next root.
 
+**Where it stands** is read from the public descriptor, `GET /api/v1/server` (`/server` is a web-app
+route and returns the page's HTML):
+`curl -fsS --cacert eclume-root.crt https://192.168.15.199:8443/api/v1/server`. `ca_sha256` is the
+root that signs what is served; `ca_next_sha256` is the announced next root, `null` outside a
+rotation. A `ca_next_sha256` present means the announcement is out and the switch has not happened;
+holetz/eclume#101 records which step production reached.
+
 1. **Announce.** With the desktop and phone that carry the next root (holetz/eclume#101)
    published and installed, do the ordinary deploy (`ECLUME_TLS_CA` absent or `local`). The deploy
    generates `/srv/eclume/secrets/ca/raiz.crt` and `raiz.key` if missing, `publish-ca` publishes the own
@@ -504,7 +511,13 @@ they have already stored the next root.
    (`https://192.168.15.199:8443/downloads/eclume-root-proxima.crt`) on the stations, in the integrations and in the
    MCP clients, **beside** the current one. During the window, whoever uses a PEM bundle gets both
    roots in one file: `cat eclume-root.crt eclume-root-proxima.crt > eclume-raizes.pem`, for
-   an integration's CA bundle and `NODE_EXTRA_CA_CERTS` (Claude Desktop/Code). Then put
+   an integration's CA bundle and `NODE_EXTRA_CA_CERTS` (Claude Desktop/Code). Check every bundle
+   before the switch: `grep -c 'BEGIN CERTIFICATE' <bundle>` answers 2 during the window. A bundle
+   holding only the current root fails at the switch with `unable to get local issuer certificate`,
+   and Node reads `NODE_EXTRA_CA_CERTS` only at startup, so restart Claude Desktop/Code after changing
+   the file. A desktop older than 0.4.1, or a phone whose build predates next-root support
+   (holetz/eclume#101, section 3), never stored the next root: it shows "O certificado do servidor mudou" and signs in or
+   pairs again (a pairing code from the web). Then put
    `ECLUME_TLS_CA=eclume` in `deploy/.env.prod` and deploy: Caddy issues from the own root,
    `publish-ca` publishes the own one as `eclume-root.crt` and deletes the next one, and the end of the deploy
    checks that the published one is the own root. Then change the variable
@@ -517,6 +530,12 @@ they have already stored the next root.
    `ssh holetz@192.168.15.199 'sudo rm -rf /srv/eclume/caddy/data/caddy/pki/authorities/local'`.
    Check: `ssh holetz@192.168.15.199 '! sudo test -e /srv/eclume/caddy/data/caddy/pki/authorities/local/root.key'`.
    With `eclume` active, Caddy does not recreate `local`.
+
+**Rolling back the switch**, before Retire, is `ECLUME_TLS_CA=local` in `deploy/.env.prod` and a
+deploy: Caddy issues from `local` again, and `publish-ca` publishes it as `eclume-root.crt` and the
+own root as the next. Browsers and clients holding both roots notice nothing. An app that already
+swapped pins only the own root, so the `local` root it is served is not an announced next one: it
+asks for a new sign-in or pairing, the same cost as falling behind. Retire removes this way back.
 
 The deploy refuses `ECLUME_TLS_CA=eclume` without the own root when a root is already published:
 switching without announcing would change the root of whoever trusts the current one.
