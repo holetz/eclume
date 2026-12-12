@@ -23,6 +23,7 @@ const EMPTY: AgendaTypeDraft = {
   title_instructions: '',
   identify: '',
   default_tags: [],
+  glossary: [],
   summary_instructions: '',
 }
 
@@ -31,8 +32,8 @@ const BASE_MARKERS = ['{assunto}', '{data}', '{tipo}']
 
 function draftOf(type: AgendaType | null): AgendaTypeDraft {
   if (!type) return EMPTY
-  const { name, title_pattern, title_instructions, identify, default_tags, summary_instructions } = type
-  return { name, title_pattern, title_instructions, identify, default_tags, summary_instructions }
+  const { name, title_pattern, title_instructions, identify, default_tags, glossary, summary_instructions } = type
+  return { name, title_pattern, title_instructions, identify, default_tags, glossary, summary_instructions }
 }
 
 /** The draft in the contract's shape: no spaces at the ends of the name, and an empty pattern becomes `null`. */
@@ -229,6 +230,20 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
           describedBy={`${id}-default_tags-hint`}
         />
         {hint('default_tags', t('type.tagsHint'))}
+      </div>
+
+      <div className="field">
+        <label htmlFor={`${id}-glossary`}>{t('type.glossary')}</label>
+        <TagInput
+          id={`${id}-glossary`}
+          value={draft.glossary ?? []}
+          onChange={(value) => set({ glossary: value })}
+          listLabel={t('type.glossary')}
+          itemLabel={t('type.glossaryItem')}
+          invalid={Boolean(errors.glossary)}
+          describedBy={`${id}-glossary-hint`}
+        />
+        {hint('glossary', t('type.glossaryHint'))}
       </div>
 
       <div className="field">
