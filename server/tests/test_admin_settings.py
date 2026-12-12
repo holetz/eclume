@@ -44,6 +44,7 @@ def test_read_and_per_block_merge(admin: Api):
     body = initial.json()
     assert body["asr"]["model"] == "large-v3-turbo"
     assert body["asr"]["decoding"] == "batched"
+    assert body["asr"]["people_hotwords"] == "auto"
     assert body["updated_by"] is None
     assert "summarization" not in body
     assert body["preprocessing"] == PREPROCESSING
@@ -105,6 +106,9 @@ def test_highpass_cutoff_patches_alone_and_keeps_the_toggle(admin: Api):
         ({"asr": {"modelo": "x"}}, None),
         ({"asr": {"decoding": "hybrid"}}, None),
         ({"asr": {"decoding": None}}, "asr.decoding"),
+        ({"asr": {"people_hotwords": "always"}}, None),
+        ({"asr": {"people_hotwords": True}}, None),
+        ({"asr": {"people_hotwords": None}}, "asr.people_hotwords"),
         ({"diarization": {"model": "pyannote/speaker-diarization-3.1"}}, None),
         ({"diarization": {"min_speakers": 5, "max_speakers": 2}}, "diarization.min_speakers"),
         ({"diarization": {"enabled": None}}, "diarization.enabled"),
@@ -217,6 +221,43 @@ def test_next_transcribe_goes_out_with_the_new_settings(
     assert member.post(f"/api/v1/recordings/{recording['id']}/retranscribe").status_code == 202
     ((_, _, options),) = run_gpu(services.settings)
     assert options["model"] == "medium"
+    run_cpu(services.settings)
+
+
+def test_people_hotwords_patches_alone_and_keeps_the_rest_of_the_asr(admin: Api):
+    before = admin.get(URL).json()["asr"]
+    response = admin.patch(URL, json={"asr": {"people_hotwords": "off"}})
+    assert response.status_code == 200, response.text
+    assert response.json()["asr"] == {**before, "people_hotwords": "off"}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ({"people_hotwords": "auto", "decoding": "batched"}, False),
+        ({"people_hotwords": "auto", "decoding": "sequential"}, True),
+        ({"people_hotwords": "on", "decoding": "batched"}, True),
+        ({"people_hotwords": "off", "decoding": "sequential"}, False),
+    ],
+    ids=["auto-batched", "auto-sequential", "on", "off"],
+)
+def test_people_names_go_as_hotwords_only_under_the_gate(
+    admin: Api,
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    case: tuple[dict[str, str], bool],
+):
+    asr, sent = case
+    member = as_user(make_user())
+    # An invented name: the account's people are the decoder vocabulary.
+    assert member.post("/api/v1/people", json={"name": "Velkora Brint"}).status_code == 201
+    assert admin.patch(URL, json={"asr": asr}).status_code == 200
+    upload_file(member, audio_bytes(1500), title="Vocabulário")
+    ((_, _, payload),) = run_gpu(services.settings)
+    # The effective gate is in the job's options (traceable per job); the names, only in the payload.
+    assert payload["people_hotwords"] is sent
+    assert payload.get("vocabulary") == (["Velkora Brint"] if sent else None)
     run_cpu(services.settings)
 
 

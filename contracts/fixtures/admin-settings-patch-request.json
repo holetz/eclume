@@ -1,7 +1,8 @@
 {
   "asr": {
     "model": "large-v3",
-    "decoding": "sequential"
+    "decoding": "sequential",
+    "people_hotwords": "on"
   },
   "preprocessing": {
     "highpass": {

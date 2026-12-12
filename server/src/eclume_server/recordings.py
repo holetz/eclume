@@ -360,12 +360,16 @@ async def account_vocabulary(conn: AsyncConnection, owner_id: UUID | str) -> lis
 
 
 async def transcribe_payload(conn: AsyncConnection, options: dict[str, Any], owner_id: UUID | str) -> dict[str, Any]:
-    """The `transcribe` `options` with the encrypted HF token and the account's vocabulary (payload only)."""
+    """The `transcribe` `options` with the encrypted HF token and the account's vocabulary (payload only).
+
+    The vocabulary goes only when the job's `people_hotwords` says so; a job queued before that option
+    existed keeps sending it.
+    """
     payload = dict(options)
     hf_token = await secret_encrypted(conn, HF_TOKEN)
     if hf_token:
         payload["hf_token_encrypted"] = hf_token
-    if vocabulary := await account_vocabulary(conn, owner_id):
+    if options.get("people_hotwords", True) and (vocabulary := await account_vocabulary(conn, owner_id)):
         payload["vocabulary"] = vocabulary
     return payload
 

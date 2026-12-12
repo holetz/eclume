@@ -4670,6 +4670,11 @@ export interface components {
              * @enum {string}
              */
             decoding: "batched" | "sequential";
+            /**
+             * @description Since 2.36.0. Whether meeting jobs send the account's people names to the decoder as hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is `sequential`, the mode that re-decodes a chunk a bad hint collapsed. Dictation always sends them. Clients ignore unknown values.
+             * @enum {string}
+             */
+            people_hotwords: "auto" | "on" | "off";
         };
         DiarizationSettings: {
             enabled: boolean;
@@ -4772,6 +4777,11 @@ export interface components {
                  * @enum {string}
                  */
                 decoding?: "batched" | "sequential";
+                /**
+                 * @description Since 2.36.0. `auto`, `on` or `off`; `null` is refused.
+                 * @enum {string}
+                 */
+                people_hotwords?: "auto" | "on" | "off";
             };
             diarization?: {
                 enabled?: boolean;

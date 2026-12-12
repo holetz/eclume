@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.35.0
+  version: 2.36.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -10898,6 +10898,7 @@ components:
       - fallback_model
       - endpoint_url
       - decoding
+      - people_hotwords
       properties:
         engine:
           type: string
@@ -10945,6 +10946,16 @@ components:
           enum:
           - batched
           - sequential
+        people_hotwords:
+          description: 'Since 2.36.0. Whether meeting jobs send the account''s people names to the decoder
+            as hotwords: `on` always, `off` never, `auto` (the default) only when `decoding` is `sequential`,
+            the mode that re-decodes a chunk a bad hint collapsed. Dictation always sends them. Clients
+            ignore unknown values.'
+          type: string
+          enum:
+          - auto
+          - 'on'
+          - 'off'
     DiarizationSettings:
       type: object
       required:
@@ -11210,6 +11221,13 @@ components:
               enum:
               - batched
               - sequential
+            people_hotwords:
+              description: Since 2.36.0. `auto`, `on` or `off`; `null` is refused.
+              type: string
+              enum:
+              - auto
+              - 'on'
+              - 'off'
         diarization:
           type: object
           properties:
@@ -15888,6 +15906,7 @@ components:
           fallback_model: medium
           endpoint_url: null
           decoding: batched
+          people_hotwords: auto
         diarization:
           enabled: true
           model: pyannote/speaker-diarization-community-1
@@ -15938,6 +15957,7 @@ components:
         asr:
           model: large-v3
           decoding: sequential
+          people_hotwords: 'on'
         preprocessing:
           highpass:
             frequency_hz: 100
