@@ -209,6 +209,9 @@ const admin: Catalog<typeof en> = {
     decoding: 'Decodificação',
     decodingHint:
       'Em lote é o padrão. A sequencial decodifica de novo um trecho que sai repetido ou vazio, e leva cerca de 20% a mais.',
+    peopleHotwords: 'Nomes de pessoas como dicas',
+    peopleHotwordsHint:
+      'Os nomes de Pessoas vão ao ASR como dicas (hotwords). Automático só os envia com a decodificação sequencial, que recupera um trecho que a dica descarrila; o glossário do tipo de agenda corrige as grafias depois da transcrição de todo modo.',
     speakers: 'A separação e a identificação de locutores ficam em <speakers>Locutores</speakers>.',
   },
   agents: {
@@ -261,6 +264,11 @@ const admin: Catalog<typeof en> = {
     tags: 'Tags padrão',
     removeTag: 'Remover {{tag}}',
     addTag: 'Adicionar tag',
+    glossary: 'Glossário',
+    removeTerm: 'Remover {{term}}',
+    addTerm: 'Adicionar termo',
+    glossaryHint:
+      'Nomes próprios e termos que valem para toda conta nova, escritos como devem sair; nunca nomes de pessoas. A transcrição corrige as grafias parecidas.',
     instructions: 'Instruções do resumo',
     appliesLater: 'Vale para as contas criadas depois de salvar.',
     deleteTitle: 'Excluir {{name}}?',
@@ -280,6 +288,11 @@ const admin: Catalog<typeof en> = {
     decoding: {
       batched: 'Em lote (padrão)',
       sequential: 'Sequencial, com recuo',
+    },
+    peopleHotwords: {
+      auto: 'Automático (padrão)',
+      on: 'Sempre',
+      off: 'Nunca',
     },
     purpose: {
       summaries: 'Resumos',

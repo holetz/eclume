@@ -53,6 +53,13 @@ export const DECODING_MODES: readonly Option[] = [
   option('sequential', () => i18n.t('admin:option.decoding.sequential')),
 ]
 
+// Whether the account's people names go to the ASR as hotwords; `auto` sends them only under a decoder that recovers.
+export const PEOPLE_HOTWORDS: readonly Option[] = [
+  option('auto', () => i18n.t('admin:option.peopleHotwords.auto')),
+  option('on', () => i18n.t('admin:option.peopleHotwords.on')),
+  option('off', () => i18n.t('admin:option.peopleHotwords.off')),
+]
+
 export const DENOISE_METHODS: readonly Option[] = [raw('rnnoise', 'RNNoise'), raw('afftdn')]
 
 /** What a provider is for (`used_for`); each purpose has a single provider. */

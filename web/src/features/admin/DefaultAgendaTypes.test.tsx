@@ -95,6 +95,22 @@ describe('Default agenda types', () => {
     await vi.waitFor(() => expect(within(panel).getByRole('button', { name: 'Salvar' })).toBeDisabled())
   })
 
+  it('edits the glossary keeping the spelling, without a repeat in another case', async () => {
+    const http = mockTypesApi()
+    renderApp('/admin/tipos-de-agenda')
+    const panel = await screen.findByRole('form', { name: 'Reunião de equipe' })
+    const glossary = within(panel).getByRole('group', { name: 'Glossário' })
+    expect(glossary).toHaveAccessibleDescription(/nunca nomes de pessoas/)
+    await userEvent.click(within(glossary).getByRole('button', { name: 'Remover Zorvanta' }))
+    const term = within(glossary).getByLabelText('Adicionar termo')
+    await userEvent.type(term, '  Brelix   Norte {Enter}instituto varnelo{Enter}')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Salvar' }))
+    await vi.waitFor(() => expect(http.requests('PATCH /api/v1/admin/default-agenda-types/:id')).toHaveLength(1))
+    expect(await bodyOf(http, 'PATCH /api/v1/admin/default-agenda-types/:id')).toEqual({
+      glossary: ['Instituto Varnelo', 'Brelix Norte'],
+    })
+  })
+
   it('creates a new type and shows the repeated name on the field', async () => {
     const created: AgendaType = {
       ...fixtures.defaultAgendaTypePage().items[1],
@@ -128,6 +144,7 @@ describe('Default agenda types', () => {
       title_instructions: '',
       identify: '',
       default_tags: [],
+      glossary: [],
       summary_instructions: 'Texto limpo.',
       include_for_new_users: true,
     })

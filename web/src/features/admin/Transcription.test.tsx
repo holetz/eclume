@@ -62,6 +62,14 @@ describe('Transcription', () => {
       'Em lote (padrão)',
       'Sequencial, com recuo',
     ])
+    const hotwords = screen.getByLabelText('Nomes de pessoas como dicas')
+    expect(hotwords).toHaveValue('auto')
+    expect(within(hotwords).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Automático (padrão)',
+      'Sempre',
+      'Nunca',
+    ])
+    expect(hotwords).toHaveAccessibleDescription(/só os envia com a decodificação sequencial/)
     // Diarization moved off this screen.
     expect(screen.queryByLabelText(/locutores/)).not.toBeInTheDocument()
     const form = screen.getByRole('form', { name: 'Configuração de transcrição' })
@@ -74,6 +82,7 @@ describe('Transcription', () => {
     await userEvent.selectOptions(language, 'en')
     await userEvent.type(screen.getByLabelText('Lote do ASR'), '2')
     await userEvent.selectOptions(decoding, 'sequential')
+    await userEvent.selectOptions(hotwords, 'off')
     expect(save).toBeEnabled()
     await userEvent.click(save)
     expect(await screen.findByText('Configuração salva.')).toBeInTheDocument()
@@ -89,6 +98,7 @@ describe('Transcription', () => {
       fallback_model: 'medium',
       endpoint_url: null,
       decoding: 'sequential',
+      people_hotwords: 'off',
     })
   })
 

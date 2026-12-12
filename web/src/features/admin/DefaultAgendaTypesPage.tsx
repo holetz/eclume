@@ -19,7 +19,7 @@ import { activeLocale, i18n } from '../../i18n'
 type AgendaType = Schemas['DefaultAgendaType']
 type Draft = Pick<
   AgendaType,
-  'name' | 'title_pattern' | 'title_instructions' | 'identify' | 'default_tags' | 'summary_instructions'
+  'name' | 'title_pattern' | 'title_instructions' | 'identify' | 'default_tags' | 'glossary' | 'summary_instructions'
 > & {
   include_for_new_users: boolean
 }
@@ -31,14 +31,15 @@ const EMPTY: Draft = {
   title_instructions: '',
   identify: '',
   default_tags: [],
+  glossary: [],
   summary_instructions: '',
   include_for_new_users: true,
 }
 
 function draftOf(type: AgendaType): Draft {
-  const { name, title_pattern, title_instructions, identify, default_tags, summary_instructions, include_for_new_users } =
-    type
-  return { name, title_pattern, title_instructions, identify, default_tags, summary_instructions, include_for_new_users }
+  const { name, title_pattern, title_instructions, identify, default_tags, glossary, summary_instructions } = type
+  const { include_for_new_users } = type
+  return { name, title_pattern, title_instructions, identify, default_tags, glossary, summary_instructions, include_for_new_users }
 }
 
 /** What changed in the draft, so the PATCH sends only that. */
@@ -174,6 +175,7 @@ function TypePanel({ type, onDirty, onSaved, onDeleted }: TypePanelProps) {
   const saved = type ? draftOf(type) : EMPTY
   const [draft, setDraft] = useState<Draft>(saved)
   const [tag, setTag] = useState('')
+  const [term, setTerm] = useState('')
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const ids = {
     name: useId(),
@@ -181,6 +183,7 @@ function TypePanel({ type, onDirty, onSaved, onDeleted }: TypePanelProps) {
     titleRule: useId(),
     identify: useId(),
     tags: useId(),
+    glossary: useId(),
     instructions: useId(),
   }
   // When editing, "Incluir" saves at once, as in the list; for a new type, it goes in the POST.
@@ -203,6 +206,21 @@ function TypePanel({ type, onDirty, onSaved, onDeleted }: TypePanelProps) {
     if (event.key === 'Enter' || event.key === ',') {
       event.preventDefault()
       addTag()
+    }
+  }
+
+  // Glossary terms keep their spelling (it is the point); a repeat differing only in case is not added.
+  function addTerm() {
+    const value = term.trim().replace(/\s+/g, ' ')
+    const seen = draft.glossary.some((item) => item.toLocaleLowerCase() === value.toLocaleLowerCase())
+    if (value && !seen) set('glossary', [...draft.glossary, value])
+    setTerm('')
+  }
+
+  function onTermKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      addTerm()
     }
   }
 
@@ -328,6 +346,40 @@ function TypePanel({ type, onDirty, onSaved, onDeleted }: TypePanelProps) {
             onBlur={addTag}
           />
         </div>
+      </div>
+      <div className="field" role="group" aria-labelledby={ids.glossary} aria-describedby={`${ids.glossary}-dica`}>
+        <span id={ids.glossary} className={styles.label}>
+          {t('agendaTypes.glossary')}
+        </span>
+        <div className={styles.row}>
+          {draft.glossary.map((value) => (
+            <span key={value} className="tag">
+              {value}
+              <button
+                type="button"
+                className={styles.tagRemove}
+                aria-label={t('agendaTypes.removeTerm', { term: value })}
+                onClick={() => set('glossary', draft.glossary.filter((item) => item !== value))}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          <input
+            className={`input ${styles.tagInput}`}
+            aria-label={t('agendaTypes.addTerm')}
+            placeholder={t('agendaTypes.addTerm')}
+            maxLength={80}
+            value={term}
+            disabled={draft.glossary.length >= 100}
+            onChange={(e) => setTerm(e.target.value)}
+            onKeyDown={onTermKey}
+            onBlur={addTerm}
+          />
+        </div>
+        <span id={`${ids.glossary}-dica`} className="field-hint">
+          {t('agendaTypes.glossaryHint')}
+        </span>
       </div>
       <div className="field">
         <label htmlFor={ids.instructions}>{t('agendaTypes.instructions')}</label>
