@@ -1,4 +1,4 @@
-"""Transcript editing by the owner: speaker (name and person), merge and segment."""
+"""Transcript editing by the owner: speaker (name and person), merge, segment and segment split."""
 
 from __future__ import annotations
 
@@ -88,6 +88,7 @@ def test_only_the_owner_edits(
         ("PATCH", f"{base}/speakers/S1", {"label": "x"}),
         ("POST", f"{base}/speakers/merge", {"source_speaker_ids": ["S3"], "target_speaker_id": "S2"}),
         ("PATCH", f"{base}/segments/seg-0001", {"text": "x"}),
+        ("POST", f"{base}/segments/seg-0001/split", {"base_revision": 3, "at_word": 1}),
     )
     for method, url, body in edits:
         assert outsider.request(method, url, json=body).status_code == 404, url
@@ -176,3 +177,82 @@ def test_editing_the_transcript_moves_the_recording_updated_at(owned: dict[str, 
     assert after > before
     listed = api.get("/api/v1/recordings", params={"since": before}).json()["items"]
     assert owned["recording"]["id"] in [item["id"] for item in listed]
+
+
+def _split(api: Api, base: str, segment_id: str, **body: Any) -> Any:  # noqa: ANN401
+    return api.post(f"{base}/segments/{segment_id}/split", json=body)
+
+
+def test_split_segment(owned: dict[str, Any], services: Services):
+    api, base, tid = owned["api"], owned["base"], owned["tid"]
+    recording_url = f"/api/v1/recordings/{owned['recording']['id']}"
+    recording_before = api.get(recording_url).json()["updated_at"]
+    before = api.get(base, params={"include": "words"}).json()
+    segment = before["segments"][1]
+    words = segment["words"]
+    assert (segment["id"], segment["speaker_id"]) == ("seg-0002", "S2")
+    talk_before = {s["id"]: s["talk_ms"] for s in before["speakers"]}
+
+    split = _split(api, base, "seg-0002", base_revision=before["revision"], at_word=10, second_speaker_id="S3")
+    assert split.status_code == 200, split.text
+    body = split.json()
+    first_end, second_start = words[9]["end_ms"], words[10]["start_ms"]
+    assert [s["id"] for s in body["segments"][:4]] == ["seg-0001", "seg-0002", "seg-0002-2", "seg-0003"]
+    first, second = body["segments"][1:3]
+    assert (first["speaker_id"], first["start_ms"], first["end_ms"]) == ("S2", segment["start_ms"], first_end)
+    assert (second["speaker_id"], second["start_ms"], second["end_ms"]) == ("S3", second_start, segment["end_ms"])
+    assert first["text"] == " ".join(w["text"] for w in words[:10])
+    assert second["text"] == " ".join(w["text"] for w in words[10:])
+    assert all("words" not in s for s in body["segments"])
+    assert body["revision"] == before["revision"] + 1
+    talk = {s["id"]: s["talk_ms"] for s in body["speakers"]}
+    assert talk == {
+        "S1": talk_before["S1"],
+        "S2": talk_before["S2"] - (segment["end_ms"] - first_end),
+        "S3": talk_before["S3"] + segment["end_ms"] - second_start,
+    }
+    assert api.get(recording_url).json()["updated_at"] > recording_before
+
+    # Both parts keep their words, and the order follows `position`.
+    after = api.get(base, params={"include": "words"}).json()
+    assert after["segments"][1]["words"] == words[:10]
+    assert after["segments"][2]["words"] == words[10:]
+    positions = _sql(
+        services, "SELECT segment_id, position FROM segments WHERE transcript_id = :t ORDER BY position", t=tid
+    )
+    assert [p for _, p in positions] == sorted({p for _, p in positions})
+    assert len(positions) == len(before["segments"]) + 1
+
+    # A part splits again; the next free id is taken, and the speakers default to the segment's.
+    again = _split(api, base, "seg-0002", base_revision=body["revision"], at_word=5)
+    assert again.status_code == 200, again.text
+    segments = again.json()["segments"]
+    assert [s["id"] for s in segments[1:4]] == ["seg-0002", "seg-0002-3", "seg-0002-2"]
+    assert [s["speaker_id"] for s in segments[1:4]] == ["S2", "S2", "S3"]
+
+
+def test_split_segment_refusals(owned: dict[str, Any], services: Services):
+    api, base, tid = owned["api"], owned["base"], owned["tid"]
+    current = api.get(base, params={"include": "words"}).json()
+    revision, size = current["revision"], len(current["segments"][0]["words"])
+
+    assert _split(api, base, "seg-9999", base_revision=revision, at_word=1).status_code == 404
+    stale = _split(api, base, "seg-0001", base_revision=revision + 1, at_word=1)
+    assert (stale.status_code, stale.json()["code"]) == (409, "transcript_changed")
+    for body in (
+        {"at_word": 0},
+        {"at_word": size},
+        {"at_word": 1, "first_speaker_id": "S9"},
+        {"at_word": 1, "second_speaker_id": "S9"},
+    ):
+        refused = _split(api, base, "seg-0001", base_revision=revision, **body)
+        assert refused.status_code == 422, body
+    # A corrected text discards the words: that segment can no longer be split.
+    assert api.patch(f"{base}/segments/seg-0001", json={"text": "Texto corrigido."}).status_code == 200
+    no_words = _split(api, base, "seg-0001", base_revision=revision + 1, at_word=1)
+    assert no_words.status_code == 422
+    assert no_words.json()["errors"][0]["field"] == "at_word"
+    # Nothing was written by any refusal.
+    assert api.get(base).json()["revision"] == revision + 1
+    count = _sql(services, "SELECT count(*) FROM segments WHERE transcript_id = :t", t=tid)
+    assert count == [(len(current["segments"]),)]

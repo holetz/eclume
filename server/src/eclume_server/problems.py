@@ -63,6 +63,7 @@ CODES: dict[str, str] = {
     "rewrite_unavailable": "Rewrite unavailable",
     "rewrite_failed": "Rewrite failed",
     "shortcut_taken": "Shortcut already taken",
+    "transcript_changed": "Transcript changed",
     "error": "HTTP error",
 }
 
