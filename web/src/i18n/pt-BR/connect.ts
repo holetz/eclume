@@ -46,7 +46,7 @@ const connect: Catalog<typeof en> = {
     caTitle: 'O Claude Code precisa confiar na CA deste servidor',
     caText:
       'Este servidor usa uma CA própria. Baixe <root>a raiz</root>, ponha o caminho completo dela em <code>NODE_EXTRA_CA_CERTS</code>, no <code>env</code> de <code>~/.claude/settings.json</code>, e reinicie o Claude Code.',
-    caPath: '/caminho/completo/eclume-root.crt',
+    caPath: '/caminho/completo/eclume-root-mcp.crt',
     certificate: 'O computador do assistente precisa confiar no certificado deste servidor.',
     certificateLink: 'Como instalar o certificado',
     another: 'Criar outro token',

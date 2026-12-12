@@ -129,7 +129,7 @@ function CreatedToken({
               <Trans
                 t={t}
                 i18nKey="mcp.caText"
-                components={{ root: <a href="/downloads/eclume-root.crt" download />, code: <code /> }}
+                components={{ root: <a href="/downloads/eclume-root-mcp.crt" download />, code: <code /> }}
               />
             </span>
             <CopyValue value={`"env": { "NODE_EXTRA_CA_CERTS": "${t('mcp.caPath')}" }`} />
