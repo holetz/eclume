@@ -345,6 +345,10 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
 - **Every change** bumps `info.version` (and `schema_version` if it touches the transcript),
   updates the fixtures, regenerates the bundle and passes `uv run pytest contracts/tests`, which CI
   runs in the `contracts` job together with the mock smoke test.
+- **`info.version` has a second copy in the server.** `CONTRACT_VERSION` in
+  `server/src/eclume_server/contract.py` must equal the contract's `info.version` in the same
+  change; `server/tests/test_auth.py` and `server/tests/test_server_info.py` read it and go red on a
+  bump that leaves it behind.
 - **Its own line.** `info.version` does not follow the product version nor the apps' versions
   ([versionamento.md](../code/versionamento.md)): each entry of the product's `CHANGELOG.md` cites
   the contract version it carries, and the versions of the compatible apps.
