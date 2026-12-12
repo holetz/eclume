@@ -509,6 +509,13 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   timestamps — the WhisperX aligner places the words, as in batched. A window whose output fails a
   check (a repetition loop, a low log-probability) is decoded again at the next temperature. The
   account's `vocabulary` goes as the call's `hotwords`, and the pipeline's options stay untouched.
+  With a `vocabulary`, the engine then reads the segments for two signs of a hint gone wrong: a
+  segment that repeats one word of a hint term 3 or more times back to back (a name the audio does
+  not hold), and a segment that stops short of the end of a sentence before 10 s or more with no
+  segment. The window (from the invented segment, or from the unfinished one, to the next segment
+  or the end of the audio) is decoded again once, without `hotwords`, with the same parameters and
+  `clip_timestamps`; the invented segments are replaced and the new ones are placed by start time
+  (`hint_hallucination_redecoded`, holetz/eclume#492). A window with no speech stays empty.
   Progress comes from each segment's end over the audio's duration, inside the `asr` band. There is
   no batch to halve: an OOM unloads and goes straight to the fallback model (`fallback_medium`,
   never `batch_size_reduced`); an OOM on the fallback fails with `out_of_memory`. Alignment,
@@ -561,7 +568,7 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | `realtime_factor` | `processing_ms / duration_ms` |
 | `peak_vram_mb` | VRAM peak above the baseline before the job (NVML), or `null` |
 | `align_model`, `diarization_model`, `embedding_model` | the models used; `null` when the step did not run |
-| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`, `rendition_failed`) |
+| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hint_hallucination_redecoded`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`, `rendition_failed`) |
 | `vocabulary` | `{terms, sha256}` when the job received a `vocabulary`: how many terms went as hotwords and the SHA-256 (hex) of the terms joined by `\n` in the order received, UTF-8; `null` without one (holetz/eclume#473). Never the terms themselves |
 | `correction` | written by the **server**, not the worker, into the job row of the revision after `detect_agenda_type` settles the type (holetz/eclume#473): `{glossary_terms, people_terms, sha256, threshold, corrected, agenda_type_id}` — the counts of the correction vocabulary (the type's `glossary`, then the account's people names by `sort_name`, deduplicated case-insensitively), the SHA-256 of those terms joined by `\n` in that order, the score threshold, the spans rewritten and the type applied — or `{"error": "<exception class>"}` when the step failed. Absent on jobs whose chain did not reach the step |
 | `rendition` | the listening rendition (holetz/eclume#481): `{state: done, key, ms, duration_ms, lufs, true_peak_db, bitrate_kbps, turns, gained_turns, max_gain_db, split, highpass}` (`highpass` is `shared` or `added`), `{state: skipped, reason: preprocess_fallback}`, or `{state: failed, error}` with the warning `rendition_failed` |
