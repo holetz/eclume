@@ -46,6 +46,7 @@ const codes = {
   rewrite_unavailable: 'The rewrite is unavailable. Ask the administration to set up its provider.',
   rewrite_failed: 'The rewrite failed. Try again.',
   shortcut_taken: 'Another template already uses this shortcut.',
+  transcript_changed: 'The transcript changed in the meantime. Choose the split point again.',
   error: 'Something went wrong.',
 } as const satisfies Record<ProblemCode, string>
 

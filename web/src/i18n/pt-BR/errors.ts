@@ -45,6 +45,7 @@ const errors: Catalog<typeof en> = {
     rewrite_unavailable: 'A reescrita está indisponível. Peça à administração que configure o provedor.',
     rewrite_failed: 'A reescrita falhou. Tente de novo.',
     shortcut_taken: 'Outro modelo já usa este atalho.',
+    transcript_changed: 'A transcrição mudou nesse meio-tempo. Escolha de novo onde dividir.',
     error: 'Algo deu errado.',
   },
   validation: {
