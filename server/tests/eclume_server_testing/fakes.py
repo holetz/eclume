@@ -2,7 +2,8 @@
 
 The fake GPU worker fulfils the GPU side of the job contract with the fixture transcript: it publishes
 `recordings/{id}/r{revision}/transcript.raw.json` (the 3-speaker fixture without `person`/
-`suggestions`, with `Locutor N` labels) and, when asked, `speaker_embeddings.json`; it writes the progress
+`suggestions`, with `Locutor N` labels), the listening rendition `listening.ogg` (`LISTENING_AUDIO`,
+reported in `engine_info.rendition`) and, when asked, `speaker_embeddings.json`; it writes the progress
 with the revision and enqueues `ingest_transcript` (or `transcription_failed`) on `eclume:default` with the
 `_job_id` of the revision. `legacy=True` plays the old worker: keys without revision, progress without
 `revision` and return without `_job_id`. The embeddings have 256
@@ -58,6 +59,8 @@ def voice(seed: int, *, jitter: float = 0.0, jitter_seed: int = 0) -> list[float
 
 
 DEFAULT_VOICES = {f"S{i}": voice(i) for i in (1, 2, 3)}
+# The bytes of the fake listening rendition: distinct from any uploaded audio.
+LISTENING_AUDIO = b"OggS-listening-rendition-" * 40
 ENGINE_INFO = {
     "engine": "whisperx-local",
     "model": "large-v3-turbo",
@@ -136,6 +139,8 @@ async def fake_transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str
         await _put_json(storage, embeddings_key, document)
     # The job started on the worker a moment ago, before the ingestion.
     info = dict(ENGINE_INFO) | {"started_at": (datetime.now(UTC) - timedelta(seconds=5)).isoformat()}
+    if not legacy:
+        info["rendition"] = await _rendition(storage, recording_id, prefix, ctx.get("rendition", "done"))
     if "preprocess" in options:
         # The preprocessing done as the settings asked; `preprocess_fallback` simulates the fallback.
         failed = ctx.get("preprocess_fallback", False)
@@ -165,6 +170,21 @@ async def fake_transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str
     return "ok"
 
 
+async def _rendition(storage: Storage, recording_id: str, prefix: str, outcome: str) -> dict[str, Any]:
+    """The rendition the fake worker reports: `done` (stored), `skipped`, or `foreign` (a key off the job revision's prefix)."""
+    if outcome == "skipped":
+        return {"state": "skipped", "reason": "preprocess_fallback"}
+    key = f"{prefix}listening.ogg" if outcome == "done" else f"{artifacts_prefix(recording_id)}r0/listening.ogg"
+    await asyncio.to_thread(
+        storage._s3.put_object,  # noqa: SLF001 — the real worker writes through its own S3 client
+        Bucket=storage.bucket,
+        Key=key,
+        Body=LISTENING_AUDIO,
+        ContentType="audio/ogg; codecs=opus",
+    )
+    return {"state": "done", "key": key, "ms": 900, "duration_ms": 166_000, "lufs": -16.2, "true_peak_db": -1.8}
+
+
 async def _gpu_startup(ctx: dict[str, Any]) -> None:
     ctx["storage"] = Storage(ctx["settings"])
 
@@ -179,8 +199,9 @@ def run_gpu(
     """Drains `eclume:gpu` with the fake `transcribe`; returns the calls received.
 
     `behavior` tunes the fake: `fail_stage` and `failure` (code, message) on failure,
-    `preprocess_fallback` for the preprocessing chain fallen back to the format only, and `legacy`
-    for the GPU worker from before the revision in the returns.
+    `preprocess_fallback` for the preprocessing chain fallen back to the format only, `rendition`
+    (`done`, the default; `skipped`; `foreign`, a key outside the revision's prefix) and `legacy`
+    for the GPU worker from before the revision in the returns (and the rendition).
     """
     calls: list[tuple[str, str, dict[str, Any]]] = []
     ctx: dict[str, Any] = {"settings": settings, "fail": fail, "calls": calls, "voices": voices, **behavior}
