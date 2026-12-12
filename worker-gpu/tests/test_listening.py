@@ -1,24 +1,41 @@
-"""The listening rendition: the gain plan on synthetic levels and turns."""
+"""The listening rendition: the gain plan on synthetic levels and turns, and the render with ffmpeg.
+
+The render tests use synthetic `lavfi` audio and skip without ffmpeg on PATH.
+"""
 
 from __future__ import annotations
 
 import itertools
+import math
+import shutil
+import subprocess
+from typing import TYPE_CHECKING
 
 import pytest
 
 from eclume_engines import Turn
 from eclume_worker.listening import (
+    BITRATE_KBPS,
+    FRAME_MS,
     MAX_GAIN_DB,
     RAMP_MS,
     STEP_MS,
+    TARGET_LUFS,
     GainPlan,
+    RenditionError,
     Span,
     TurnGain,
+    band_levels,
     envelope,
     map_turns,
+    measure,
     noise_gate,
     plan_gains,
+    render,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 NOISE_DB = -60.0
 
@@ -111,3 +128,124 @@ def test_where_turns_overlap_the_smaller_gain_wins():
     assert gains[500 // STEP_MS] == pytest.approx(8.0)
     assert gains[1500 // STEP_MS] == pytest.approx(2.0)
     assert gains[2500 // STEP_MS] == pytest.approx(2.0)
+
+
+# -- the render, with the real ffmpeg over synthetic audio -------------------------------------
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg on PATH")
+
+# Two speech-band "speakers" over hiss, on a 12 s timeline: A (500 Hz) and B (1 kHz, 7 dB down)
+# alternate, then one B turn 20 dB below A, then a turn with only the hiss, then hiss outside turns.
+TWO_SPEAKERS = (
+    "sine=f=500:r=16000:d=2,volume=-14dB[a1];sine=f=1000:r=16000:d=2,volume=-21dB[b1];"
+    "sine=f=500:r=16000:d=2,volume=-14dB[a2];sine=f=1000:r=16000:d=2,volume=-21dB[b2];"
+    "sine=f=1000:r=16000:d=1,volume=-34dB[b3];anullsrc=r=16000:cl=mono:d=3[s];"
+    "[a1][b1][a2][b2][b3][s]concat=n=6:v=0:a=1[v];anoisesrc=r=16000:c=white:a=0.001:d=12[n];"
+    "[v][n]amerge=inputs=2,pan=mono|c0=c0+c1"
+)
+TURNS = [
+    Turn(0.0, 2.0, "SPEAKER_00"),
+    Turn(2.0, 4.0, "SPEAKER_01"),
+    Turn(4.0, 6.0, "SPEAKER_00"),
+    Turn(6.0, 8.0, "SPEAKER_01"),
+    Turn(8.0, 9.0, "SPEAKER_01"),
+    Turn(9.0, 10.5, "SPEAKER_01"),
+]
+SHARED_HIGHPASS = [{"step": "highpass", "state": "done", "params": {"frequency_hz": 80, "poles": 2}}]
+# Turn interiors, clear of the ramps.
+A_MS, B_MS, QUIET_MS, NOISE_MS = (4300, 5700), (6300, 7700), (8300, 8700), (9300, 10200)
+
+
+def _make_wav(path: Path, graph: str) -> Path:
+    subprocess.run(  # noqa: S603
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-filter_complex", graph, "-c:a", "pcm_s16le", str(path)],  # noqa: S607
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def _window(levels: list[float], window: tuple[int, int]) -> float:
+    frames = levels[window[0] // FRAME_MS : window[1] // FRAME_MS]
+    return 10 * math.log10(sum(10 ** (level / 10) for level in frames) / len(frames))
+
+
+def _relative(levels: list[float]) -> dict[str, float]:
+    """Each window's level relative to speaker A's turn."""
+    a = _window(levels, A_MS)
+    return {name: _window(levels, ms) - a for name, ms in (("b", B_MS), ("quiet", QUIET_MS), ("noise", NOISE_MS))}
+
+
+@needs_ffmpeg
+def test_the_rendition_levels_the_speakers_and_keeps_the_timeline(tmp_path: Path):
+    full = _make_wav(tmp_path / "full.0.wav", TWO_SPEAKERS)
+    target = tmp_path / "listening.ogg"
+    record = render([full], TURNS, [(0, 0)], SHARED_HIGHPASS, target, duration_ms=12_000)
+
+    before = _relative(band_levels(full, timeout=60))
+    after = _relative(band_levels(target, "ogg", timeout=60))
+    assert before["b"] == pytest.approx(-7.0, abs=0.5)
+    # The speaker gap closes.
+    assert abs(after["b"]) <= 1.0
+    # A turn 20 dB down is lifted by exactly the cap.
+    assert before["quiet"] == pytest.approx(-20.0, abs=0.5)
+    assert after["quiet"] - before["quiet"] == pytest.approx(MAX_GAIN_DB, abs=0.5)
+    # The noise-only turn keeps its level.
+    assert after["noise"] == pytest.approx(before["noise"], abs=1.0)
+
+    out = measure(target, timeout=60)
+    assert out["lufs"] == pytest.approx(TARGET_LUFS, abs=1.0)
+    assert out["true_peak_db"] <= -1.0
+    # The original's timeline: no trim, no compaction, within one 20 ms Opus frame.
+    assert abs(out["duration_ms"] - 12_000) <= 20
+    assert record == {
+        "ms": record["ms"],
+        "duration_ms": out["duration_ms"],
+        "lufs": pytest.approx(out["lufs"], abs=0.1),
+        "true_peak_db": pytest.approx(out["true_peak_db"], abs=0.1),
+        "bitrate_kbps": BITRATE_KBPS,
+        "turns": 6,
+        "gained_turns": 3,
+        "max_gain_db": MAX_GAIN_DB,
+        "split": False,
+        "highpass": "shared",
+    }
+
+
+@needs_ffmpeg
+def test_measure_reports_each_speakers_level(tmp_path: Path):
+    full = _make_wav(tmp_path / "full.0.wav", TWO_SPEAKERS)
+    spans = map_turns(TURNS[:4], [(0, 0)])
+    speakers = measure(full, "wav", spans, timeout=60)["speakers"]
+    assert speakers["SPEAKER_00"] - speakers["SPEAKER_01"] == pytest.approx(7.0, abs=0.5)
+
+
+@needs_ffmpeg
+def test_without_turns_the_rendition_is_only_normalized_and_adds_the_highpass(tmp_path: Path):
+    full = _make_wav(tmp_path / "full.0.wav", TWO_SPEAKERS)
+    target = tmp_path / "listening.ogg"
+    record = render([full], [], [(0, 0)], [{"step": "highpass", "state": "skipped"}], target, duration_ms=12_000)
+    assert (record["turns"], record["gained_turns"], record["max_gain_db"]) == (0, 0, 0.0)
+    assert record["highpass"] == "added"
+    assert record["lufs"] == pytest.approx(TARGET_LUFS, abs=1.0)
+    # The speaker gap stays.
+    assert _relative(band_levels(target, "ogg", timeout=60))["b"] == pytest.approx(-7.0, abs=1.0)
+
+
+@needs_ffmpeg
+def test_split_channels_mix_to_mono_without_per_turn_gain(tmp_path: Path):
+    left = _make_wav(tmp_path / "full.0.wav", "sine=f=500:r=16000:d=3,volume=-14dB")
+    right = _make_wav(tmp_path / "full.1.wav", "sine=f=1000:r=16000:d=3,volume=-21dB")
+    target = tmp_path / "listening.ogg"
+    record = render([left, right], TURNS, [(0, 0)], SHARED_HIGHPASS, target, duration_ms=3000)
+    assert (record["split"], record["turns"], record["gained_turns"]) == (True, 0, 0)
+    assert record["lufs"] == pytest.approx(TARGET_LUFS, abs=1.0)
+    assert abs(record["duration_ms"] - 3000) <= 20
+
+
+@needs_ffmpeg
+def test_an_undecodable_source_raises(tmp_path: Path):
+    broken = tmp_path / "full.0.wav"
+    broken.write_bytes(b"RIFF\x00\x00\x00\x00WAVEnot audio")
+    with pytest.raises(RenditionError):
+        render([broken], [], [(0, 0)], SHARED_HIGHPASS, tmp_path / "listening.ogg", duration_ms=1000)

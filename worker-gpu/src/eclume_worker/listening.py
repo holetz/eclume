@@ -13,15 +13,33 @@ per-sample work. Contract in docs/standards/api/jobs-transcricao.md.
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import statistics
+import time
+import wave
+from array import array
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from eclume_worker.preprocess import SAMPLE_RATE, _input, _run, _tail, _timeout, highpass_filter, probe
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
+    from pathlib import Path
 
     from eclume_engines import Turn
+
+CONTENT_TYPE = "audio/ogg; codecs=opus"
+BITRATE_KBPS = 32
+TARGET_LUFS = -16.0
+TRUE_PEAK_DB = -1.5
+LRA = 11.0
+# Added only when the shared chain recorded no high-pass of its own.
+HIGHPASS_HZ = 90.0
+# The speech band the levels are measured in.
+SPEECH_BAND_HZ = (150, 4000)
 
 # Levels are speech-band energies of frames this long.
 FRAME_MS = 100
@@ -34,6 +52,13 @@ NOISE_PERCENTILE = 0.10
 GATE_DB = 6.0
 # The level of a frame with no energy at all.
 SILENT_DB = -120.0
+
+_RMS_LEVEL = re.compile(r"lavfi\.astats\.Overall\.RMS_level=(\S+)")
+_JSON = re.compile(r"\{[^{}]*\}")
+
+
+class RenditionError(Exception):
+    """An ffmpeg step of the rendition failed; the job records it and plays the original."""
 
 
 @dataclass(frozen=True)
@@ -128,7 +153,8 @@ def plan_gains(levels: Sequence[float], spans: Sequence[Span]) -> GainPlan:
     planned = []
     for span in spans:
         level = span_level(levels, span, gate)
-        gain = 0.0 if level is None or target is None else min(target - level, MAX_GAIN_DB)
+        # Rounded to 0.1 dB: below that a gain is no change, and no turn counts as gained for it.
+        gain = 0.0 if level is None or target is None else round(min(target - level, MAX_GAIN_DB), 1) + 0.0
         planned.append(TurnGain(span, level, gain))
     return GainPlan(gate, target, planned)
 
@@ -155,3 +181,163 @@ def envelope(plan: GainPlan, total_ms: int) -> list[float]:
         sums.append(sums[-1] + value)
     width = 2 * half + 1
     return [(sums[index + width] - sums[index]) / width for index in range(count)]
+
+
+# -- ffmpeg ---------------------------------------------------------------------------------
+
+
+def _level(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        return SILENT_DB
+    return value if math.isfinite(value) else SILENT_DB
+
+
+def band_levels(path: Path, fmt: str = "wav", *, timeout: float) -> list[float]:
+    """The speech-band level (dBFS) of each `FRAME_MS` frame of `path`, from the start."""
+    low, high = SPEECH_BAND_HZ
+    frame = SAMPLE_RATE * FRAME_MS // 1000
+    result = _run(
+        *_input(path, fmt),
+        "-af",
+        f"aresample={SAMPLE_RATE},aformat=channel_layouts=mono,highpass=f={low},lowpass=f={high},"
+        f"asetnsamples=n={frame}:p=0,astats=metadata=1:reset=1,"
+        "ametadata=print:key=lavfi.astats.Overall.RMS_level",
+        "-f",
+        "null",
+        "-",
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        msg = f"speech-band levels: {_tail(result.stderr)}"
+        raise RenditionError(msg)
+    return [_level(value) for value in _RMS_LEVEL.findall(result.stderr)]
+
+
+def _loudnorm_stats(stderr: str) -> dict[str, str]:
+    blocks = _JSON.findall(stderr)
+    if not blocks:
+        msg = f"loudnorm printed no measurement: {_tail(stderr)}"
+        raise RenditionError(msg)
+    return json.loads(blocks[-1])
+
+
+def _loudnorm(measured: dict[str, str] | None = None) -> str:
+    base = f"loudnorm=I={TARGET_LUFS:g}:TP={TRUE_PEAK_DB:g}:LRA={LRA:g}"
+    if measured is None:
+        return f"{base}:print_format=json"
+    # The second pass, linear where the measured file allows it: one gain, the levels between turns kept.
+    return (
+        f"{base}:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
+        f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
+        f":offset={measured['target_offset']}:linear=true:print_format=json"
+    )
+
+
+def measure(path: Path, fmt: str = "ogg", spans: Sequence[Span] = (), *, timeout: float) -> dict[str, Any]:
+    """Integrated loudness, true peak, duration and, given spans, each speaker's speech-band level."""
+    result = _run(*_input(path, fmt), "-af", _loudnorm(), "-f", "null", "-", timeout=timeout)
+    if result.returncode != 0:
+        msg = f"loudness measurement: {_tail(result.stderr)}"
+        raise RenditionError(msg)
+    stats = _loudnorm_stats(result.stderr)
+    _, duration_ms = probe(path, fmt)
+    measured: dict[str, Any] = {
+        "lufs": float(stats["input_i"]),
+        "true_peak_db": float(stats["input_tp"]),
+        "duration_ms": duration_ms,
+    }
+    if spans:
+        levels = band_levels(path, fmt, timeout=timeout)
+        measured["speakers"] = speaker_levels(levels, spans, noise_gate(levels))
+    return measured
+
+
+def _write_envelope(gains_db: Sequence[float], target: Path) -> None:
+    """The envelope as raw float32 linear factors at 100 Hz, padded one second past the audio."""
+    factors = array("f", (10 ** (gain / 20) for gain in gains_db))
+    factors.extend([factors[-1] if factors else 1.0] * (1000 // STEP_MS))
+    target.write_bytes(factors.tobytes())
+
+
+def _wav_ms(path: Path) -> int:
+    try:
+        with wave.open(str(path)) as audio:
+            return round(audio.getnframes() * 1000 / audio.getframerate())
+    except (OSError, EOFError, wave.Error) as exc:
+        msg = f"the processed audio does not open: {exc}"
+        raise RenditionError(msg) from exc
+
+
+def render(  # noqa: PLR0913 — the shared stage's outputs, the turns and where to write
+    full_paths: Sequence[Path],
+    turns: Sequence[Turn],
+    pieces: Sequence[tuple[int, int]],
+    steps: Sequence[dict[str, Any]],
+    target: Path,
+    *,
+    duration_ms: int | None = None,
+) -> dict[str, Any]:
+    """Render the listening rendition into `target` (mono Opus in Ogg) and return its record.
+
+    One processed file: the per-turn gain from `turns` (processed timeline, s, mapped through
+    `pieces`). Two (split channels): a mono mix, with no per-turn gain, since each channel was
+    already normalized on its own. Either way the high-pass the shared steps did not record, then a
+    two-pass `loudnorm`. `RenditionError` on any ffmpeg failure.
+    """
+    started = time.monotonic()
+    timeout = _timeout(duration_ms)
+    split = len(full_paths) > 1
+    inputs = [arg for path in full_paths for arg in _input(path, "wav")]
+    if split:
+        graph = f"{''.join(f'[{n}:a]' for n in range(len(full_paths)))}amerge=inputs={len(full_paths)},"
+        graph += "pan=mono|c0=" + "+".join(f"c{n}" for n in range(len(full_paths)))
+        plan = GainPlan(SILENT_DB, None, [])
+    else:
+        graph = "[0:a]aformat=sample_fmts=flt:channel_layouts=mono"
+        total_ms = _wav_ms(full_paths[0])
+        spans = map_turns(turns, pieces)
+        levels = band_levels(full_paths[0], timeout=timeout) if spans else []
+        plan = plan_gains(levels, spans)
+        if plan.gained_turns:
+            envelope_path = target.with_name(target.stem + ".envelope.f32")
+            _write_envelope(envelope(plan, total_ms), envelope_path)
+            rate = 1000 // STEP_MS
+            inputs += ["-protocol_whitelist", "file", "-f", "f32le", "-ar", str(rate), "-ac", "1"]
+            inputs += ["-i", f"file:{envelope_path}"]
+            graph += f"[a];[1:a]aresample={SAMPLE_RATE},aformat=sample_fmts=flt:channel_layouts=mono[e];[a][e]amultiply"
+    shared = any(step.get("step") == "highpass" and step.get("state") == "done" for step in steps)
+    if not shared:
+        graph += "," + highpass_filter(HIGHPASS_HZ)
+    first = _run(*inputs, "-filter_complex", f"{graph},{_loudnorm()}", "-f", "null", "-", timeout=timeout)
+    if first.returncode != 0:
+        msg = f"rendition, first pass: {_tail(first.stderr)}"
+        raise RenditionError(msg)
+    measured = _loudnorm_stats(first.stderr)
+    encode = ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "libopus", "-b:a", f"{BITRATE_KBPS}k", "-f", "ogg"]
+    second = _run(
+        "-y",
+        *inputs,
+        "-filter_complex",
+        f"{graph},{_loudnorm(measured)},aresample={SAMPLE_RATE}",
+        *encode,
+        f"file:{target}",
+        timeout=timeout,
+    )
+    if second.returncode != 0:
+        msg = f"rendition, encode: {_tail(second.stderr)}"
+        raise RenditionError(msg)
+    out = measure(target, timeout=timeout)
+    return {
+        "ms": round((time.monotonic() - started) * 1000),
+        "duration_ms": out["duration_ms"],
+        "lufs": round(out["lufs"], 1),
+        "true_peak_db": round(out["true_peak_db"], 1),
+        "bitrate_kbps": BITRATE_KBPS,
+        "turns": len(plan.turns),
+        "gained_turns": plan.gained_turns,
+        "max_gain_db": round(plan.max_gain_db, 1),
+        "split": split,
+        "highpass": "shared" if shared else "added",
+    }
