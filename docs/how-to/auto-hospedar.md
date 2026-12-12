@@ -67,8 +67,10 @@ docker context create my-server --docker "host=ssh://user@server"
 docker --context my-server info
 ```
 
-The deploy scripts have no default context: pass `--context my-server` or export
-`ECLUME_DOCKER_CONTEXT=my-server`. Without that, they refuse, saying what is missing.
+The deploy scripts have no default context: pass `--context my-server`, export
+`ECLUME_DOCKER_CONTEXT=my-server`, or run `git config eclume.gateContext my-server` once per clone
+(that order; see [`deploy/context-lib.sh`](../../deploy/context-lib.sh)). Without any of them, they
+refuse, saying what is missing.
 
 ## 2. `deploy/.env.prod`
 
