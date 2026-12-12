@@ -217,3 +217,32 @@ def test_cli_topology(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
     assert "image\tweb\tweb" in output
     assert "app\tworker-agents" in output
     assert not [line for line in output if line.startswith(("app\tcaddy", "app\tmdns", "app\tpostgres"))]
+
+
+def _compose_with_acl(acl: str) -> dict[str, object]:
+    return {
+        "services": {"redis": {"configs": [{"source": "redis-conf"}]}, "server": {}},
+        "configs": {"redis-conf": {"content": acl}},
+    }
+
+
+def test_config_hash_changes_with_the_config_content_only() -> None:
+    """A changed ACL changes the hash (so the label recreates Redis); the same content does not."""
+    before = lib.config_hash(_compose_with_acl("user eclume-gpu on"), "redis")
+    after = lib.config_hash(_compose_with_acl("user eclume-gpu on &eclume:gpu:dictation*"), "redis")
+    assert before
+    assert before == lib.config_hash(_compose_with_acl("user eclume-gpu on"), "redis")
+    assert before != after
+
+
+def test_config_hash_is_empty_for_a_service_without_configs() -> None:
+    """No mounted config, no hash."""
+    assert lib.config_hash(_compose_with_acl("x"), "server") == ""
+
+
+def test_cli_config_hash(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The subcommand prints the service's hash."""
+    compose = tmp_path / "compose.json"
+    compose.write_text(json.dumps(_compose_with_acl("x")), encoding="utf-8")
+    assert lib.main(["config-hash", str(compose), "redis"]) == 0
+    assert capsys.readouterr().out.strip() == lib.config_hash(_compose_with_acl("x"), "redis")
