@@ -76,10 +76,10 @@ def test_a_multi_word_term_matches_a_multi_word_span():
 
 
 def test_a_multi_word_term_matches_a_span_of_another_length():
-    assert _rewrites("falei com Quelmiratusk ontem", "Quelmira Tusk", "Bia Souza") == [
+    assert _rewrites("falei com Quelmiratusk ontem", "Quelmira Tusk", "Brelna Oskvar") == [
         ("Quelmiratusk", "Quelmira Tusk")
     ]
-    assert _rewrites("o projeto Zor Vanta começou", "Zorvanta", "Bia Souza") == [("Zor Vanta", "Zorvanta")]
+    assert _rewrites("o projeto Zor Vanta começou", "Zorvanta", "Brelna Oskvar") == [("Zor Vanta", "Zorvanta")]
 
 
 def test_below_the_threshold_nothing_is_rewritten():
@@ -144,7 +144,7 @@ def test_equal_word_counts_swap_each_text_and_keep_the_timing():
 
 def test_unequal_word_counts_merge_into_one_entry():
     words = _words("o projeto Zor Vanta começou")
-    text, fixed, _ = _correct("o projeto Zor Vanta começou", words, "Zorvanta", "Bia Souza")
+    text, fixed, _ = _correct("o projeto Zor Vanta começou", words, "Zorvanta", "Brelna Oskvar")
     assert text == "o projeto Zorvanta começou"
     assert fixed[2] == {
         "text": "Zorvanta",
@@ -167,7 +167,7 @@ def test_a_split_term_becomes_one_entry_per_word_only_when_counts_match():
 
 def test_punctuation_around_the_span_survives():
     sentence = "fomos a (Zor Vanta), cedo"
-    text, fixed, _ = _correct(sentence, _words(sentence), "Zorvanta", "Bia Souza")
+    text, fixed, _ = _correct(sentence, _words(sentence), "Zorvanta", "Brelna Oskvar")
     assert text == "fomos a (Zorvanta), cedo"
     assert fixed[2]["text"] == "(Zorvanta),"
     assert fixed[2]["original"] == "(Zor Vanta),"
@@ -175,7 +175,7 @@ def test_punctuation_around_the_span_survives():
 
 def test_a_confidence_absent_on_every_word_stays_absent():
     words = [{"text": "Zor", "start_ms": 0, "end_ms": 90}, {"text": "Vanta", "start_ms": 100, "end_ms": None}]
-    _, fixed, _ = _correct("Zor Vanta", words, "Zorvanta", "Bia Souza")
+    _, fixed, _ = _correct("Zor Vanta", words, "Zorvanta", "Brelna Oskvar")
     assert fixed == [{"text": "Zorvanta", "start_ms": 0, "end_ms": None, "original": "Zor Vanta"}]
 
 
@@ -190,7 +190,7 @@ def test_several_spans_in_one_segment_follow_the_text_forward():
 def test_a_span_not_found_in_the_text_is_skipped_whole():
     # The text drifted from the words (a different spacing): neither is partly rewritten.
     words = _words("fomos a Zor Vanta cedo")
-    assert _correct("fomos a Zor  Vanta cedo", words, "Zorvanta", "Bia Souza") is None
+    assert _correct("fomos a Zor  Vanta cedo", words, "Zorvanta", "Brelna Oskvar") is None
 
 
 def test_a_span_is_matched_as_whole_words_in_the_text():
