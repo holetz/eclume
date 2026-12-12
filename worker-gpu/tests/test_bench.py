@@ -40,7 +40,8 @@ class FakeEngine:
             language="pt",
             duration_s=3600.0,
             segments=self.segments,
-            batch_size=16,
+            batch_size=None if options.decoding == "sequential" else 16,
+            decoding=options.decoding,
             peak_vram_mb=3100,
             warnings=["diarization_skipped_no_token"],
         )
@@ -109,6 +110,49 @@ def test_benchmark_measures_wer_and_cer_against_the_reference(tmp_path: Path):
     assert report["quality"]["cer"]["rate"] == round(5 / 7, 4)
 
 
+@pytest.mark.parametrize(("argv", "expected"), [([], "batched"), (["--decoding", "sequential"], "sequential")])
+def test_decoding_switch_reaches_the_engine_and_the_report(tmp_path: Path, argv: list[str], expected: str):
+    audio = tmp_path / "bench.ogg"
+    audio.write_bytes(b"OggS")
+    engines: list[FakeEngine] = []
+
+    def factory(name: str, **kwargs: Any) -> FakeEngine:
+        engines.append(FakeEngine(**kwargs))
+        return engines[-1]
+
+    report = run(parse_args([str(audio), "--no-diarize", *argv]), factory=factory, vad=_vad)
+
+    assert engines[0].options is not None
+    assert engines[0].options.decoding == expected
+    assert report["decoding"] == expected
+
+
+def test_decoding_refuses_an_unknown_mode(tmp_path: Path):
+    with pytest.raises(SystemExit) as excinfo:
+        parse_args([str(tmp_path / "a.ogg"), "--decoding", "hybrid"])
+    assert excinfo.value.code == 2
+
+
+def test_settings_file_carries_the_decoding(tmp_path: Path):
+    audio = tmp_path / "bench.ogg"
+    audio.write_bytes(b"OggS")
+    engines: list[FakeEngine] = []
+
+    def factory(name: str, **kwargs: Any) -> FakeEngine:
+        engines.append(FakeEngine(**kwargs))
+        return engines[-1]
+
+    def fake_preprocess(src: Path, workdir: Path, config: Any, model: Any) -> PreprocessResult:
+        return PreprocessResult([audio], 0, 1, split=False, fallback=False, steps=[])
+
+    setting = _setting(tmp_path, decoding="sequential")
+    report = run(
+        parse_args([str(audio), "--settings", str(setting)]), factory=factory, preprocess_fn=fake_preprocess, vad=_vad
+    )
+    assert report["decoding"] == "sequential"
+    assert report["setting"]["options"]["decoding"] == "sequential"
+
+
 PRODUCTION = Path(__file__).parent / "fixtures" / "noisy-set" / "production.json"
 
 
@@ -153,7 +197,8 @@ def test_settings_run_the_engine_on_the_preprocessed_audio_and_echo_what_ran(tmp
 
 
 @pytest.mark.parametrize(
-    "flag", ["--model=x", "--compute-type=int8", "--batch-size=4", "--no-diarize", "--no-embeddings"]
+    "flag",
+    ["--model=x", "--compute-type=int8", "--batch-size=4", "--no-diarize", "--no-embeddings", "--decoding=batched"],
 )
 def test_the_per_option_flags_are_refused_beside_settings(flag: str, tmp_path: Path):
     with pytest.raises(SystemExit) as excinfo:

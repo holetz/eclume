@@ -23,6 +23,10 @@ edit counts; the uncovered share is summed seconds over summed reference seconds
 report echoes the effective engine options and the preprocessing that ran, since unknown keys are
 ignored and a typo must not pass as "no change". `tests/fixtures/noisy-set/production.json` is the
 production-equivalent baseline.
+
+`--decoding sequential` decodes with faster-whisper's own `transcribe` instead of the batched pass
+(default `batched`), so both modes run on the same file and model; the report carries the
+`decoding` that ran. With `--settings`, the file's `decoding` key is the switch.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from eclume_engines import EngineOptions, get_engine
+from eclume_engines.base import BATCHED, DECODING_MODES
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.vram import VramMonitor
 from eclume_worker.coverage import silero_intervals, uncovered_speech, word_spans
@@ -58,7 +63,7 @@ if TYPE_CHECKING:
     from eclume_worker.preprocess import PreprocessResult
 
 
-_OPTION_FLAGS = ("model", "compute_type", "batch_size", "no_diarize", "no_embeddings")
+_OPTION_FLAGS = ("model", "compute_type", "batch_size", "no_diarize", "no_embeddings", "decoding")
 
 
 class SettingError(Exception):
@@ -77,6 +82,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, help="fixed initial ASR batch (default: from the free VRAM)")
     parser.add_argument("--no-diarize", action="store_true")
     parser.add_argument("--no-embeddings", action="store_true")
+    parser.add_argument("--decoding", choices=DECODING_MODES, help=f"ASR decoding mode (default: {BATCHED})")
     parser.add_argument("--reference", type=Path, help="reference text (UTF-8) to measure WER and CER")
     parser.add_argument("--transcript", type=Path, help="write the transcript.raw.json to this path")
     parser.add_argument("--repeat", type=int, default=1, help="jobs in a row on the same engine (default: 1)")
@@ -179,6 +185,7 @@ def run(
             compute_type=args.compute_type,
             diarize=not args.no_diarize,
             embeddings=not args.no_embeddings,
+            decoding=args.decoding or BATCHED,
         )
     free_before = VramMonitor().free_mb()
     runs_s = []
@@ -211,6 +218,7 @@ def run(
         "model": result.model,
         "compute_type": result.compute_type,
         "batch_size": result.batch_size,
+        "decoding": result.decoding,
         "diarization": result.diarization_model is not None,
         "duration_s": round(result.duration_s, 2),
         "processing_s": round(processing_s, 2),
