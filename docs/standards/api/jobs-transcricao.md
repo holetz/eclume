@@ -216,10 +216,16 @@ uploaded: a loud, denoised, speaker-levelled copy made for listening, on the ori
    Each speaker's median goes to the loudest speaker's: a turn's gain is the difference, capped at
    +12 dB and rounded to 0.1 dB. A turn without gated frames, and audio between turns, keeps 0 dB.
 4. The gains become an envelope at 100 Hz with 150 ms linear ramps at each turn edge, applied
-   with `amultiply`; then a two-pass `loudnorm` to −16 LUFS, −1.5 dBTP, LRA 11 (`linear=true`
-   where the measured true peak allows it, otherwise loudnorm's own dynamic mode).
+   with `amultiply`. A first pass measures the integrated loudness; the encode applies one linear
+   gain to −16 LUFS and a peak limiter at 48 kHz with a −2.5 dBFS ceiling, which leaves room for
+   the codec's overshoot. A linear gain, not `loudnorm`'s second pass: whenever the true peak
+   forbids its linear mode, `loudnorm` falls back to a dynamic one that compresses the levels the
+   plan just set.
 5. Encodes Opus mono 16 kHz at 32 kbps in Ogg and measures the result (LUFS, true peak and the
-   duration from the decoded samples, which matches the original to the sample).
+   duration from the decoded samples, which matches the original to the sample). An encoded
+   loudness more than 0.5 LU off target, the limiter's doing, gets one corrective encode. On the
+   noisy regression set (#476) with the recipe's turns, the result sits at −16.1 to −16.8 LUFS and
+   −1.4 to −2.2 dBTP.
 
 Split channels (`split_channels`) mix the channels into one (`amerge` + `pan`) without per-turn
 gains: each channel already is one speaker. The rendition goes to

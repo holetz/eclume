@@ -244,6 +244,28 @@ def test_split_channels_mix_to_mono_without_per_turn_gain(tmp_path: Path):
 
 
 @needs_ffmpeg
+def test_loud_peaks_are_limited_and_the_loudness_still_reaches_the_target(tmp_path: Path):
+    # A quiet tone with a loud burst each second: the gain to the target alone would push the bursts
+    # far above full scale.
+    full = _make_wav(
+        tmp_path / "full.0.wav",
+        "aevalsrc='0.05*sin(2*PI*220*t)+if(lt(mod(t\\,1)\\,0.01)\\,0.3*sin(2*PI*1000*t)\\,0)':s=16000:d=6",
+    )
+    target = tmp_path / "listening.ogg"
+    record = render([full], [], [(0, 0)], SHARED_HIGHPASS, target, duration_ms=6000)
+    assert record["true_peak_db"] <= -1.0
+    assert record["lufs"] == pytest.approx(TARGET_LUFS, abs=1.0)
+
+
+@needs_ffmpeg
+def test_a_silent_source_keeps_its_level(tmp_path: Path):
+    full = _make_wav(tmp_path / "full.0.wav", "anullsrc=r=16000:cl=mono:d=2")
+    target = tmp_path / "listening.ogg"
+    record = render([full], [], [(0, 0)], SHARED_HIGHPASS, target, duration_ms=2000)
+    assert abs(record["duration_ms"] - 2000) <= 20
+
+
+@needs_ffmpeg
 def test_an_undecodable_source_raises(tmp_path: Path):
     broken = tmp_path / "full.0.wav"
     broken.write_bytes(b"RIFF\x00\x00\x00\x00WAVEnot audio")

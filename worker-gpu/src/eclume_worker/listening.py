@@ -4,7 +4,9 @@ It starts from the shared preprocessing chain's pre-trim output (`PreprocessResu
 high-pass, denoise and loudness normalization, on the original's timeline), so the denoise is paid
 once. On top of it, a gain per diarization turn brings each turn's speech level to the loudest
 speaker's median level, capped at `MAX_GAIN_DB`, with `RAMP_MS` linear ramps; noise-only turns and
-everything outside turns stay at 0 dB. A final loudness normalization and the Opus encode close it.
+everything outside turns stay at 0 dB. One linear gain to the target loudness, a peak limiter run at
+48 kHz with room left for the codec's overshoot, and the Opus encode close it; the encoded file is
+measured, and one more encode corrects a loudness the limiter pulled off target.
 The timeline is the original's: no trimming, no compaction, so the transcript's marks hold.
 
 The arithmetic here is per 100 ms frame and per 10 ms envelope step, in the stdlib; ffmpeg does the
@@ -36,6 +38,12 @@ BITRATE_KBPS = 32
 TARGET_LUFS = -16.0
 TRUE_PEAK_DB = -1.5
 LRA = 11.0
+# The encoded loudness may sit this far from the target before one corrective encode.
+LOUDNESS_TOLERANCE_LU = 0.5
+# The limiter's sample ceiling, at `LIMIT_RATE`: Opus overshoots the peaks it is given by about
+# 1 dB on speech, so the decoded true peak lands near `TRUE_PEAK_DB` and below -1 dBTP.
+LIMIT_DB = -2.5
+LIMIT_RATE = 48000
 # Added only when the shared chain recorded no high-pass of its own.
 HIGHPASS_HZ = 90.0
 # The speech band the levels are measured in.
@@ -224,16 +232,35 @@ def _loudnorm_stats(stderr: str) -> dict[str, str]:
     return json.loads(blocks[-1])
 
 
-def _loudnorm(measured: dict[str, str] | None = None) -> str:
-    base = f"loudnorm=I={TARGET_LUFS:g}:TP={TRUE_PEAK_DB:g}:LRA={LRA:g}"
-    if measured is None:
-        return f"{base}:print_format=json"
-    # The second pass, linear where the measured file allows it: one gain, the levels between turns kept.
-    return (
-        f"{base}:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
-        f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
-        f":offset={measured['target_offset']}:linear=true:print_format=json"
+def _loudnorm() -> str:
+    """The loudness measurement: `loudnorm` prints the integrated loudness and true peak of its input."""
+    return f"loudnorm=I={TARGET_LUFS:g}:TP={TRUE_PEAK_DB:g}:LRA={LRA:g}:print_format=json"
+
+
+def _finite(text: str) -> float | None:
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _encode(inputs: Sequence[str], graph: str, gain_db: float, target: Path, *, timeout: float) -> None:
+    """One linear gain, the peak limiter at `LIMIT_RATE` and the Opus encode into `target`.
+
+    A linear gain keeps the levels the per-turn plan set; `loudnorm`'s dynamic mode, which it
+    falls back to whenever the true peak forbids its linear one, would compress them again.
+    """
+    limit = 10 ** (LIMIT_DB / 20)
+    chain = (
+        f"{graph},volume={gain_db:.2f}dB,aresample={LIMIT_RATE},"
+        f"alimiter=limit={limit:.4f}:attack=5:release=50:level=0,aresample={SAMPLE_RATE}"
     )
+    encode = ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "libopus", "-b:a", f"{BITRATE_KBPS}k", "-f", "ogg"]
+    result = _run("-y", *inputs, "-filter_complex", chain, *encode, f"file:{target}", timeout=timeout)
+    if result.returncode != 0:
+        msg = f"rendition, encode: {_tail(result.stderr)}"
+        raise RenditionError(msg)
 
 
 def measure(path: Path, fmt: str = "ogg", spans: Sequence[Span] = (), *, timeout: float) -> dict[str, Any]:
@@ -290,7 +317,8 @@ def render(  # noqa: PLR0913 — the shared stage's outputs, the turns and where
     One processed file: the per-turn gain from `turns` (processed timeline, s, mapped through
     `pieces`). Two (split channels): a mono mix, with no per-turn gain, since each channel was
     already normalized on its own. Either way the high-pass the shared steps did not record, then a
-    two-pass `loudnorm`. `RenditionError` on any ffmpeg failure.
+    linear gain to `TARGET_LUFS` under a peak limiter, measured after the encode and corrected once.
+    `RenditionError` on any ffmpeg failure.
     """
     started = time.monotonic()
     timeout = _timeout(duration_ms)
@@ -320,21 +348,16 @@ def render(  # noqa: PLR0913 — the shared stage's outputs, the turns and where
     if first.returncode != 0:
         msg = f"rendition, first pass: {_tail(first.stderr)}"
         raise RenditionError(msg)
-    measured = _loudnorm_stats(first.stderr)
-    encode = ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "libopus", "-b:a", f"{BITRATE_KBPS}k", "-f", "ogg"]
-    second = _run(
-        "-y",
-        *inputs,
-        "-filter_complex",
-        f"{graph},{_loudnorm(measured)},aresample={SAMPLE_RATE}",
-        *encode,
-        f"file:{target}",
-        timeout=timeout,
-    )
-    if second.returncode != 0:
-        msg = f"rendition, encode: {_tail(second.stderr)}"
-        raise RenditionError(msg)
+    loudness = _finite(_loudnorm_stats(first.stderr)["input_i"])
+    # A silent file has no loudness to bring anywhere: it keeps its level.
+    gain_db = 0.0 if loudness is None else TARGET_LUFS - loudness
+    _encode(inputs, graph, gain_db, target, timeout=timeout)
     out = measure(target, timeout=timeout)
+    # The limiter takes loudness from the peaks it holds down: one more encode gives it back.
+    if loudness is not None and math.isfinite(out["lufs"]) and abs(out["lufs"] - TARGET_LUFS) > LOUDNESS_TOLERANCE_LU:
+        gain_db += TARGET_LUFS - out["lufs"]
+        _encode(inputs, graph, gain_db, target, timeout=timeout)
+        out = measure(target, timeout=timeout)
     return {
         "ms": round((time.monotonic() - started) * 1000),
         "duration_ms": out["duration_ms"],
