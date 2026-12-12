@@ -487,12 +487,18 @@ def test_gate_prunes_logs_old_images_and_abandoned_trees() -> None:
     assert "-name 'src-*' -mtime +1" in host
 
 
-@pytest.mark.parametrize("script", ["release-mobile.sh"])
+def _flags(script: str) -> list[str]:
+    """The flags that reach the context check without side effects."""
+    return ["--email", "a@example.test"] if script == "bootstrap-admin.sh" else ["--plan"]
+
+
+@pytest.mark.parametrize("script", ["deploy.sh", "release-desktop.sh", "release-mobile.sh", "bootstrap-admin.sh"])
 def test_host_scripts_have_no_default_docker_context(script: str) -> None:
-    """(gate.sh has its own tests: it also reads the git config.) The host comes from `--context` or `ECLUME_DOCKER_CONTEXT`; without either the script refuses with exit 2."""
+    """(gate.sh has more tests.) The host comes from `--context`, `ECLUME_DOCKER_CONTEXT` or `git config eclume.gateContext`; without any the script refuses with exit 2 naming all three."""
     env = {k: v for k, v in os.environ.items() if k != "ECLUME_DOCKER_CONTEXT"}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     r = subprocess.run(  # noqa: S603 — fixed script of the repository
-        ["bash", str(ROOT / "deploy" / script), "--plan"],  # noqa: S607
+        ["bash", str(ROOT / "deploy" / script), *_flags(script)],  # noqa: S607
         capture_output=True,
         text=True,
         env=env,
@@ -501,6 +507,26 @@ def test_host_scripts_have_no_default_docker_context(script: str) -> None:
     )
     assert r.returncode == USAGE_ERROR
     assert "ECLUME_DOCKER_CONTEXT" in r.stderr
+    assert "eclume.gateContext" in r.stderr
+
+
+@pytest.mark.parametrize("script", ["deploy.sh", "release-desktop.sh", "release-mobile.sh", "bootstrap-admin.sh"])
+def test_host_scripts_fall_back_to_git_config_context(script: str, tmp_path: Path) -> None:
+    """With only `eclume.gateContext` set, the script gets past the context check (and names the context)."""
+    cfg = tmp_path / "gitconfig"
+    cfg.write_text("[eclume]\n\tgateContext = fromconfig\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "ECLUME_DOCKER_CONTEXT"}
+    env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_SYSTEM=os.devnull)
+    r = subprocess.run(  # noqa: S603 — fixed script of the repository
+        ["bash", str(ROOT / "deploy" / script), *_flags(script)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=30,
+    )
+    assert "Missing the host" not in r.stderr
+    assert "fromconfig" in r.stderr
 
 
 def _gate_sandbox(tmp_path: Path, *, config: str | None) -> tuple[Path, dict[str, str]]:
@@ -509,6 +535,7 @@ def _gate_sandbox(tmp_path: Path, *, config: str | None) -> tuple[Path, dict[str
     (repo / "deploy").mkdir(parents=True)
     shutil.copy(ROOT / "deploy" / "gate.sh", repo / "deploy" / "gate.sh")
     shutil.copy(ROOT / "deploy" / "gate.py", repo / "deploy" / "gate.py")
+    shutil.copy(ROOT / "deploy" / "context-lib.sh", repo / "deploy" / "context-lib.sh")
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake = bindir / "docker"

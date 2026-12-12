@@ -185,7 +185,7 @@ Builds and deploys use `--context gpu-host`. The development loop stays local.
 
 To let the pre-push hook fire the quality gate, record the context once per clone:
 `git config eclume.gateContext gpu-host` (activation of the hook is `git config core.hooksPath .githooks`).
-`deploy/gate.sh` resolves the context as `--context`, then `ECLUME_DOCKER_CONTEXT`, then this git config; the
+`deploy/gate.sh`, `deploy.sh`, `release-desktop.sh`, `release-mobile.sh` and `bootstrap-admin.sh` resolve the context as `--context`, then `ECLUME_DOCKER_CONTEXT`, then this git config; the
 repository ships no default. Without any of them the hook prints an error naming this command and the push
 still goes through.
 
