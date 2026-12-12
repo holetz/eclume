@@ -84,6 +84,10 @@ v1) has its own line and each entry cites it.
   invented name and the speech lost after it), and the job records `hint_hallucination_redecoded` in
   `engine_info.warnings`. Covered by unit tests only; the effect on real audio is not yet measured on
   the GPU, and the default stays hints off (#492).
+- Sequential decoding no longer breaks one sentence into short capitalized segments: a segment that
+  does not end a sentence is joined to the next one (silence under 1.5 s, at most 30 s), before
+  alignment, so words, times and per-word speakers are unchanged. Covered by unit tests only; the
+  segment count on real audio is not yet measured on the GPU (#494).
 - A count of exactly one million (or another multiple of a million) in Portuguese showed the bare
   message key instead of the text; every plural now answers for every category of the language
   (#250).
