@@ -315,7 +315,8 @@ so both load the models):
 | sequential | 471 s | 0.131 | 7.89 | 4,198 MiB | 26.8 s (0.8%), 12 stretches |
 
 Sequential costs +172 s per hour of audio on ASR and alignment (+57%); with diarization's ~180 s per hour
-(above) the whole job grows by about +36%, above the ~25% the spec set as the budget for making it the default.
+(above; batch 4 took 517 s with diarization) the whole job grows by about +33%, above the ~25% the spec set as
+the budget for making it the default.
 Neither mode looped on any input. **Batched stays the default**, as the spec ships it: sequential improves the
 noisy set's WER and coverage, but the time budget and the listening check stay open before the default switch,
 which is the maintainer's call.
