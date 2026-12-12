@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { errorMessage } from '../../api/problem'
 import { TagInput } from '../organize/TagInput'
 import styles from './People.module.css'
-import { usePersonFacets } from './queries'
+import { PERSON_NAME_MAX, usePersonFacets } from './queries'
 
 export interface PersonFields {
   name: string
@@ -81,6 +81,7 @@ export function PersonForm({ initial, pending, error, onSubmit, onCancel, danger
           id={`${id}-name`}
           className="input"
           value={draft.name}
+          maxLength={PERSON_NAME_MAX}
           onChange={(e) => set('name', e.target.value)}
           required
         />
