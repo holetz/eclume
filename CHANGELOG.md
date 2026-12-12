@@ -49,6 +49,9 @@ v1) has its own line and each entry cites it.
   0.5 s on each side, so long recordings with pauses transcribe faster; segment and word times
   still match the original audio. The admin tunes or turns it off at Admin › Audio, and
   `engine_info.preprocess` records the cuts and the time removed (contract 2.33.0, #439).
+- High-pass filter in audio preprocessing: a 2-pole filter at 80 Hz before noise reduction removes
+  rumble and hum, with its own step in the admin Audio page and in the job's step record (contract
+  2.34.0, #474).
 
 ### Fixed
 
@@ -177,6 +180,9 @@ v1) has its own line and each entry cites it.
   (−40 dB, 3 s, 0.5 s kept) to `platform_settings.preprocessing` and to its column default, leaving
   every existing step as the admin set it. No variable; the server and the GPU worker deploy
   together. Contract 2.33.0 (#439).
+- **Migration** `040_highpass`, not destructive: adds the enabled `highpass` step (80 Hz, 2 poles) to
+  `platform_settings.preprocessing` and to its column default, leaving every existing step as the
+  admin set it. No variable; the server and the GPU worker deploy together. Contract 2.34.0 (#474).
 
 ## [0.2.0] - 2026-10-03
 
