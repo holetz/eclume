@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{cursor_from, LibraryRecording};
@@ -104,9 +104,9 @@ pub struct Watermark {
 
 impl Watermark {
     /// The first read: nothing before `now` is notified.
-    pub fn starting(now: DateTime<Utc>) -> Self {
+    pub fn starting(now: Timestamp) -> Self {
         Self {
-            since: format(now - Duration::seconds(MARGIN_SECS)),
+            since: format(shift(now, -MARGIN_SECS)),
             mark: format(now),
             notified: BTreeMap::new(),
         }
@@ -114,7 +114,7 @@ impl Watermark {
 
     /// [`Watermark::starting`] from milliseconds since the Unix epoch.
     pub fn starting_ms(now_ms: i64) -> Self {
-        Self::starting(DateTime::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now))
+        Self::starting(Timestamp::from_millisecond(now_ms).unwrap_or_else(|_| Timestamp::now()))
     }
 
     /// New outcomes from reading `items` (with `?since=` = [`Watermark::since`]), now counted as
@@ -136,7 +136,7 @@ impl Watermark {
             }
         }
         if let Some(latest) = latest {
-            let advanced = latest - Duration::seconds(MARGIN_SECS);
+            let advanced = shift(latest, -MARGIN_SECS);
             if mark.is_none_or(|mark| advanced > mark) {
                 self.mark = format(advanced);
             }
@@ -147,7 +147,7 @@ impl Watermark {
             }
         }
         if let Some(mark) = instant(&self.mark) {
-            let keep = mark - Duration::days(KEEP_DAYS);
+            let keep = shift(mark, -KEEP_DAYS * 24 * 3600);
             self.notified
                 .retain(|_, at| instant(at).is_some_and(|at| at > keep));
         }
@@ -155,14 +155,18 @@ impl Watermark {
     }
 }
 
-fn instant(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
+fn instant(text: &str) -> Option<Timestamp> {
+    text.parse().ok()
 }
 
-fn format(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+/// `at` moved by `secs` (negative goes back); saturates at `at` itself when out of range.
+fn shift(at: Timestamp, secs: i64) -> Timestamp {
+    at.checked_add(SignedDuration::from_secs(secs))
+        .unwrap_or(at)
+}
+
+fn format(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
 #[cfg(test)]
