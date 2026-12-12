@@ -90,12 +90,12 @@ others ask for "Chave de API". Both go in the same encrypted field `api_key`, an
   ([jobs-transcricao.md](../api/jobs-transcricao.md)).
 - **People names as hotwords:** `asr.people_hotwords` (`auto`, backfilled by migration 042; `on`;
   `off`, the platform default since migration 045, holetz/eclume#493) gates the account's people
-  names that go to the ASR as `vocabulary` (holetz/eclume#473). Hotwords are a soft prompt: a name the audio does not support can derail a
-  batched decode, so `auto` sends them only when the decoder recovers a derailed passage, today
-  `asr.decoding = "sequential"` (`queue.decoder_recovers`). The effective boolean is stored in the
-  job's options as `people_hotwords`. The names still correct the transcript after ASR, with the
-  agenda type's glossary, whatever the gate says
-  ([processamento-automatico.md](processamento-automatico.md)).
+  names that go to the ASR as `vocabulary` (holetz/eclume#473). Hotwords are a soft prompt: a name
+  the audio does not support can derail a batched decode, so `auto` sends them only when the
+  decoder recovers a derailed passage, today `asr.decoding = "sequential"`
+  (`queue.decoder_recovers`). The effective boolean is stored in the job's options as
+  `people_hotwords`. The names still correct the transcript after ASR, with the agenda type's
+  glossary, whatever the gate says ([processamento-automatico.md](processamento-automatico.md)).
 - **Automatic language:** `asr.default_language: "auto"` sends `options.language = null`, and the
   engine detects the language of each recording.
 - **The server default is the last resort:** `asr.default_language` only holds when neither the file
