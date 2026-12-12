@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -171,6 +172,29 @@ def _dispatch_option(target: Path) -> tuple[dict | None, list[str], dict | None]
     return {"timeout": timeout, "bodies": bodies}, warnings, None
 
 
+def _hooks_delegate_identity(target: Path, hooks_path: str) -> bool:
+    """True when the clone's own hooks directory has an executable `pre-commit` and `pre-push`
+    whose code (comments ignored) calls `cq git identity` or runs the shipped hook of the same
+    name (a textual check; the hooks are never run)."""
+    directory = Path(hooks_path)
+    if not directory.is_absolute():
+        directory = target / directory
+    for name in ("pre-commit", "pre-push"):
+        hook = directory / name
+        try:
+            text = hook.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if os.name != "nt" and not os.access(hook, os.X_OK):
+            return False
+        code = (re.sub(r"\s#.*", "", line).strip() for line in text.splitlines())
+        if not any(line and not line.startswith("#")
+                   and ("git identity" in line or f"assets/githooks/{name}" in line)
+                   for line in code):
+            return False
+    return True
+
+
 def _identity_hooks_warnings(target: Path) -> list[str]:
     """A declared email allowlist with the shipped hooks inactive in this clone. Deploy writes no
     git configuration: activating the hooks stays a per-machine choice."""
@@ -183,6 +207,8 @@ def _identity_hooks_warnings(target: Path) -> list[str]:
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     current = done.stdout.strip().rstrip("/")
     if done.returncode not in (0, 1) or current == HOOKS_PATH:
+        return []
+    if current and _hooks_delegate_identity(target, current):
         return []
     if current:
         return [f"shared.gitIdentity.allowedEmails is declared and core.hooksPath is {current}: "
@@ -629,12 +655,16 @@ def plan(target: Path, built: dict, previous: dict | None,
     for rel in _strays(target, built, owned):
         changes.append(_change("edited" if _uncommitted(target, rel) else "delete", rel))
     # The generated per-user bootstraps live in `.quenching/`, which git ignores: a clone that lacks
-    # them is not drift (the CI checkout never has them), a present copy that differs is stale.
+    # them is not drift (the CI checkout never has them), and a present copy that differs is stale but
+    # local and regenerable: a warning, never a change, so a release leaves the gate green.
+    stale_bootstrap = []
     for rel, (data, _mode_) in sorted((built.get("bootstrap") or {}).items()):
         path = target / rel
         if _contained(target, path) and path.is_file() and not _same(path, data):
-            changes.append(_change("update", rel))
+            stale_bootstrap.append(f"{rel} is older than this deploy (a local, git-ignored copy); "
+                                   "`cq deploy --write` refreshes it")
     seed_changes, warnings = _seed_plan(target, seeds)
+    warnings = [*warnings, *stale_bootstrap]
     changes.extend(seed_changes)
     merged = built.get("merged")
     if merged:

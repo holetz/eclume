@@ -99,7 +99,7 @@ The hand-written specs tools name their arguments apart from the CLI:
 | `specs_write(verb="link_add", epic=E, spec=X, after=A)`, `specs_read(verb="epic_progress", epic=E)` | `cq specs link add E X --after A`, `cq specs status E` |
 | `specs_external(verb="push")` | `cq specs push` |
 
-Any `cq specs` id is `X` or `--spec X`; `cq git specs` takes `<branch>` or `--branch <branch>`.
+An id is `X` or `--spec X` (`cq specs`), a branch `<branch>` or `--branch <branch>` (`cq git specs`); both forms count once if equal, a usage error if different.
 
 ### Deploy mode: the target-local payload
 

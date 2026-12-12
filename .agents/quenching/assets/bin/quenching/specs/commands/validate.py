@@ -25,7 +25,8 @@ from quenching.specs.parse.edit import unclosed_fence_at
 from quenching.specs.parse.text import body_after_frontmatter
 from quenching.specs.parse.sections import (duplicate_headings, gate_report, parse_impact_standards, ready_report,
                                             section_spans, section_state, stray_headings)
-from quenching.specs.parse.tasks import _annotation, _files_bad_annotation, operational_entries
+from quenching.specs.parse.tasks import (_annotation, _files_bad_annotation, files_unreadable,
+                                         operational_entries)
 from quenching.specs.schema import (MERGE_ANCHORLESS_STRATEGIES, MERGE_NO_PR_STRATEGIES,
                                     MERGE_STRATEGIES, RECORD_NONE_RE, VERIFICATION_POLICIES,
                                     canonical_headings, load_schema)
@@ -344,6 +345,18 @@ def validate_spec(backend: SpecBackend, s: dict,
                                     path=where, task=t["id"] or t["index"], entry=entry,
                                     remedy="remove the comment — `(new)` and `(operational)` "
                                            "are the only reserved `files:` annotations"))
+            # The list form `[a, b]` and wrapping quotes are read by the parser; what is
+            # left would reach an executor as a path that exists nowhere. The archive is
+            # never rewritten, so it is not judged for this (as in spec 2407).
+            why = None if s["phase"] == "archive" else files_unreadable(entry)
+            if why:
+                out.append(_finding("sp-files-unreadable", "error",
+                                    f"{where}: task {t['id'] or t['index']} declares files "
+                                    f"entry {entry!r} the parser cannot read as a path — {why}",
+                                    spec=spec_id, path=where, task=t["id"] or t["index"],
+                                    entry=entry,
+                                    remedy="write `files:` as comma-separated paths, or as one "
+                                           "list wrapped whole in `[` `]`"))
 
     # `(operational)` is EXCLUSIVE. The parser hands an operational task on as `files: []`,
     # so a path beside the marker survives here as a mixed declaration: the marker would
@@ -399,7 +412,8 @@ def validate_spec(backend: SpecBackend, s: dict,
                             remedy="renumber one of the tasks so every id is unique"))
 
     for t in tasks:
-        # `files: []` is parsed as the single entry `[]`: the explicit empty declaration.
+        # `files: []` parses to no entries; a quoted `"[]"` or `` `[]` `` still parses as the
+        # single entry `[]`, and that too is the explicit empty declaration.
         if any(f.strip() != "[]" for f in t["files"]) or t["checked"]:
             continue
         if _GENERATOR_RE.search(f"{t['text']} {t['verify'] or ''}"):
@@ -411,7 +425,9 @@ def validate_spec(backend: SpecBackend, s: dict,
                                 remedy="declare the generator's outputs in the task's `files:`"))
 
     for t in tasks:
-        if t["checked"] or not t["verify"]:
+        # An archived spec is never rewritten (see `merge_record_finding`), so a finding whose
+        # remedy is an edit to it can never clear: the archive is not judged for this.
+        if t["checked"] or not t["verify"] or s["phase"] == "archive":
             continue
         err = verify_parse_error(t["verify"])
         if err:

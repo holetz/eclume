@@ -21,9 +21,13 @@ session is standing on the repository's base branch:
 | Where the session stands | What `execute` does |
 | --- | --- |
 | **on** the spec's work ref | nothing — the spec is isolated, and the loop starts |
-| on any other non-base branch | **adopts it** as `work`, stamps `branch:`, and starts the loop |
+| on any other branch | **adopts it** as `work`, stamps `branch:`, and starts the loop |
 | on the base, work ref alive and unclaimed | cuts a **worktree** over it, unasked, and starts the loop |
 | on the base, no work ref | cuts a **worktree** from the remote base, stamps `branch:`, and starts the loop |
+
+**Under the integration flow, `releaseBranch` counts as the base** in this table: the primary only
+receives the promote, so it is never adopted, and `record branch` refuses it as `work`
+(`sp-record-branch-release`).
 
 **The build always runs in a worktree, and the worktree is the default.** Standing on the base is
 the only case this step exists for, and its answer is fixed: a worktree cut from the remote base,
@@ -110,8 +114,8 @@ back. `specs_read(verb="next")` ranks on whether `plan/<id>-<handle>` is **alive
 to the default is what tells that ranking this spec is already under way without a stamped `branch`
 record.
 
-**The name is a default, never a contract.** When `/quenching-specs execute` starts on a branch that is not
-the repository's base — whatever it is named — that branch is **adopted** as `work` outright: no
+**The name is a default, never a contract.** When `/quenching-specs execute` starts on a branch that is
+neither the repository's base nor its release branch — whatever it is named — that branch is **adopted** as `work` outright: no
 rename, no refusal, and no requirement that it match `plan/<id>-<handle>`.
 
 A worktree goes beside the repo, never inside it, and it is a **slot**:
@@ -195,7 +199,7 @@ never counts it, and `acquire` neither takes nor reuses it. Adoption is the whol
   detect the linked worktree from git: `--git-dir` differing from `--git-common-dir`.
 - **A worker given no worktree asks before cutting.** In a linked worktree it runs `adopt`, stamps
   `branch: {base, work}` from what the verb reports and works there; in a slot it uses the slot as
-  it stands; only on the base does it cut. The orchestrator that stands in an adopted worktree
+  it stands; only on the base or the release branch does it cut. The orchestrator that stands in an adopted worktree
   holds one worker at a time and names that path in every prompt — one checkout cannot host two
   indexes, two HEADs or two branches.
 - **Adoption takes no lock.** The harness opens one session per worktree and owns its lifecycle;

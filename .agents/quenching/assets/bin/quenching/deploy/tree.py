@@ -679,6 +679,17 @@ def build_tree(source: Path, target: Path, modules: list[str], harnesses: list[s
                 data = _read(path)
             files[rel] = (data, _mode(path))
 
+    # A chosen skill neither copy provides would leave a manifest naming a skill that is not there,
+    # and `--check` reading that as conformant (a vendored payload carries no skill source).
+    absent = sorted(name for name in skill_names
+                    if bridge.SKILL_FILE not in generated.get(name, {}))
+    if absent:
+        raise DeployError(
+            f"neither the source ({source}) nor the target's installed copy provides these "
+            f"skills of the selected modules: {', '.join(absent)}. A vendored copy carries no "
+            "skill source: run the plugin's own `quenching/assets/bin/cq deploy` from a checkout "
+            "(or the wheel) with this `--target`")
+
     for name, files in generated.items():
         sweep.extend(f"{out}/{name}" for out in dirs)
         for rel, (data, mode) in files.items():

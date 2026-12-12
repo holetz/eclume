@@ -278,7 +278,8 @@ def _no_files_warning(t: dict, ident: str) -> list[dict]:
     empty union to compare the branch with, so every path its commit touched FAILs scope. The
     tick still lands — `## Tasks` is append-only after `approved` — and the warning names the
     one way out while the runner can still take it."""
-    # `files: []` parses as the single entry `[]`: an explicit empty declaration is still empty.
+    # `files: []` parses to no entries; a quoted `"[]"` or `` `[]` `` still parses as the single
+    # entry `[]`, an explicit empty declaration that is still empty.
     if any(f.strip() != "[]" for f in t["files"]) or t["operational"]:
         return []
     return [{"code": "sp-task-no-files", "task": ident,
