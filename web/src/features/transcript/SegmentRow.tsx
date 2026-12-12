@@ -4,6 +4,7 @@ import { errorMessage } from '../../api/problem'
 import { ConfirmDialog } from '../../app/ConfirmDialog'
 import { hms, useMarkerMutations, type Marker } from './markers'
 import { SegmentEditor } from './SegmentEditor'
+import { SegmentSplitter } from './SegmentSplitter'
 import type { Segment } from './segments'
 import styles from './TranscriptView.module.css'
 
@@ -104,10 +105,12 @@ interface SegmentRowProps {
   markers: Marker[]
   active: boolean
   editing: boolean
+  splitting: boolean
   transcriptId: string
   recordingId: string
   onSeek: (ms: number, play?: boolean) => void
   onEdit: (segmentId: string | null) => void
+  onSplit: (segmentId: string | null) => void
 }
 
 /**
@@ -121,17 +124,19 @@ export const SegmentRow = memo(function SegmentRow({
   markers,
   active,
   editing,
+  splitting,
   transcriptId,
   recordingId,
   onSeek,
   onEdit,
+  onSplit,
 }: SegmentRowProps) {
   const { t } = useTranslation('transcript')
   const clock = hms(segment.start_ms)
 
   function onSegmentClick(event: MouseEvent<HTMLDivElement>) {
     // Buttons and fields inside the segment have their own action; the segment being edited does not play.
-    if (editing || (event.target as HTMLElement).closest('button, textarea, input, a')) return
+    if (editing || splitting || (event.target as HTMLElement).closest('button, textarea, input, a')) return
     onSeek(segment.start_ms, true)
   }
 
@@ -165,17 +170,34 @@ export const SegmentRow = memo(function SegmentRow({
               label={t('segment.textLabel', { name, time: clock })}
               onClose={() => onEdit(null)}
             />
+          ) : splitting ? (
+            <SegmentSplitter
+              transcriptId={transcriptId}
+              segment={segment}
+              label={t('segmentSplit.label', { name, time: clock })}
+              onClose={() => onSplit(null)}
+            />
           ) : (
             <>
               <p className="segment-text">{segment.text}</p>
-              <button
-                type="button"
-                className={`btn btn-ghost btn-sm ${styles.edit}`}
-                onClick={() => onEdit(segment.id)}
-                aria-label={t('segment.fixLabel', { name, time: clock })}
-              >
-                {t('segment.fix')}
-              </button>
+              <span className={styles.actions}>
+                <button
+                  type="button"
+                  className={`btn btn-ghost btn-sm ${styles.edit}`}
+                  onClick={() => onEdit(segment.id)}
+                  aria-label={t('segment.fixLabel', { name, time: clock })}
+                >
+                  {t('segment.fix')}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-ghost btn-sm ${styles.edit}`}
+                  onClick={() => onSplit(segment.id)}
+                  aria-label={t('segmentSplit.openLabel', { name, time: clock })}
+                >
+                  {t('segmentSplit.open')}
+                </button>
+              </span>
             </>
           )}
         </div>
