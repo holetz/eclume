@@ -454,7 +454,8 @@ async def _promote_done(conn: AsyncConnection, recording_id: UUID, revision: int
 
     Connection role only. It re-checks under `lock_versions` that the summary is a done automatic one of
     this recording, of the type the recording has now, and takes the next `version` only when the current
-    version is not already of that type (a later hand edit of the type's summary stays current). Then it
+    version is not already of that type, or a sibling of another type still generating above it would overtake
+    it (a later hand edit of the type's summary stays current). Then it
     closes the `summary` step as done and moves `updated_at`, so the clients see the change.
     """
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().first()
@@ -484,12 +485,36 @@ async def _promote_done(conn: AsyncConnection, recording_id: UUID, revision: int
     if summary is None or summary["agenda_type_id"] != recording["agenda_type_id"]:
         return  # not this recording's, or the type moved on again: nothing to make current
     current = await current_version(conn, transcript["id"])
-    if current is not None and current["agenda_type_id"] != summary["agenda_type_id"]:
+    if current is not None and (
+        current["agenda_type_id"] != summary["agenda_type_id"]
+        or await _stale_sibling_pending(conn, summary, current["version"])
+    ):
         await conn.execute(
             update(t.summaries).where(s.id == summary_id).values(version=await next_version(conn, transcript["id"]))
         )
         await touch_recording(conn, transcript["id"])
     await set_step(conn, recording, revision, "summary", "done", detail={"summary_id": str(summary_id)})
+
+
+async def _stale_sibling_pending(conn: AsyncConnection, summary: Row, current_version_number: int) -> bool:
+    """Whether an automatic summary of another type is still generating above the current version.
+
+    When it finishes it would take the current version (type switched away and back while it ran); the
+    promoted summary takes a higher number first, so `_superseded_automatic` keeps the sibling below it.
+    """
+    s = t.summaries.c
+    pending = await conn.execute(
+        select(s.id)
+        .where(
+            s.transcript_id == summary["transcript_id"],
+            s.trigger == "automatic",
+            s.status.in_(["queued", "running"]),
+            s.agenda_type_id != summary["agenda_type_id"],
+            s.version > current_version_number,
+        )
+        .limit(1)
+    )
+    return pending.first() is not None
 
 
 async def _finish_step(
