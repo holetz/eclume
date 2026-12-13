@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- MCP `search_recordings` with a `query` now refuses `agenda_type`, `status`, `awaiting` and more than one
+  tag with an error naming the filters full-text search supports, instead of silently ignoring them and
+  returning unfiltered hits (#571).
 - Switching a recording back to an agenda type that already has a finished automatic summary now makes
   that summary current again, with no new generation; a failed one no longer blocks a new generation,
   and a queued or running one still prevents a duplicate (#564).
