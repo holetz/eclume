@@ -10,7 +10,8 @@
 #   ssh <user>@<host> 'bash -s -- desktop-v0.1.0' < deploy/publish-desktop.sh
 #
 # Variables: DEST (default /srv/eclume/downloads), REPO (holetz/eclume), KEEP (versions kept, 3),
-# FORCE=1 to point latest.json at a version older than the current one. The deprecated pt-BR names (DESTINO, MANTER,
+# FORCE=1 to point latest.json at a version older than the current one, or at one that lacks a platform of the
+# current latest.json (the root swap is refused otherwise, e.g. after a --no-windows release). The deprecated pt-BR names (DESTINO, MANTER,
 # FORCAR) still work as a fallback.
 set -euo pipefail
 
@@ -57,6 +58,19 @@ if [ -f "$DEST/latest.json" ]; then
 fi
 newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n1)
 if [ -z "$current" ] || [ "$newest" = "$version" ] || [ "$FORCE" = 1 ]; then
+  # Refuses a swap that would drop a platform the installed apps poll for (e.g. a --no-windows release).
+  if [ -n "$current" ] && [ "$FORCE" != 1 ]; then
+    missing=$(python3 -c '
+import json, sys
+old = set(json.load(open(sys.argv[1])).get("platforms", {}))
+new = set(json.load(open(sys.argv[2])).get("platforms", {}))
+print(" ".join(sorted(old - new)))' "$DEST/latest.json" "$DEST/$version/latest.json")
+    if [ -n "$missing" ]; then
+      echo "refusing to swap the root manifests: $version lacks the platform(s) of the current $current: $missing" >&2
+      echo "installed apps on those platforms would stop updating; publish a release that includes them, or FORCE=1" >&2
+      exit 1
+    fi
+  fi
   for f in latest.json instaladores.json INSTALACAO.md; do
     cp "$DEST/$version/$f" "$DEST/.$f.new"
     chmod a+r "$DEST/.$f.new"
