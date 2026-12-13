@@ -30,6 +30,7 @@ use crate::shortcuts::{
     DictationAction, DictationRegistrations, DictationShortcuts, Registration, Registrations,
     ShortcutAction, ShortcutMode, Shortcuts,
 };
+use eclume_dictation::cue::Volume as SoundVolume;
 use eclume_dictation::paste::PasteKey;
 
 /// Version of this build.
@@ -299,6 +300,8 @@ pub struct DictationView {
     pub restore_clipboard: bool,
     pub notify_ready: bool,
     pub indicator: bool,
+    pub sounds: bool,
+    pub sound_volume: SoundVolume,
     pub shortcuts: Vec<DictationShortcutView>,
 }
 
@@ -317,6 +320,10 @@ pub struct DictationInput {
     pub notify_ready: Option<bool>,
     #[serde(default)]
     pub indicator: Option<bool>,
+    #[serde(default)]
+    pub sounds: Option<bool>,
+    #[serde(default)]
+    pub sound_volume: Option<SoundVolume>,
     #[serde(default)]
     pub shortcuts: Option<DictationShortcuts>,
 }
@@ -1533,6 +1540,12 @@ impl AppState {
         Ok(self.inner()?.config.shortcuts.clone())
     }
 
+    /// Whether a meeting or voice note is being recorded (the dictation sound cues stay silent
+    /// then: the app captures system audio and a cue would enter the recording).
+    pub fn is_recording(&self) -> bool {
+        self.inner().is_ok_and(|inner| inner.current().is_some())
+    }
+
     /// The dictation settings from config.
     pub fn dictation_shortcuts(&self) -> Result<DictationConfig> {
         Ok(self.inner()?.config.dictation.clone())
@@ -1709,6 +1722,8 @@ impl AppState {
                 restore_clipboard: config.dictation.restore_clipboard,
                 notify_ready: config.dictation.notify_ready,
                 indicator: config.dictation.indicator,
+                sounds: config.dictation.sounds,
+                sound_volume: config.dictation.sound_volume,
                 shortcuts: DictationAction::all()
                     .into_iter()
                     .map(|action| {
@@ -1818,6 +1833,12 @@ impl AppState {
             }
             if let Some(indicator) = dictation.indicator {
                 next.dictation.indicator = indicator;
+            }
+            if let Some(sounds) = dictation.sounds {
+                next.dictation.sounds = sounds;
+            }
+            if let Some(volume) = dictation.sound_volume {
+                next.dictation.sound_volume = volume;
             }
             if let Some(shortcuts) = dictation.shortcuts {
                 next.dictation.shortcuts = shortcuts.normalized();
@@ -3107,6 +3128,8 @@ mod tests {
         assert_eq!(view.dictation.history_size, 20);
         assert!(view.dictation.restore_clipboard && view.dictation.notify_ready);
         assert!(view.dictation.indicator);
+        assert!(view.dictation.sounds);
+        assert_eq!(view.dictation.sound_volume, SoundVolume::Low);
         assert_eq!(view.dictation.shortcuts.len(), 10);
         assert_eq!(view.dictation.shortcuts[0].keys, "Ctrl+Alt+1");
         assert_eq!(view.dictation.shortcuts[0].registration, None);
@@ -3126,6 +3149,8 @@ mod tests {
             restore_clipboard: Some(false),
             notify_ready: Some(false),
             indicator: Some(false),
+            sounds: Some(false),
+            sound_volume: Some(SoundVolume::High),
             shortcuts: Some(
                 serde_json::from_str(
                     r#"{"dictate-raw": " Ctrl+Alt+F1 ", "dictate-2": "Ctrl+Alt+2"}"#,
@@ -3140,6 +3165,8 @@ mod tests {
         assert_eq!(saved.history_size, 5);
         assert!(!saved.restore_clipboard && !saved.notify_ready);
         assert!(!saved.indicator);
+        assert!(!saved.sounds);
+        assert_eq!(saved.sound_volume, SoundVolume::High);
         assert!(saved.enabled);
         assert_eq!(saved.shortcuts.get(DictationAction::Raw), "Ctrl+Alt+F1");
         assert_eq!(

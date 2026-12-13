@@ -564,6 +564,13 @@ test("Dictation tab shows the shortcuts and saves the paste key, history size an
   await expect(page.locator('#dictation-indicator')).toBeChecked()
   await page.locator('label.switch', { has: page.locator('#dictation-indicator') }).click()
   await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ indicator: false })
+  await expect(page.locator('#dictation-sounds')).toBeChecked()
+  await expect(page.locator('#dictation-sound-volume')).toHaveValue('low')
+  await page.locator('#dictation-sound-volume').selectOption('high')
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ sound_volume: 'high' })
+  await page.locator('label.switch', { has: page.locator('#dictation-sounds') }).click()
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ sounds: false })
+  await expect(page.locator('#dictation-sound-volume')).toBeDisabled()
 })
 
 test("Dictation tab captures a new combination for a slot", async ({ open }) => {

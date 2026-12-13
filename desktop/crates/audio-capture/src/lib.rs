@@ -20,12 +20,16 @@ pub mod ring;
 
 #[cfg(feature = "mic")]
 mod mic;
+#[cfg(feature = "mic")]
+mod playback;
 pub mod reconnect;
 #[cfg(feature = "backends")]
 mod system;
 
 #[cfg(feature = "mic")]
 pub use mic::{InputDevices, MicSource, list_input_devices};
+#[cfg(feature = "mic")]
+pub use playback::play_mono;
 #[cfg(feature = "backends")]
 pub use system::{OutputDevice, OutputDevices, SystemSource, list_output_devices};
 

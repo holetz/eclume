@@ -31,6 +31,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   cancel of 5 s or more; the tray has "Tentar o último ditado de novo" and the system shortcut
   path has `eclume-desktop --dictate-retry`. The clip goes when a dictation is delivered, a new
   one starts, dictation is turned off or the app quits (holetz/eclume#628).
+- The dictation plays a short sound when the microphone is really listening (rising), when it
+  stops (falling) and when it fails or hears no speech (low and double). The sounds are made in
+  code, never play while a meeting or voice note is being recorded, and never reach the text: what
+  the microphone heard while the start sound played is dropped before sending. Turn them off or
+  change the volume (low by default) in Settings · Ditado, "Tocar sons no ditado"
+  (holetz/eclume#629).
 
 ### Corrigido
 

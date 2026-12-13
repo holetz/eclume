@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n::Msg;
 use crate::shortcuts::{DictationShortcuts, Shortcuts};
+use eclume_dictation::cue::Volume as SoundVolume;
 use eclume_dictation::history::{
     DEFAULT_SIZE as DEFAULT_HISTORY_SIZE, MAX_SIZE as MAX_HISTORY_SIZE,
 };
@@ -520,6 +521,11 @@ pub struct DictationConfig {
     pub notify_ready: bool,
     /// Shows the small dictation indicator near the clock while dictating (on by default).
     pub indicator: bool,
+    /// Plays a short sound when the microphone starts listening, when it stops and on a failure
+    /// (on by default).
+    pub sounds: bool,
+    /// How loud those sounds are (low by default).
+    pub sound_volume: SoundVolume,
     /// The combinations the person changed; the rest keep `Ctrl+Alt+<n>`.
     pub shortcuts: DictationShortcuts,
 }
@@ -533,6 +539,8 @@ impl Default for DictationConfig {
             restore_clipboard: true,
             notify_ready: true,
             indicator: true,
+            sounds: true,
+            sound_volume: SoundVolume::default(),
             shortcuts: DictationShortcuts::default(),
         }
     }
@@ -677,6 +685,21 @@ mod tests {
         assert!(Config::default().dictation.indicator);
         let off: Config = serde_json::from_str(r#"{"dictation": {"indicator": false}}"#).unwrap();
         assert!(!off.dictation.indicator);
+    }
+
+    #[test]
+    fn a_dictation_block_from_before_the_sounds_plays_them_softly() {
+        let config: Config =
+            serde_json::from_str(r#"{"dictation": {"enabled": true, "indicator": false}}"#)
+                .unwrap();
+        assert!(config.dictation.sounds);
+        assert_eq!(config.dictation.sound_volume, SoundVolume::Low);
+        assert!(Config::default().dictation.sounds);
+        let loud: Config =
+            serde_json::from_str(r#"{"dictation": {"sounds": false, "sound_volume": "high"}}"#)
+                .unwrap();
+        assert!(!loud.dictation.sounds);
+        assert_eq!(loud.dictation.sound_volume, SoundVolume::High);
     }
 
     #[test]

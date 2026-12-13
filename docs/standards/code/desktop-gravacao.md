@@ -378,6 +378,19 @@ Implemented by `holetz/eclume#13`; the detail is in
   indicator ("Tentar de novo" on a failure, "Desfazer" for about 5 s on such a cancel), by the tray
   (while a clip is kept and nothing is in progress: "Tentar o último ditado de novo") and by
   `eclume-desktop --dictate-retry` ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)).
+- **Sound cues** (spec 629). Three short sound cues, synthesised in code (`eclume_dictation::cue`, no audio
+  assets, each under 150 ms with a zero-ended envelope) and played on the default output device
+  through `cpal` (`eclume_audio_capture::play_mono`) on a thread of their own, so the capture never
+  waits for the output: the **start**, rising, when the first audio chunk arrives (the same moment as
+  the `listening` stage, never at the key press); the **stop**, falling, on a release, a toggle stop
+  or the cap; the **error**, low and double, on a failure (the microphone, the server) or no speech.
+  A cancel plays nothing. The microphone hears the start cue, so the clip samples captured from the
+  listening start for the cue's length plus 50 ms are zeroed before the clip is sent or kept
+  (`cue::mute_window`); the stop and error cues play after the capture, so they mute nothing. No cue
+  plays while a meeting or voice note is being recorded (the app captures system audio then and the
+  cue would enter the recording; `AppState::is_recording`), nor with `dictation.sounds` off. A
+  device that cannot play is logged and never blocks a dictation. The peak is the volume's gain:
+  `low` 0.12 (the default), `medium` 0.3, `high` 0.6.
 - **History** is a local file in the app data folder, newest first, trimmed to `history_size`
   (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
 - The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus

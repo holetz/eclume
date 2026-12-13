@@ -162,11 +162,13 @@ In the order of `index.html`:
   server template whose `shortcut` is that number (the desktop keeps no slot map);
   `Ctrl+Alt+0` opens the dictation window. The combinations live in `config.json`
   (`dictation: {enabled, paste_key, history_size, restore_clipboard, notify_ready, indicator,
-  shortcuts}`; `shortcuts` holds only the combinations the person changed, a file from before
+  sounds, sound_volume, shortcuts}`; `shortcuts` holds only the combinations the person changed, a file from before
   dictation gets every default, and one from before the booleans gets them `true`) and change in
   Settings · Ditado, with the same capture as the meeting ones; the tab also carries the
   "Restaurar a área de transferência", "Avisar quando o ditado ficar pronto" and "Mostrar o
-  indicador durante o ditado" switches
+  indicador durante o ditado" switches, the "Tocar sons no ditado" switch
+  (`dictation.sounds`, on by default) and the "Volume dos sons" select (`dictation.sound_volume`:
+  low by default, medium, high; off while the sounds are)
   ([desktop-gravacao.md](desktop-gravacao.md#dictation)). A combination that repeats another
   one, meeting shortcuts included, is refused on save.
 - **Hold to talk.** In `global` mode the plugin's `Pressed` starts and `Released` stops; the portal
