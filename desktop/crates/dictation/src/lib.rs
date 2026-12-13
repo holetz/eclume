@@ -6,5 +6,6 @@
 pub mod clip;
 pub mod flow;
 pub mod history;
+pub mod kept;
 pub mod paste;
 pub mod wav;
