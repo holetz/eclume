@@ -84,6 +84,14 @@ LM Studio, Ollama's `/v1`). The other paths send the transcript to an external v
 |---|---|
 | `provider_timeout`, `provider_rate_limited`, `provider_unavailable`, `provider_bad_output` | `provider_auth`, `provider_bad_request`, `provider_refused`, `provider_output_truncated`, `provider_not_configured`, `context_too_long` |
 
+How an adapter picks the code: the Anthropic adapter reads the error body's `type` first (`overloaded_error` and `api_error`
+→ `provider_unavailable`, `rate_limit_error` → `provider_rate_limited`, `timeout_error` → `provider_timeout`,
+`authentication_error` and `permission_error` → `provider_auth`), because an error that arrives mid-stream as an SSE
+`error` event comes inside a 200 response and the status says nothing; it falls back to the status. In the Anthropic and
+OpenAI-compatible adapters HTTP 408 is `provider_timeout` and 409 is `provider_unavailable` (the SDK's own retry
+policy treats both as transient, and the adapters disable it). The `claude-cli` classifier tests the rate/usage
+words first and matches `401`, `429` and `529` only as tokens of their own, never as digits inside an epoch or a request id.
+
 `provider_output_truncated` is a reply cut at the output-token limit (`stop_reason: max_tokens`, `finish_reason: length`, Ollama
 `done_reason: length`): the same request truncates again, so it is definitive and the admin raises `options.max_tokens`.
 `gpu_busy` postpones without counting an attempt; `internal_error` is an unexpected exception, recorded in the log.
