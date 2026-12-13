@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>eclume · ditado · indicador</title>
+    <link rel="stylesheet" href="fonts.css" />
+    <link rel="stylesheet" href="eclume.css" />
+    <link rel="stylesheet" href="app.css" />
+    <script type="module" src="js/dictation-indicator.js"></script>
+  </head>
+  <body class="dictation-indicator-body">
+    <main class="dictation-indicator" id="indicator" data-state="opening" aria-label="Dictation" data-i18n-aria-label="dictation.window.title">
+      <span class="dictation-indicator-dot" aria-hidden="true"></span>
+      <div class="dictation-indicator-main">
+        <p class="dictation-indicator-text" id="indicator-text" role="status"></p>
+        <div class="dictation-indicator-meter" id="indicator-meter" aria-hidden="true"></div>
+        <p class="dictation-indicator-sub" id="indicator-sub"></p>
+      </div>
+      <span class="dictation-indicator-timer" id="indicator-timer"></span>
+      <button type="button" class="dictation-indicator-cancel" id="indicator-cancel" aria-label="Cancel" data-i18n-aria-label="dictation.window.cancel">✕</button>
+    </main>
+  </body>
+</html>

@@ -306,6 +306,16 @@ export default {
       "new": "New template",
       "delete": "Delete",
       "failed": "Could not complete the action."
+    },
+    "indicator": {
+      "pasted": "Pasted",
+      "copied": "Copied: paste it yourself",
+      "copiedKey": "Copied: press {key} to paste",
+      "noSpeech": "No speech heard",
+      "rewriteFailed": "The template failed: the raw text went instead",
+      "failed": "Dictation failed",
+      "maxDuration": "Stopped at the time limit",
+      "silent": "Nothing heard: check the microphone"
     }
   },
   "settings": {

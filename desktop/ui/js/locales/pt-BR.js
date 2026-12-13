@@ -306,6 +306,16 @@ export default {
       "new": "Novo modelo",
       "delete": "Excluir",
       "failed": "Não deu para concluir a ação."
+    },
+    "indicator": {
+      "pasted": "Colado",
+      "copied": "Copiado: cole você mesmo",
+      "copiedKey": "Copiado: pressione {key} para colar",
+      "noSpeech": "Nenhuma fala ouvida",
+      "rewriteFailed": "O modelo falhou: foi o texto bruto",
+      "failed": "O ditado falhou",
+      "maxDuration": "Parou no limite de tempo",
+      "silent": "Nada ouvido: confira o microfone"
     }
   },
   "settings": {

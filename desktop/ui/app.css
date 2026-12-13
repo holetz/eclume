@@ -328,3 +328,128 @@
   flex: 1 1 140px;
   min-width: 0;
 }
+
+/* The dictation indicator (dictation-indicator.html): 320 × 64 near the clock, never focused.
+   A dot (grey while the microphone opens, terracotta while listening), the stage and a level
+   meter, the timer and a ✕ that cancels. The result stays a moment in its own colour. */
+.dictation-indicator-body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+
+.dictation-indicator {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  user-select: none;
+}
+
+.dictation-indicator-dot {
+  width: 10px;
+  height: 10px;
+  background: var(--color-text-muted);
+}
+
+.dictation-indicator[data-state="listening"] .dictation-indicator-dot {
+  background: var(--color-rec);
+}
+
+.dictation-indicator[data-state="pasted"] .dictation-indicator-dot,
+.dictation-indicator[data-state="copied"] .dictation-indicator-dot {
+  background: var(--color-success);
+}
+
+.dictation-indicator[data-state="failed"] .dictation-indicator-dot,
+.dictation-indicator[data-state="rewrite_failed"] .dictation-indicator-dot,
+.dictation-indicator[data-state="no_speech"] .dictation-indicator-dot {
+  background: var(--color-danger);
+}
+
+.dictation-indicator-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dictation-indicator-text,
+.dictation-indicator-sub {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dictation-indicator-text {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.dictation-indicator-sub {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--color-text-muted);
+}
+
+.dictation-indicator[data-silent] .dictation-indicator-sub {
+  color: var(--color-danger);
+}
+
+.dictation-indicator-meter {
+  display: none;
+  gap: 2px;
+  height: 8px;
+}
+
+.dictation-indicator[data-state="listening"] .dictation-indicator-meter {
+  display: flex;
+}
+
+.dictation-indicator-bar {
+  width: 8px;
+  height: 8px;
+  background: var(--color-divider);
+}
+
+.dictation-indicator-bar[data-lit] {
+  background: var(--color-rec);
+}
+
+.dictation-indicator-timer {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+
+.dictation-indicator[data-countdown] .dictation-indicator-timer {
+  color: var(--color-rec);
+  font-weight: 600;
+}
+
+.dictation-indicator-cancel {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.dictation-indicator-cancel:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+  color: var(--color-text);
+}
