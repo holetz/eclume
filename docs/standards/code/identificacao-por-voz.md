@@ -165,7 +165,11 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   stay. Going back to `true` applies to the next transcripts, without recovering what left.
 - **It holds at ingestion.** A job enqueued with `embeddings: true` before the switch-off (of the
   platform or of the account) reaches `ingest_transcript` after it: ingestion rereads the platform and
-  the owner's preference and does not write the vector.
+  the owner's preference and does not write the vector. The reread takes the owner's `users` row and the
+  `platform_settings` row `FOR SHARE` (connection role, no extra grant), so it is serialized with the
+  opt-out: a switch-off committing meanwhile waits for ingestion to commit and its purge sees the vectors, or
+  ingestion waits for it and reads false. `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a
+  confirmation never creates a sample for an account that opted out.
 - **The embeddings JSON does not stay in the bucket.** Whether the vector is kept or discarded, ingestion puts the
   `speaker_embeddings.json` of the revision that arrived (the key the job carries) on the bucket's
   deletion queue, in the same transaction; the drain deletes it within a minute. Biometrics live only in the database.
