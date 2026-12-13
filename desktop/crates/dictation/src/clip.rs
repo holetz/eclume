@@ -240,7 +240,8 @@ mod tests {
         assert_eq!(level_of(0.0001), 0.0);
         assert!((level_of(1.0) - 1.0).abs() < 1e-6);
         assert!((level_of(0.1) - 2.0 / 3.0).abs() < 1e-4, "-20 dBFS");
-        assert!((level_of(0.001) - 1.0 / 3.0).abs() < 1e-4, "-40 dBFS");
+        assert!((level_of(0.01) - 1.0 / 3.0).abs() < 1e-4, "-40 dBFS");
+        assert_eq!(level_of(0.001), 0.0, "-60 dBFS is the floor");
         assert_eq!(level_of(5.0), 1.0);
         assert_eq!(measure(&[]), (0.0, 0.0));
         let (level, peak) = measure(&[0.1, -0.1, 0.1, -0.1]);
