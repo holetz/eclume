@@ -317,7 +317,10 @@ export default {
       "rewriteFailed": "O modelo falhou: foi o texto bruto",
       "failed": "O ditado falhou",
       "maxDuration": "Parou no limite de tempo",
-      "silent": "Nada ouvido: confira o microfone"
+      "silent": "Nada ouvido: confira o microfone",
+      "retry": "Tentar de novo",
+      "undo": "Desfazer",
+      "cancelled": "Cancelado"
     }
   },
   "settings": {

@@ -340,7 +340,7 @@
 
 .dictation-indicator {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: var(--space-3);
   box-sizing: border-box;
@@ -435,6 +435,24 @@
 .dictation-indicator[data-countdown] .dictation-indicator-timer {
   color: var(--color-rec);
   font-weight: 600;
+}
+
+.dictation-indicator-action {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dictation-indicator-action:hover {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
 }
 
 .dictation-indicator-cancel {

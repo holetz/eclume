@@ -579,6 +579,7 @@
     dictation_copy: () => null,
     dictation_paste: () => true,
     dictation_cancel: () => null,
+    dictation_retry: () => null,
     dictation_indicator_hide: () => null,
     dictation_close_window: () => null,
     dictation_open_window: () => null,

@@ -19,6 +19,7 @@ const outcome = (kind: string, extra: object = {}) => ({
   rewrite_failed: false,
   paste_key: null,
   message: null,
+  retry: false,
   ...extra,
 })
 
@@ -133,4 +134,79 @@ test('a new dictation during the linger keeps the indicator', async ({ open }) =
   await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'opening')
   await page.clock.runFor(6000)
   expect(await hides(page)).toBe(0)
+})
+
+const retries = async (page: Page) => (await calls(page)).filter((c) => c.command === 'dictation_retry').length
+
+test('a failure that kept its clip offers "Tentar de novo" and sends it again', async ({ open }) => {
+  const page = await open()
+  await page.clock.install()
+  await openIndicator(page)
+  const action = page.locator('#indicator-action')
+  await emit(page, 'dictation-changed', { ...recording, stage: 'listening', listening_since_ms: Date.now() })
+  await expect(action).toBeHidden()
+  await emit(page, 'dictation-outcome', outcome('failed', { message: 'the server is offline', retry: true }))
+  await emit(page, 'dictation-changed', idle)
+  await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'failed')
+  await expect(action).toBeVisible()
+  await expect(action).toHaveText(/Tentar de novo|Try again/)
+  await action.click()
+  expect(await retries(page)).toBe(1)
+  expect(await hides(page)).toBe(0)
+  await expect(action).toBeHidden()
+  // The session answers with the retry's own status: the failure goes away.
+  await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'transcribing' })
+  await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'transcribing')
+  await page.clock.runFor(7000)
+  expect(await hides(page)).toBe(0)
+})
+
+test('a failure without a kept clip has no retry button', async ({ open }) => {
+  const page = await open()
+  await openIndicator(page)
+  await emit(page, 'dictation-outcome', outcome('failed', { message: 'sem rede' }))
+  await emit(page, 'dictation-changed', idle)
+  await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'failed')
+  await expect(page.locator('#indicator-action')).toBeHidden()
+})
+
+test('a cancel that kept its clip offers "Desfazer" for about 5 s', async ({ open }) => {
+  const page = await open()
+  await page.clock.install()
+  await openIndicator(page)
+  await emit(page, 'dictation-changed', { ...recording, stage: 'listening', listening_since_ms: Date.now() })
+  await emit(page, 'dictation-outcome', outcome('cancelled', { retry: true }))
+  await emit(page, 'dictation-changed', idle)
+  const action = page.locator('#indicator-action')
+  await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'cancelled')
+  await expect(page.locator('#indicator-text')).toHaveText(/Cancelado|Cancelled/)
+  await expect(action).toHaveText(/Desfazer|Undo/)
+  await page.clock.runFor(4900)
+  expect(await hides(page)).toBe(0)
+  await action.click()
+  expect(await retries(page)).toBe(1)
+  await page.clock.runFor(200)
+  await expect.poll(() => hides(page)).toBe(1)
+})
+
+test('a cancel that kept nothing hides at once and offers nothing', async ({ open }) => {
+  const page = await open()
+  await openIndicator(page)
+  await emit(page, 'dictation-outcome', outcome('cancelled'))
+  await expect.poll(() => hides(page)).toBe(1)
+  await expect(page.locator('#indicator-action')).toBeHidden()
+})
+
+test('the retry button fits the 320 × 64 window without scrolling', async ({ open }) => {
+  const page = await open()
+  await page.setViewportSize({ width: 320, height: 64 })
+  await openIndicator(page)
+  await emit(page, 'dictation-outcome', outcome('failed', { message: 'a long message about the server being offline', retry: true }))
+  await emit(page, 'dictation-changed', idle)
+  await expect(page.locator('#indicator-action')).toBeVisible()
+  const fits = await page.evaluate(() => {
+    const root = document.documentElement
+    return root.scrollWidth <= root.clientWidth && root.scrollHeight <= root.clientHeight
+  })
+  expect(fits).toBe(true)
 })
