@@ -42,6 +42,15 @@ pub trait Delivery {
     /// Puts `previous` back on the clipboard once the focused app had time to read `delivered`,
     /// unless the clipboard no longer holds `delivered` by then.
     fn restore(&self, previous: &str, delivered: &str);
+    /// Puts `previous` back on the clipboard at once after a cancelled dictation, unless the
+    /// clipboard no longer holds `copied`. No paste is waiting to be read, so unlike [`restore`]
+    /// it does not wait: a quick "Desfazer" must not read the cancelled text as the clipboard from
+    /// before. Defaults to [`restore`].
+    ///
+    /// [`restore`]: Delivery::restore
+    fn restore_cancelled(&self, previous: &str, copied: &str) {
+        self.restore(previous, copied);
+    }
     /// Whether the person cancelled the dictation: a paste key not sent then ends it as
     /// [`Cancelled`] rather than as text waiting on the clipboard.
     fn cancelled(&self) -> bool {
@@ -114,61 +123,82 @@ pub fn run(
         &raw,
         template.map(|template| (template.id.as_str(), template.name.as_str())),
     )?;
-    // Read before the first write: afterwards the clipboard holds the dictation.
+    // Read before the first write: afterwards the clipboard holds the dictation. A cancel needs it
+    // too, to put it back.
+    let before = delivery.get_text();
     let previous = if restore && paste.injects() {
-        delivery.get_text()
+        before.clone()
     } else {
         None
     };
-    delivery.set_text(&raw)?;
-    let mut rewritten = None;
-    let mut rewrite_failed = false;
-    if let Some(template) = template {
-        progress(Stage::Rewriting(template.name.clone()));
-        match transcriber.rewrite(&template.id, &raw) {
-            Ok(text) if !text.trim().is_empty() => rewritten = Some(text.trim().to_string()),
-            Ok(_) => rewrite_failed = true,
-            // A cancel is not a failed rewrite: nothing more is copied or pasted.
-            Err(err) if err.is::<Cancelled>() => return Err(err),
-            Err(err) => {
-                log::warn!("dictation rewrite failed: {err:#}");
-                rewrite_failed = true;
+    // The last text this dictation put on the clipboard.
+    let mut copied: Option<String> = None;
+    let mut deliver = || -> Result<Outcome> {
+        delivery.set_text(&raw)?;
+        copied = Some(raw.clone());
+        let mut rewritten = None;
+        let mut rewrite_failed = false;
+        if let Some(template) = template {
+            progress(Stage::Rewriting(template.name.clone()));
+            match transcriber.rewrite(&template.id, &raw) {
+                Ok(text) if !text.trim().is_empty() => rewritten = Some(text.trim().to_string()),
+                Ok(_) => rewrite_failed = true,
+                // A cancel is not a failed rewrite: nothing more is copied or pasted.
+                Err(err) if err.is::<Cancelled>() => return Err(err),
+                Err(err) => {
+                    log::warn!("dictation rewrite failed: {err:#}");
+                    rewrite_failed = true;
+                }
+            }
+        }
+        if let (Some(text), Some(template)) = (&rewritten, template) {
+            delivery.set_text(text)?;
+            copied = Some(text.clone());
+            history.set_result(
+                entry,
+                Some(text),
+                Some((template.id.as_str(), template.name.as_str())),
+            )?;
+        }
+        let text = rewritten.clone().unwrap_or_else(|| raw.clone());
+        if paste.injects() {
+            progress(Stage::Pasting);
+        }
+        let pasted = paste.injects() && delivery.paste(paste);
+        if !pasted && delivery.cancelled() {
+            // The cancel held the paste back, or landed after the text was copied.
+            return Err(Cancelled.into());
+        }
+        let restored = match previous.as_deref() {
+            Some(previous) if pasted && previous != text => {
+                delivery.restore(previous, &text);
+                true
+            }
+            _ => false,
+        };
+        Ok(Outcome::Delivered(Delivered {
+            entry,
+            raw: raw.clone(),
+            rewritten,
+            text,
+            pasted,
+            restored,
+            rewrite_failed,
+        }))
+    };
+    let result = deliver();
+    if result.as_ref().is_err_and(|err| err.is::<Cancelled>()) {
+        // A cancelled dictation leaves what a cancel while transcribing leaves: no history entry
+        // and the clipboard as it was (when there was no text before, there is nothing to put
+        // back and the copied text stays).
+        let _ = history.remove(entry);
+        if let (Some(before), Some(copied)) = (before, copied) {
+            if before != copied {
+                delivery.restore_cancelled(&before, &copied);
             }
         }
     }
-    if let (Some(text), Some(template)) = (&rewritten, template) {
-        delivery.set_text(text)?;
-        history.set_result(
-            entry,
-            Some(text),
-            Some((template.id.as_str(), template.name.as_str())),
-        )?;
-    }
-    let text = rewritten.clone().unwrap_or_else(|| raw.clone());
-    if paste.injects() {
-        progress(Stage::Pasting);
-    }
-    let pasted = paste.injects() && delivery.paste(paste);
-    if !pasted && delivery.cancelled() {
-        // The cancel held the paste back, or landed after the text was copied.
-        return Err(Cancelled.into());
-    }
-    let restored = match previous {
-        Some(previous) if pasted && previous != text => {
-            delivery.restore(&previous, &text);
-            true
-        }
-        _ => false,
-    };
-    Ok(Outcome::Delivered(Delivered {
-        entry,
-        raw,
-        rewritten,
-        text,
-        pasted,
-        restored,
-        rewrite_failed,
-    }))
+    result
 }
 
 #[cfg(test)]
@@ -232,6 +262,12 @@ mod tests {
                 .push(format!("restore {previous} over {delivered}"));
         }
 
+        fn restore_cancelled(&self, previous: &str, copied: &str) {
+            self.log
+                .borrow_mut()
+                .push(format!("restore-cancelled {previous} over {copied}"));
+        }
+
         fn cancelled(&self) -> bool {
             self.cancelled
         }
@@ -277,7 +313,7 @@ mod tests {
         assert!(done.pasted && !done.rewrite_failed);
         assert_eq!(
             *fake.log.borrow(),
-            ["transcribe", "set oi time", "paste shift-insert"]
+            ["transcribe", "get", "set oi time", "paste shift-insert"]
         );
         assert_eq!(history.entries()[0].raw, "oi time");
         std::fs::remove_dir_all(dir).ok();
@@ -313,6 +349,7 @@ mod tests {
             *fake.log.borrow(),
             [
                 "transcribe",
+                "get",
                 "set manda pro time",
                 "rewrite t1 manda pro time",
                 "set Prezados,",
@@ -380,7 +417,7 @@ mod tests {
         assert!(err.is::<Cancelled>(), "{err:#}");
         assert_eq!(
             *fake.log.borrow(),
-            ["transcribe", "set oi", "rewrite t1 oi"],
+            ["transcribe", "get", "set oi", "rewrite t1 oi"],
             "nothing is pasted after the cancel"
         );
         std::fs::remove_dir_all(dir).ok();
@@ -420,6 +457,134 @@ mod tests {
         };
         let done = restoring("cancelsent", &sent, PasteKey::ShiftInsert, false);
         assert!(done.pasted);
+    }
+
+    /// Runs a dictation to its end and returns the outcome, the history's entry count and the log.
+    fn ended(
+        name: &str,
+        fake: &Fake,
+        template: Option<&Template>,
+        key: PasteKey,
+    ) -> (Result<Outcome>, usize) {
+        let (mut history, dir) = history(name);
+        let outcome = run(
+            vec![],
+            template,
+            key,
+            false,
+            fake,
+            fake,
+            &mut history,
+            1,
+            &mut |_| {},
+        );
+        let entries = history.entries().len();
+        std::fs::remove_dir_all(dir).ok();
+        (outcome, entries)
+    }
+
+    #[test]
+    fn a_cancel_while_rewriting_leaves_no_history_entry_and_the_clipboard_as_it_was() {
+        let fake = Fake {
+            text: "oi".into(),
+            rewrite_cancelled: true,
+            can_paste: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let (outcome, entries) = ended("leave-rewrite", &fake, Some(&template()), PasteKey::CtrlV);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(entries, 0, "the cancelled dictation is not in the history");
+        assert_eq!(
+            *fake.log.borrow(),
+            [
+                "transcribe",
+                "get",
+                "set oi",
+                "rewrite t1 oi",
+                "restore-cancelled antes over oi"
+            ],
+            "the clipboard text from before is put back over the raw text"
+        );
+    }
+
+    #[test]
+    fn a_cancel_before_the_paste_leaves_no_history_entry_and_the_clipboard_as_it_was() {
+        // With a rewrite: the rewritten text is what the clipboard holds.
+        let rewritten = Fake {
+            text: "oi".into(),
+            rewrite: Some(Ok("Prezados,".into())),
+            cancelled: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let (outcome, entries) = ended(
+            "leave-paste",
+            &rewritten,
+            Some(&template()),
+            PasteKey::CtrlV,
+        );
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(entries, 0);
+        assert_eq!(
+            rewritten.log.borrow().last().map(String::as_str),
+            Some("restore-cancelled antes over Prezados,")
+        );
+
+        // Without a template, and with no paste key at all.
+        for key in [PasteKey::ShiftInsert, PasteKey::None] {
+            let raw = Fake {
+                text: "oi".into(),
+                cancelled: true,
+                clipboard: Some("antes".into()),
+                ..Fake::default()
+            };
+            let (outcome, entries) = ended("leave-raw", &raw, None, key);
+            assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{key:?}");
+            assert_eq!(entries, 0, "{key:?}");
+            assert_eq!(
+                raw.log.borrow().last().map(String::as_str),
+                Some("restore-cancelled antes over oi"),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancel_with_no_clipboard_text_before_removes_the_entry_and_restores_nothing() {
+        let fake = Fake {
+            text: "oi".into(),
+            cancelled: true,
+            clipboard: None,
+            ..Fake::default()
+        };
+        let (outcome, entries) = ended("leave-empty", &fake, None, PasteKey::ShiftInsert);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(entries, 0);
+        assert!(!fake
+            .log
+            .borrow()
+            .iter()
+            .any(|line| line.starts_with("restore")));
+    }
+
+    #[test]
+    fn a_sent_paste_keeps_its_history_entry_whatever_the_cancel_flag() {
+        let fake = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            cancelled: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let (outcome, entries) = ended("sent-kept", &fake, None, PasteKey::CtrlV);
+        assert!(matches!(outcome, Ok(Outcome::Delivered(done)) if done.pasted));
+        assert_eq!(entries, 1);
+        assert!(!fake
+            .log
+            .borrow()
+            .iter()
+            .any(|line| line.starts_with("restore-cancelled")));
     }
 
     #[test]
@@ -467,7 +632,7 @@ mod tests {
             panic!()
         };
         assert!(!done.pasted);
-        assert_eq!(*copy.log.borrow(), ["transcribe", "set oi"]);
+        assert_eq!(*copy.log.borrow(), ["transcribe", "get", "set oi"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -580,7 +745,7 @@ mod tests {
         assert!(done.pasted && !done.restored);
         assert_eq!(
             *off.log.borrow(),
-            ["transcribe", "set oi", "paste shift-insert"]
+            ["transcribe", "get", "set oi", "paste shift-insert"]
         );
 
         let copy_only = Fake {
@@ -591,7 +756,7 @@ mod tests {
         };
         let done = restoring("copyonly", &copy_only, PasteKey::None, true);
         assert!(!done.pasted && !done.restored);
-        assert_eq!(*copy_only.log.borrow(), ["transcribe", "set oi"]);
+        assert_eq!(*copy_only.log.borrow(), ["transcribe", "get", "set oi"]);
     }
 
     fn stages(fake: &Fake, template: Option<&Template>, key: PasteKey) -> Vec<Stage> {
