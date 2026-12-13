@@ -191,6 +191,48 @@ def test_renaming_or_deleting_the_person_touches_the_transcripts(
     assert unlinked["updated_at"] > renamed["updated_at"]
 
 
+def auto_link(services: Services, transcript_id: str, speaker_id: str, person_id: str) -> None:
+    """Link a speaker the way voice auto-assignment does: `person_id` plus `auto_score`, never confirmed."""
+
+    async def go(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(
+            text("UPDATE speakers SET person_id = :p, auto_score = 0.9 WHERE transcript_id = :t AND speaker_id = :s"),
+            {"p": person_id, "t": transcript_id, "s": speaker_id},
+        )
+
+    run(services.sql(go))
+
+
+def test_deleting_a_person_the_voice_auto_linked_unlinks_the_speaker(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    alice = as_user(make_user())
+    person = alice.post("/api/v1/people", json={"name": "Rafael"}).json()
+    tid = transcribed(alice, services.settings)["transcript_id"]
+    auto_link(services, tid, "S2", person["id"])
+    before = alice.get(f"/api/v1/transcripts/{tid}").json()
+    assert next(s for s in before["speakers"] if s["id"] == "S2")["auto_score"] == pytest.approx(0.9)
+
+    assert alice.delete(f"/api/v1/people/{person['id']}").status_code == 204
+
+    after = alice.get(f"/api/v1/transcripts/{tid}").json()
+    speaker = next(s for s in after["speakers"] if s["id"] == "S2")
+    assert (speaker["person"], speaker["auto_score"], speaker["label"]) == (None, None, "Locutor 2")
+    assert after["updated_at"] > before["updated_at"]
+
+
+def test_deleting_the_account_with_an_auto_linked_person_succeeds(
+    admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    account = make_user()
+    alice = as_user(account)
+    person = alice.post("/api/v1/people", json={"name": "Rafael"}).json()
+    tid = transcribed(alice, services.settings)["transcript_id"]
+    auto_link(services, tid, "S2", person["id"])
+
+    assert admin.delete(f"/api/v1/admin/users/{account.user_id}").status_code == 204
+
+
 def test_profile_attributes_and_facets(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):
     api = as_user(make_user())
     created = api.post(
