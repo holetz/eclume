@@ -387,7 +387,7 @@ Implemented by `holetz/eclume#13`; the detail is in
   stays on the clipboard. A delivery is reported as `pasted` or `copied` whatever the cancel flag
   says, with its notice, never as `cancelled`. A cancel right after a retry is never lost: the retry clears the cancel under the
   same lock that moves the session to Working, and the move to Working clears it only when it
-  leaves Recording. The `dictation-outcome` event carries a boolean `retry`, true when a clip was
+  leaves Recording. A cancel that lands between the end of the capture and the move to Working stands too: `request_cancel` signals the capture's control under the session lock, and the move to Working, when leaving Recording, reads that control under the same lock and keeps the cancel, so the dictation ends as cancelled with its clip kept for "Desfazer" instead of being pasted. The `dictation-outcome` event carries a boolean `retry`, true when a clip was
   kept and — for a cancel — lasted 5 s or more, never the clip. It is offered by the
   indicator ("Tentar de novo" on a failure, "Desfazer" for about 5 s on such a cancel), by the tray
   (while a clip is kept and nothing is in progress: "Tentar o último ditado de novo") and by
