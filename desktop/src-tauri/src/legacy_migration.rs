@@ -183,6 +183,14 @@ pub fn migrate(new_config: &Path, new_data: &Path) -> Result<Report> {
         std::fs::write(first.join(PENDING), b"")
             .with_context(|| format!("failed to mark {}", first.display()))?;
     }
+    if resume {
+        // The old copy of the marker is deleted by `merge_dir`; the new config folder is never
+        // removed by a run, so the marker kept there survives a failure anywhere below.
+        std::fs::create_dir_all(new_config)
+            .with_context(|| format!("failed to create {}", new_config.display()))?;
+        std::fs::write(new_config.join(PENDING), b"")
+            .with_context(|| format!("failed to mark {}", new_config.display()))?;
+    }
     for (old, new) in &pairs {
         if move_or_merge(old, new, resume)? {
             report.moved.push((old.clone(), new.clone()));
@@ -416,6 +424,48 @@ mod tests {
             .unwrap();
         assert_eq!(rec.path, new_d.join("gravacoes").join("a.ogg"));
         assert!(!new_c.join(PENDING).exists());
+        assert_eq!(migrate(&new_c, &new_d).unwrap(), Report::default());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_second_failure_after_a_resume_is_resumed_again() {
+        let root = scratch("second-failure");
+        let (old_c, old_d) = (
+            root.join(".config").join(OLD_IDENTIFIER),
+            root.join("share").join(OLD_IDENTIFIER),
+        );
+        let (new_c, new_d) = (
+            root.join(".config").join("io.github.holetz.eclume"),
+            root.join("share").join("io.github.holetz.eclume"),
+        );
+        seed(&old_c, &old_d);
+        let good = std::fs::read(old_d.join("queue.sqlite")).unwrap();
+        for entry in std::fs::read_dir(&old_d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains("queue.sqlite-") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        // Start 1 failed after writing the marker: the app then filled both new folders.
+        std::fs::write(old_c.join(PENDING), b"").unwrap();
+        fresh_state(&new_c, &new_d);
+        // Start 2 resumes, merges both folders (the old ones are gone) and the queue cannot open.
+        std::fs::write(old_d.join("queue.sqlite"), "not a database").unwrap();
+        assert!(migrate(&new_c, &new_d).is_err());
+        assert!(!old_c.exists() && !old_d.exists());
+        assert!(new_c.join(PENDING).is_file());
+        // Start 3: the cause goes away and the run must finish.
+        std::fs::write(new_d.join("queue.sqlite"), good).unwrap();
+        let report = migrate(&new_c, &new_d).unwrap();
+        assert_eq!(report.queue_rows_rewritten, 1);
+        assert!(!new_c.join(PENDING).exists() && !new_d.join(PENDING).exists());
+        let rec = Queue::open(&new_d.join("queue.sqlite"))
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.path, new_d.join("gravacoes").join("a.ogg"));
         assert_eq!(migrate(&new_c, &new_d).unwrap(), Report::default());
         std::fs::remove_dir_all(root).unwrap();
     }
