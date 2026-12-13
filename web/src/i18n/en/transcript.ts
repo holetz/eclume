@@ -41,6 +41,8 @@ const transcript = {
     minSpeakers: 'Minimum speakers',
     maxSpeakers: 'Maximum speakers',
     speakersHint: 'Left empty, the platform limits apply; a voice note uses one speaker.',
+    speakersRange: 'The minimum and maximum speakers are whole numbers from 1 to {{max}}.',
+    speakersOrder: 'The minimum speakers cannot exceed the maximum.',
     text: 'The transcript is redone in a new revision: text corrections made by hand are lost, the people linked to the speakers come back, and the fields, the agenda type and the summary are redone.',
     audioDeleted: 'The audio of this recording was deleted by the retention policy. The transcript and the summary are still here, but the recording can no longer be played or transcribed again.',
   },
