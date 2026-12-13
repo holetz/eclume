@@ -59,6 +59,17 @@ impl History {
 
     /// Adds a dictation at the top and returns its id.
     pub fn push(&mut self, now_ms: u64, raw: &str, template: Option<(&str, &str)>) -> Result<u64> {
+        self.push_evicting(now_ms, raw, template).map(|(id, _)| id)
+    }
+
+    /// Like [`push`](History::push), and also returns the entries a full history dropped to make
+    /// room (oldest last), so [`undo_push`](History::undo_push) can put them back.
+    pub fn push_evicting(
+        &mut self,
+        now_ms: u64,
+        raw: &str,
+        template: Option<(&str, &str)>,
+    ) -> Result<(u64, Vec<Entry>)> {
         let id = self
             .entries
             .first()
@@ -73,9 +84,18 @@ impl History {
                 template_name: template.map(|(_, name)| name.to_string()),
             },
         );
-        self.entries.truncate(self.size);
+        let evicted = self.entries.split_off(self.size.min(self.entries.len()));
         self.save()?;
-        Ok(id)
+        Ok((id, evicted))
+    }
+
+    /// Takes back a [`push_evicting`](History::push_evicting): drops the entry `id` and puts the
+    /// `evicted` ones back at the end, in one save, so the history is as it was before the push.
+    pub fn undo_push(&mut self, id: u64, evicted: Vec<Entry>) -> Result<()> {
+        self.entries.retain(|entry| entry.id != id);
+        self.entries.extend(evicted);
+        self.entries.truncate(self.size);
+        self.save()
     }
 
     /// Records a template result (or an edit) on an entry.
@@ -172,6 +192,35 @@ mod tests {
         let raws: Vec<_> = history.entries().iter().map(|e| e.raw.as_str()).collect();
         assert_eq!(raws, ["um"]);
         assert_eq!(History::open(&dir, 5).entries(), history.entries());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_push_into_a_full_history_brings_the_evicted_entry_back() {
+        let dir = dir("undo");
+        let mut history = History::open(&dir, 2);
+        history.push(1, "um", None).unwrap();
+        history.push(2, "dois", None).unwrap();
+        let before = history.entries().to_vec();
+        let (id, evicted) = history.push_evicting(3, "três", None).unwrap();
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].raw, "um");
+        history.undo_push(id, evicted).unwrap();
+        assert_eq!(history.entries(), before);
+        assert_eq!(History::open(&dir, 2).entries(), before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_push_into_a_history_with_room_evicts_nothing() {
+        let dir = dir("noevict");
+        let mut history = History::open(&dir, 3);
+        history.push(1, "um", None).unwrap();
+        let (id, evicted) = history.push_evicting(2, "dois", None).unwrap();
+        assert!(evicted.is_empty());
+        history.undo_push(id, evicted).unwrap();
+        let raws: Vec<_> = history.entries().iter().map(|e| e.raw.as_str()).collect();
+        assert_eq!(raws, ["um"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -65,6 +65,15 @@ impl Clip {
         self.samples.len() as u64 * 1000 / u64::from(wav::RATE)
     }
 
+    /// The clip, ended as [`Ended::Cancelled`] when `control` was cancelled after the capture had
+    /// already returned: a late cancel stands, whatever the clip's length.
+    pub fn honoring_cancel(mut self, control: &Control) -> Self {
+        if control.is_cancelled() {
+            self.ended = Ended::Cancelled;
+        }
+        self
+    }
+
     /// Worth sending: not cancelled, and long enough to hold a word.
     pub fn is_usable(&self) -> bool {
         self.ended != Ended::Cancelled && self.duration_ms() >= MIN_CLIP_MS
@@ -216,6 +225,23 @@ mod tests {
         assert!(!clone.is_cancelled());
         control.cancel();
         assert!(clone.is_cancelled());
+    }
+
+    #[test]
+    fn a_cancel_after_the_capture_returned_ends_the_clip_as_cancelled() {
+        for samples in [16_000 * 2, 1600] {
+            let control = Control::default();
+            let clip = Clip {
+                samples: vec![0.1; samples],
+                ended: Ended::Released,
+            };
+            let kept = clip.clone().honoring_cancel(&control);
+            assert_eq!(kept, clip, "no cancel changes nothing");
+            control.cancel();
+            let cancelled = clip.honoring_cancel(&control);
+            assert_eq!(cancelled.ended, Ended::Cancelled, "{samples} samples");
+            assert!(!cancelled.is_usable());
+        }
     }
 
     #[test]

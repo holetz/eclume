@@ -379,12 +379,19 @@ Implemented by `holetz/eclume#13`; the detail is in
   one cancelled while transcribing (spec 637): `flow::run` ends it as `eclume_dictation::flow::Cancelled`
   when the rewrite was cancelled or the cancel held the paste key back, never as a failed rewrite
   or as text waiting on the clipboard; a paste key already sent stays a delivery, because the text
-  is in the app. Such a cancel leaves what one while transcribing leaves (spec 645): `flow::run`
-  removes the dictation's history entry (`History::remove`) and puts the clipboard text from before
-  back at once (`Delivery::restore_cancelled`, only while the clipboard still holds the text the
-  dictation copied), so the clip kept for "Desfazer" produces one entry and the retry reads what
-  the person had copied; with no text before, there is nothing to put back and the copied text
-  stays on the clipboard. A delivery is reported as `pasted` or `copied` whatever the cancel flag
+  is in the app. Such a cancel leaves what one while transcribing leaves (specs 645 and 649): the
+  history, CLIPBOARD and PRIMARY exactly as before the run, and the clip kept for "Desfazer".
+  `flow::run` takes the history entry back with `History::undo_push`, which also puts back the
+  oldest entry a full history dropped to make room (`History::push_evicting`), so no entry of a
+  full history is ever lost to a cancel. It puts the CLIPBOARD text from before back at once
+  (`Delivery::restore_cancelled`) and, on Linux, the PRIMARY text from before
+  (`Delivery::restore_primary_cancelled`, read with CLIPBOARD before the first write), each only
+  while it still holds the text the dictation copied, so a middle-click never pastes the
+  cancelled text and the retry reads what the person had copied; with no text before, there is
+  nothing to put back and the copied text stays. A late cancel, one that lands after the capture
+  returned, also ends as `Cancelled`: `capture` turns the clip into `Ended::Cancelled` when its
+  control was cancelled (`Clip::honoring_cancel`), so `finish` plays no stop cue, whatever the
+  clip's length, and keeps the clip like any cancelled capture. A delivery is reported as `pasted` or `copied` whatever the cancel flag
   says, with its notice, never as `cancelled`. A cancel right after a retry is never lost: the retry clears the cancel under the
   same lock that moves the session to Working, and the move to Working clears it only when it
   leaves Recording. A cancel that lands between the end of the capture and the move to Working stands too: `request_cancel` signals the capture's control under the session lock, and the move to Working, when leaving Recording, reads that control under the same lock and keeps the cancel, so the dictation ends as cancelled with its clip kept for "Desfazer" instead of being pasted. The `dictation-outcome` event carries a boolean `retry`, true when a clip was
