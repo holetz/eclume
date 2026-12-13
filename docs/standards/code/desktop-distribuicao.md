@@ -27,7 +27,7 @@ the host**, without Actions. Platforms:
 | Platform | State |
 |---|---|
 | Linux | ships in every release (AppImage and deb) |
-| Windows | ships in every release (NSIS), Authenticode-signed when the host has the configuration; `--no-windows` on the host or `windows: false` in the workflow leave it out |
+| Windows | ships in every release (NSIS), Authenticode-signed when the host has the configuration; `--no-windows` on the host or `windows: false` in the workflow leave it out; `publish-desktop.sh` then refuses to swap the root manifests (a platform of the current `latest.json` would vanish and installed Windows apps would stop updating) unless `FORCE=1` |
 | macOS | **out** until the repository goes public (a macOS minute costs 10×) |
 
 A platform left out of the release disappears from `latest.json`, and its clients stay on the

@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- `publish-desktop.sh` no longer swaps the root manifests for a release that lacks a platform of the current
+  `latest.json` (a `--no-windows` release used to stop installed Windows apps from updating and drop the Windows
+  download); it exits with a message, and `FORCE=1` overrides (#585).
 - Agent providers: an Anthropic error that arrives mid-stream (overloaded, API or rate-limit error inside a 200 response)
   and HTTP 408/409 from the Anthropic and OpenAI-compatible providers are now retried instead of failing the summary,
   step or chat reply for good, and the `claude-cli` provider no longer reads the digits `401` inside a usage-limit
