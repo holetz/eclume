@@ -11,6 +11,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from eclume_engines.registro import configurar_logs
 from eclume_server.config import get_settings
@@ -208,6 +209,16 @@ async def _health_report() -> dict[str, Any]:
         ctx = AppContext(settings=settings, engine=engine, storage=Storage(settings), queue=queue)
         health = await admin_health(ctx)
         async with system_tx(engine) as conn:
+            # The wait on the GPU queue starts at the dispatch: time a job was held in the database does not count.
+            dispatched = dict(
+                (
+                    await conn.execute(
+                        select(t.transcription_jobs.c.id, t.transcription_jobs.c.dispatched_at).where(
+                            t.transcription_jobs.c.id.in_([UUID(job["job_id"]) for job in health["running_jobs"]])
+                        )
+                    )
+                ).all()
+            )
             rows = (
                 await conn.execute(
                     select(
@@ -225,9 +236,7 @@ async def _health_report() -> dict[str, Any]:
     now = datetime.now(UTC)
     stale = now - STALE_QUEUED
     queued_too_long = [
-        job
-        for job in health["running_jobs"]
-        if job["state"] == "queued" and datetime.fromisoformat(job["queued_at"]) < stale
+        job for job in health["running_jobs"] if job["state"] == "queued" and dispatched[UUID(job["job_id"])] < stale
     ]
     return {
         "checked_at": health["checked_at"],
