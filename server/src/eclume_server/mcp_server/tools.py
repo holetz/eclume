@@ -131,9 +131,6 @@ async def _search(  # noqa: PLR0913 — the search filters
     limit: int,
     cursor: str | None,
 ) -> dict[str, Any]:
-    if tags and len(tags) > 1:
-        msg = "Com query, informe no máximo uma tag."
-        raise ToolError(msg)
     offset = 0
     if cursor:
         (value,) = decode_position(cursor, 1)
@@ -158,8 +155,9 @@ def _read_tools(server: MCPServer) -> None:
         description=(
             "Busca gravações do usuário. Sem query, lista a biblioteca por data de início (mais recentes "
             "primeiro) com filtros; com query, busca o texto falado nas transcrições e devolve os trechos. "
-            "Cada gravação diz em awaiting o que espera do usuário (speakers: nomear os locutores); o filtro "
-            "awaiting vale sem query."
+            "Cada gravação diz em awaiting o que espera do usuário (speakers: nomear os locutores). Com query "
+            "só valem started_from, started_to e uma tag; agenda_type, status, awaiting e mais de uma tag só "
+            "valem sem query e, com query, são recusados."
         ),
     )
     async def search_recordings(  # noqa: PLR0913, PLR0917 — the library filters
@@ -183,6 +181,22 @@ def _read_tools(server: MCPServer) -> None:
         app = app_of(ctx)
         with as_tool_error():
             if query and query.strip():
+                unsupported = [
+                    name
+                    for name, given in (
+                        ("agenda_type", agenda_type),
+                        ("status", status),
+                        ("awaiting", awaiting),
+                        ("tags (mais de uma)", tags and len(tags) > 1),
+                    )
+                    if given
+                ]
+                if unsupported:
+                    msg = (
+                        f"Com query, a busca no texto não filtra por {', '.join(unsupported)}. "
+                        "Filtros aceitos com query: started_from, started_to e uma tag em tags."
+                    )
+                    raise ToolError(msg)
                 principal = need(ctx, "recordings:read", "transcripts:read")
                 return await _search(
                     app,

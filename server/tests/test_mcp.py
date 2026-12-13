@@ -122,6 +122,30 @@ def test_searches_reads_and_marks_mcp_usage(
     assert run(services.sql(used)) is True
 
 
+def test_search_with_query_rejects_filters_full_text_does_not_support(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable, services: Services
+):
+    session = as_user(make_user())
+    transcribed(session, services.settings, tags=["a", "b"])
+    token = token_of(session.pat(*ALL_READ, name="Claude Desktop"))
+
+    for filters, named in (
+        ({"agenda_type": ["00000000-0000-0000-0000-000000000000"]}, "agenda_type"),
+        ({"status": ["failed"]}, "status"),
+        ({"awaiting": "speakers"}, "awaiting"),
+        ({"tags": ["a", "b"]}, "tags"),
+    ):
+        result = call(client, token, "search_recordings", query="lideranças", **filters)
+        assert result["isError"] is True, filters
+        message = result["content"][0]["text"]
+        assert named in message
+        assert "started_from" in message
+
+    supported = call(client, token, "search_recordings", query="lideranças", tags=["a"])
+    assert supported["isError"] is False
+    assert supported["structuredContent"]["hits"]
+
+
 def test_scopes_and_another_accounts_recording(
     client: TestClient, as_user: Callable[[Account], Api], make_user: Callable, services: Services
 ):
