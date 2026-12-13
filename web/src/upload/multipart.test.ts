@@ -208,6 +208,27 @@ describe('runUpload', () => {
     await expect(runUpload(file(), { ...options, uploadId: UPLOAD })).rejects.toMatchObject({ code: 'upload_gone' })
   })
 
+  it('turns a 409 upload_expired from complete into upload_gone', async () => {
+    mockFetch({
+      'POST /api/v1/uploads': () => json(created(), 201),
+      'PUT /api/v1/uploads/:id/parts/:n': putOk,
+      'POST /api/v1/uploads/:id/complete': () => problem('upload_expired', 409),
+    })
+    const error = await runUpload(file(), options).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UploadError)
+    expect(error).toMatchObject({ code: 'upload_gone' })
+  })
+
+  it('turns a 409 upload_expired from part-urls into upload_gone', async () => {
+    mockFetch({
+      'POST /api/v1/uploads': () => json(created([1]), 201),
+      'POST /api/v1/uploads/:id/part-urls': () => problem('upload_expired', 409),
+    })
+    const error = await runUpload(file(), options).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UploadError)
+    expect(error).toMatchObject({ code: 'upload_gone' })
+  })
+
   it('propagates the complete problem', async () => {
     mockFetch({
       'POST /api/v1/uploads': () => json(created(), 201),

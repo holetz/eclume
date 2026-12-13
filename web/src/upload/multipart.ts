@@ -63,6 +63,20 @@ export class UploadError extends Error {
   }
 }
 
+const GONE_MESSAGE = 'O envio expirou ou foi abortado. Recomece o import.'
+
+/** A 409 `upload_expired` means the upload no longer exists to resume: the next attempt must start another. */
+async function orGone<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && error.code === 'upload_expired') {
+      throw new UploadError('upload_gone', GONE_MESSAGE, { cause: error })
+    }
+    throw error
+  }
+}
+
 const DEFAULT_DELAYS = [1000, 3000, 8000]
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -141,7 +155,7 @@ async function transfer(file: UploadFile, options: UploadOptions, local: AbortCo
     return { recordingId: current.recording_id, deduplicated: false }
   }
   if (current.status !== 'in_progress') {
-    throw new UploadError('upload_gone', 'O envio expirou ou foi abortado. Recomece o import.')
+    throw new UploadError('upload_gone', GONE_MESSAGE)
   }
   options.onCreated?.(current.id)
 
@@ -165,12 +179,14 @@ async function transfer(file: UploadFile, options: UploadOptions, local: AbortCo
 
   async function requestUrls(numbers: number[]): Promise<void> {
     for (let i = 0; i < numbers.length; i += 1000) {
-      const { parts } = await unwrap(
-        client.POST('/api/v1/uploads/{upload_id}/part-urls', {
-          params: { path: { upload_id: uploadId } },
-          body: { part_numbers: numbers.slice(i, i + 1000) },
-          signal,
-        }),
+      const { parts } = await orGone(
+        unwrap(
+          client.POST('/api/v1/uploads/{upload_id}/part-urls', {
+            params: { path: { upload_id: uploadId } },
+            body: { part_numbers: numbers.slice(i, i + 1000) },
+            signal,
+          }),
+        ),
       )
       for (const part of parts) urls.set(part.part_number, part)
     }
@@ -241,14 +257,16 @@ async function transfer(file: UploadFile, options: UploadOptions, local: AbortCo
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker))
 
   report('completing')
-  const recording = await unwrap(
-    client.POST('/api/v1/uploads/{upload_id}/complete', {
-      params: { path: { upload_id: uploadId } },
-      body: {
-        parts: [...etags].sort(([a], [b]) => a - b).map(([part_number, etag]) => ({ part_number, etag })),
-      },
-      signal,
-    }),
+  const recording = await orGone(
+    unwrap(
+      client.POST('/api/v1/uploads/{upload_id}/complete', {
+        params: { path: { upload_id: uploadId } },
+        body: {
+          parts: [...etags].sort(([a], [b]) => a - b).map(([part_number, etag]) => ({ part_number, etag })),
+        },
+        signal,
+      }),
+    ),
   )
   return { recordingId: recording.id, deduplicated: false }
 }
