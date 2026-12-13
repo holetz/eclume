@@ -264,27 +264,31 @@ impl Dictation {
         Ok(kept)
     }
 
-    /// Moves the session to Working to send a clip. A capture starts it uncancelled; a retry is
-    /// already in Working, and a cancel that landed since [`Dictation::begin_retry`] stands.
+    /// Moves the session to Working to send a clip. A capture starts it uncancelled, unless the
+    /// person cancelled after the capture ended: that cancel stands. A retry is already in
+    /// Working, and a cancel that landed since [`Dictation::begin_retry`] stands.
     fn begin_work(&self) {
         let mut inner = locked(&self.inner);
         if inner.phase == Phase::Recording {
-            self.cancelled.store(false, Ordering::SeqCst);
+            let late_cancel = inner
+                .control
+                .as_ref()
+                .is_some_and(|control| control.is_cancelled());
+            self.cancelled.store(late_cancel, Ordering::SeqCst);
         }
         inner.phase = Phase::Working;
         inner.stage = Some(Stage::Transcribing);
         inner.control = None;
     }
 
-    /// Stops the capture, or marks the dictation being written as cancelled.
+    /// Stops the capture, or marks the dictation being written as cancelled. The capture's
+    /// control is signalled under the session lock, so a cancel never slips between the end of
+    /// the capture and [`Dictation::begin_work`], which reads it under the same lock.
     fn request_cancel(&self) {
-        let (control, working) = {
-            let inner = locked(&self.inner);
-            (inner.control.clone(), inner.phase == Phase::Working)
-        };
-        if let Some(control) = control {
+        let inner = locked(&self.inner);
+        if let Some(control) = &inner.control {
             control.cancel();
-        } else if working {
+        } else if inner.phase == Phase::Working {
             // The clip is already sent: the delivery drops its result instead of pasting it.
             self.cancelled.store(true, Ordering::SeqCst);
         }
@@ -1876,9 +1880,32 @@ mod tests {
     }
 
     #[test]
+    fn dictation_a_cancel_after_the_capture_ended_stands() {
+        let dictation = Dictation::default();
+        {
+            let mut inner = locked(&dictation.inner);
+            inner.phase = Phase::Recording;
+            inner.control = Some(Control::default());
+        }
+        // The capture returned `Released`; the ✕ lands before the move to Working.
+        dictation.request_cancel();
+        dictation.begin_work();
+        assert!(
+            is_cancelled(&dictation.cancelled),
+            "the cancel survives the move to Working, so the clip is not pasted"
+        );
+        assert_eq!(locked(&dictation.inner).phase, Phase::Working);
+        assert!(locked(&dictation.inner).control.is_none());
+    }
+
+    #[test]
     fn dictation_a_capture_moves_to_working_uncancelled() {
         let dictation = Dictation::default();
-        locked(&dictation.inner).phase = Phase::Recording;
+        {
+            let mut inner = locked(&dictation.inner);
+            inner.phase = Phase::Recording;
+            inner.control = Some(Control::default());
+        }
         dictation.cancelled.store(true, Ordering::SeqCst);
         dictation.begin_work();
         assert!(!is_cancelled(&dictation.cancelled));
