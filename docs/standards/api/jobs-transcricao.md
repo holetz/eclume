@@ -403,7 +403,7 @@ stalling.
 - **Recoverable failure.** The verdict goes through the same `fail()` as `transcription_failed`,
   with the row's revision (job and recording `failed`, hash deleted), with a message in pt-BR.
   `worker_lost`, `job_lost`, `job_stalled`, `ingest_failed`, `gpu_oom`, `out_of_memory`,
-  `audio_download_failed` and `upload_failed` come out with `Job.error.retryable = true` (contract
+  `transient_failure`, `audio_download_failed` and `upload_failed` come out with `Job.error.retryable = true` (contract
   1.4.0; `ingest_failed` since 2.5.0). An ingestion that fails
   with an exception marks `ingest_failed` on its own ([The server ingests](#the-server-ingests));
   the reaper covers the one that never got to run.
@@ -586,8 +586,9 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | `error_code` | When |
 |---|---|
 | `audio_download_failed` | the `audio_key` does not exist or S3 failed |
-| `audio_decode_failed` | the container is outside the allowlist, or ffmpeg cannot decode the audio even just to convert the format (within the timeout) |
-| `out_of_memory` | VRAM runs out even with batch 1 and the `medium` model |
+| `audio_decode_failed` | the container is outside the allowlist, or ffmpeg cannot decode the audio even just to convert the format (within the timeout); a killed or timed-out ffmpeg is `transient_failure` instead |
+| `out_of_memory` | VRAM runs out even with batch 1 and the `medium` model; also host RAM (`MemoryError`) and the cuBLAS/cuDNN `ALLOC_FAILED` errors |
+| `transient_failure` | the host or the model hub failed for a moment, never the input: the hub answered 429/5xx or did not answer while loading the diarization model (a `401`/`403`/`404` status is the access-denied degrade instead), ffmpeg was killed by a signal, timed out or found the disk full, or reading the decoded audio was interrupted. Retryable |
 | `asr_failed` | an ASR error that is not lack of memory |
 | `alignment_failed` | an error in word alignment |
 | `diarization_failed` | an error in diarization with the model accessible |
