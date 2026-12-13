@@ -10,6 +10,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Cancelling a dictation while it is "Writing…" now discards it: nothing is pasted, copied or
+  saved to the history (holetz/eclume#595).
+- The updater retries a skipped or failed check after a few minutes (5 min, doubling up to 1 h)
+  instead of waiting 6 h, and a download deferred while the app was busy is installed on the
+  retry (holetz/eclume#595).
 - An install from before 0.6.0 keeps its pairing, pinned CA, queue and recordings: on the first
   start the app moves the data of the old app identifier (`br.com.eloysekonell.eclume`) to the
   new one and fixes the paths stored inside (holetz/eclume#381).
