@@ -72,7 +72,7 @@ def test_collections_and_agenda_type(owner: Account, as_user: Callable[[Account]
     assert _as(services, owner.user_id, lambda conn: edit_collections(conn, rid, add=[], remove=[collection])) is True
 
     agenda = agenda_types(services, owner.user_id)[0]
-    summary_id = _as(services, owner.user_id, lambda conn: change_agenda_type(conn, rid, agenda["id"]))
+    summary_id = _as(services, owner.user_id, lambda conn: change_agenda_type(conn, rid, agenda["id"], deferred=[]))
     assert summary_id is not None
     assert api.get(f"/api/v1/recordings/{rid}").json()["agenda_type"]["id"] == str(agenda["id"])
 
