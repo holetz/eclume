@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -135,6 +136,21 @@ def test_aof_transaction_survives_restart_under_the_acl(redis: tuple[str, str]) 
     assert "NOAUTH" in _cli(name, cli, "PING")
     assert "WRONGPASS" in _cli(name, cli, "AUTH", "default", "anything")
     _assert_dictation_channels(name, cli)
+
+
+def test_deploy_probe_is_granted_by_the_acl(redis: tuple[str, str]) -> None:
+    """The exact probe command of deploy/deploy.sh runs against the real ACL without NOPERM (#528)."""
+    name, cli = redis
+    _wait_ready(name, cli)
+    script = Path(__file__).with_name("deploy.sh").read_text(encoding="utf-8")
+    probes = re.findall(r"'timeout 2 (valkey-cli [^']*--user eclume-gpu [^']*?)(?: 2>&1)?'", script)
+    assert len(probes) == 1, probes
+    command = probes[0].replace("valkey-cli", cli, 1)
+    gpu = VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"]
+    probe = _docker("exec", "-e", f"REDISCLI_AUTH={gpu}", name, "sh", "-c", f"timeout 2 {command} 2>&1")
+    output = probe.stdout + probe.stderr
+    assert not re.search(r"NOPERM|no permissions", output, re.IGNORECASE), output
+    assert "subscribe" in output, output
 
 
 def _assert_dictation_channels(name: str, cli: str) -> None:
