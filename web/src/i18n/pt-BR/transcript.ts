@@ -44,6 +44,8 @@ const transcript: Catalog<typeof en> = {
     minSpeakers: 'Mínimo de locutores',
     maxSpeakers: 'Máximo de locutores',
     speakersHint: 'Vazios, valem os limites da plataforma; a nota de voz usa um locutor.',
+    speakersRange: 'O mínimo e o máximo de locutores são números inteiros de 1 a {{max}}.',
+    speakersOrder: 'O mínimo de locutores não pode ser maior que o máximo.',
     text: 'A transcrição é refeita numa revisão nova: as correções de texto feitas à mão se perdem, as pessoas ligadas aos locutores voltam e os campos, o tipo de agenda e o resumo são refeitos.',
     audioDeleted: 'O áudio desta gravação foi apagado pela política de retenção. A transcrição e o resumo continuam aqui, mas não dá para ouvir a gravação nem transcrever de novo.',
   },

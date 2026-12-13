@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { i18n } from "../../i18n";
 import type { Schemas } from "../../api/client";
 import { api } from "../../api/client";
+import { SPEAKERS_MAX } from "../../api/limits";
 import { ApiError, errorMessage, unwrap } from "../../api/problem";
 import { ConfirmDialog } from "../../app/ConfirmDialog";
 import { AUTO_LANGUAGE } from "../../lib/languages";
@@ -36,6 +37,16 @@ function retranscribeError(error: unknown): string {
   return error instanceof ApiError && error.status === 409
     ? i18n.t("transcript:retry.busy")
     : errorMessage(error);
+}
+
+/** A filled speaker count must be an integer 1..SPEAKERS_MAX, and the minimum cannot exceed the maximum. */
+function speakerCountsError(min: string, max: string) {
+  const counts = [min, max].filter((value) => value !== "").map(Number);
+  if (counts.some((n) => !Number.isInteger(n) || n < 1 || n > SPEAKERS_MAX)) {
+    return "retry.speakersRange" as const;
+  }
+  if (min !== "" && max !== "" && Number(min) > Number(max)) return "retry.speakersOrder" as const;
+  return null;
 }
 
 /**
@@ -94,6 +105,7 @@ export function RetranscribeAction({ recording }: { recording: Recording }) {
   const [minSpeakers, setMinSpeakers] = useState("");
   const [maxSpeakers, setMaxSpeakers] = useState("");
   const retranscribe = useRetranscribe(recording);
+  const speakersError = speakerCountsError(minSpeakers, maxSpeakers);
 
   if (
     (recording.status !== "transcribed" && recording.status !== "failed") ||
@@ -115,7 +127,8 @@ export function RetranscribeAction({ recording }: { recording: Recording }) {
           confirmLabel={t("retry.transcribeAgain")}
           busy={retranscribe.isPending}
           onCancel={() => setOpen(false)}
-          onConfirm={() =>
+          onConfirm={() => {
+            if (speakersError) return;
             retranscribe.mutate(
               {
                 ...(language ? { language } : {}),
@@ -123,8 +136,8 @@ export function RetranscribeAction({ recording }: { recording: Recording }) {
                 ...(maxSpeakers ? { max_speakers: Number(maxSpeakers) } : {}),
               },
               { onSuccess: () => setOpen(false) },
-            )
-          }
+            );
+          }}
         >
           <div className="field">
             <label htmlFor={id}>{t("retry.language")}</label>
@@ -142,6 +155,8 @@ export function RetranscribeAction({ recording }: { recording: Recording }) {
               className="input"
               type="number"
               min={1}
+              max={SPEAKERS_MAX}
+              step={1}
               value={minSpeakers}
               onChange={(e) => setMinSpeakers(e.target.value)}
               disabled={retranscribe.isPending}
@@ -154,12 +169,19 @@ export function RetranscribeAction({ recording }: { recording: Recording }) {
               className="input"
               type="number"
               min={1}
+              max={SPEAKERS_MAX}
+              step={1}
               value={maxSpeakers}
               onChange={(e) => setMaxSpeakers(e.target.value)}
               disabled={retranscribe.isPending}
             />
             <span className="field-hint">{t("retry.speakersHint")}</span>
           </div>
+          {speakersError && (
+            <p className="alert alert-error" role="alert">
+              {t(speakersError, { max: SPEAKERS_MAX })}
+            </p>
+          )}
           <p>{t("retry.text")}</p>
           {retranscribe.isError && (
             <p className="alert alert-error" role="alert">

@@ -12,16 +12,21 @@ interface TagInputProps {
   itemLabel: string
   invalid?: boolean
   describedBy?: string
+  /** Most items the list takes; the field is disabled once it is full. */
+  maxItems?: number
+  /** Most characters of one item. */
+  maxLength?: number
 }
 
 /** A list of short values as `.tag`: Enter appends, and the × on each one removes it. */
-export function TagInput({ id, value, onChange, listLabel, itemLabel, invalid, describedBy }: TagInputProps) {
+export function TagInput({ id, value, onChange, listLabel, itemLabel, invalid, describedBy, maxItems, maxLength }: TagInputProps) {
   const { t } = useTranslation('organize')
   const [text, setText] = useState('')
+  const full = maxItems !== undefined && value.length >= maxItems
 
   function add() {
     const item = text.trim()
-    if (item && !value.includes(item)) onChange([...value, item])
+    if (item && !full && !value.includes(item)) onChange([...value, item])
     setText('')
   }
 
@@ -54,6 +59,8 @@ export function TagInput({ id, value, onChange, listLabel, itemLabel, invalid, d
         id={id}
         className={`input ${styles.tagText}`}
         value={text}
+        maxLength={maxLength}
+        disabled={full}
         placeholder={t('tagInput.placeholder', { item: itemLabel })}
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
