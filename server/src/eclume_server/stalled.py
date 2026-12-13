@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from arq.jobs import DeserializationError, Job, JobResult, JobStatus
 from sqlalchemy import select
@@ -105,24 +105,48 @@ def _decode(values: dict[Any, Any]) -> dict[str, str]:
     }
 
 
-async def _diagnose_complete(job: Job, *, now: datetime, settings: Settings) -> str | None:
+class Verdict(NamedTuple):
+    """The failure the reaper marks: the code and, when the code's own text does not apply, the message."""
+
+    code: str
+    message: str | None = None
+
+    def text(self) -> str:
+        """The message to record: the worker's own, else the one written for the code."""
+        return self.message or _MESSAGES.get(self.code, "")
+
+
+async def _diagnose_complete(job: Job, *, now: datetime, settings: Settings) -> Verdict | None:
     """The `transcribe` finished in arq, but the job is still open in the database."""
     try:
         result: JobResult | None = await job.result_info()
     except DeserializationError:
         # A pickled result holding an object (the exception of a job that blew up in arq) is refused
         # by the globals-free unpickler: `transcribe` always returns a dict, so it is a failure.
-        return WORKER_LOST
+        return Verdict(WORKER_LOST)
     if result is None:
         return None
     # Failure in arq: the worker died and arq's retry (max_tries=1) ended the job without
     # `transcription_failed`.
     if not result.success:
-        return WORKER_LOST
-    # Success: ingestion may be in the `eclume:default` queue; past the ceiling, it no longer is (a
-    # failing one already marks `ingest_failed` on its own; this covers the one that got lost).
+        return Verdict(WORKER_LOST)
+    # Success: ingestion (or `transcription_failed`) may be in the `eclume:default` queue; past the
+    # ceiling, it no longer is (a failing one already marks the failure on its own; this covers the one
+    # that got lost).
     finished = result.finish_time if result.finish_time.tzinfo else result.finish_time.replace(tzinfo=UTC)
-    return INGEST_FAILED if now - finished > timedelta(seconds=settings.job_stall_seconds) else None
+    if now - finished <= timedelta(seconds=settings.job_stall_seconds):
+        return None
+    return _failed_result(result.result) or Verdict(INGEST_FAILED)
+
+
+def _failed_result(value: object) -> Verdict | None:
+    """The GPU worker's own failure (`{"status": "failed", "error_code", "message"}`), as `transcription_failed` records it."""
+    if not isinstance(value, dict) or value.get("status") != "failed":
+        return None
+    code, message = value.get("error_code"), value.get("message")
+    if not isinstance(code, str) or not code:
+        return None
+    return Verdict(code, message if isinstance(message, str) and message else None)
 
 
 def _worker_on(beat: dict[str, str] | None, job_id: str) -> bool:
@@ -139,8 +163,8 @@ async def diagnose(  # noqa: PLR0913 — the three signals and the clock are exp
     beat: dict[str, str] | None,
     now: datetime,
     settings: Settings,
-) -> str | None:
-    """The failure code the job deserves now, or `None` if someone is still there to finish it."""
+) -> Verdict | None:
+    """The failure the job deserves now, or `None` if someone is still there to finish it."""
     job = Job(job_id, redis, _queue_name=GPU_QUEUE, _deserializer=desserializar)
     status = await job.status()
     if status in {JobStatus.queued, JobStatus.deferred}:
@@ -151,13 +175,13 @@ async def diagnose(  # noqa: PLR0913 — the three signals and the clock are exp
     # Progress of another revision says nothing about this job.
     progress = progress_of_revision(_decode(await redis.hgetall(progress_key(recording_id))), revision) or {}
     if status == JobStatus.not_found and not progress:
-        return JOB_LOST
+        return Verdict(JOB_LOST)
     updated = _parse(progress.get("updated_at"))
     if updated is not None and now - updated > timedelta(seconds=settings.job_stall_seconds):
-        return JOB_STALLED
+        return Verdict(JOB_STALLED)
     silent = updated is None or now - updated > timedelta(seconds=settings.job_grace_seconds)
     if silent and not _worker_on(beat, job_id):
-        return WORKER_LOST
+        return Verdict(WORKER_LOST)
     return None
 
 
@@ -227,9 +251,10 @@ async def reap(engine: AsyncEngine, redis: ArqRedis, settings: Settings, now: da
     reaped = []
     for job_row_id, recording_id, revision, state, options in rows:
         job_key = transcribe_job_id(recording_id, revision)
-        code = await diagnose(
+        verdict = await diagnose(
             redis, job_key, recording_id=recording_id, revision=revision, beat=beat, now=now, settings=settings
         )
+        code = verdict.code if verdict else None
         if not await _confirmed(redis, job_key, code, now, settings.job_grace_seconds):
             continue
         if (
@@ -243,7 +268,7 @@ async def reap(engine: AsyncEngine, redis: ArqRedis, settings: Settings, now: da
             reaped.append(f"{recording_id}: {REQUEUED}")
             continue
         async with system_tx(engine) as conn:
-            result = await fail(conn, recording_id, code, _MESSAGES[code], revision=revision)
+            result = await fail(conn, recording_id, code, verdict.text(), revision=revision)
         if not result.closed:
             continue
         await redis.delete(progress_key(recording_id))
