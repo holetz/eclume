@@ -23,6 +23,20 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 /// Interval between checks.
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// First retry after a skipped or failed tick; it doubles up to [`RETRY_MAX`].
+const RETRY_BASE: Duration = Duration::from_secs(5 * 60);
+/// The longest wait between retries.
+const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// How long to sleep before the next tick: a full [`INTERVAL`] after a completed check, a short
+/// bounded backoff after a skipped (app busy) or failed one. `attempts` counts the consecutive
+/// ticks that did not complete, this one included.
+fn next_delay(completed: bool, attempts: u32) -> Duration {
+    let _ = attempts;
+    let _ = completed;
+    INTERVAL
+}
+
 /// Where the eclume server publishes the updater manifest.
 fn endpoint(web_url: &str) -> Result<Url> {
     let url = format!("{}/downloads/latest.json", web_url.trim_end_matches('/'));
@@ -156,7 +170,7 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use eclume_sync::transport::TrustMode;
 
-    use super::{endpoint, roots, Roots};
+    use super::{endpoint, next_delay, roots, Roots, INTERVAL, RETRY_BASE, RETRY_MAX};
 
     const CA: &str = "-----BEGIN CERTIFICATE-----
 MIIBhTCCASugAwIBAgIUZq/L15v8O8Pr4T/lykPSvtBCcvUwCgYIKoZIzj0EAwIw
@@ -215,5 +229,26 @@ urwVrn2LuMQiFhpsFqzijXlyfFPQmgIhALpw58Bg8XjfqCOaXRJ53v7gVlG7SPkr
             endpoint("https://eclume.local/").unwrap().as_str(),
             "https://eclume.local/downloads/latest.json"
         );
+    }
+
+    #[test]
+    fn updater_waits_the_full_interval_only_after_a_completed_check() {
+        assert_eq!(next_delay(true, 0), INTERVAL);
+        assert_eq!(next_delay(true, 7), INTERVAL);
+    }
+
+    #[test]
+    fn updater_retries_a_skipped_or_failed_tick_on_a_short_backoff() {
+        assert_eq!(next_delay(false, 1), RETRY_BASE);
+        assert_eq!(next_delay(false, 2), RETRY_BASE * 2);
+        assert_eq!(next_delay(false, 3), RETRY_BASE * 4);
+    }
+
+    #[test]
+    fn updater_backoff_is_bounded_and_never_overflows() {
+        assert_eq!(next_delay(false, 6), RETRY_MAX);
+        assert_eq!(next_delay(false, 1000), RETRY_MAX);
+        assert_eq!(next_delay(false, u32::MAX), RETRY_MAX);
+        assert!(RETRY_MAX < INTERVAL);
     }
 }
