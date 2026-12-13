@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
+import { COLLECTION_DESCRIPTION_MAX, COLLECTION_NAME_MAX } from '../../api/limits'
 import { errorMessage, unwrap } from '../../api/problem'
 import { Dialog } from '../../app/Dialog'
 import { useHelpTopic } from '../../app/help'
@@ -343,7 +344,14 @@ function CollectionForm({ initial, submitLabel, pending, error, onSubmit, onCanc
     <form className={styles.form} onSubmit={submit}>
       <div className="field">
         <label htmlFor={`${id}-nome`}>{t('form.name')}</label>
-        <input id={`${id}-nome`} className="input" value={name} onChange={(e) => setName(e.target.value)} required />
+        <input
+          id={`${id}-nome`}
+          className="input"
+          value={name}
+          maxLength={COLLECTION_NAME_MAX}
+          onChange={(e) => setName(e.target.value)}
+          required
+        />
       </div>
       <div className="field">
         <label htmlFor={`${id}-descricao`}>{t('form.description')}</label>
@@ -351,6 +359,7 @@ function CollectionForm({ initial, submitLabel, pending, error, onSubmit, onCanc
           id={`${id}-descricao`}
           className="input"
           value={description}
+          maxLength={COLLECTION_DESCRIPTION_MAX}
           onChange={(e) => setDescription(e.target.value)}
         />
       </div>

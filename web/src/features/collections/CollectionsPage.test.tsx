@@ -107,6 +107,15 @@ describe('collections', () => {
     expect(within(row).getByRole('link', { name: 'Ver gravações' })).toHaveAttribute('href', `/?colecao=${SERRA}`)
   })
 
+  it('caps the name at 200 and the description at 2000 characters', async () => {
+    mockCollections()
+    renderApp('/colecoes')
+    await userEvent.click(await screen.findByRole('button', { name: 'Nova coleção' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Nova coleção' }))
+    expect(dialog.getByLabelText('Nome da coleção')).toHaveAttribute('maxlength', '200')
+    expect(dialog.getByLabelText('Descrição')).toHaveAttribute('maxlength', '2000')
+  })
+
   it('creates, renames and deletes in dialogs', async () => {
     const http = mockCollections()
     renderApp('/colecoes')
