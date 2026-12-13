@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at
+  upload; the agent now remembers which collections it added (internal column `recordings.auto_collection_ids`, copied to
+  the parts of a split) and removes only those (#599).
 - Deleting a person that voice identification had linked automatically (and the owner never confirmed) no longer fails
   with a 500: the delete clears the speakers' automatic-match score first, so the speakers are left with their label and
   no person (#598).
@@ -286,6 +289,8 @@ v1) has its own line and each entry cites it.
 - **Migration** `043_agenda_type_glossary`, not destructive: adds `glossary text[] NOT NULL DEFAULT
   '{}'` to `agenda_types` and `default_agenda_types`, and redefines `eclume_seed_user_defaults` to
   copy it. No variable; the server and the GPU worker deploy together. Contract 2.36.0 (#473).
+- **Migration** `047_auto_collection_ids`, not destructive: adds the nullable `recordings.auto_collection_ids`
+  (`uuid[]`), which holds the collections the agent added; existing rows stay NULL and no grant changes (#599).
 - **Migration** `046_sequential_decoding_default`, not destructive: sets `decoding: "sequential"`
   and `people_hotwords: "off"` in `platform_settings.asr` where the row still holds the shipped pair
   (`batched` with `auto`, or either key absent), keeping every other key and any other combination

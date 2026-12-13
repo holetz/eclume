@@ -363,28 +363,31 @@ async def recording_context(conn: AsyncConnection, recording: Row) -> tuple[Reco
     return context, collections
 
 
-async def apply_collections(conn: AsyncConnection, recording_id: UUID, eligible: list[Row], chosen: list[UUID]) -> int:
+async def apply_collections(conn: AsyncConnection, recording_id: UUID, chosen: list[UUID]) -> int:
     """Write the collections the agent chose among the eligible ones; return how many remained.
 
-    Origin `edited` (the user touched them while the agent worked): nothing changes. Origin `auto`:
-    the chosen ones replace the previous automatic ones, and the others stay. No origin (the upload):
-    it only adds.
+    Origin `edited` (the user touched them while the agent worked): nothing changes. Otherwise the
+    chosen ones replace the ones the agent added earlier (`auto_collection_ids`), and every other
+    collection stays: the agent only ever removes its own additions.
     """
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().first()
     if recording is None or recording["collections_origin"] == "edited":
         return 0
-    current = list(recording["collection_ids"])
-    automatic = {row["id"] for row in eligible}
-    if recording["collections_origin"] == "auto":
-        current = [c for c in current if c not in automatic]
-    updated = list(dict.fromkeys([*current, *chosen]))
+    previous = set(recording["auto_collection_ids"] or ())
+    kept = [c for c in recording["collection_ids"] if c not in previous]
+    updated = list(dict.fromkeys([*kept, *chosen]))
     origin = "auto" if chosen or recording["collections_origin"] == "auto" else None
-    if updated != list(recording["collection_ids"]) or origin != recording["collections_origin"]:
+    added = [c for c in dict.fromkeys(chosen) if c not in kept] if origin else None
+    if (
+        updated != list(recording["collection_ids"])
+        or origin != recording["collections_origin"]
+        or added != recording["auto_collection_ids"]
+    ):
         now = func.now()
         await conn.execute(
             update(t.recordings)
             .where(t.recordings.c.id == recording_id)
-            .values(collection_ids=updated, collections_origin=origin, updated_at=now)
+            .values(collection_ids=updated, collections_origin=origin, auto_collection_ids=added, updated_at=now)
         )
         # Collections are the desktop folders: the transcript reappears in `?since=`.
         await conn.execute(
@@ -475,7 +478,7 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             )
             filled += written and value is not None
         chosen = [collections[index]["id"] for index in outcome.collections]
-        placed = await apply_collections(conn, recording_id, collections, chosen) if collections else 0
+        placed = await apply_collections(conn, recording_id, chosen) if collections else 0
         await refresh_title(conn, recording_id)
         await set_step(
             conn,

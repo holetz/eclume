@@ -167,6 +167,7 @@ recordings = Table(
     Column("kind", Text, server_default=FetchedValue()),
     Column("recorded_at_source", Text, server_default=FetchedValue()),
     Column("collections_origin", Text),
+    Column("auto_collection_ids", ARRAY(UUID(as_uuid=True))),
     _ts("created_at"),
     _ts("updated_at"),
 )

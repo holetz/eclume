@@ -222,8 +222,11 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
   Collections alone, with no eligible fields, also call the agent.
 - **Writing the collections** (`fields.apply_collections`), by the origin `recordings.collections_origin`:
   `edited` (the user changed them through `PATCH`) → nothing changes, and the collections do not even go to the prompt; `auto` → the
-  chosen ones replace the previous automatic ones, and the others stay; null (coming from the upload, or still
-  without a choice) → only adds. If it chose any, the origin becomes `auto`. The step stores `collections`.
+  chosen ones replace the ones the agent added earlier and the others stay (a collection from the upload is never
+  removed, even when it is eligible); null (coming from the upload, or still without a choice) → only adds. If it
+  chose any, the origin becomes `auto`. The agent's own additions are remembered in the internal column
+  `recordings.auto_collection_ids` (never exposed by the API; splits copy it to the parts, like the origin); a row
+  that predates it (NULL) removes nothing. The step stores `collections`.
 - At the end — filled, skipped or failed —, `refresh_title` rebuilds the title from the type's pattern. When it
   finishes, the worker opens the automatic summary.
 - One call for all fields (`agents/extraction.py`), (never one per field),

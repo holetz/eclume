@@ -467,3 +467,26 @@ def test_self_managed_tags_respect_the_limit_and_the_ceiling(
     agents = FakeAgents(replies={"fields": [json.dumps({"tags": ["outra nova"]})]})
     recording = _process(user, services, agents)
     assert "outra nova" not in recording["tags"]
+
+
+def test_upload_collection_survives_two_automatic_runs(user: Api, services: Services):
+    rule = "Meetings about the field."
+    upload = user.post(
+        "/api/v1/collections", json={"name": "A upload", "instructions": rule, "auto_assign": True}
+    ).json()
+    picked = user.post(
+        "/api/v1/collections", json={"name": "B picked", "instructions": rule, "auto_assign": True}
+    ).json()
+
+    # The upload's collection is eligible too: the agent picks only the other one (C2, by name order).
+    agents = FakeAgents(replies={"fields": ['{"colecoes": ["C2"]}']})
+    recording = _process(user, services, agents, collection_ids=[upload["id"]])
+    assert recording["collection_ids"] == [upload["id"], picked["id"]]
+    assert recording["collections_origin"] == "auto"
+
+    # The second run picks the same one again: the upload's collection is not the agent's to remove.
+    user.post(f"/api/v1/recordings/{recording['id']}/retranscribe")
+    run_gpu(services.settings)
+    run_cpu(services.settings, FakeAgents(replies={"fields": ['{"colecoes": ["C2"]}']}))
+    body = user.get(f"/api/v1/recordings/{recording['id']}").json()
+    assert body["collection_ids"] == [upload["id"], picked["id"]]
