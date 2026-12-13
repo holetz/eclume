@@ -42,23 +42,27 @@ pub trait Delivery {
     /// Puts `previous` back on the clipboard once the focused app had time to read `delivered`,
     /// unless the clipboard no longer holds `delivered` by then.
     fn restore(&self, previous: &str, delivered: &str);
-    /// Puts `previous` back on the clipboard at once after a cancelled dictation, unless the
-    /// clipboard no longer holds `copied`. No paste is waiting to be read, so unlike [`restore`]
-    /// it does not wait: a quick "Desfazer" must not read the cancelled text as the clipboard from
-    /// before. Defaults to [`restore`].
+    /// Puts the clipboard back at once after a cancelled dictation, unless it no longer holds
+    /// `copied`: `previous`, or empty when it held no text before (`None`). No paste is waiting to
+    /// be read, so unlike [`restore`] it does not wait: a quick "Desfazer" must not read the
+    /// cancelled text as the clipboard from before. Defaults to [`restore`] for a text before and
+    /// to nothing without one.
     ///
     /// [`restore`]: Delivery::restore
-    fn restore_cancelled(&self, previous: &str, copied: &str) {
-        self.restore(previous, copied);
+    fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
+        if let Some(previous) = previous {
+            self.restore(previous, copied);
+        }
     }
     /// The primary selection text now (Linux middle-click); `None` where there is none, it holds no
     /// text or it cannot be read.
     fn primary_text(&self) -> Option<String> {
         None
     }
-    /// Puts `previous` back on the primary selection at once after a cancelled dictation, unless
-    /// it no longer holds `copied`. Nothing where there is no primary selection.
-    fn restore_primary_cancelled(&self, _previous: &str, _copied: &str) {}
+    /// Puts the primary selection back at once after a cancelled dictation, unless it no longer
+    /// holds `copied`: `previous`, or empty when it held no text before (`None`). Nothing where
+    /// there is no primary selection.
+    fn restore_primary_cancelled(&self, _previous: Option<&str>, _copied: &str) {}
     /// Whether the person cancelled the dictation: a paste key not sent then ends it as
     /// [`Cancelled`] rather than as text waiting on the clipboard.
     fn cancelled(&self) -> bool {
@@ -198,16 +202,16 @@ pub fn run(
     let result = deliver();
     if result.as_ref().is_err_and(|err| err.is::<Cancelled>()) {
         // A cancelled dictation leaves what a cancel while transcribing leaves: the history as it
-        // was (the entry it added gone, what a full history dropped for it back) and the clipboard
-        // as it was (when there was no text before, there is nothing to put back and the copied
-        // text stays).
+        // was (the entry it added gone, what a full history dropped for it back), and CLIPBOARD and
+        // PRIMARY as they were: the text from before back, or, with no text before, the copied
+        // text cleared.
         let _ = history.undo_push(entry, evicted);
         if let Some(copied) = copied {
-            if let Some(before) = before.filter(|before| *before != copied) {
-                delivery.restore_cancelled(&before, &copied);
+            if before.as_deref() != Some(copied.as_str()) {
+                delivery.restore_cancelled(before.as_deref(), &copied);
             }
-            if let Some(before) = before_primary.filter(|before| *before != copied) {
-                delivery.restore_primary_cancelled(&before, &copied);
+            if before_primary.as_deref() != Some(copied.as_str()) {
+                delivery.restore_primary_cancelled(before_primary.as_deref(), &copied);
             }
         }
     }
@@ -279,20 +283,24 @@ mod tests {
                 .push(format!("restore {previous} over {delivered}"));
         }
 
-        fn restore_cancelled(&self, previous: &str, copied: &str) {
-            self.log
-                .borrow_mut()
-                .push(format!("restore-cancelled {previous} over {copied}"));
+        fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
+            let line = match previous {
+                Some(previous) => format!("restore-cancelled {previous} over {copied}"),
+                None => format!("clear-cancelled {copied}"),
+            };
+            self.log.borrow_mut().push(line);
         }
 
         fn primary_text(&self) -> Option<String> {
             self.primary.clone()
         }
 
-        fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
-            self.primary_log
-                .borrow_mut()
-                .push(format!("{previous} over {copied}"));
+        fn restore_primary_cancelled(&self, previous: Option<&str>, copied: &str) {
+            let line = match previous {
+                Some(previous) => format!("{previous} over {copied}"),
+                None => format!("clear {copied}"),
+            };
+            self.primary_log.borrow_mut().push(line);
         }
 
         fn cancelled(&self) -> bool {
@@ -444,8 +452,14 @@ mod tests {
         assert!(err.is::<Cancelled>(), "{err:#}");
         assert_eq!(
             *fake.log.borrow(),
-            ["transcribe", "get", "set oi", "rewrite t1 oi"],
-            "nothing is pasted after the cancel"
+            [
+                "transcribe",
+                "get",
+                "set oi",
+                "rewrite t1 oi",
+                "clear-cancelled oi"
+            ],
+            "nothing is pasted after the cancel, and the cancelled text is cleared"
         );
         std::fs::remove_dir_all(dir).ok();
     }
@@ -548,7 +562,8 @@ mod tests {
         assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
         assert_eq!(*fake.primary_log.borrow(), ["selecionado over oi"]);
 
-        // No primary text before: nothing to put back. A delivered dictation restores none.
+        // No primary text before: the copied text is cleared from it. A delivered dictation
+        // restores none.
         let none = Fake {
             text: "oi".into(),
             cancelled: true,
@@ -556,7 +571,7 @@ mod tests {
             ..Fake::default()
         };
         let _ = ended("primary-none", &none, None, PasteKey::CtrlV);
-        assert!(none.primary_log.borrow().is_empty());
+        assert_eq!(*none.primary_log.borrow(), ["clear oi"]);
         let sent = Fake {
             text: "oi".into(),
             can_paste: true,
@@ -645,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_with_no_clipboard_text_before_removes_the_entry_and_restores_nothing() {
+    fn a_cancel_with_no_clipboard_text_before_removes_the_entry_and_clears_the_copied_text() {
         let fake = Fake {
             text: "oi".into(),
             cancelled: true,
@@ -655,11 +670,103 @@ mod tests {
         let (outcome, entries) = ended("leave-empty", &fake, None, PasteKey::ShiftInsert);
         assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
         assert_eq!(entries, 0);
+        assert_eq!(
+            fake.log.borrow().last().map(String::as_str),
+            Some("clear-cancelled oi"),
+            "nothing to put back: the cancelled text is cleared, not left"
+        );
         assert!(!fake
             .log
             .borrow()
             .iter()
             .any(|line| line.starts_with("restore")));
+        assert_eq!(*fake.primary_log.borrow(), ["clear oi"]);
+    }
+
+    #[test]
+    fn a_cancel_with_no_text_before_clears_clipboard_and_primary_of_the_last_copied_text() {
+        // While rewriting: the raw text is what both hold.
+        let rewriting = Fake {
+            text: "oi".into(),
+            rewrite_cancelled: true,
+            ..Fake::default()
+        };
+        let (outcome, _) = ended(
+            "clear-rewrite",
+            &rewriting,
+            Some(&template()),
+            PasteKey::CtrlV,
+        );
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(
+            *rewriting.log.borrow(),
+            [
+                "transcribe",
+                "get",
+                "set oi",
+                "rewrite t1 oi",
+                "clear-cancelled oi"
+            ]
+        );
+        assert_eq!(*rewriting.primary_log.borrow(), ["clear oi"]);
+
+        // Before the paste, with a rewrite: the rewritten text is what both hold.
+        let pasting = Fake {
+            text: "oi".into(),
+            rewrite: Some(Ok("Prezados,".into())),
+            cancelled: true,
+            ..Fake::default()
+        };
+        let (outcome, _) = ended("clear-paste", &pasting, Some(&template()), PasteKey::CtrlV);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(
+            pasting.log.borrow().last().map(String::as_str),
+            Some("clear-cancelled Prezados,")
+        );
+        assert_eq!(*pasting.primary_log.borrow(), ["clear Prezados,"]);
+
+        // The same text before: each selection already holds it, so nothing is touched.
+        let same = Fake {
+            text: "oi".into(),
+            cancelled: true,
+            clipboard: Some("oi".into()),
+            primary: Some("oi".into()),
+            ..Fake::default()
+        };
+        let (outcome, _) = ended("clear-same", &same, None, PasteKey::None);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(*same.log.borrow(), ["transcribe", "get", "set oi"]);
+        assert!(same.primary_log.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_delivered_dictation_with_no_text_before_clears_nothing() {
+        for (name, key, log) in [
+            (
+                "kept-pasted",
+                PasteKey::CtrlV,
+                &["transcribe", "get", "set oi", "paste ctrl-v"][..],
+            ),
+            (
+                "kept-copied",
+                PasteKey::None,
+                &["transcribe", "get", "set oi"][..],
+            ),
+        ] {
+            let fake = Fake {
+                text: "oi".into(),
+                can_paste: true,
+                ..Fake::default()
+            };
+            let done = restoring(name, &fake, key, true);
+            assert_eq!(done.text, "oi", "{name}");
+            assert_eq!(
+                *fake.log.borrow(),
+                log,
+                "{name}: the text stays on the clipboard"
+            );
+            assert!(fake.primary_log.borrow().is_empty(), "{name}");
+        }
     }
 
     #[test]

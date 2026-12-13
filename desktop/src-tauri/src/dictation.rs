@@ -474,6 +474,50 @@ impl Dictation {
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     fn restore_primary(&self, _previous: &str, _copied: &str) {}
 
+    /// Empties PRIMARY while it still holds `copied`: a selection made since wins.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn clear_primary(&self, copied: &str) {
+        use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind};
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text()
+        {
+            Ok(current) if current == copied => {
+                if let Err(err) = clipboard
+                    .clear_with()
+                    .clipboard(LinuxClipboardKind::Primary)
+                {
+                    log::warn!("could not clear the primary selection: {err}");
+                }
+            }
+            _ => log::debug!("the primary selection changed after the dictation; not cleared"),
+        }
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    fn clear_primary(&self, _copied: &str) {}
+
+    /// Empties CLIPBOARD while it still holds `copied`: a copy made since wins.
+    fn clear_clipboard(&self, copied: &str) {
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard.get_text() {
+            Ok(current) if current == copied => {
+                if let Err(err) = clipboard.clear() {
+                    log::warn!("could not clear the clipboard: {err}");
+                }
+            }
+            _ => log::debug!("the clipboard changed after the dictation; not cleared"),
+        }
+    }
+
     /// Puts `previous` back on CLIPBOARD while it still holds `delivered`: a copy made since wins.
     fn restore_clipboard(&self, previous: &str, delivered: &str) {
         let mut guard = locked(&self.clipboard);
@@ -546,7 +590,7 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.restore(previous, delivered);
     }
 
-    fn restore_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
         self.inner.restore_cancelled(previous, copied);
     }
 
@@ -554,7 +598,7 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.primary_text()
     }
 
-    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_primary_cancelled(&self, previous: Option<&str>, copied: &str) {
         self.inner.restore_primary_cancelled(previous, copied);
     }
 
@@ -608,22 +652,26 @@ impl Delivery for System<'_> {
         });
     }
 
-    fn restore_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
         // At once and on this thread: no paste is waiting, and a quick "Desfazer" must find the
         // clipboard as it was.
-        self.app
-            .state::<Dictation>()
-            .restore_clipboard(previous, copied);
+        let dictation = self.app.state::<Dictation>();
+        match previous {
+            Some(previous) => dictation.restore_clipboard(previous, copied),
+            None => dictation.clear_clipboard(copied),
+        }
     }
 
     fn primary_text(&self) -> Option<String> {
         self.app.state::<Dictation>().primary_text()
     }
 
-    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
-        self.app
-            .state::<Dictation>()
-            .restore_primary(previous, copied);
+    fn restore_primary_cancelled(&self, previous: Option<&str>, copied: &str) {
+        let dictation = self.app.state::<Dictation>();
+        match previous {
+            Some(previous) => dictation.restore_primary(previous, copied),
+            None => dictation.clear_primary(copied),
+        }
     }
 }
 
@@ -1690,10 +1738,10 @@ mod tests {
 
         fn restore(&self, _previous: &str, _delivered: &str) {}
 
-        fn restore_cancelled(&self, previous: &str, copied: &str) {
+        fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
             let mut clipboard = self.clipboard.borrow_mut();
             if clipboard.as_deref() == Some(copied) {
-                *clipboard = Some(previous.to_string());
+                *clipboard = previous.map(str::to_string);
             }
         }
     }
