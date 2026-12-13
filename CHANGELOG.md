@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agent providers: an Anthropic error that arrives mid-stream (overloaded, API or rate-limit error inside a 200 response)
+  and HTTP 408/409 from the Anthropic and OpenAI-compatible providers are now retried instead of failing the summary,
+  step or chat reply for good, and the `claude-cli` provider no longer reads the digits `401` inside a usage-limit
+  reset time or a request id as an authentication failure (#587).
 - Host watchdog: a stopped or unreachable Docker daemon now raises a `docker` alert instead of ending the script silently,
   and the "GPU job queued for more than 2 h" alert counts from the dispatch, not from the time a job was held in the
   database by the fair queue (#582).
