@@ -341,6 +341,23 @@ Implemented by `holetz/eclume#13`; the detail is in
   drives press and release through `--dictate-start` and `--dictate-stop`, so the hold works. On
   Wayland without the extension the app cannot send keys, so it leaves the text on the clipboard
   and shows "Texto copiado — cole com …".
+- **Progress.** The session reports where a dictation is, so a surface can answer "what is
+  happening" without guessing. `dictation-changed` carries the `Status`: `phase` (`idle`,
+  `recording`, `working`), `stage` (`opening` while the microphone is being opened, `listening`
+  from the first audio, then `transcribing`, `rewriting`, `pasting`; none while idle),
+  `listening_since_ms` (Unix milliseconds of the first audio, so elapsed time is now minus it),
+  `max_ms` (the 100 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
+  slot's template name once it is known). Stage and level are measured, never inferred: the
+  capture thread computes the level from the samples it already reads (RMS from -60..0 dBFS
+  mapped to 0..1, read every 50 ms), and no second stream is opened.
+- **Events and privacy.** `dictation-level` is a number from 0 to 1 and nothing else, sent at most
+  30 times a second with `emit_to` only to the dictation windows (`dictation` and
+  `dictation-indicator`), never broadcast: unthrottled events grew WebKit memory in Handy #1279.
+  `dictation-outcome` says how the dictation ended — `kind` (`pasted`, `copied`, `no_speech`,
+  `failed`, `cancelled`), `max_duration`, `rewrite_failed`, the paste key label (when the text
+  only waits on the clipboard) and the error message — and is emitted right before the final
+  `dictation-changed` to idle. **Neither event carries dictated text or audio**; the text stays in
+  the clipboard and the local history.
 - **History** is a local file in the app data folder, newest first, trimmed to `history_size`
   (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
 - The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus
