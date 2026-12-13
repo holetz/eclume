@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- An LLM completion cut off at the output-token limit (Anthropic `max_tokens`, OpenAI-compatible and Ollama
+  `length`) no longer saves as a finished summary: it fails with `provider_output_truncated`, which is
+  not retried, and says to raise the provider's `options.max_tokens` (#553).
 - Sequential decoding with the people-name hints on now decodes again, without the hints, a segment
   that repeats a hint name 3 or more times or stops mid-sentence before 10 s or more of silence (the
   invented name and the speech lost after it), and the job records `hint_hallucination_redecoded` in
