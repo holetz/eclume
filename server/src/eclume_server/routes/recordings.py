@@ -48,6 +48,7 @@ from eclume_server.security import sign, signature_matches
 from eclume_server.settings_admin import SpeakerCount
 from eclume_server.speaker_naming import CONTINUED, release
 from eclume_server.splits import get_split, request_split
+from eclume_server.summaries import promote_done_summaries
 
 router = APIRouter()
 media_router = APIRouter()
@@ -175,6 +176,7 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
     if "recorded_at" in values:
         values["recorded_at_source"] = "user"
     summary_id = None
+    promotions: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
         await get_visible(conn, recording_id)
         if "collection_ids" in values:
@@ -193,8 +195,9 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
             update(t.transcripts).where(t.transcripts.c.recording_id == recording_id).values(updated_at=now)
         )
         if type_changed:
-            summary_id = await change_agenda_type(conn, recording_id, agenda_type_id)
+            summary_id = await change_agenda_type(conn, recording_id, agenda_type_id, deferred=promotions)
         row = await get_visible(conn, recording_id)
+    await promote_done_summaries(ctx.engine, recording_id, promotions)
     if summary_id is not None:
         await ctx.queue.enqueue_summarize(summary_id)
     return (await render(ctx, principal.user_id, [row]))[0]

@@ -365,13 +365,20 @@ async def delete_all(conn: AsyncConnection, transcript: Row) -> None:
 # --- automatic summary ---------------------------------------------------------------------------
 
 
-async def start_auto_summary(conn: AsyncConnection, recording_id: UUID, revision: int) -> UUID | None:
+async def start_auto_summary(
+    conn: AsyncConnection, recording_id: UUID, revision: int, *, deferred: list[tuple[UUID, int]] | None = None
+) -> UUID | None:
     """Opens the revision's automatic summary, from the instructions of the recording's agenda type.
 
     Serves the worker chain (connection role) and the manual type change (under the owner's RLS).
     Without a type or without a `summaries` provider, the `summary` step ends skipped. When the
     automatic summary of the same revision and the same type already exists (a repeated step, or the
     type chosen again), nothing is created. Returns the summary to enqueue.
+
+    A finished summary of the type that is not the current version is promoted, with no new one. A
+    caller under the owner's RLS cannot update `summaries`: it passes `deferred`, receives the
+    `(summary_id, revision)` to promote and calls `promote_done_summaries` once its transaction
+    commits. Without `deferred` (the connection role) the promotion is made here.
     """
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
     transcript = (
@@ -391,16 +398,32 @@ async def start_auto_summary(conn: AsyncConnection, recording_id: UUID, revision
         return None
     await lock_versions(conn, transcript["id"])
     s = t.summaries.c
-    existing = await conn.execute(
-        select(s.id).where(
-            s.transcript_id == transcript["id"],
-            s.transcript_revision == transcript["revision"],
-            s.agenda_type_id == agenda_type["id"],
-            s.trigger == "automatic",
+    same = (
+        (
+            await conn.execute(
+                select(s.id, s.status, s.version)
+                .where(
+                    s.transcript_id == transcript["id"],
+                    s.transcript_revision == transcript["revision"],
+                    s.agenda_type_id == agenda_type["id"],
+                    s.trigger == "automatic",
+                )
+                .order_by(s.version.desc())
+            )
         )
+        .mappings()
+        .all()
     )
-    if existing.first() is not None:
+    if any(row["status"] in {"queued", "running"} for row in same):
+        return None  # a repeated step, or the type chosen again while it generates
+    done = next((row for row in same if row["status"] == "done"), None)
+    if done is not None:
+        if deferred is not None:
+            deferred.append((done["id"], revision))
+        else:
+            await _promote_done(conn, recording_id, revision, done["id"])
         return None
+    # Only failed generations (or none) for this type and revision: a new one is made.
     provider = await provider_for(conn, "summaries")
     if provider is None:
         await set_step(conn, recording, revision, "summary", "skipped", detail={"reason": "no_provider"})
@@ -415,6 +438,58 @@ async def start_auto_summary(conn: AsyncConnection, recording_id: UUID, revision
     )
     await set_step(conn, recording, revision, "summary", "active", detail={"summary_id": str(row["id"])})
     return row["id"]
+
+
+async def promote_done_summaries(engine: AsyncEngine, recording_id: UUID, promotions: list[tuple[UUID, int]]) -> None:
+    """Promotes, in the connection role, what `start_auto_summary` deferred for the recording the user just changed."""
+    if not promotions:
+        return
+    async with system_tx(engine) as conn:
+        for summary_id, revision in promotions:
+            await _promote_done(conn, recording_id, revision, summary_id)
+
+
+async def _promote_done(conn: AsyncConnection, recording_id: UUID, revision: int, summary_id: UUID) -> None:
+    """Makes an already generated automatic summary of the recording's type the current one, with no LLM call.
+
+    Connection role only. It re-checks under `lock_versions` that the summary is a done automatic one of
+    this recording, of the type the recording has now, and takes the next `version` only when the current
+    version is not already of that type (a later hand edit of the type's summary stays current). Then it
+    closes the `summary` step as done and moves `updated_at`, so the clients see the change.
+    """
+    recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().first()
+    transcript = (
+        (await conn.execute(select(t.transcripts).where(t.transcripts.c.recording_id == recording_id)))
+        .mappings()
+        .first()
+    )
+    if recording is None or transcript is None:
+        return
+    await lock_versions(conn, transcript["id"])
+    s = t.summaries.c
+    summary = (
+        (
+            await conn.execute(
+                select(t.summaries).where(
+                    s.id == summary_id,
+                    s.transcript_id == transcript["id"],
+                    s.trigger == "automatic",
+                    s.status == "done",
+                )
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if summary is None or summary["agenda_type_id"] != recording["agenda_type_id"]:
+        return  # not this recording's, or the type moved on again: nothing to make current
+    current = await current_version(conn, transcript["id"])
+    if current is not None and current["agenda_type_id"] != summary["agenda_type_id"]:
+        await conn.execute(
+            update(t.summaries).where(s.id == summary_id).values(version=await next_version(conn, transcript["id"]))
+        )
+        await touch_recording(conn, transcript["id"])
+    await set_step(conn, recording, revision, "summary", "done", detail={"summary_id": str(summary_id)})
 
 
 async def _finish_step(
