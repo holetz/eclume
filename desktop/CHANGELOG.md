@@ -8,6 +8,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- The GNOME Shell extension (D-Bus `Version` 3) places the dictation indicator window
+  (`eclume · ditado · indicador`) centred under the top bar, keeps it above on every workspace and
+  gives the focus back to the window the person was dictating into (holetz/eclume#626).
+
 ### Corrigido
 
 - Cancelling a dictation while it is "Writing…" now discards it: nothing is pasted, copied or
