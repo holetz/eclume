@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- When the recording's agenda type changes, the newest automatic summary now becomes the current one
+  whichever generation finishes first: "newer" follows creation order, not the version a finishing
+  summary may have raised by its own jump (#558).
 - An LLM completion cut off at the output-token limit (Anthropic `max_tokens`, OpenAI-compatible and Ollama
   `length`) no longer saves as a finished summary: it fails with `provider_output_truncated`, which is
   not retried, and says to raise the provider's `options.max_tokens` (#553).
