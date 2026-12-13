@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Voice identification: a retranscription's ingestion now takes the voice opt-out locks before it touches the
+  transcript's embeddings, so it can no longer deadlock against the user opt-out or the admin switch-off and make
+  that LGPD write fail with a 500 (#622).
 - Voice identification: ingestion no longer stores speaker vectors, suggestions or auto-links for an account (or the
   platform) whose voice opt-out committed meanwhile — the check now locks the opt-out rows, so the purge sees what
   ingestion wrote — and confirming a speaker creates no sample for an opted-out account (#619).
