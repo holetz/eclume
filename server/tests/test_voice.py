@@ -604,6 +604,58 @@ def test_ingest_waits_for_an_opt_out_in_flight_and_keeps_no_vector(
     assert _embeddings(services, tid) == 0
 
 
+@pytest.mark.parametrize("switch_off", _SWITCH_OFFS)
+def test_retranscription_takes_the_opt_out_locks_before_touching_the_embeddings(
+    account: VoiceAccount, services: Services, switch_off: str
+):
+    """Ingestion waits on the opt-out row before its embeddings delete: no lock-order cycle with the purge."""
+    account.voice_on()
+    recording = transcribed(account.owner, services.settings)
+    tid = recording["transcript_id"]
+    assert _embeddings(services, tid) == 3
+    response = account.owner.post(f"/api/v1/recordings/{recording['id']}/retranscribe", json={})
+    assert response.status_code in {200, 202}, response.text
+    run_gpu(services.settings)
+
+    async def ingest_while_opting_out() -> int:
+        engine = create_async_engine(services.settings.database_url)
+        watcher = engine.execution_options(isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as opt_out, watcher.connect() as watch:
+                await opt_out.execute(text(_SWITCH_OFFS[switch_off]), {"owner": account.owner_id})
+                pid = (await opt_out.execute(text("SELECT pg_backend_pid()"))).scalar()
+                pending = asyncio.ensure_future(asyncio.to_thread(run_cpu, services.settings))
+                blocked = text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND CAST(:pid AS int) = ANY(pg_blocking_pids(pid))"
+                )
+                for _ in range(200):
+                    if (await watch.execute(blocked, {"pid": pid})).scalar():
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    await opt_out.rollback()
+                    await pending
+                    msg = "ingestion did not wait for the opt-out row lock"
+                    raise AssertionError(msg)
+                # Ingestion is parked on the opt-out: the purge's rows must still be free of its locks.
+                free = (
+                    await watch.execute(
+                        text(
+                            "SELECT count(*) FROM (SELECT 1 FROM speaker_embeddings WHERE transcript_id = :t FOR UPDATE SKIP LOCKED) s"
+                        ),
+                        {"t": tid},
+                    )
+                ).scalar()
+                await opt_out.commit()
+                await pending
+                return free
+        finally:
+            await engine.dispose()
+
+    assert run(ingest_while_opting_out()) == 3
+
+
 def test_keeping_again_applies_to_the_next_ones(account: VoiceAccount, services: Services):
     account.voice_on()
     _keep(account, keep=False)
