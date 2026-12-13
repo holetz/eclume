@@ -1,5 +1,6 @@
 // fetch double for the tests: "METHOD /path/:param" routes answer with contract fixtures.
-import { vi } from 'vitest'
+import { act } from '@testing-library/react'
+import { expect, vi } from 'vitest'
 
 type Params = Record<string, string>
 type Handler = (request: Request, params: Params) => Response | unknown | Promise<Response | unknown>
@@ -40,6 +41,7 @@ function match(pattern: string, path: string): Params | null {
  */
 export function mockFetch(routes: Record<string, Handler>) {
   const calls: Request[] = []
+  const served: Request[] = []
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request && !init ? input : new Request(input, init)
     calls.push(request.clone())
@@ -49,6 +51,7 @@ export function mockFetch(routes: Record<string, Handler>) {
       const params = method === request.method ? match(pattern, url.pathname) : null
       if (params) {
         const result = await handler(request, params)
+        served.push(request)
         return result instanceof Response ? result : json(result)
       }
     }
@@ -62,6 +65,20 @@ export function mockFetch(routes: Record<string, Handler>) {
     requests(key: string): Request[] {
       const [method, pattern] = key.split(' ')
       return calls.filter((r) => r.method === method && match(pattern, new URL(r.url).pathname))
+    },
+    /**
+     * Waits until the route was requested and its answer handed to the app, then lets the app render it. A
+     * test that asserts something is ABSENT because of that answer awaits this first: until it resolves, the
+     * query is loading and the absence holds whatever the data says.
+     */
+    async settled(key: string): Promise<void> {
+      const [method, pattern] = key.split(' ')
+      await vi.waitFor(() =>
+        expect(served.some((r) => r.method === method && match(pattern, new URL(r.url).pathname))).toBe(true),
+      )
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
     },
   }
 }

@@ -150,9 +150,11 @@ describe('Transcription', () => {
   })
 
   it('with no external destination, does not warn', async () => {
-    mockSettingsApi()
+    const http = mockSettingsApi()
     renderApp('/admin/transcricao')
     expect(await screen.findByRole('form', { name: 'Configuração de transcrição' })).toBeInTheDocument()
+    // The default fixture lists summaries, chat and dictation as external: only the purpose filter keeps them out.
+    await http.settled('GET /api/v1/privacy')
     expect(screen.queryByRole('note', { name: 'Dados fora do servidor' })).not.toBeInTheDocument()
   })
 })
