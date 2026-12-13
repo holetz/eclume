@@ -83,9 +83,85 @@ fn rewrite_ca_path(config_file: &Path, old_config: &Path, new_config: &Path) -> 
     Ok(true)
 }
 
+/// Written inside the first old folder before anything moves and removed only after the path
+/// fixes succeeded. While it exists (in an old or a new folder) a run is unfinished: the next start
+/// resumes it, even when the first attempt let the app create fresh state in the new folders.
+const PENDING: &str = "legacy-migration.pending";
+
+const SIDELINE_SUFFIX: &str = ".pre-migration";
+
+/// Sets `path` aside as `<name>.pre-migration`, replacing an earlier one.
+fn sideline(path: &Path) -> Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(SIDELINE_SUFFIX);
+    let target = path.with_file_name(name);
+    if target.is_dir() {
+        std::fs::remove_dir_all(&target)?;
+    } else if target.exists() {
+        std::fs::remove_file(&target)?;
+    }
+    std::fs::rename(path, &target)
+        .with_context(|| format!("failed to set {} aside", path.display()))
+}
+
+/// Resumes a move into a folder the app already started to use: each entry of `old` goes in, an
+/// existing entry of `new` is set aside (folders merge). The queue's `queue.sqlite*` files travel
+/// together, so a fresh write-ahead log never meets the old database.
+fn merge_dir(old: &Path, new: &Path) -> Result<()> {
+    std::fs::create_dir_all(new).with_context(|| format!("failed to create {}", new.display()))?;
+    if old.join("queue.sqlite").is_file() {
+        for entry in std::fs::read_dir(new)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("queue.sqlite")
+                && !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(SIDELINE_SUFFIX)
+            {
+                sideline(&entry.path())?;
+            }
+        }
+    }
+    for entry in std::fs::read_dir(old)? {
+        let entry = entry?;
+        if entry.file_name() == PENDING {
+            continue;
+        }
+        let (src, dst) = (entry.path(), new.join(entry.file_name()));
+        if !dst.exists() {
+            std::fs::rename(&src, &dst).with_context(|| {
+                format!("failed to move {} to {}", src.display(), dst.display())
+            })?;
+        } else if src.is_dir() && dst.is_dir() {
+            merge_dir(&src, &dst)?;
+            std::fs::remove_dir(&src)?;
+        } else {
+            sideline(&dst)?;
+            std::fs::rename(&src, &dst).with_context(|| {
+                format!("failed to move {} to {}", src.display(), dst.display())
+            })?;
+        }
+    }
+    let _ = std::fs::remove_file(old.join(PENDING));
+    std::fs::remove_dir(old).with_context(|| format!("failed to remove {}", old.display()))
+}
+
+/// Moves `old` to `new`; on a resumed run a `new` the app already filled is merged into instead.
+fn move_or_merge(old: &Path, new: &Path, resume: bool) -> Result<bool> {
+    if resume && old.is_dir() && !is_free(new) {
+        merge_dir(old, new)?;
+        return Ok(true);
+    }
+    move_dir(old, new)
+}
+
 /// Moves the old identifier's folders to `new_config` and `new_data` when the new ones do not
-/// hold anything yet, and fixes the paths inside. Nothing happens on a fresh install or after the
-/// first run (the old folders are gone). Call it before anything creates the new folders.
+/// hold anything yet, and fixes the paths inside. Nothing happens on a fresh install or after a
+/// finished run (the old folders are gone and no marker is left). A run that failed partway keeps
+/// its marker and is resumed on the next start. Call it before anything creates the new folders.
 pub fn migrate(new_config: &Path, new_data: &Path) -> Result<Report> {
     let mut report = Report::default();
     let (Some(old_config), Some(old_data)) = (old_sibling(new_config), old_sibling(new_data))
@@ -97,13 +173,20 @@ pub fn migrate(new_config: &Path, new_data: &Path) -> Result<Report> {
     if new_config != new_data {
         pairs.push((old_data.clone(), new_data.to_path_buf()));
     }
-    for (old, new) in pairs {
-        if move_dir(&old, &new)? {
-            report.moved.push((old, new));
-        }
+    let resume = pairs
+        .iter()
+        .any(|(old, new)| old.join(PENDING).is_file() || new.join(PENDING).is_file());
+    if !resume {
+        let Some((first, _)) = pairs.iter().find(|(old, new)| old.is_dir() && is_free(new)) else {
+            return Ok(report);
+        };
+        std::fs::write(first.join(PENDING), b"")
+            .with_context(|| format!("failed to mark {}", first.display()))?;
     }
-    if report.moved.is_empty() {
-        return Ok(report);
+    for (old, new) in &pairs {
+        if move_or_merge(old, new, resume)? {
+            report.moved.push((old.clone(), new.clone()));
+        }
     }
     report.ca_path_rewritten =
         rewrite_ca_path(&new_config.join("config.json"), &old_config, new_config)?;
@@ -111,6 +194,12 @@ pub fn migrate(new_config: &Path, new_data: &Path) -> Result<Report> {
     if queue_file.is_file() {
         report.queue_rows_rewritten =
             Queue::open(&queue_file)?.rebase_paths(&old_data, new_data)?;
+    }
+    // Last: only now is the run finished.
+    for (old, new) in &pairs {
+        for dir in [old, new] {
+            let _ = std::fs::remove_file(dir.join(PENDING));
+        }
     }
     Ok(report)
 }
@@ -232,6 +321,102 @@ mod tests {
         let new = root.join("io.github.holetz.eclume");
         assert_eq!(migrate(&new, &new).unwrap(), Report::default());
         assert!(!new.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn fresh_state(config: &Path, data: &Path) {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("config.json"), "{}").unwrap();
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        std::fs::write(data.join("logs").join("x.log"), "log").unwrap();
+        Queue::open(&data.join("queue.sqlite")).unwrap();
+    }
+
+    #[test]
+    fn resumes_when_only_the_config_moved_and_the_app_filled_the_data_folder() {
+        let root = scratch("resume-data");
+        let (old_c, old_d) = (
+            root.join(".config").join(OLD_IDENTIFIER),
+            root.join("share").join(OLD_IDENTIFIER),
+        );
+        let (new_c, new_d) = (
+            root.join(".config").join("io.github.holetz.eclume"),
+            root.join("share").join("io.github.holetz.eclume"),
+        );
+        seed(&old_c, &old_d);
+        std::fs::write(old_c.join(PENDING), b"").unwrap();
+        std::fs::rename(&old_c, &new_c).unwrap();
+        fresh_state(&root.join("unused"), &new_d);
+        let report = migrate(&new_c, &new_d).unwrap();
+        assert_migrated(&new_c, &new_d, &report);
+        assert!(!old_d.exists());
+        assert!(new_d.join("logs").join("x.log").is_file());
+        assert!(new_d.join("queue.sqlite.pre-migration").is_file());
+        assert!(!new_c.join(PENDING).exists() && !new_d.join(PENDING).exists());
+        assert_eq!(migrate(&new_c, &new_d).unwrap(), Report::default());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resumes_when_nothing_moved_and_the_app_filled_both_new_folders() {
+        let root = scratch("resume-all");
+        let (old_c, old_d) = (
+            root.join(".config").join(OLD_IDENTIFIER),
+            root.join("share").join(OLD_IDENTIFIER),
+        );
+        let (new_c, new_d) = (
+            root.join(".config").join("io.github.holetz.eclume"),
+            root.join("share").join("io.github.holetz.eclume"),
+        );
+        seed(&old_c, &old_d);
+        std::fs::write(old_c.join(PENDING), b"").unwrap();
+        fresh_state(&new_c, &new_d);
+        let report = migrate(&new_c, &new_d).unwrap();
+        assert_eq!(report.moved.len(), 2);
+        assert_migrated(&new_c, &new_d, &report);
+        assert!(!old_c.exists() && !old_d.exists());
+        assert!(new_c.join("config.json.pre-migration").is_file());
+        assert!(!new_c.join(PENDING).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_queue_fix_is_retried_on_the_next_start() {
+        let root = scratch("retry");
+        let (old_c, old_d) = (
+            root.join(".config").join(OLD_IDENTIFIER),
+            root.join("share").join(OLD_IDENTIFIER),
+        );
+        let (new_c, new_d) = (
+            root.join(".config").join("io.github.holetz.eclume"),
+            root.join("share").join("io.github.holetz.eclume"),
+        );
+        seed(&old_c, &old_d);
+        let good = std::fs::read(old_d.join("queue.sqlite")).unwrap();
+        std::fs::write(old_d.join("queue.sqlite"), "not a database").unwrap();
+        for entry in std::fs::read_dir(&old_d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains("queue.sqlite-") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        // First start: both folders move, then the queue cannot be opened.
+        assert!(migrate(&new_c, &new_d).is_err());
+        assert!(new_c.join(PENDING).is_file());
+        // The cause goes away (the queue is readable again); the next start finishes the run.
+        std::fs::write(new_d.join("queue.sqlite"), good).unwrap();
+        let report = migrate(&new_c, &new_d).unwrap();
+        assert!(report.moved.is_empty());
+        assert!(!report.ca_path_rewritten);
+        assert_eq!(report.queue_rows_rewritten, 1);
+        let rec = Queue::open(&new_d.join("queue.sqlite"))
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.path, new_d.join("gravacoes").join("a.ogg"));
+        assert!(!new_c.join(PENDING).exists());
+        assert_eq!(migrate(&new_c, &new_d).unwrap(), Report::default());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
