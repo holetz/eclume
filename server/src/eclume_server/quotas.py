@@ -126,8 +126,21 @@ async def usage(conn: AsyncConnection, redis: ArqRedis, owner_id: UUID) -> dict[
     }
 
 
+# First key of the upload's `pg_advisory_xact_lock(int, int)`; the second is the account (dispatch uses 98).
+_UPLOAD_LOCK_CLASS = 613
+
+
+async def lock_owner_uploads(conn: AsyncConnection, owner_id: UUID) -> None:
+    """Serialize one account's upload quota check and recording creation until the transaction ends."""
+    await conn.execute(select(func.pg_advisory_xact_lock(_UPLOAD_LOCK_CLASS, func.hashtext(str(owner_id)))))
+
+
 async def check_upload(conn: AsyncConnection, owner_id: UUID, size_bytes: int) -> None:
-    """Refuse a new upload that exceeds the per-file size, the storage or the open uploads."""
+    """Refuse a new upload that exceeds the per-file size, the storage or the open uploads.
+
+    Takes the account's upload lock first: two parallel requests must not both read the old totals.
+    """
+    await lock_owner_uploads(conn, owner_id)
     quotas = await effective(conn, owner_id)
     file_limit = quotas["file_bytes"]
     if file_limit is not None and size_bytes > file_limit:
