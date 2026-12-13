@@ -271,6 +271,8 @@ export default {
       "restoreHint": "After pasting, the clipboard goes back to what it held before. The dictation stays in the history.",
       "notify": "Notify when the dictation is ready",
       "notifyHint": "When the text could only be copied, the notice always shows.",
+      "indicator": "Show the indicator while dictating",
+      "indicatorHint": "A small window near the clock shows the level, the time and the result. It never takes the focus.",
       "shortcuts": "Dictation shortcuts",
       "raw": "Dictate (raw text)",
       "slot": "Dictate with template {n}",

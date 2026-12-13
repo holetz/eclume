@@ -125,6 +125,7 @@
           history_size: 20,
           restore_clipboard: true,
           notify_ready: true,
+          indicator: true,
           shortcuts: [
             ["dictate-raw", "Ctrl+Alt+1"],
             ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`dictate-${n}`, `Ctrl+Alt+${n}`]),

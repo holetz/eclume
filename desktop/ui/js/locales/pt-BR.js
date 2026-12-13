@@ -271,6 +271,8 @@ export default {
       "restoreHint": "Depois de colar, a área de transferência volta ao que tinha antes. O ditado continua no histórico.",
       "notify": "Avisar quando o ditado ficar pronto",
       "notifyHint": "Quando o texto só pôde ser copiado, o aviso aparece sempre.",
+      "indicator": "Mostrar o indicador durante o ditado",
+      "indicatorHint": "Uma janela pequena perto do relógio mostra o nível, o tempo e o resultado. Ela nunca rouba o foco.",
       "shortcuts": "Atalhos de ditado",
       "raw": "Ditar (texto bruto)",
       "slot": "Ditar com o modelo {n}",
