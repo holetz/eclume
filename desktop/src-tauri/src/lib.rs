@@ -11,6 +11,7 @@ mod dictation;
 mod gnome_extension;
 pub mod i18n;
 mod import;
+mod indicator;
 mod legacy_migration;
 mod mirror_sync;
 mod notify;
@@ -442,6 +443,7 @@ pub fn run() {
             }
             reconcile_autostart(app.handle());
             dictation::init(app.handle());
+            indicator::init(app.handle());
             gnome_extension::enable_in_background();
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
@@ -554,6 +556,7 @@ pub fn run() {
             dictation::dictation_cancel,
             dictation::dictation_open_window,
             dictation::dictation_close_window,
+            indicator::dictation_indicator_hide,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the eclume desktop app");
