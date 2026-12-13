@@ -8,6 +8,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- The dictation reports its progress: when the microphone is really listening (after it opens),
+  the live microphone level, the elapsed and remaining time, and the stage (transcribing,
+  applying the template, pasting) and outcome. The dictation window now shows the stage and keeps
+  Cancel available while the text is being written. The level and outcome events carry no
+  dictated text or audio (holetz/eclume#625).
+
 ### Corrigido
 
 - Cancelling a dictation while it is "Writing…" now discards it: nothing is pasted, copied or
