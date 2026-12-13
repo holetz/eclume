@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from arq import Retry
-from sqlalchemy import any_, delete, func, insert, literal, select, text, update
+from sqlalchemy import any_, delete, func, insert, literal, select, text, tuple_, update
 
 from eclume_server.agents import ProviderConfig, ProviderError, build_provider
 from eclume_server.agents.base import GPU_BUSY, PROVIDER_NOT_CONFIGURED, PROVIDER_TIMEOUT
@@ -721,11 +721,12 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
 
 
 async def _superseded_automatic(conn: AsyncConnection, summary: Row) -> bool:
-    """Whether a newer automatic summary of the transcript already finished: this one is stale.
+    """Whether a newer automatic summary of the transcript is pending or finished: this one is stale.
 
-    The recording's agenda type changed while this automatic generation ran, and the new type's
-    generation won the race. The stale one keeps its own version, so it does not overtake the
-    newer one and become the current summary.
+    The recording's agenda type changed while this automatic generation ran. "Newer" is the
+    immutable creation order (`created_at`, then `id`), never the version, which a finishing
+    generation may have raised by its own jump. The stale one keeps its version so it never
+    overtakes the newer one, whichever finishes first; a failed newer one does not count.
     """
     s = t.summaries.c
     if summary["trigger"] != "automatic":
@@ -735,8 +736,8 @@ async def _superseded_automatic(conn: AsyncConnection, summary: Row) -> bool:
         .where(
             s.transcript_id == summary["transcript_id"],
             s.trigger == "automatic",
-            s.status == "done",
-            s.version > summary["version"],
+            s.status.in_(["queued", "running", "done"]),
+            tuple_(s.created_at, s.id) > tuple_(summary["created_at"], summary["id"]),
         )
         .limit(1)
     )
