@@ -317,7 +317,10 @@ export default {
       "rewriteFailed": "The template failed: the raw text went instead",
       "failed": "Dictation failed",
       "maxDuration": "Stopped at the time limit",
-      "silent": "Nothing heard: check the microphone"
+      "silent": "Nothing heard: check the microphone",
+      "retry": "Try again",
+      "undo": "Undo",
+      "cancelled": "Cancelled"
     }
   },
   "settings": {

@@ -226,6 +226,8 @@ pub struct Texts {
     pub dictation_title: &'static str,
     pub dictation_open_window: &'static str,
     pub dictation_cancel: &'static str,
+    pub dictation_retry_last: &'static str,
+    pub dictation_nothing_to_retry: &'static str,
     pub updated: &'static str,
     pub update_notes: &'static str,
     pub tooltip: &'static str,
@@ -426,6 +428,8 @@ pub const EN: Texts = Texts {
     dictation_title: "Dictation",
     dictation_open_window: "Open the dictation window",
     dictation_cancel: "Cancel the dictation",
+    dictation_retry_last: "Retry the last dictation",
+    dictation_nothing_to_retry: "No dictation to retry",
     updated: "eclume updated to {version}",
     update_notes: "See what is new in the eclume window.",
     tooltip: "{app} — {status}",
@@ -626,6 +630,8 @@ pub const PT_BR: Texts = Texts {
     dictation_title: "Ditado",
     dictation_open_window: "Abrir a janela de ditado",
     dictation_cancel: "Cancelar o ditado",
+    dictation_retry_last: "Tentar o último ditado de novo",
+    dictation_nothing_to_retry: "Não há ditado para tentar de novo",
     updated: "eclume atualizado para {version}",
     update_notes: "Veja as novidades na janela do eclume.",
     tooltip: "{app} — {status}",
@@ -1198,6 +1204,14 @@ mod catalog_tests {
                 "dictation_open_window"
             );
             assert!(!texts.dictation_cancel.is_empty(), "dictation_cancel");
+            assert!(
+                !texts.dictation_retry_last.is_empty(),
+                "dictation_retry_last"
+            );
+            assert!(
+                !texts.dictation_nothing_to_retry.is_empty(),
+                "dictation_nothing_to_retry"
+            );
             assert!(!texts.updated.is_empty(), "updated");
             assert!(!texts.update_notes.is_empty(), "update_notes");
             assert!(!texts.tooltip.is_empty(), "tooltip");

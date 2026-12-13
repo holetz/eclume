@@ -40,6 +40,7 @@ const MENU_OPEN_WEB: &str = "open-web";
 const MENU_SHOW: &str = "show";
 const MENU_DICTATION_WINDOW: &str = "dictation-window";
 const MENU_DICTATION_CANCEL: &str = "dictation-cancel";
+const MENU_DICTATION_RETRY: &str = "dictation-retry";
 const MENU_QUIT: &str = "quit";
 const MENU_RECENT_HEADER: &str = "recent-header";
 const MENU_RECENT_EMPTY: &str = "recent-empty";
@@ -166,15 +167,17 @@ pub struct SplitLines {
     pub asking: bool,
 }
 
-/// What the menu shows of dictation while it is on: the window item and, during a dictation,
-/// Cancel. Only `active` is kept, not the phase, so a dictation rebuilds the menu once on the way
-/// in and once on the way out.
+/// What the menu shows of dictation while it is on: the window item, during a dictation Cancel,
+/// and, while an undelivered clip is kept, "Retry the last dictation". Only `active` is kept, not
+/// the phase, so a dictation rebuilds the menu once on the way in and once on the way out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictationLines {
     /// A dictation is recording or being worked on.
     pub active: bool,
     /// The combination of the dictation window shortcut.
     pub window: String,
+    /// A clip that was not delivered waits in memory to be sent again.
+    pub retry: bool,
 }
 
 /// Menu lines, as in the DS "Tray menu" frame: status line, record, new voice note,
@@ -253,6 +256,8 @@ pub fn menu_lines(
         ));
         if dictation.active {
             lines.push(item(MENU_DICTATION_CANCEL, texts.dictation_cancel, None));
+        } else if dictation.retry {
+            lines.push(item(MENU_DICTATION_RETRY, texts.dictation_retry_last, None));
         }
     }
     if let Some(section) = recent {
@@ -446,6 +451,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         MENU_SHOW => crate::show_window(app),
         MENU_DICTATION_WINDOW => crate::dictation::open_window(app),
         MENU_DICTATION_CANCEL => crate::dictation::cancel(app),
+        MENU_DICTATION_RETRY => crate::dictation::retry(app),
         id if id.starts_with("recent") => on_recent_event(app, id),
         MENU_QUIT => {
             // Closing a recording can take seconds (join, driver, `fsync`): off the UI thread,
@@ -518,6 +524,7 @@ fn dictation_lines(app: &AppHandle) -> Option<DictationLines> {
     config.enabled.then(|| DictationLines {
         active: crate::dictation::phase(app) != Phase::Idle,
         window: config.shortcuts.get(DictationAction::Window),
+        retry: crate::dictation::has_kept(app),
     })
 }
 
@@ -1086,6 +1093,7 @@ mod tests {
         let mut dictation = DictationLines {
             active: false,
             window: "Ctrl+Alt+0".into(),
+            retry: false,
         };
         let idle = labels(&menu_lines(
             None,
@@ -1127,6 +1135,40 @@ mod tests {
                 "—",
             ]
         );
+        // A kept clip adds the retry line while nothing is in progress.
+        dictation.active = false;
+        dictation.retry = true;
+        let kept = labels(&menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::PtBr,
+            Some(&dictation),
+        ));
+        assert_eq!(
+            kept[6..9],
+            [
+                "Abrir a janela de ditado [Ctrl+Alt+0]",
+                "Tentar o último ditado de novo",
+                "—",
+            ]
+        );
+        // During a dictation the Cancel line stands, the retry one waits.
+        dictation.active = true;
+        let busy = labels(&menu_lines(
+            None,
+            false,
+            false,
+            None,
+            &shortcuts,
+            None,
+            Locale::PtBr,
+            Some(&dictation),
+        ));
+        assert!(!busy.iter().any(|label| label.contains("de novo")));
         let off = labels(&menu_lines(
             None,
             false,

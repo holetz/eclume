@@ -191,6 +191,8 @@ pub fn save_settings(
     if let Ok(action) = &result {
         crate::auto::execute(&app, *action);
         crate::shortcuts::register(&app);
+        // Dictation turned off: the kept clip goes with it.
+        crate::dictation::forget_if_disabled(&app);
         crate::reconcile_autostart(&app);
         // New PAT or server: retry failures now.
         if let Err(err) = crate::sync::sync_now(&app) {

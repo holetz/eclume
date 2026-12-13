@@ -12,7 +12,10 @@ const QUIET = 0.05;
 const SILENCE_MS = 3000;
 /** The last seconds of the clip count down instead of up. */
 const COUNTDOWN_MS = 15000;
-/** How long each result stays before the indicator hides; Cancelled hides at once. */
+/**
+ * How long each result stays before the indicator hides. A cancelled dictation hides at once,
+ * unless it kept a clip: then "Undo" is offered for as long as the others linger.
+ */
 export const LINGER_MS = {
   pasted: 1500,
   copied: 5000,
@@ -20,6 +23,7 @@ export const LINGER_MS = {
   rewrite_failed: 3000,
   failed: 6000,
   cancelled: 0,
+  undo: 5000,
 };
 
 let status = { phase: "idle", stage: null, listening_since_ms: null, max_ms: null, template: null };
@@ -71,6 +75,8 @@ function outcomeText(state) {
       return [t("dictation.indicator.pasted"), t("dictation.indicator.rewriteFailed")];
     case "failed":
       return [t("dictation.indicator.failed"), outcome.message ?? ""];
+    case "cancelled":
+      return [t("dictation.indicator.cancelled"), ""];
     default:
       return ["", ""];
   }
@@ -114,6 +120,10 @@ function draw() {
   $("#indicator-sub").textContent = sub;
   $("#indicator-sub").hidden = !sub;
   $("#indicator-cancel").hidden = Boolean(outcome);
+  // The kept clip can be sent again from here: a failure retries, a cancel is undone.
+  const action = $("#indicator-action");
+  action.hidden = !outcome?.retry;
+  action.textContent = t(outcome?.kind === "cancelled" ? "dictation.indicator.undo" : "dictation.indicator.retry");
   if (state !== "listening") drawLevel(0);
 }
 
@@ -144,17 +154,18 @@ function onStatus(next) {
 
 function onOutcome(event) {
   stopLinger();
-  if (event.kind === "cancelled") {
+  if (event.kind === "cancelled" && !event.retry) {
     outcome = null;
     invoke("dictation_indicator_hide").catch(() => {});
     return;
   }
   outcome = event;
   draw();
+  const key = event.kind === "cancelled" ? "undo" : stateOf();
   linger = setTimeout(() => {
     linger = null;
     invoke("dictation_indicator_hide").catch(() => {});
-  }, LINGER_MS[stateOf()] ?? LINGER_MS.failed);
+  }, LINGER_MS[key] ?? LINGER_MS.failed);
 }
 
 function onLevel(level) {
@@ -175,6 +186,11 @@ applyTheme();
 
 bars();
 $("#indicator-cancel").addEventListener("click", () => invoke("dictation_cancel").catch(() => {}));
+$("#indicator-action").addEventListener("click", () => {
+  // Once: the session answers with a new status, which clears this result.
+  $("#indicator-action").hidden = true;
+  invoke("dictation_retry").catch(() => {});
+});
 onLocaleChange(draw);
 setLocale(startLocale());
 applyStatic(document);

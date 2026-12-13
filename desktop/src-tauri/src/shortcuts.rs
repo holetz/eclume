@@ -218,13 +218,15 @@ pub enum DictationEvent {
     Toggle(DictationAction),
     /// Discard what was captured.
     Cancel,
+    /// Send the last clip that was not delivered through the same path again.
+    Retry,
     OpenWindow,
 }
 
 /// The dictation instruction on the command line (the first argument is the executable):
-/// `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`, `--dictate-cancel` and
-/// `--dictate-window`. Slot 1 is the raw text, 2 to 9 a template. This is the control surface the
-/// GNOME Shell extension calls through the single-instance hand-off.
+/// `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`, `--dictate-cancel`,
+/// `--dictate-retry` and `--dictate-window`. Slot 1 is the raw text, 2 to 9 a template. This is
+/// the control surface the GNOME Shell extension calls through the single-instance hand-off.
 pub fn dictation_event_from_args<S: AsRef<str>>(args: &[S]) -> Option<DictationEvent> {
     let mut args = args.iter().skip(1).map(AsRef::as_ref);
     while let Some(arg) = args.next() {
@@ -239,6 +241,7 @@ pub fn dictation_event_from_args<S: AsRef<str>>(args: &[S]) -> Option<DictationE
             "--dictate-toggle" => return slot(args.next()).map(DictationEvent::Toggle),
             "--dictate-stop" => return Some(DictationEvent::Release(None)),
             "--dictate-cancel" => return Some(DictationEvent::Cancel),
+            "--dictate-retry" => return Some(DictationEvent::Retry),
             "--dictate-window" => return Some(DictationEvent::OpenWindow),
             _ => {}
         }
@@ -1274,6 +1277,10 @@ mod tests {
         assert_eq!(
             event(&["eclume-desktop", "--dictate-cancel"]),
             Some(DictationEvent::Cancel)
+        );
+        assert_eq!(
+            event(&["eclume-desktop", "--dictate-retry"]),
+            Some(DictationEvent::Retry)
         );
         assert_eq!(
             event(&["eclume-desktop", "--dictate-window"]),
