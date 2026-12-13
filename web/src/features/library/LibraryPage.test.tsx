@@ -453,9 +453,10 @@ describe('library in the month and the list', () => {
   })
 
   it('with no recording waiting, no notice', async () => {
-    mockLibrary()
+    const http = mockLibrary()
     renderApp(WEEK)
     await screen.findByRole('button', { name: 'Próxima semana' })
+    await http.settled('GET /api/v1/me/speaker-naming')
     expect(screen.queryByRole('status', { name: 'Precisam de você' })).not.toBeInTheDocument()
   })
 
