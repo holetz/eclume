@@ -342,3 +342,30 @@ def test_a_cancelled_split_is_failed_and_its_parts_deleted(
     assert failed["finished_at"] is not None
     assert not _exists(services, uploaded[0])
     assert api.get(f"/api/v1/recordings/{recording['id']}").json()["status"] == "transcribed"
+
+
+def test_the_parts_inherit_the_collections_the_agent_added(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    automatic = "5b0f3c3e-7e0a-4c8e-9a53-0d4f1f3d2c11"
+    _sql(
+        services,
+        "UPDATE recordings SET collections_origin = 'auto', auto_collection_ids = ARRAY[CAST(:c AS uuid)]"
+        " WHERE id = :id",
+        id=recording["id"],
+        c=automatic,
+    )
+    _mark(api, recording["id"], 10_000, 70_000)
+    split = _split(api, recording["id"]).json()
+    run_cpu(services.settings)
+
+    first_id, second_id = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
+    for part_id in (first_id, second_id):
+        copied = _sql(
+            services,
+            "SELECT collections_origin, auto_collection_ids FROM recordings WHERE id = :id",
+            id=part_id,
+        )
+        assert [(origin, [str(c) for c in ids]) for origin, ids in copied] == [("auto", [automatic])]
