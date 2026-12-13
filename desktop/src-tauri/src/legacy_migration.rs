@@ -90,16 +90,33 @@ const PENDING: &str = "legacy-migration.pending";
 
 const SIDELINE_SUFFIX: &str = ".pre-migration";
 
-/// Sets `path` aside as `<name>.pre-migration`, replacing an earlier one.
-fn sideline(path: &Path) -> Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(SIDELINE_SUFFIX);
-    let target = path.with_file_name(name);
-    if target.is_dir() {
-        std::fs::remove_dir_all(&target)?;
-    } else if target.exists() {
-        std::fs::remove_file(&target)?;
+/// True for `<name>.pre-migration` and the numbered `<name>.pre-migration.<n>` copies.
+fn is_set_aside(name: &str) -> bool {
+    match name.rsplit_once(SIDELINE_SUFFIX) {
+        Some((_, "")) => true,
+        Some((_, rest)) => rest
+            .strip_prefix('.')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
     }
+}
+
+/// Sets `path` aside as `<name>.pre-migration`, or `.pre-migration.1`, `.2`, ... when one exists:
+/// an earlier set-aside file holds rows recorded between failed starts and is never deleted.
+fn sideline(path: &Path) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_os_string();
+    let candidate = |n: u32| {
+        let mut full = name.clone();
+        full.push(SIDELINE_SUFFIX);
+        if n > 0 {
+            full.push(format!(".{n}"));
+        }
+        path.with_file_name(full)
+    };
+    let target = (0..)
+        .map(candidate)
+        .find(|t| std::fs::symlink_metadata(t).is_err())
+        .expect("an unbounded range always yields a free name");
     std::fs::rename(path, &target)
         .with_context(|| format!("failed to set {} aside", path.display()))
 }
@@ -112,15 +129,8 @@ fn merge_dir(old: &Path, new: &Path) -> Result<()> {
     if old.join("queue.sqlite").is_file() {
         for entry in std::fs::read_dir(new)? {
             let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("queue.sqlite")
-                && !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(SIDELINE_SUFFIX)
-            {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with("queue.sqlite") && !is_set_aside(&file_name) {
                 sideline(&entry.path())?;
             }
         }
@@ -467,6 +477,45 @@ mod tests {
             .unwrap();
         assert_eq!(rec.path, new_d.join("gravacoes").join("a.ogg"));
         assert_eq!(migrate(&new_c, &new_d).unwrap(), Report::default());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn two_resumes_with_fresh_queues_in_between_keep_every_earlier_queue() {
+        let root = scratch("keep-set-aside");
+        let (old_c, old_d) = (
+            root.join(".config").join(OLD_IDENTIFIER),
+            root.join("share").join(OLD_IDENTIFIER),
+        );
+        let (new_c, new_d) = (
+            root.join(".config").join("io.github.holetz.eclume"),
+            root.join("share").join("io.github.holetz.eclume"),
+        );
+        let record = |dir: &Path, id: &str| {
+            let q = Queue::open(&dir.join("queue.sqlite")).unwrap();
+            q.begin(id, &dir.join("gravacoes").join(format!("{id}.ogg")), 1)
+                .unwrap();
+        };
+        let has = |file: &Path, id: &str| Queue::open(file).unwrap().get(id).unwrap().is_some();
+        seed(&old_c, &old_d);
+        std::fs::write(old_c.join(PENDING), b"").unwrap();
+        // Start 1 failed: the app recorded r1 in a fresh queue of the new data folder.
+        fresh_state(&new_c, &new_d);
+        std::fs::remove_file(new_d.join("queue.sqlite")).unwrap();
+        record(&new_d, "r1");
+        // Start 2 resumes and fails (a corrupt old queue cannot be rewritten); the app records r2.
+        std::fs::write(old_d.join("queue.sqlite"), "not a database").unwrap();
+        assert!(migrate(&new_c, &new_d).is_err());
+        assert!(has(&new_d.join("queue.sqlite.pre-migration"), "r1"));
+        std::fs::remove_file(new_d.join("queue.sqlite")).unwrap();
+        record(&new_d, "r2");
+        // An old entry that failed to move is still in the old folder at start 3.
+        std::fs::create_dir_all(&old_d).unwrap();
+        Queue::open(&old_d.join("queue.sqlite")).unwrap();
+        // Start 3 resumes again: both earlier queues must survive next to each other.
+        let _ = migrate(&new_c, &new_d);
+        assert!(has(&new_d.join("queue.sqlite.pre-migration"), "r1"));
+        assert!(has(&new_d.join("queue.sqlite.pre-migration.1"), "r2"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
