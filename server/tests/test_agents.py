@@ -251,6 +251,8 @@ def test_openai_compatible_builds_the_conversation():
         (400, codes.PROVIDER_BAD_REQUEST, False),
         (429, codes.PROVIDER_RATE_LIMITED, True),
         (503, codes.PROVIDER_UNAVAILABLE, True),
+        (408, codes.PROVIDER_TIMEOUT, True),
+        (409, codes.PROVIDER_UNAVAILABLE, True),
     ],
 )
 def test_openai_compatible_http_errors(status: int, code: str, retryable: bool):  # noqa: FBT001
