@@ -1,9 +1,9 @@
 //! The GNOME Shell extension (`desktop/gnome-extension`), which on GNOME Wayland does what an app
 //! cannot: it hears the dictation keys go down and up (calling the single-instance `--dictate-*`
-//! hand-off) and types the paste key into the focused window. It draws nothing: the dictation state
-//! shows on the app's own tray icon. The app's side is small: it asks the extension over the
-//! session bus through `gdbus` (already a GNOME dependency, like `gsettings`), and without the
-//! extension everything stays as it was.
+//! hand-off), types the paste key into the focused window and, from interface `Version` 3, places
+//! the app's dictation indicator and gives the focus back. It draws nothing of its own. The app's
+//! side is small: it asks the extension over the session bus through `gdbus` (already a GNOME
+//! dependency, like `gsettings`), and without the extension everything stays as it was.
 
 use std::process::{Command, Stdio};
 
@@ -101,6 +101,52 @@ pub fn paste(key: PasteKey) -> Result<bool> {
     Ok(replied_true(&gdbus(call_args("Paste", key.id()))?))
 }
 
+/// The arguments of `gdbus call` reading a property of the extension's interface.
+fn property_args(name: &str) -> Vec<String> {
+    [
+        "call",
+        "--session",
+        "--timeout",
+        CALL_TIMEOUT_SECONDS,
+        "--dest",
+        DESTINATION,
+        "--object-path",
+        OBJECT_PATH,
+        "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        DESTINATION,
+        name,
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// `(<uint32 3>,)` is how `gdbus` prints a `u` property; anything else is no version.
+fn parse_version(reply: &str) -> Option<u32> {
+    let inner = reply.trim().strip_prefix("(<")?.strip_suffix(">,)")?;
+    inner
+        .strip_prefix("uint32 ")
+        .unwrap_or(inner)
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The extension's interface `Version` (3 places the dictation indicator and gives the focus
+/// back), or `None` outside GNOME Wayland or when the extension does not answer.
+pub fn version() -> Option<u32> {
+    if !applies() {
+        return None;
+    }
+    match gdbus(property_args("Version")) {
+        Ok(reply) => parse_version(&reply),
+        Err(err) => {
+            log::debug!("the GNOME extension's version is unknown: {err:#}");
+            None
+        }
+    }
+}
+
 /// Asks the Shell to enable the extension; it only knows one that was there when the session
 /// began, so right after an install this fails until the next log-out and in, which is expected.
 pub fn enable_in_background() {
@@ -140,6 +186,21 @@ mod tests {
         assert!(replied_true("(true,)\n"));
         assert!(!replied_true("(false,)"));
         assert!(!replied_true(""));
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_property_reply() {
+        assert_eq!(parse_version("(<uint32 3>,)\n"), Some(3));
+        assert_eq!(parse_version("(<uint32 2>,)"), Some(2));
+        assert_eq!(parse_version("(<3>,)"), Some(3));
+        assert_eq!(parse_version(""), None);
+        assert_eq!(parse_version("(<'3'>,)"), None);
+        assert_eq!(parse_version("(true,)"), None);
+        let args = property_args("Version");
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--method" && pair[1] == "org.freedesktop.DBus.Properties.Get"));
+        assert_eq!(&args[args.len() - 2..], [DESTINATION, "Version"]);
     }
 
     #[test]
