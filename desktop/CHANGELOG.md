@@ -40,6 +40,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- A cancel (✕, Esc or the tray) pressed right after the dictation shortcut is released, before
+  "Writing…" starts, is no longer lost: nothing is pasted, and "Desfazer" brings a dictation of
+  5 s or more back (holetz/eclume#639).
 - Cancelling a dictation while it is "Writing…" now discards it: nothing is pasted, copied or
   saved to the history (holetz/eclume#595).
 - Cancelling a dictation while its template is being applied or right before the paste is now a
