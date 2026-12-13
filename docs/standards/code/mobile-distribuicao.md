@@ -31,7 +31,8 @@ owner's decision and account. iOS is out of scope, with no open spec.
 Mirror of `release-desktop.sh` ([desktop-distribuicao.md](desktop-distribuicao.md)), with no GitHub
 Actions: the keystore **never** goes to the GitHub secrets.
 
-- It runs **on the workstation** and operates the host through the Docker context (`--context` or `ECLUME_DOCKER_CONTEXT`, with no default) and
+- It runs **on the workstation** and operates the host through the Docker context (`--context`, else `ECLUME_DOCKER_CONTEXT`, else `git config eclume.gateContext`, with no
+default; the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.md)) and
   over SSH. `--plan` only shows version, tag, commit, expected certificate, disk and the blockers.
 - With `--publish`, it refuses a dirty tree, a commit GitHub does not have, a commit without the
   host gate's `eclume/gate` = `success` status ([monorepo.md](monorepo.md); the waiver is

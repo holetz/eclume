@@ -138,7 +138,9 @@ bash deploy/deploy.sh --context gpu-host
 bash deploy/bootstrap-admin.sh --context gpu-host --email admin@example.com   # once
 ```
 
-The scripts have no default context: without `--context` (or `ECLUME_DOCKER_CONTEXT`), they refuse. This
+The scripts have no default context: they take `--context`, else `ECLUME_DOCKER_CONTEXT`, else
+`git config eclume.gateContext` (see [`deploy/context-lib.sh`](../../deploy/context-lib.sh) and
+[monorepo.md](../standards/code/monorepo.md)), and refuse when none resolves. This
 host has a GPU and comes up without `--no-gpu`. `deploy.sh` uses the Docker context for build and bring-up and SSH (the target comes from the
 context's `ssh://` endpoint) for what belongs to the host. In order:
 
