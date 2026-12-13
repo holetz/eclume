@@ -158,7 +158,11 @@ function onOutcome(event) {
 }
 
 function onLevel(level) {
-  if (Number(level) >= QUIET) lastLoud = Date.now();
+  if (Number(level) >= QUIET) {
+    lastLoud = Date.now();
+    // The hint goes the moment the microphone hears something, not at the next tick.
+    if (root.hasAttribute("data-silent")) draw();
+  }
   if (!outcome && stateOf() === "listening") drawLevel(level);
 }
 
