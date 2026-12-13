@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Retranscription: the listening rendition of the previous revision now enters the bucket deletion queue in the same
+  transaction that stores the new one, so it no longer outlives audio retention when the cleanup after the commit
+  fails (#617).
 - Uploads: parallel uploads of one account can no longer both pass the storage or open-upload quota (the check now
   runs under a per-account lock), and two completions of the same content no longer answer 500 — the second
   deduplicates, and a unique violation that still escapes answers 409 (#613).

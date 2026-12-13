@@ -249,6 +249,20 @@ def _obsolete(revision: int | None) -> str:
     return f"mensagem obsoleta: sem job em aberto da revisão {revision or 'mais recente'}"
 
 
+async def _swap_rendition(conn: AsyncConnection, recording: Row, new_key: str | None) -> str | None:
+    """The `listening_audio_key` the revision stores; the one it replaces enters the deletion queue.
+
+    A recording whose audio retention already purged never takes a rendition back. The replaced
+    rendition is personal audio: the bucket drops it from the retried queue, in this transaction,
+    not only in the best-effort cleanup after the commit.
+    """
+    rendition = None if recording["audio_deleted_at"] else new_key
+    previous = recording["listening_audio_key"]
+    if previous and previous != rendition:
+        await conn.execute(insert(t.storage_deletions).values(key=previous))
+    return rendition
+
+
 async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` job; one transaction in sequence
     conn: AsyncConnection,
     storage: Storage,
@@ -352,6 +366,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     await record_gpu_steps(conn, job, engine_info, now)
     # After the restored links and the voice attribution: someone is missing, the chain stops here.
     waiting = await gate_speakers(conn, {"id": recording_id, "owner_id": owner}, job["revision"], transcript_id)
+    rendition = await _swap_rendition(conn, recording, listening_key(engine_info, recording_id, job["revision"]))
     await conn.execute(
         update(t.recordings)
         .where(t.recordings.c.id == recording_id)
@@ -359,10 +374,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
             status="transcribed",
             language=requested or language,
             duration_ms=recording["duration_ms"] or duration_ms,
-            # A recording whose audio retention already purged never takes a rendition back.
-            listening_audio_key=None
-            if recording["audio_deleted_at"]
-            else listening_key(engine_info, recording_id, job["revision"]),
+            listening_audio_key=rendition,
             updated_at=now,
         )
     )
