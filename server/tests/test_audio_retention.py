@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from eclume_server.audio_retention import effective_days, purge_due_audio
 from eclume_server.db.session import make_engine
+from eclume_server.storage import Storage
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import drain_storage, run_cpu, run_gpu, transcribed
 from eclume_server_testing.harness import run
@@ -46,6 +47,11 @@ def _purge(services: Services, now: datetime) -> int:
 
 def _object_count(services: Services, key: str) -> int:
     return services.s3().list_objects_v2(Bucket=services.settings.s3_bucket, Prefix=key)["KeyCount"]
+
+
+def _keys(services: Services, prefix: str) -> list[str]:
+    listed = services.s3().list_objects_v2(Bucket=services.settings.s3_bucket, Prefix=prefix)
+    return [obj["Key"] for obj in listed.get("Contents", [])]
 
 
 def _audio_key(services: Services, recording_id: str) -> str | None:
@@ -229,3 +235,34 @@ def test_a_recording_without_a_rendition_still_purges(
     assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
     assert _audio_key(services, recording["id"]) is None
     assert _queued(services, key) == {key}
+
+
+def test_purge_after_a_retranscription_leaves_no_rendition_behind(
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    owner = as_user(make_user())
+    recording = upload_file(owner, audio_bytes(4604))
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    rid = recording["id"]
+
+    async def failing(*_args: object) -> None:
+        raise OSError("bucket unavailable")
+
+    # The cleanup after the commit fails: the previous revision's rendition stays in the bucket.
+    monkeypatch.setattr(Storage, "delete_other_revisions", failing)
+    assert owner.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    previous = f"recordings/{rid}/r1/listening.ogg"
+    current = f"recordings/{rid}/r2/listening.ogg"
+    assert _listening_key(services, rid) == current
+    assert _object_count(services, previous) == 1
+
+    owner.patch(URL, json={"days": 1})
+    assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
+    drain_storage(services.settings)
+    assert [key for key in _keys(services, f"recordings/{rid}/") if key.endswith("/listening.ogg")] == []

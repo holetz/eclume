@@ -311,6 +311,37 @@ def test_ingestion_stores_the_revisions_rendition_key(
     assert api.get(f"/api/v1/recordings/{rid}").json()["status"] == "transcribed"
 
 
+def test_retranscription_queues_the_previous_rendition_for_deletion(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    rid = upload_file(api, audio_bytes(3970))["id"]
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    first = f"recordings/{rid}/r1/listening.ogg"
+    assert _listening_key(services, rid) == first
+
+    def queued(key: str) -> int:
+        async def go(conn: object) -> int:
+            query = text("SELECT count(*) FROM storage_deletions WHERE key = :k")
+            return (await conn.execute(query, {"k": key})).scalar_one()  # type: ignore[attr-defined]
+
+        return run(services.sql(go))
+
+    assert queued(first) == 0
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) == f"recordings/{rid}/r2/listening.ogg"
+    assert queued(first) == 1
+    # A revision that keeps no rendition queues the one it replaces, and never the key still in use.
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings, rendition="skipped")
+    run_cpu(services.settings)
+    assert queued(f"recordings/{rid}/r2/listening.ogg") == 1
+    assert queued(first) == 1
+
+
 def test_an_old_worker_without_a_rendition_leaves_none(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
