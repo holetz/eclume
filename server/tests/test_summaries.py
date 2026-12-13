@@ -449,6 +449,50 @@ def test_stale_automatic_summary_finishing_late_does_not_overtake_the_newer_one(
     run_cpu(services.settings)
 
 
+@pytest.mark.parametrize("order", ["old_then_new", "new_then_old", "new_fails_after_old"])
+def test_newest_automatic_summary_is_current_in_every_finishing_order(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+    order: str,
+):
+    owner_account = make_user()
+    owner = as_user(owner_account)
+    types = _types(services, owner_account)
+    transcript_id = _transcribed(owner.pat("recordings:write", "recordings:read"), services)
+    (recording_id,) = _sql(services, "SELECT recording_id FROM transcripts WHERE id = :t", t=transcript_id)[0]
+    team["admin"].post("/api/v1/admin/agent-providers", json=CLAUDE)
+    for name in ("1:1", "Reunião de equipe"):
+        changed = owner.patch(f"/api/v1/recordings/{recording_id}", json={"agenda_type_id": types[name]["id"]})
+        assert changed.status_code == 200, changed.text
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    by_type = {item["agenda_type"]["name"]: item for item in owner.get(url).json()["items"]}
+    old, new = by_type["1:1"], by_type["Reunião de equipe"]
+
+    async def generate(steps: list[tuple[str, Any]]) -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            for summary_id, agents in steps:
+                ctx = {"engine": engine, "settings": services.settings, "provider_factory": agents}
+                result = await run_summary(ctx, summary_id)
+                assert result == "done" or result.startswith("falhou")
+        finally:
+            await engine.dispose()
+
+    failing = FakeAgents(errors=[ProviderError(codes.PROVIDER_AUTH, "Not logged in")])
+    if order == "old_then_new":
+        run(generate([(old["id"], FakeAgents()), (new["id"], FakeAgents())]))
+    elif order == "new_then_old":
+        run(generate([(new["id"], FakeAgents()), (old["id"], FakeAgents())]))
+    else:
+        run(generate([(old["id"], FakeAgents()), (new["id"], failing)]))
+    current = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]
+    expected = old if order == "new_fails_after_old" else new
+    assert current["id"] == expected["id"]
+    run_cpu(services.settings)
+
+
 def test_each_purpose_has_a_single_provider(team: dict[str, Any], services: Services):
     admin: Api = team["admin"]
     url = "/api/v1/admin/agent-providers"
