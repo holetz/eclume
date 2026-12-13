@@ -82,6 +82,9 @@ v1) has its own line and each entry cites it.
 - Voice identification: ingestion no longer stores speaker vectors, suggestions or auto-links for an account (or the
   platform) whose voice opt-out committed meanwhile — the check now locks the opt-out rows, so the purge sees what
   ingestion wrote — and confirming a speaker creates no sample for an opted-out account (#619).
+- Retranscription: the listening rendition of the previous revision now enters the bucket deletion queue in the same
+  transaction that stores the new one, so it no longer outlives audio retention when the cleanup after the commit
+  fails (#617).
 - Uploads: parallel uploads of one account can no longer both pass the storage or open-upload quota (the check now
   runs under a per-account lock), and two completions of the same content no longer answer 500 — the second
   deduplicates, and a unique violation that still escapes answers 409 (#613).
