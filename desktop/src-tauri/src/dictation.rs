@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use eclume_audio_capture::AudioSource;
-use eclume_dictation::clip::{self, Clip, Control, Ended, MAX_CLIP};
+use eclume_dictation::clip::{self, Clip, Control, Ended, Reading, MAX_CLIP};
 use eclume_dictation::flow::{self, Delivery, Outcome, Template, Transcriber};
 use eclume_dictation::history::{Entry, History};
 use eclume_dictation::paste::PasteKey;
@@ -34,6 +34,15 @@ use crate::state::AppState;
 pub const WINDOW: &str = "dictation";
 /// The event the window listens to: the session's [`Status`].
 const CHANGED: &str = "dictation-changed";
+/// The event carrying the microphone level: one number from 0 to 1, no audio.
+const LEVEL: &str = "dictation-level";
+/// The event saying how a dictation ended; it carries no dictated text.
+const OUTCOME: &str = "dictation-outcome";
+/// The windows that draw the level, and only they get it: unthrottled broadcast events grew
+/// WebKit's memory in Handy #1279. The indicator's label is the epic's contract (#630).
+const LEVEL_TARGETS: [&str; 2] = [WINDOW, "dictation-indicator"];
+/// At most 30 level events a second.
+const LEVEL_GAP_MS: u64 = 33;
 /// A hold shorter than this is a tap: the shortcut then works as start/stop.
 const TAP: Duration = Duration::from_millis(400);
 /// After the window hides, how long focus takes to return to the app that had it.
@@ -54,6 +63,19 @@ pub enum Phase {
     Working,
 }
 
+/// Where the session is inside its phase; none while idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// The microphone is being opened, which can take seconds: words now are lost.
+    Opening,
+    /// The first audio arrived: the microphone is really listening.
+    Listening,
+    Transcribing,
+    Rewriting,
+    Pasting,
+}
+
 /// What the window shows of the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
@@ -62,6 +84,99 @@ pub struct Status {
     pub slot: Option<u8>,
     /// The shortcut is being held (it stops on release) rather than toggled.
     pub hold: bool,
+    pub stage: Option<Stage>,
+    /// When the microphone started listening, in Unix milliseconds: a client draws the elapsed
+    /// time as now minus this, and the time left as `max_ms` minus the elapsed.
+    pub listening_since_ms: Option<u64>,
+    /// The longest clip, in milliseconds.
+    pub max_ms: u64,
+    /// The slot's template name, once it is known.
+    pub template: Option<String>,
+}
+
+/// How a dictation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeKind {
+    /// The text was pasted into the focused app.
+    Pasted,
+    /// The text waits on the clipboard: the person still has to paste.
+    Copied,
+    NoSpeech,
+    Failed,
+    Cancelled,
+}
+
+/// The `dictation-outcome` event. It carries no dictated text and no audio.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutcomeEvent {
+    pub kind: OutcomeKind,
+    /// The clip stopped because it reached the cap.
+    pub max_duration: bool,
+    /// The rewrite failed and the raw text was delivered instead.
+    pub rewrite_failed: bool,
+    /// The label of the key to press, when the text only waits on the clipboard.
+    pub paste_key: Option<String>,
+    /// Why it failed.
+    pub message: Option<String>,
+}
+
+fn outcome_event(
+    result: &Result<Outcome>,
+    cancelled: bool,
+    max_duration: bool,
+    paste_key: PasteKey,
+) -> OutcomeEvent {
+    let mut event = OutcomeEvent {
+        kind: OutcomeKind::Cancelled,
+        max_duration,
+        rewrite_failed: false,
+        paste_key: None,
+        message: None,
+    };
+    if cancelled {
+        return event;
+    }
+    match result {
+        Ok(Outcome::NoSpeech) => event.kind = OutcomeKind::NoSpeech,
+        Ok(Outcome::Delivered(done)) => {
+            event.rewrite_failed = done.rewrite_failed;
+            if done.pasted {
+                event.kind = OutcomeKind::Pasted;
+            } else {
+                event.kind = OutcomeKind::Copied;
+                event.paste_key = Some(paste_key.label().to_string());
+            }
+        }
+        Err(err) => {
+            event.kind = OutcomeKind::Failed;
+            event.message = Some(format!("{err:#}"));
+        }
+    }
+    event
+}
+
+/// Lets a level event through at most once per `gap_ms`; the clock is the caller's.
+#[derive(Debug)]
+struct Throttle {
+    gap_ms: u64,
+    last: Option<u64>,
+}
+
+impl Throttle {
+    fn new(gap_ms: u64) -> Self {
+        Self { gap_ms, last: None }
+    }
+
+    fn allow(&mut self, now_ms: u64) -> bool {
+        match self.last {
+            Some(last) if now_ms.saturating_sub(last) < self.gap_ms => false,
+            _ => {
+                self.last = Some(now_ms);
+                true
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -71,6 +186,9 @@ struct Inner {
     hold: bool,
     started: Option<Instant>,
     slot: Option<u8>,
+    stage: Option<Stage>,
+    listening_since_ms: Option<u64>,
+    template: Option<String>,
 }
 
 /// The session, managed by the app.
@@ -385,6 +503,10 @@ fn status(app: &AppHandle) -> Status {
         phase: inner.phase,
         slot: inner.slot,
         hold: inner.hold,
+        stage: inner.stage,
+        listening_since_ms: inner.listening_since_ms,
+        max_ms: MAX_CLIP.as_millis() as u64,
+        template: inner.template.clone(),
     }
 }
 
@@ -397,6 +519,48 @@ pub fn phase(app: &AppHandle) -> Phase {
 fn emit_status(app: &AppHandle) {
     let _ = app.emit(CHANGED, status(app));
     crate::tray::refresh(app);
+}
+
+/// Moves the working session to `stage`; `template` is the name a rewrite is applying.
+fn set_stage(app: &AppHandle, stage: Stage, template: Option<String>) {
+    {
+        let dictation = app.state::<Dictation>();
+        let mut inner = locked(&dictation.inner);
+        if inner.phase != Phase::Working {
+            return;
+        }
+        inner.stage = Some(stage);
+        if template.is_some() {
+            inner.template = template;
+        }
+    }
+    emit_status(app);
+}
+
+/// The first audio arrived: the microphone is really listening from now on.
+fn mark_listening(app: &AppHandle) {
+    {
+        let dictation = app.state::<Dictation>();
+        let mut inner = locked(&dictation.inner);
+        if inner.phase != Phase::Recording {
+            return;
+        }
+        inner.stage = Some(Stage::Listening);
+        inner.listening_since_ms = Some(now_ms());
+    }
+    emit_status(app);
+}
+
+fn emit_level(app: &AppHandle, level: f32) {
+    for label in LEVEL_TARGETS {
+        let _ = app.emit_to(label, LEVEL, level);
+    }
+}
+
+/// The outcome goes out right before the idle status, so a client sees the result and then idle.
+fn end_with(app: &AppHandle, event: &OutcomeEvent) {
+    let _ = app.emit(OUTCOME, event);
+    set_idle(app);
 }
 
 fn set_idle(app: &AppHandle) {
@@ -469,6 +633,9 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
             hold,
             started: Some(Instant::now()),
             slot: Some(slot),
+            stage: Some(Stage::Opening),
+            listening_since_ms: None,
+            template: None,
         };
     }
     emit_status(app);
@@ -566,11 +733,18 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
         Ok(source) => source,
         Err(err) => {
             log::warn!("dictation could not open the microphone: {err:#}");
-            notify::info(
-                texts(app).dictation_failed,
-                &i18n::render(&err, locale(app)),
+            let message = i18n::render(&err, locale(app));
+            notify::info(texts(app).dictation_failed, &message);
+            end_with(
+                app,
+                &OutcomeEvent {
+                    kind: OutcomeKind::Failed,
+                    max_duration: false,
+                    rewrite_failed: false,
+                    paste_key: None,
+                    message: Some(message),
+                },
             );
-            set_idle(app);
             return;
         }
     };
@@ -589,7 +763,15 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
             },
         );
     }
-    let clip = clip::record(&mut *source, control, MAX_CLIP);
+    let mut throttle = Throttle::new(LEVEL_GAP_MS);
+    let clip = clip::record(&mut *source, control, MAX_CLIP, &mut |reading: Reading| {
+        if reading.first {
+            mark_listening(app);
+        }
+        if throttle.allow(now_ms()) {
+            emit_level(app, reading.level);
+        }
+    });
     drop(source);
     finish(app, slot, clip, templates);
 }
@@ -606,7 +788,21 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
                 clip.duration_ms()
             );
         }
-        set_idle(app);
+        let kind = if clip.ended == Ended::Cancelled {
+            OutcomeKind::Cancelled
+        } else {
+            OutcomeKind::NoSpeech
+        };
+        end_with(
+            app,
+            &OutcomeEvent {
+                kind,
+                max_duration: false,
+                rewrite_failed: false,
+                paste_key: None,
+                message: None,
+            },
+        );
         return;
     }
     {
@@ -614,12 +810,25 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         let mut inner = locked(&dictation.inner);
         dictation.cancelled.store(false, Ordering::SeqCst);
         inner.phase = Phase::Working;
+        inner.stage = Some(Stage::Transcribing);
         inner.control = None;
     }
     emit_status(app);
     let result = deliver(app, slot, &clip, templates);
     let cancelled = is_cancelled(&app.state::<Dictation>().cancelled);
-    set_idle(app);
+    let config = app
+        .state::<AppState>()
+        .dictation_shortcuts()
+        .unwrap_or_default();
+    end_with(
+        app,
+        &outcome_event(
+            &result,
+            cancelled,
+            clip.ended == Ended::MaxDuration,
+            config.paste_key,
+        ),
+    );
     if cancelled {
         // Discarded silently, like a cancelled capture.
         log::info!("dictation cancelled while working; result discarded");
@@ -630,10 +839,6 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     match result {
         Ok(Outcome::NoSpeech) => notify::info(texts.dictation_no_speech, ""),
         Ok(Outcome::Delivered(done)) => {
-            let config = app
-                .state::<AppState>()
-                .dictation_shortcuts()
-                .unwrap_or_default();
             if done.rewrite_failed {
                 notify::info(texts.dictation_rewrite_failed, "");
             }
@@ -720,6 +925,11 @@ fn deliver(
         &delivery,
         &mut history,
         now_ms(),
+        &mut |stage| match stage {
+            flow::Stage::Transcribing => set_stage(app, Stage::Transcribing, None),
+            flow::Stage::Rewriting(name) => set_stage(app, Stage::Rewriting, Some(name)),
+            flow::Stage::Pasting => set_stage(app, Stage::Pasting, None),
+        },
     )
 }
 
@@ -971,15 +1181,130 @@ mod tests {
             phase: Phase::Recording,
             slot: Some(2),
             hold: true,
+            stage: Some(Stage::Listening),
+            listening_since_ms: Some(1_700_000_000_000),
+            max_ms: 100_000,
+            template: Some("E-mail".into()),
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
-            serde_json::json!({"phase": "recording", "slot": 2, "hold": true})
+            serde_json::json!({
+                "phase": "recording",
+                "slot": 2,
+                "hold": true,
+                "stage": "listening",
+                "listening_since_ms": 1_700_000_000_000_u64,
+                "max_ms": 100_000,
+                "template": "E-mail"
+            })
         );
+        let idle = Status {
+            phase: Phase::Idle,
+            slot: None,
+            hold: false,
+            stage: None,
+            listening_since_ms: None,
+            max_ms: 100_000,
+            template: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&idle).unwrap(),
+            serde_json::json!({
+                "phase": "idle",
+                "slot": null,
+                "hold": false,
+                "stage": null,
+                "listening_since_ms": null,
+                "max_ms": 100_000,
+                "template": null
+            })
+        );
+        for (stage, name) in [
+            (Stage::Opening, "opening"),
+            (Stage::Transcribing, "transcribing"),
+            (Stage::Rewriting, "rewriting"),
+            (Stage::Pasting, "pasting"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(stage).unwrap(),
+                serde_json::json!(name)
+            );
+        }
         assert_eq!(Phase::default(), Phase::Idle);
         assert_eq!(
             serde_json::to_value(Phase::Working).unwrap(),
             serde_json::json!("working")
+        );
+    }
+
+    #[test]
+    fn dictation_level_events_are_throttled_to_30_a_second() {
+        let mut throttle = Throttle::new(LEVEL_GAP_MS);
+        assert!(throttle.allow(1_000), "the first one goes through");
+        assert!(!throttle.allow(1_010));
+        assert!(!throttle.allow(1_032));
+        assert!(throttle.allow(1_033), "the gap is over");
+        assert!(!throttle.allow(1_040));
+        assert!(throttle.allow(2_000));
+        assert!(
+            !throttle.allow(1_900),
+            "a clock that went back never floods"
+        );
+        let mut second = Throttle::new(LEVEL_GAP_MS);
+        let passed = (0..1_000).filter(|ms| second.allow(*ms)).count();
+        assert!(passed <= 31, "{passed} events in one second");
+    }
+
+    fn delivered(pasted: bool, rewrite_failed: bool) -> Result<Outcome> {
+        Ok(Outcome::Delivered(flow::Delivered {
+            entry: 1,
+            raw: "texto ditado secreto".into(),
+            rewritten: None,
+            text: "texto ditado secreto".into(),
+            pasted,
+            restored: false,
+            rewrite_failed,
+        }))
+    }
+
+    #[test]
+    fn dictation_outcome_says_how_it_ended_and_never_carries_the_text() {
+        let key = PasteKey::CtrlShiftV;
+        let pasted = outcome_event(&delivered(true, false), false, false, key);
+        assert_eq!(pasted.kind, OutcomeKind::Pasted);
+        assert_eq!(pasted.paste_key, None);
+
+        let copied = outcome_event(&delivered(false, true), false, true, key);
+        assert_eq!(copied.kind, OutcomeKind::Copied);
+        assert!(copied.rewrite_failed && copied.max_duration);
+        assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
+
+        let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key);
+        assert_eq!(quiet.kind, OutcomeKind::NoSpeech);
+
+        let failed = outcome_event(&Err(anyhow!("servidor fora")), false, false, key);
+        assert_eq!(failed.kind, OutcomeKind::Failed);
+        assert_eq!(failed.message.as_deref(), Some("servidor fora"));
+
+        let cancelled = outcome_event(&delivered(true, false), true, false, key);
+        assert_eq!(cancelled.kind, OutcomeKind::Cancelled);
+
+        for event in [&pasted, &copied, &quiet, &failed, &cancelled] {
+            let json = serde_json::to_string(event).unwrap();
+            assert!(
+                !json.contains("secreto"),
+                "the event leaks the text: {json}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(&copied).unwrap(),
+            serde_json::json!({
+                "kind": "copied",
+                "max_duration": true,
+                "rewrite_failed": true,
+                "paste_key": "Ctrl+Shift+V",
+                "message": null
+            })
         );
     }
 
@@ -1051,6 +1376,7 @@ mod tests {
             &delivery,
             &mut history,
             1,
+            &mut |_| {},
         );
         let entries = history.entries().len();
         let log = fake.log.borrow().clone();

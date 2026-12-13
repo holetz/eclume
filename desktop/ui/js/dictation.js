@@ -4,7 +4,7 @@ import { invoke, listen } from "./tauri.js";
 import { el, replace, $ } from "./dom.js";
 import { applyStatic, onLocaleChange, setLocale, startLocale, t } from "./i18n.js";
 
-let status = { phase: "idle", slot: null, hold: false };
+let status = { phase: "idle", slot: null, hold: false, stage: null, template: null };
 let templates = [];
 let editing = null;
 
@@ -24,16 +24,27 @@ async function run(command, args) {
   }
 }
 
+function stageText() {
+  const listening = `${t("dictation.window.recording")} ${status.hold ? t("dictation.window.hold") : t("dictation.window.toggle")}`;
+  const texts = {
+    opening: t("dictation.window.opening"),
+    listening,
+    transcribing: t("dictation.window.transcribing"),
+    rewriting: t("dictation.window.rewriting", { name: status.template ?? "" }),
+    pasting: t("dictation.window.pasting"),
+  };
+  if (status.phase === "idle") return t("dictation.window.idle");
+  const fallback = status.phase === "recording" ? listening : t("dictation.window.working");
+  return texts[status.stage] ?? fallback;
+}
+
 function drawState() {
   const line = $("#dictation-state");
   line.dataset.phase = status.phase;
-  const text = {
-    idle: t("dictation.window.idle"),
-    recording: `${t("dictation.window.recording")} ${status.hold ? t("dictation.window.hold") : t("dictation.window.toggle")}`,
-    working: t("dictation.window.working"),
-  }[status.phase];
-  line.textContent = text;
-  $("#dictation-cancel").hidden = status.phase !== "recording";
+  line.dataset.stage = status.stage ?? "";
+  line.textContent = stageText();
+  // Cancelling while working is supported: the result is dropped instead of pasted.
+  $("#dictation-cancel").hidden = status.phase === "idle";
 }
 
 function entryRow(entry) {
@@ -138,7 +149,7 @@ $("#template-form").addEventListener("submit", async (event) => {
 });
 window.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (status.phase === "recording") run("dictation_cancel");
+  if (status.phase !== "idle") run("dictation_cancel");
   else run("dictation_close_window");
 });
 

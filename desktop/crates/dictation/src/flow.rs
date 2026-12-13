@@ -37,6 +37,16 @@ pub struct Template {
     pub name: String,
 }
 
+/// Where a dictation is, reported as it moves so a window can say what is happening. It carries
+/// the template's name, never any text of the dictation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Transcribing,
+    /// Rewriting with the template of this name.
+    Rewriting(String),
+    Pasting,
+}
+
 /// How a dictation ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -61,7 +71,8 @@ pub struct Delivered {
     pub rewrite_failed: bool,
 }
 
-/// Runs one dictation. `restore` puts the clipboard text from before back after a sent paste.
+/// Runs one dictation. `restore` puts the clipboard text from before back after a sent paste;
+/// `progress` hears each stage as it starts.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     wav: Vec<u8>,
@@ -72,7 +83,9 @@ pub fn run(
     delivery: &dyn Delivery,
     history: &mut History,
     now_ms: u64,
+    progress: &mut dyn FnMut(Stage),
 ) -> Result<Outcome> {
+    progress(Stage::Transcribing);
     let raw = transcriber.transcribe(wav)?.trim().to_string();
     if raw.is_empty() {
         return Ok(Outcome::NoSpeech);
@@ -92,6 +105,7 @@ pub fn run(
     let mut rewritten = None;
     let mut rewrite_failed = false;
     if let Some(template) = template {
+        progress(Stage::Rewriting(template.name.clone()));
         match transcriber.rewrite(&template.id, &raw) {
             Ok(text) if !text.trim().is_empty() => rewritten = Some(text.trim().to_string()),
             Ok(_) => rewrite_failed = true,
@@ -110,6 +124,9 @@ pub fn run(
         )?;
     }
     let text = rewritten.clone().unwrap_or_else(|| raw.clone());
+    if paste.injects() {
+        progress(Stage::Pasting);
+    }
     let pasted = paste.injects() && delivery.paste(paste);
     let restored = match previous {
         Some(previous) if pasted && previous != text => {
@@ -214,6 +231,7 @@ mod tests {
             &fake,
             &mut history,
             1,
+            &mut |_| {},
         )
         .unwrap();
         let Outcome::Delivered(done) = outcome else {
@@ -248,6 +266,7 @@ mod tests {
             &fake,
             &mut history,
             1,
+            &mut |_| {},
         )
         .unwrap();
         let Outcome::Delivered(done) = outcome else {
@@ -289,6 +308,7 @@ mod tests {
             &fake,
             &mut history,
             1,
+            &mut |_| {},
         )
         .unwrap() else {
             panic!()
@@ -315,7 +335,8 @@ mod tests {
                 &quiet,
                 &quiet,
                 &mut history,
-                1
+                1,
+                &mut |_| {}
             )
             .unwrap(),
             Outcome::NoSpeech
@@ -337,6 +358,7 @@ mod tests {
             &copy,
             &mut history,
             2,
+            &mut |_| {},
         )
         .unwrap() else {
             panic!()
@@ -363,6 +385,7 @@ mod tests {
             &fake,
             &mut history,
             1,
+            &mut |_| {},
         )
         .unwrap() else {
             panic!()
@@ -374,9 +397,18 @@ mod tests {
 
     fn restoring(name: &str, fake: &Fake, key: PasteKey, restore: bool) -> Delivered {
         let (mut history, dir) = history(name);
-        let Outcome::Delivered(done) =
-            run(vec![], None, key, restore, fake, fake, &mut history, 1).unwrap()
-        else {
+        let Outcome::Delivered(done) = run(
+            vec![],
+            None,
+            key,
+            restore,
+            fake,
+            fake,
+            &mut history,
+            1,
+            &mut |_| {},
+        )
+        .unwrap() else {
             panic!("expected a delivery")
         };
         std::fs::remove_dir_all(dir).ok();
@@ -457,5 +489,69 @@ mod tests {
         let done = restoring("copyonly", &copy_only, PasteKey::None, true);
         assert!(!done.pasted && !done.restored);
         assert_eq!(*copy_only.log.borrow(), ["transcribe", "set oi"]);
+    }
+
+    fn stages(fake: &Fake, template: Option<&Template>, key: PasteKey) -> Vec<Stage> {
+        let (mut history, dir) = history("stages");
+        let mut seen = Vec::new();
+        run(
+            vec![],
+            template,
+            key,
+            false,
+            fake,
+            fake,
+            &mut history,
+            1,
+            &mut |stage| seen.push(stage),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        seen
+    }
+
+    #[test]
+    fn stages_come_in_order_and_rewriting_needs_a_template() {
+        let plain = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            stages(&plain, None, PasteKey::CtrlV),
+            [Stage::Transcribing, Stage::Pasting]
+        );
+
+        let with_template = Fake {
+            text: "oi".into(),
+            rewrite: Some(Ok("Prezados,".into())),
+            can_paste: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            stages(&with_template, Some(&template()), PasteKey::CtrlV),
+            [
+                Stage::Transcribing,
+                Stage::Rewriting("E-mail".into()),
+                Stage::Pasting
+            ]
+        );
+        assert_eq!(
+            stages(&plain, None, PasteKey::None),
+            [Stage::Transcribing],
+            "no paste key, no pasting stage"
+        );
+    }
+
+    #[test]
+    fn no_speech_stops_after_transcribing() {
+        let quiet = Fake {
+            text: " ".into(),
+            ..Fake::default()
+        };
+        assert_eq!(
+            stages(&quiet, Some(&template()), PasteKey::CtrlV),
+            [Stage::Transcribing]
+        );
     }
 }
