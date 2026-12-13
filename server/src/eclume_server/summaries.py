@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from arq import Retry
-from sqlalchemy import any_, delete, func, insert, literal, select, text, tuple_, update
+from sqlalchemy import any_, delete, func, insert, literal, select, text, update
 
 from eclume_server.agents import ProviderConfig, ProviderError, build_provider
 from eclume_server.agents.base import GPU_BUSY, PROVIDER_NOT_CONFIGURED, PROVIDER_TIMEOUT
@@ -721,27 +721,28 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
 
 
 async def _superseded_automatic(conn: AsyncConnection, summary: Row) -> bool:
-    """Whether a newer automatic summary of the transcript is pending or finished: this one is stale.
+    """Whether this automatic summary is stale: made for a type or revision the recording left.
 
-    The recording's agenda type changed while this automatic generation ran. "Newer" is the
-    immutable creation order (`created_at`, then `id`), never the version, which a finishing
-    generation may have raised by its own jump. The stale one keeps its version so it never
-    overtakes the newer one, whichever finishes first; a failed newer one does not count.
+    Staleness is meaning, never time: the generation's `agenda_type_id` no longer equals the
+    recording's current type, or its `transcript_revision` is not the transcript's current one.
+    No clock, id, version or finishing order enters, so concurrent type changes cannot flip it.
+    A stale generation keeps its version and never overtakes the current one; the one matching
+    the recording's current type and revision jumps as before.
     """
-    s = t.summaries.c
     if summary["trigger"] != "automatic":
         return False
-    newer = await conn.execute(
-        select(s.id)
-        .where(
-            s.transcript_id == summary["transcript_id"],
-            s.trigger == "automatic",
-            s.status.in_(["queued", "running", "done"]),
-            tuple_(s.created_at, s.id) > tuple_(summary["created_at"], summary["id"]),
+    tr, r = t.transcripts.c, t.recordings.c
+    current = (
+        await conn.execute(
+            select(r.agenda_type_id, tr.revision)
+            .select_from(t.transcripts.join(t.recordings, r.id == tr.recording_id))
+            .where(tr.id == summary["transcript_id"])
         )
-        .limit(1)
-    )
-    return newer.first() is not None
+    ).first()
+    if current is None:
+        return False
+    agenda_type_id, revision = current
+    return summary["agenda_type_id"] != agenda_type_id or summary["transcript_revision"] != revision
 
 
 async def _on_error(
