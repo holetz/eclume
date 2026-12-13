@@ -972,7 +972,9 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
     if let Some((from_ms, cue_ms)) = muted {
         cue::mute_window(&mut clip.samples, wav::RATE, from_ms, cue_ms);
     }
-    finish(app, slot, clip, templates);
+    // A cancel that landed after `record` returned (the #639 window) is still a cancel: no stop
+    // cue, a Cancelled outcome and the clip kept for Undo.
+    finish(app, slot, clip.honoring_cancel(control), templates);
 }
 
 fn locale(app: &AppHandle) -> Locale {
