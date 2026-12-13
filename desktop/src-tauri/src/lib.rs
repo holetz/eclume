@@ -554,6 +554,7 @@ pub fn run() {
             dictation::dictation_copy,
             dictation::dictation_paste,
             dictation::dictation_cancel,
+            dictation::dictation_retry,
             dictation::dictation_open_window,
             dictation::dictation_close_window,
             indicator::dictation_indicator_hide,

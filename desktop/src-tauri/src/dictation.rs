@@ -7,6 +7,10 @@
 //! those steps lives in `eclume_dictation::flow`; here are the pieces that need the system: the
 //! microphone, the clipboard, the injected key, the notices, the small window and the commands it
 //! calls.
+//!
+//! A dictation that was not delivered (it failed, or the person cancelled it) leaves its clip in
+//! memory for [`eclume_dictation::kept::KEEP_FOR_MS`], so [`retry`] can send it again without
+//! speaking again (spec 628). The clip is never written to disk.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -18,6 +22,7 @@ use eclume_audio_capture::AudioSource;
 use eclume_dictation::clip::{self, Clip, Control, Ended, Reading, MAX_CLIP};
 use eclume_dictation::flow::{self, Delivery, Outcome, Template, Transcriber};
 use eclume_dictation::history::{Entry, History};
+use eclume_dictation::kept::{Keeper, KEEP_FOR_MS, UNDO_MIN_MS};
 use eclume_dictation::paste::PasteKey;
 use eclume_sync::api::{DictationTemplate, DictationTemplateInput};
 use eclume_sync::Client;
@@ -120,6 +125,9 @@ pub struct OutcomeEvent {
     pub paste_key: Option<String>,
     /// Why it failed.
     pub message: Option<String>,
+    /// The clip was kept: the indicator offers "Tentar de novo" (a failure) or "Desfazer" (a
+    /// cancel of 5 s or more) and [`retry`] sends it again. The clip itself never leaves memory.
+    pub retry: bool,
 }
 
 fn outcome_event(
@@ -127,6 +135,7 @@ fn outcome_event(
     cancelled: bool,
     max_duration: bool,
     paste_key: PasteKey,
+    retry: bool,
 ) -> OutcomeEvent {
     let mut event = OutcomeEvent {
         kind: OutcomeKind::Cancelled,
@@ -134,6 +143,7 @@ fn outcome_event(
         rewrite_failed: false,
         paste_key: None,
         message: None,
+        retry,
     };
     if cancelled {
         return event;
@@ -155,6 +165,12 @@ fn outcome_event(
         }
     }
     event
+}
+
+/// Whether the outcome offers a retry: a clip was kept, and a cancelled one is long enough that
+/// throwing it away by a slip of the key would cost the person real speech.
+fn offers_retry(kept: bool, cancelled: bool, duration_ms: u64) -> bool {
+    kept && (!cancelled || duration_ms >= UNDO_MIN_MS)
 }
 
 /// Lets a level event through at most once per `gap_ms`; the clock is the caller's.
@@ -198,6 +214,8 @@ pub struct Dictation {
     inner: Mutex<Inner>,
     /// Set by [`cancel`] while the phase is Working; cleared when the session goes idle.
     cancelled: AtomicBool,
+    /// The last clip that was not delivered, in memory only (spec 628).
+    kept: Mutex<Keeper>,
     /// Kept alive: on X11 the copied text is served by the process that owns the selection.
     clipboard: Mutex<Option<arboard::Clipboard>>,
 }
@@ -608,6 +626,7 @@ fn handle(app: &AppHandle, event: DictationEvent) {
         DictationEvent::Release(action) => release(app, action),
         DictationEvent::Toggle(action) => toggle(app, action),
         DictationEvent::Cancel => cancel(app),
+        DictationEvent::Retry => retry(app),
         DictationEvent::OpenWindow => open_window(app),
     }
 }
@@ -649,6 +668,8 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
             template: None,
         };
     }
+    // A new dictation replaces the one that was not delivered.
+    locked(&app.state::<Dictation>().kept).clear();
     emit_status(app);
     let app = app.clone();
     std::thread::spawn(move || capture(&app, slot, hold, &control));
@@ -759,6 +780,7 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
                     rewrite_failed: false,
                     paste_key: None,
                     message: Some(message),
+                    retry: false,
                 },
             );
             return;
@@ -800,17 +822,21 @@ fn locale(app: &AppHandle) -> Locale {
 
 fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     if !clip.is_usable() {
-        if clip.ended != Ended::Cancelled {
+        let cancelled = clip.ended == Ended::Cancelled;
+        if !cancelled {
             log::info!(
                 "dictation clip too short ({} ms), discarded",
                 clip.duration_ms()
             );
         }
-        let kind = if clip.ended == Ended::Cancelled {
+        let kind = if cancelled {
             OutcomeKind::Cancelled
         } else {
             OutcomeKind::NoSpeech
         };
+        let duration_ms = clip.duration_ms();
+        // A cancelled capture keeps what was said, so a slip of the Esc key can be undone.
+        let kept = cancelled && keep(app, clip, slot);
         end_with(
             app,
             &OutcomeEvent {
@@ -819,10 +845,17 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
                 rewrite_failed: false,
                 paste_key: None,
                 message: None,
+                retry: offers_retry(kept, cancelled, duration_ms),
             },
         );
         return;
     }
+    work(app, slot, clip, templates);
+}
+
+/// Sends a usable clip to the server and delivers the text. A clip that was not delivered stays
+/// in memory for [`retry`]; a delivered one (or one with no speech) is dropped.
+fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     {
         let dictation = app.state::<Dictation>();
         let mut inner = locked(&dictation.inner);
@@ -838,13 +871,22 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         .state::<AppState>()
         .dictation_shortcuts()
         .unwrap_or_default();
+    let max_duration = clip.ended == Ended::MaxDuration;
+    let duration_ms = clip.duration_ms();
+    let kept = if result.is_err() {
+        keep(app, clip, slot)
+    } else {
+        locked(&app.state::<Dictation>().kept).clear();
+        false
+    };
     end_with(
         app,
         &outcome_event(
             &result,
             cancelled,
-            clip.ended == Ended::MaxDuration,
+            max_duration,
             config.paste_key,
+            offers_retry(kept, cancelled, duration_ms),
         ),
     );
     if cancelled {
@@ -892,6 +934,72 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         }
     }
     let _ = app.emit("dictation-history-changed", ());
+}
+
+/// Keeps an undelivered clip in memory (never on disk) and arms its expiry; whether it was kept.
+fn keep(app: &AppHandle, clip: Clip, slot: u8) -> bool {
+    let kept = locked(&app.state::<Dictation>().kept).keep(clip, slot, now_ms());
+    if kept {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(KEEP_FOR_MS));
+            // A clip kept later has its own clock: only an expired one goes.
+            let expired = locked(&app.state::<Dictation>().kept).expire(now_ms());
+            if expired {
+                crate::tray::refresh(&app);
+            }
+        });
+    }
+    kept
+}
+
+/// Whether a clip is waiting to be retried, for the tray.
+pub fn has_kept(app: &AppHandle) -> bool {
+    app.try_state::<Dictation>()
+        .is_some_and(|dictation| locked(&dictation.kept).has(now_ms()))
+}
+
+/// Dictation turned off in the settings: the kept clip goes with it.
+pub fn forget_if_disabled(app: &AppHandle) {
+    if !enabled(app) {
+        if let Some(dictation) = app.try_state::<Dictation>() {
+            locked(&dictation.kept).clear();
+        }
+    }
+}
+
+/// The retry button, `--dictate-retry` or the tray: sends the kept clip again through the same
+/// path, with the same slot (its template is looked up again), history and paste rules.
+pub fn retry(app: &AppHandle) {
+    if !enabled(app) {
+        return;
+    }
+    let dictation = app.state::<Dictation>();
+    let kept = {
+        let mut inner = locked(&dictation.inner);
+        if inner.phase != Phase::Idle {
+            drop(inner);
+            notice(app, Notice::Busy, texts(app).dictation_busy, "");
+            return;
+        }
+        let Some(kept) = locked(&dictation.kept).take(now_ms()) else {
+            drop(inner);
+            notify::info(texts(app).dictation_nothing_to_retry, "");
+            return;
+        };
+        // Working from here on, so a dictation that starts now gets the busy answer.
+        *inner = Inner {
+            phase: Phase::Working,
+            slot: Some(kept.slot),
+            stage: Some(Stage::Transcribing),
+            ..Inner::default()
+        };
+        kept
+    };
+    emit_status(app);
+    let templates = prefetch_templates(app, kept.slot);
+    let app = app.clone();
+    std::thread::spawn(move || work(&app, kept.slot, kept.clip, templates));
 }
 
 fn deliver(
@@ -1125,6 +1233,11 @@ pub fn dictation_cancel(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn dictation_retry(app: AppHandle) {
+    retry(&app);
+}
+
+#[tauri::command]
 pub fn dictation_open_window(app: AppHandle) {
     open_window(&app);
 }
@@ -1300,23 +1413,27 @@ mod tests {
     #[test]
     fn dictation_outcome_says_how_it_ended_and_never_carries_the_text() {
         let key = PasteKey::CtrlShiftV;
-        let pasted = outcome_event(&delivered(true, false), false, false, key);
+        let pasted = outcome_event(&delivered(true, false), false, false, key, false);
         assert_eq!(pasted.kind, OutcomeKind::Pasted);
         assert_eq!(pasted.paste_key, None);
 
-        let copied = outcome_event(&delivered(false, true), false, true, key);
+        let copied = outcome_event(&delivered(false, true), false, true, key, false);
         assert_eq!(copied.kind, OutcomeKind::Copied);
         assert!(copied.rewrite_failed && copied.max_duration);
         assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
 
-        let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key);
+        let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key, false);
         assert_eq!(quiet.kind, OutcomeKind::NoSpeech);
 
-        let failed = outcome_event(&Err(anyhow!("servidor fora")), false, false, key);
+        let failed = outcome_event(&Err(anyhow!("servidor fora")), false, false, key, true);
         assert_eq!(failed.kind, OutcomeKind::Failed);
         assert_eq!(failed.message.as_deref(), Some("servidor fora"));
+        assert!(
+            failed.retry,
+            "a failure that kept its clip offers the retry"
+        );
 
-        let cancelled = outcome_event(&delivered(true, false), true, false, key);
+        let cancelled = outcome_event(&delivered(true, false), true, false, key, true);
         assert_eq!(cancelled.kind, OutcomeKind::Cancelled);
 
         for event in [&pasted, &copied, &quiet, &failed, &cancelled] {
@@ -1333,9 +1450,22 @@ mod tests {
                 "max_duration": true,
                 "rewrite_failed": true,
                 "paste_key": "Ctrl+Shift+V",
-                "message": null
+                "message": null,
+                "retry": false
             })
         );
+    }
+
+    #[test]
+    fn dictation_retry_is_offered_for_a_kept_clip_and_a_cancel_worth_undoing() {
+        // A failure that kept its clip always offers the retry.
+        assert!(offers_retry(true, false, 1_000));
+        // Nothing kept, nothing to offer.
+        assert!(!offers_retry(false, false, 60_000));
+        assert!(!offers_retry(false, true, 60_000));
+        // A cancel offers "Desfazer" only from 5 s on.
+        assert!(!offers_retry(true, true, UNDO_MIN_MS - 1));
+        assert!(offers_retry(true, true, UNDO_MIN_MS));
     }
 
     struct Fake {
