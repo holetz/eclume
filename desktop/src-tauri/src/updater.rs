@@ -24,13 +24,16 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// First retry after a skipped or failed tick; it doubles up to [`RETRY_MAX`].
+#[allow(dead_code)] // RED stub
 const RETRY_BASE: Duration = Duration::from_secs(5 * 60);
 /// The longest wait between retries.
+#[allow(dead_code)] // RED stub
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 
 /// How long to sleep before the next tick: a full [`INTERVAL`] after a completed check, a short
 /// bounded backoff after a skipped (app busy) or failed one. `attempts` counts the consecutive
 /// ticks that did not complete, this one included.
+#[allow(dead_code)] // RED stub
 fn next_delay(completed: bool, attempts: u32) -> Duration {
     let _ = attempts;
     let _ = completed;

@@ -233,6 +233,7 @@ impl Dictation {
 
 /// A dictation the person cancelled while it was being written: discarded without a notice.
 #[derive(Debug)]
+#[allow(dead_code)] // RED stub
 struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
@@ -244,12 +245,14 @@ impl std::fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 /// Whether the dictation in Working was cancelled.
+#[allow(dead_code)] // RED stub: wired by the fix
 fn is_cancelled(flag: &AtomicBool) -> bool {
     let _ = flag;
     false
 }
 
 /// The transcriber, turned into a [`Cancelled`] error once the person cancelled.
+#[allow(dead_code)] // RED stub: wired by the fix
 struct GuardedTranscriber<'a> {
     inner: &'a dyn Transcriber,
     cancelled: &'a AtomicBool,
@@ -274,6 +277,7 @@ impl Transcriber for GuardedTranscriber<'_> {
 }
 
 /// The delivery, which writes and pastes nothing once the person cancelled.
+#[allow(dead_code)] // RED stub: wired by the fix
 struct GuardedDelivery<'a> {
     inner: &'a dyn Delivery,
     cancelled: &'a AtomicBool,
