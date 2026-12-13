@@ -50,7 +50,8 @@ docker compose -f deploy/docker-compose.dev.yml exec minio \
 
 Occupied ports are changed through `deploy/.env` (copy from `deploy/.env.example`); when you change one, pass the
 matching URL to the server and the workers (`ECLUME_DATABASE_URL`, `ECLUME_REDIS_URL`,
-`ECLUME_S3_ENDPOINT`).
+`ECLUME_S3_ENDPOINT`). The server and its arq workers read `ECLUME_S3_ENDPOINT`; the GPU worker reads
+`ECLUME_S3_ENDPOINT_URL` instead, so set both when MinIO moves, or uploads stall in `processing`.
 
 ## 3. Database and admin
 

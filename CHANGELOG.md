@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Operator docs: the MCP smoke and `bootstrap-admin.sh` commands now pass the `--base`/`--email` flags they require, the
+  local-development how-to names `ECLUME_S3_ENDPOINT_URL` for the GPU worker, and the desktop install guide names
+  `--unsigned` (#574).
 - Web and desktop inputs now stop at the server's limits instead of sending values the API rejects: the
   dictation template name takes up to 80 characters and the instruction 4000; "Transcribe again" takes
   whole speaker counts from 1 to 30 with the minimum not above the maximum; the person form caps its
