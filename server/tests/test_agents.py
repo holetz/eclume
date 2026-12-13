@@ -259,6 +259,15 @@ def test_openai_compatible_http_errors(status: int, code: str, retryable: bool):
     assert (error.code, error.retryable) == (code, retryable)
 
 
+def test_openai_compatible_rejects_a_completion_cut_at_the_token_limit():
+    body = {
+        "model": "m",
+        "choices": [{"message": {"content": "o resumo termina no meio de uma fra"}, "finish_reason": "length"}],
+    }
+    error = error_of(_openai(lambda _: httpx.Response(200, json=body)).complete("s", "p"))
+    assert (error.code, error.retryable) == (codes.PROVIDER_OUTPUT_TRUNCATED, False)
+
+
 def test_openai_compatible_timeout_and_network():
     def timeout(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("lento", request=request)
@@ -302,6 +311,20 @@ def test_ollama_does_not_stay_resident():
     assert body["keep_alive"] == 0
     assert body["stream"] is False
     assert body["options"]["num_ctx"] == 8192
+
+
+def test_ollama_rejects_a_completion_cut_at_the_token_limit():
+    def handler(_: httpx.Request) -> httpx.Response:
+        body = {"model": "qwen3:4b", "message": {"content": "meio de uma fra"}, "done": True, "done_reason": "length"}
+        return httpx.Response(200, json=body)
+
+    async def gpu_idle() -> bool:
+        return True
+
+    config = ProviderConfig(kind="ollama", model="qwen3:4b", base_url="http://ollama:11434")
+    provider = OllamaProvider(config, gpu_idle=gpu_idle, transport=httpx.MockTransport(handler))
+    error = error_of(provider.complete("s", "p"))
+    assert (error.code, error.retryable) == (codes.PROVIDER_OUTPUT_TRUNCATED, False)
 
 
 def test_factory_requires_the_queue_for_ollama():
@@ -393,6 +416,16 @@ def test_anthropic_marks_the_context_for_the_prompt_cache():
         {"type": "text", "text": "tarefa"},
     ]
     assert bodies[1]["messages"][0]["content"] == "tarefa"
+
+
+def test_anthropic_rejects_a_completion_cut_at_the_token_limit():
+    cut = _anthropic(
+        lambda _: httpx2.Response(
+            200, text=_sse("o resumo termina no meio", "max_tokens"), headers={"content-type": "text/event-stream"}
+        )
+    )
+    error = error_of(cut.complete("s", "p"))
+    assert (error.code, error.retryable) == (codes.PROVIDER_OUTPUT_TRUNCATED, False)
 
 
 def test_anthropic_refusal_and_errors():

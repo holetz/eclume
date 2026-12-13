@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any
 
 from eclume_server.agents.base import (
     GPU_BUSY,
+    OUTPUT_TRUNCATED_MESSAGE,
     PROVIDER_NOT_CONFIGURED,
+    PROVIDER_OUTPUT_TRUNCATED,
     PROVIDER_UNAVAILABLE,
     Completion,
     ProviderConfig,
@@ -65,6 +67,8 @@ class OllamaProvider:
         document = await post_json(self.config, url, body, who="o Ollama", transport=self.transport)
         message = document.get("message")
         text = str(message.get("content") or "").strip() if isinstance(message, dict) else ""
+        if document.get("done_reason") == "length":
+            raise ProviderError(PROVIDER_OUTPUT_TRUNCATED, OUTPUT_TRUNCATED_MESSAGE)
         if not text:
             raise ProviderError(PROVIDER_UNAVAILABLE, "O Ollama respondeu sem texto.")
         return Completion(text=text, model=str(document.get("model") or self.config.model))

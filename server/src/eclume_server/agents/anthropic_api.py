@@ -8,9 +8,11 @@ import anthropic
 
 from eclume_server.agents.base import (
     CONTEXT_TOO_LONG,
+    OUTPUT_TRUNCATED_MESSAGE,
     PROVIDER_AUTH,
     PROVIDER_BAD_REQUEST,
     PROVIDER_NOT_CONFIGURED,
+    PROVIDER_OUTPUT_TRUNCATED,
     PROVIDER_RATE_LIMITED,
     PROVIDER_REFUSED,
     PROVIDER_TIMEOUT,
@@ -43,6 +45,14 @@ def _status_error(exc: anthropic.APIStatusError) -> ProviderError:
     if "prompt is too long" in exc.message.lower():
         return ProviderError(CONTEXT_TOO_LONG, message)
     return ProviderError(PROVIDER_BAD_REQUEST, message)
+
+
+def _check_stop(stop_reason: str | None) -> None:
+    """A refusal or a reply cut at the output-token limit is an error, never a finished text."""
+    if stop_reason == "refusal":
+        raise ProviderError(PROVIDER_REFUSED, "O modelo recusou gerar o resumo.")
+    if stop_reason == "max_tokens":
+        raise ProviderError(PROVIDER_OUTPUT_TRUNCATED, OUTPUT_TRUNCATED_MESSAGE)
 
 
 class AnthropicProvider:
@@ -94,8 +104,7 @@ class AnthropicProvider:
             raise ProviderError(PROVIDER_TIMEOUT, "A API da Anthropic não respondeu a tempo.") from exc
         except anthropic.APIConnectionError as exc:
             raise ProviderError(PROVIDER_UNAVAILABLE, f"Sem conexão com a API da Anthropic: {exc}") from exc
-        if message.stop_reason == "refusal":
-            raise ProviderError(PROVIDER_REFUSED, "O modelo recusou gerar o resumo.")
+        _check_stop(message.stop_reason)
         text = "".join(block.text for block in message.content if block.type == "text").strip()
         if not text:
             raise ProviderError(PROVIDER_UNAVAILABLE, "A API da Anthropic respondeu sem texto.")
