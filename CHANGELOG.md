@@ -79,6 +79,11 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web and desktop inputs now stop at the server's limits instead of sending values the API rejects: the
+  dictation template name takes up to 80 characters and the instruction 4000; "Transcribe again" takes
+  whole speaker counts from 1 to 30 with the minimum not above the maximum; the person form caps its
+  fields, notes and tags (20 of up to 64 characters); collection name and description cap at 200 and 2000
+  (#575).
 - MCP `search_recordings` with a `query` now refuses `agenda_type`, `status`, `awaiting` and more than one
   tag with an error naming the filters full-text search supports, instead of silently ignoring them and
   returning unfiltered hits (#571).

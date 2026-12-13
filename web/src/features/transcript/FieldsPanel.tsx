@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api, type Schemas } from '../../api/client'
+import { COLLECTION_NAME_MAX } from '../../api/limits'
 import { errorMessage, unwrap } from '../../api/problem'
 import { COLLECTIONS_KEY, useCollections } from '../collections/queries'
 import { parseTags, sortFields, useFieldMutations, useRecordingFields, type FieldValue } from './fields'
@@ -234,6 +235,7 @@ function CollectionsProp({ recording }: { recording: Recording }) {
               className="input"
               placeholder={t('fields.newCollectionPlaceholder')}
               value={newName}
+              maxLength={COLLECTION_NAME_MAX}
               onChange={(event) => setNewName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && newName.trim()) {

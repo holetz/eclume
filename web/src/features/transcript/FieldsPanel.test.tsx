@@ -136,6 +136,16 @@ describe('fields panel', () => {
     expect(screen.getByRole('dialog', { name: 'Trocar o tipo de agenda' })).toBeInTheDocument()
   })
 
+  it('caps the inline new-collection name at 200 characters', async () => {
+    const user = userEvent.setup()
+    mockTranscriptApi({})
+    renderApp(`/gravacoes/${RECORDING}`)
+    const section = await panel()
+    await user.click(within(prop(section, 'Coleções')).getByRole('button', { name: 'Editar Coleções' }))
+    const input = within(prop(section, 'Coleções')).getByRole('textbox', { name: 'Nova coleção' })
+    expect(input).toHaveAttribute('maxlength', '200')
+  })
+
   it('edits the collections, creating a new one on the spot', async () => {
     const user = userEvent.setup()
     const created = {

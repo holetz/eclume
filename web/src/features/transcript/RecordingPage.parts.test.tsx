@@ -273,6 +273,30 @@ describe('transcribe again in…', () => {
     })
   })
 
+  it.each([
+    ['0', '', 'range'],
+    ['2.5', '', 'range'],
+    ['', '31', 'range'],
+    ['5', '2', 'order'],
+  ])('refuses min=%s max=%s without sending a request', async (min, max, message) => {
+    const user = userEvent.setup()
+    const http = mockTranscriptApi({
+      'POST /api/v1/recordings/:id/retranscribe': () => fixtures.recordingQueued(),
+    })
+    renderApp(`/gravacoes/${RECORDING}`)
+    await user.click(await screen.findByRole('button', { name: 'Transcrever de novo em…' }))
+    const dialog = screen.getByRole('dialog', { name: 'Transcrever de novo?' })
+    const minInput = within(dialog).getByLabelText('Mínimo de locutores')
+    const maxInput = within(dialog).getByLabelText('Máximo de locutores')
+    expect(minInput).toHaveAttribute('max', '30')
+    expect(maxInput).toHaveAttribute('step', '1')
+    if (min) fireEvent.change(minInput, { target: { value: min } })
+    if (max) fireEvent.change(maxInput, { target: { value: max } })
+    await user.click(within(dialog).getByRole('button', { name: 'Transcrever de novo' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(message === 'order' ? 'não pode ser maior' : 'inteiros de 1 a 30')
+    expect(http.requests('POST /api/v1/recordings/:id/retranscribe')).toHaveLength(0)
+  })
+
   it('the duplicate request says a transcription is already in progress', async () => {
     const user = userEvent.setup()
     mockTranscriptApi({

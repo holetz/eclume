@@ -99,6 +99,29 @@ describe('person page', () => {
     expect(await http.requests('PATCH /api/v1/people/:id')[0].json()).toMatchObject({ name: 'Rafael Lima Souza' })
   })
 
+  it('caps every text field, the tags and the notes at the API limits', async () => {
+    mockPerson({ 'GET /api/v1/people/:id': () => fixtures.person() })
+    renderApp(`/pessoas/${RAFAEL}`)
+    await userEvent.click(await screen.findByRole('button', { name: 'Editar' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Editar pessoa' }))
+    expect(dialog.getByLabelText('Empresa')).toHaveAttribute('maxlength', '120')
+    expect(dialog.getByLabelText('Área')).toHaveAttribute('maxlength', '120')
+    expect(dialog.getByLabelText('Cargo')).toHaveAttribute('maxlength', '120')
+    expect(dialog.getByLabelText('E-mail')).toHaveAttribute('maxlength', '254')
+    expect(dialog.getByLabelText('Telefone')).toHaveAttribute('maxlength', '40')
+    expect(dialog.getByLabelText('Notas')).toHaveAttribute('maxlength', '4000')
+    expect(dialog.getByRole('textbox', { name: 'Tags da pessoa' })).toHaveAttribute('maxlength', '64')
+  })
+
+  it('stops adding tags at the limit of 20', async () => {
+    const tags = Array.from({ length: 20 }, (_, i) => `t${i}`)
+    mockPerson({ 'GET /api/v1/people/:id': () => ({ ...fixtures.person(), tags }) })
+    renderApp(`/pessoas/${RAFAEL}`)
+    await userEvent.click(await screen.findByRole('button', { name: 'Editar' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Editar pessoa' }))
+    expect(dialog.getByRole('textbox', { name: 'Tags da pessoa' })).toBeDisabled()
+  })
+
   it('stops the rename name at the API limit of 200 characters', async () => {
     mockPerson({ 'GET /api/v1/people/:id': () => fixtures.person() })
     renderApp(`/pessoas/${RAFAEL}`)
