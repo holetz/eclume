@@ -17,7 +17,7 @@ from eclume_server.agents import ProviderConfig, ProviderError, build_provider
 from eclume_server.agents import base as codes
 from eclume_server.agents.anthropic_api import AnthropicProvider
 from eclume_server.agents.base import Completion, with_context
-from eclume_server.agents.claude_cli import ClaudeCliProvider, claude_command
+from eclume_server.agents.claude_cli import ClaudeCliProvider, classify_failure, claude_command
 from eclume_server.agents.extraction import (
     FIELDS_SYSTEM,
     FieldSpec,
@@ -196,6 +196,23 @@ def test_claude_cli_classifies_the_failures(fake_claude: FakeClaude):
     assert error.retryable
 
 
+@pytest.mark.parametrize(
+    ("detail", "code"),
+    [
+        ("Claude AI usage limit reached|1765401600", codes.PROVIDER_RATE_LIMITED),
+        ("API Error: 500 request_id req_011CTx401abc", codes.PROVIDER_UNAVAILABLE),
+        ("API Error: 500 request id 14014", codes.PROVIDER_UNAVAILABLE),
+        ("API Error: 401 invalid credentials", codes.PROVIDER_AUTH),
+        ("HTTP 401", codes.PROVIDER_AUTH),
+        ("Not logged in · Please run /login", codes.PROVIDER_AUTH),
+        ("API Error: 429 too many", codes.PROVIDER_RATE_LIMITED),
+        ("API Error: 529 overloaded_error", codes.PROVIDER_RATE_LIMITED),
+    ],
+)
+def test_claude_cli_classify_failure_matches_codes_as_tokens(detail: str, code: str):
+    assert classify_failure(detail) == code
+
+
 def test_claude_cli_missing_binary():
     config = ProviderConfig(kind="claude-cli", model="sonnet")
     provider = ClaudeCliProvider(config, claude_bin="/nao/existe/claude", env={"ANTHROPIC_API_KEY": "sk-x"})
@@ -251,6 +268,8 @@ def test_openai_compatible_builds_the_conversation():
         (400, codes.PROVIDER_BAD_REQUEST, False),
         (429, codes.PROVIDER_RATE_LIMITED, True),
         (503, codes.PROVIDER_UNAVAILABLE, True),
+        (408, codes.PROVIDER_TIMEOUT, True),
+        (409, codes.PROVIDER_UNAVAILABLE, True),
     ],
 )
 def test_openai_compatible_http_errors(status: int, code: str, retryable: bool):  # noqa: FBT001
@@ -445,6 +464,39 @@ def test_anthropic_refusal_and_errors():
 
     assert error_of(_anthropic(bad_key).complete("s", "p")).code == codes.PROVIDER_AUTH
     assert error_of(_anthropic(bad_key, api_key=None).complete("s", "p")).code == codes.PROVIDER_NOT_CONFIGURED
+
+
+def _mid_stream_error(error_type: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    """A 200 stream that starts normally and then carries an SSE `error` event, as the API does when overloaded."""
+    start = _sse("").split("event: content_block_start")[0]
+    error = {"type": "error", "error": {"type": error_type, "message": "falha no meio"}}
+    body = f"{start}event: error\ndata: {json.dumps(error)}\n\n"
+    return lambda _: httpx2.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+
+@pytest.mark.parametrize(
+    ("error_type", "code", "retryable"),
+    [
+        ("overloaded_error", codes.PROVIDER_UNAVAILABLE, True),
+        ("api_error", codes.PROVIDER_UNAVAILABLE, True),
+        ("rate_limit_error", codes.PROVIDER_RATE_LIMITED, True),
+        ("authentication_error", codes.PROVIDER_AUTH, False),
+        ("invalid_request_error", codes.PROVIDER_BAD_REQUEST, False),
+    ],
+)
+def test_anthropic_error_event_mid_stream_is_classified_by_its_type(error_type: str, code: str, retryable: bool):  # noqa: FBT001
+    error = error_of(_anthropic(_mid_stream_error(error_type)).complete("s", "p"))
+    assert (error.code, error.retryable) == (code, retryable)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(408, codes.PROVIDER_TIMEOUT), (409, codes.PROVIDER_UNAVAILABLE), (400, codes.PROVIDER_BAD_REQUEST)],
+)
+def test_anthropic_408_and_409_are_transient(status: int, code: str):
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "x"}}
+    error = error_of(_anthropic(lambda _: httpx2.Response(status, json=body)).complete("s", "p"))
+    assert error.code == code
 
 
 # --- prompt and chunking --------------------------------------------------------------------------
