@@ -24,20 +24,19 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// First retry after a skipped or failed tick; it doubles up to [`RETRY_MAX`].
-#[allow(dead_code)] // RED stub
 const RETRY_BASE: Duration = Duration::from_secs(5 * 60);
 /// The longest wait between retries.
-#[allow(dead_code)] // RED stub
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 
 /// How long to sleep before the next tick: a full [`INTERVAL`] after a completed check, a short
 /// bounded backoff after a skipped (app busy) or failed one. `attempts` counts the consecutive
 /// ticks that did not complete, this one included.
-#[allow(dead_code)] // RED stub
 fn next_delay(completed: bool, attempts: u32) -> Duration {
-    let _ = attempts;
-    let _ = completed;
-    INTERVAL
+    if completed {
+        return INTERVAL;
+    }
+    let doublings = attempts.saturating_sub(1).min(16);
+    RETRY_BASE.saturating_mul(1 << doublings).min(RETRY_MAX)
 }
 
 /// Where the eclume server publishes the updater manifest.
@@ -91,8 +90,18 @@ fn is_idle(app: &AppHandle) -> bool {
     matches!(app.state::<AppState>().status(), Ok(AppStatus::Idle))
 }
 
-/// Checks, downloads and installs a new version, if available. Returns whether it installed.
-async fn check_and_install(app: &AppHandle) -> Result<bool> {
+/// How one check ended.
+enum Checked {
+    /// No newer version.
+    Current,
+    /// A newer version was installed.
+    Installed,
+    /// A newer version was downloaded but the app was busy: nothing installed, retry soon.
+    Deferred,
+}
+
+/// Checks, downloads and installs a new version, if available.
+async fn check_and_install(app: &AppHandle) -> Result<Checked> {
     let state = app.state::<AppState>();
     let url = endpoint(&state.web_url()?)?;
     let mut builder = app.updater_builder().endpoints(vec![url.clone()])?;
@@ -118,13 +127,13 @@ async fn check_and_install(app: &AppHandle) -> Result<bool> {
         .await
         .with_context(|| format!("failed to check {url}"))?
     else {
-        return Ok(false);
+        return Ok(Checked::Current);
     };
     log::info!("version {} available; downloading", update.version);
     let bytes = update.download(|_, _| {}, || {}).await?;
     if !is_idle(app) {
         log::info!("update {} deferred: the app is not idle", update.version);
-        return Ok(false);
+        return Ok(Checked::Deferred);
     }
     // The notes go into the "Updated to X" notice on the next launch.
     if let Err(err) = state.record_pending_update(&update.version, update.body.clone()) {
@@ -136,7 +145,7 @@ async fn check_and_install(app: &AppHandle) -> Result<bool> {
     // On Windows, `install` opens the installer in passive mode and exits the app.
     update.install(bytes)?;
     log::info!("version {} installed", update.version);
-    Ok(true)
+    Ok(Checked::Installed)
 }
 
 /// Checks for updates 30 s after launch and every 6 h. Debug builds do not update themselves.
@@ -146,7 +155,9 @@ pub fn spawn(app: AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
+        let mut attempts = 0u32;
         loop {
+            let mut completed = false;
             if is_idle(&app) {
                 // Each check runs in a subtask: a panic is logged and the loop continues.
                 let check = {
@@ -154,17 +165,25 @@ pub fn spawn(app: AppHandle) {
                     tauri::async_runtime::spawn(async move { check_and_install(&app).await })
                 };
                 match check.await {
-                    // Linux and macOS: the new version takes effect after reopening.
-                    Ok(Ok(true)) if is_idle(&app) => app.restart(),
-                    Ok(Ok(_)) => {}
+                    // Linux and macOS: the new version takes effect after reopening. Busy now:
+                    // the install is retried on the short backoff.
+                    Ok(Ok(Checked::Installed)) if is_idle(&app) => app.restart(),
+                    Ok(Ok(Checked::Installed | Checked::Deferred)) => {}
+                    Ok(Ok(Checked::Current)) => completed = true,
                     Ok(Err(err)) => log::warn!("update: {err:#}"),
                     Err(tauri::Error::JoinError(err)) if err.is_panic() => {
-                        log::error!("panic during update check; next check remains on schedule");
+                        log::error!("panic during update check; retrying on the short backoff");
                     }
                     Err(err) => log::warn!("update check interrupted: {err}"),
                 }
             }
-            tokio::time::sleep(INTERVAL).await;
+            // A tick skipped (app busy) or failed retries soon, never after a full INTERVAL.
+            attempts = if completed {
+                0
+            } else {
+                attempts.saturating_add(1)
+            };
+            tokio::time::sleep(next_delay(completed, attempts)).await;
         }
     });
 }

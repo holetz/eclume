@@ -8,7 +8,7 @@
 //! microphone, the clipboard, the injected key, the notices, the small window and the commands it
 //! calls.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -77,6 +77,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Dictation {
     inner: Mutex<Inner>,
+    /// Set by [`cancel`] while the phase is Working; cleared when the session goes idle.
+    cancelled: AtomicBool,
     /// Kept alive: on X11 the copied text is served by the process that owns the selection.
     clipboard: Mutex<Option<arboard::Clipboard>>,
 }
@@ -233,7 +235,6 @@ impl Dictation {
 
 /// A dictation the person cancelled while it was being written: discarded without a notice.
 #[derive(Debug)]
-#[allow(dead_code)] // RED stub
 struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
@@ -245,14 +246,11 @@ impl std::fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 /// Whether the dictation in Working was cancelled.
-#[allow(dead_code)] // RED stub: wired by the fix
 fn is_cancelled(flag: &AtomicBool) -> bool {
-    let _ = flag;
-    false
+    flag.load(Ordering::SeqCst)
 }
 
 /// The transcriber, turned into a [`Cancelled`] error once the person cancelled.
-#[allow(dead_code)] // RED stub: wired by the fix
 struct GuardedTranscriber<'a> {
     inner: &'a dyn Transcriber,
     cancelled: &'a AtomicBool,
@@ -277,7 +275,6 @@ impl Transcriber for GuardedTranscriber<'_> {
 }
 
 /// The delivery, which writes and pastes nothing once the person cancelled.
-#[allow(dead_code)] // RED stub: wired by the fix
 struct GuardedDelivery<'a> {
     inner: &'a dyn Delivery,
     cancelled: &'a AtomicBool,
@@ -406,6 +403,7 @@ fn set_idle(app: &AppHandle) {
     {
         let dictation = app.state::<Dictation>();
         *locked(&dictation.inner) = Inner::default();
+        dictation.cancelled.store(false, Ordering::SeqCst);
     }
     emit_status(app);
 }
@@ -528,9 +526,15 @@ fn release_now(app: &AppHandle) {
 /// Esc in the window, the tray or `--dictate-cancel`: discard what is being captured.
 pub fn cancel(app: &AppHandle) {
     let dictation = app.state::<Dictation>();
-    let control = locked(&dictation.inner).control.clone();
+    let (control, working) = {
+        let inner = locked(&dictation.inner);
+        (inner.control.clone(), inner.phase == Phase::Working)
+    };
     if let Some(control) = control {
         control.cancel();
+    } else if working {
+        // The clip is already sent: the delivery drops its result instead of pasting it.
+        dictation.cancelled.store(true, Ordering::SeqCst);
     }
 }
 
@@ -608,12 +612,20 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     {
         let dictation = app.state::<Dictation>();
         let mut inner = locked(&dictation.inner);
+        dictation.cancelled.store(false, Ordering::SeqCst);
         inner.phase = Phase::Working;
         inner.control = None;
     }
     emit_status(app);
     let result = deliver(app, slot, &clip, templates);
+    let cancelled = is_cancelled(&app.state::<Dictation>().cancelled);
     set_idle(app);
+    if cancelled {
+        // Discarded silently, like a cancelled capture.
+        log::info!("dictation cancelled while working; result discarded");
+        let _ = app.emit("dictation-history-changed", ());
+        return;
+    }
     let texts = texts(app);
     match result {
         Ok(Outcome::NoSpeech) => notify::info(texts.dictation_no_speech, ""),
@@ -658,6 +670,17 @@ fn deliver(
     let server = Server {
         client: client(app)?,
     };
+    let dictation = app.state::<Dictation>();
+    let cancelled = &dictation.cancelled;
+    let transcriber = GuardedTranscriber {
+        inner: &server,
+        cancelled,
+    };
+    let system = System { app };
+    let delivery = GuardedDelivery {
+        inner: &system,
+        cancelled,
+    };
     let config = app.state::<AppState>().dictation_shortcuts()?;
     let template = match templates {
         None => None,
@@ -693,8 +716,8 @@ fn deliver(
         template.as_ref(),
         config.paste_key,
         config.restore_clipboard,
-        &server,
-        &System { app },
+        &transcriber,
+        &delivery,
         &mut history,
         now_ms(),
     )
