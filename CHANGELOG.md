@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- A stale automatic summary can no longer become the current one under concurrent agenda-type changes:
+  staleness is now decided by meaning (its agenda type or transcript revision no longer matches the
+  recording's), not by `created_at`, which is only the transaction start (#561).
 - When the recording's agenda type changes, the newest automatic summary now becomes the current one
   whichever generation finishes first: "newer" follows creation order, not the version a finishing
   summary may have raised by its own jump (#558).

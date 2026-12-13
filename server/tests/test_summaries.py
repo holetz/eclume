@@ -493,6 +493,51 @@ def test_newest_automatic_summary_is_current_in_every_finishing_order(
     run_cpu(services.settings)
 
 
+@pytest.mark.parametrize("order", ["current_type_first", "stale_type_first"])
+def test_summary_of_a_stale_type_never_becomes_current_whatever_created_at_says(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+    order: str,
+):
+    """Concurrent type changes: the stale type Y (inserted first, v1) has the later `created_at`.
+
+    The generation for the recording's current type X (v2) has an earlier one, as a transaction start.
+    """
+    owner_account = make_user()
+    owner = as_user(owner_account)
+    types = _types(services, owner_account)
+    transcript_id = _transcribed(owner.pat("recordings:write", "recordings:read"), services)
+    (recording_id,) = _sql(services, "SELECT recording_id FROM transcripts WHERE id = :t", t=transcript_id)[0]
+    team["admin"].post("/api/v1/admin/agent-providers", json=CLAUDE)
+    for name in ("Reunião de equipe", "1:1"):  # stale Y first (v1), the current X last (v2)
+        changed = owner.patch(f"/api/v1/recordings/{recording_id}", json={"agenda_type_id": types[name]["id"]})
+        assert changed.status_code == 200, changed.text
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    by_type = {item["agenda_type"]["name"]: item for item in owner.get(url).json()["items"]}
+    stale, current_type = by_type["Reunião de equipe"], by_type["1:1"]
+    assert (stale["version"], current_type["version"]) == (1, 2)
+    _sql(services, "UPDATE summaries SET created_at = now() WHERE id = :i", i=stale["id"])
+    _sql(services, "UPDATE summaries SET created_at = now() - interval '1 minute' WHERE id = :i", i=current_type["id"])
+
+    async def generate(*ids: str) -> None:
+        engine = make_engine(services.settings.database_url)
+        ctx = {"engine": engine, "settings": services.settings, "provider_factory": FakeAgents()}
+        try:
+            for summary_id in ids:
+                assert await run_summary(ctx, summary_id) == "done"
+        finally:
+            await engine.dispose()
+
+    ids = [current_type["id"], stale["id"]]
+    run(generate(*(ids if order == "current_type_first" else ids[::-1])))
+    shown = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]
+    assert shown["id"] == current_type["id"]
+    assert shown["agenda_type"]["name"] == "1:1"
+    run_cpu(services.settings)
+
+
 def test_each_purpose_has_a_single_provider(team: dict[str, Any], services: Services):
     admin: Api = team["admin"]
     url = "/api/v1/admin/agent-providers"
