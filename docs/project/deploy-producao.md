@@ -422,7 +422,7 @@ credential and checks the `used` state. It revokes what it created. Discovery is
 
 ```bash
 ssh holetz@192.168.15.199 cat /srv/eclume/secrets/admin-password \
-  | uv run python deploy/smoke_mcp.py --ca /tmp/eclume-root.crt
+  | uv run python deploy/smoke_mcp.py --base https://192.168.15.199:8443 --email admin@example.com --ca /tmp/eclume-root.crt
 uv run eclume-server discover --timeout 10
 ```
 

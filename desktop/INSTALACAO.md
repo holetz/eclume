@@ -60,7 +60,7 @@ ou vídeo gravados fora do app entram por **Importar arquivo…** (ou arrastados
    informações** e depois em **Executar assim mesmo**. O aviso aparece só na primeira vez.
    Para conferir a assinatura, clique com o botão direito no arquivo → **Propriedades** → aba
    **Assinaturas digitais**: o nome do editor e a data do carimbo aparecem ali. Um instalador sem
-   essa aba veio de um release publicado sem assinatura (`--sem-assinatura`).
+   essa aba veio de um release publicado sem assinatura (`--unsigned`).
 3. O instalador instala para o seu usuário, sem pedir administrador, e cria o atalho no menu
    Iniciar. O app abre na bandeja, perto do relógio.
 
