@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Host watchdog: a stopped or unreachable Docker daemon now raises a `docker` alert instead of ending the script silently,
+  and the "GPU job queued for more than 2 h" alert counts from the dispatch, not from the time a job was held in the
+  database by the fair queue (#582).
 - Operator docs: the MCP smoke and `bootstrap-admin.sh` commands now pass the `--base`/`--email` flags they require, the
   local-development how-to names `ECLUME_S3_ENDPOINT_URL` for the GPU worker, and the desktop install guide names
   `--unsigned` (#574).
