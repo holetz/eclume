@@ -4,5 +4,5 @@
   "description": "Hold-to-talk dictation for the eclume desktop app on GNOME Wayland: key press and release, paste into the focused window and the dictation window placement; the state shows on the eclume tray icon. No network access.",
   "shell-version": ["46", "47", "48"],
   "url": "https://github.com/holetz/eclume",
-  "version": 2
+  "version": 3
 }

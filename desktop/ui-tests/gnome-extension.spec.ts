@@ -8,6 +8,8 @@ import { ACTIONS, configPath, parseBindings, pressArguments } from '../gnome-ext
 // @ts-expect-error see above
 import { HoldTracker, WATCHDOG_MS } from '../gnome-extension/lib/hold.js'
 // @ts-expect-error see above
+import { FocusMemory, INDICATOR_GAP, INDICATOR_TITLE, indicatorPosition, isIndicatorTitle } from '../gnome-extension/lib/indicator.js'
+// @ts-expect-error see above
 import { pasteEvents } from '../gnome-extension/lib/paste.js'
 
 test('combinations become Shell accelerators', () => {
@@ -143,4 +145,56 @@ test('paste keys become ordered key events', () => {
   expect(pasteEvents('ctrl-v')).toHaveLength(4)
   expect(pasteEvents('none')).toBeNull()
   expect(pasteEvents('anything')).toBeNull()
+})
+
+test('only the exact indicator title is the indicator', () => {
+  expect(INDICATOR_TITLE).toBe('eclume · ditado · indicador')
+  expect(isIndicatorTitle('eclume · ditado · indicador')).toBe(true)
+  expect(isIndicatorTitle('eclume · ditado')).toBe(false)
+  expect(isIndicatorTitle('eclume · ditado · indicador 2')).toBe(false)
+  expect(isIndicatorTitle(null)).toBe(false)
+})
+
+test('the indicator is centred under the top bar with an 8 px gap', () => {
+  expect(INDICATOR_GAP).toBe(8)
+  const frame = { x: 0, y: 0, width: 200, height: 48 }
+  expect(indicatorPosition({ x: 0, y: 32, width: 1920, height: 1048 }, frame)).toEqual({ x: 860, y: 40 })
+  // A secondary offset, an odd width and a work area that does not start at the origin.
+  expect(indicatorPosition({ x: 1920, y: 27, width: 1367, height: 700 }, { ...frame, width: 201 })).toEqual({
+    x: 2503,
+    y: 35,
+  })
+  // A frame wider than the area is still centred, never clamped.
+  expect(indicatorPosition({ x: 0, y: 30, width: 100, height: 400 }, frame)).toEqual({ x: -50, y: 38 })
+})
+
+const win = (name: string, extra: object = {}) => ({ name, indicator: name === 'indicator', alive: true, ...extra })
+const memory = () => new FocusMemory((w: any) => w.indicator, (w: any) => w.alive)
+
+test('the focus goes back to the last window that was not the indicator', () => {
+  const memo = memory()
+  const editor = win('editor')
+  const indicator = win('indicator')
+  expect(memo.focusChanged(win('terminal'))).toBeNull()
+  expect(memo.focusChanged(editor)).toBeNull()
+  expect(memo.focusChanged(indicator)).toBe(editor)
+  // The indicator is never remembered: asking again still returns the editor.
+  expect(memo.last).toBe(editor)
+  expect(memo.restore()).toBe(editor)
+})
+
+test('the focus is not returned to a window that is gone, or when none was focused', () => {
+  const memo = memory()
+  expect(memo.focusChanged(win('indicator'))).toBeNull()
+  expect(memo.restore()).toBeNull()
+  const gone = win('gone')
+  memo.focusChanged(gone)
+  gone.alive = false
+  expect(memo.focusChanged(win('indicator'))).toBeNull()
+  expect(memo.last).toBeNull()
+  // No focused window at all changes nothing.
+  const editor = win('editor')
+  memo.focusChanged(editor)
+  expect(memo.focusChanged(null)).toBeNull()
+  expect(memo.last).toBe(editor)
 })

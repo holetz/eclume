@@ -15,6 +15,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   applying the template, pasting) and outcome. The dictation window now shows the stage and keeps
   Cancel available while the text is being written. The level and outcome events carry no
   dictated text or audio (holetz/eclume#625).
+- The GNOME Shell extension (D-Bus `Version` 3) places the dictation indicator window
+  (`eclume · ditado · indicador`) centred under the top bar, keeps it above on every workspace and
+  gives the focus back to the window the person was dictating into (holetz/eclume#626).
 
 ### Corrigido
 

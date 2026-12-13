@@ -8,6 +8,9 @@
 //   `--dictate-cancel`; the window key -> `--dictate-window` (the app's single-instance hand-off)
 // - the app calls back on the session bus (`io.github.holetz.eclume.Shell`): `Paste` types the
 //   paste key through a virtual keyboard
+// - the dictation indicator window (`eclume · ditado · indicador`) is placed centred under the top
+//   bar, kept above and on every workspace, and never keeps the focus: it goes back to the window
+//   that had it (GTK3 on Wayland ignores the app's own placement, keep-above and no-focus flags)
 // - nothing is drawn: the dictation state and actions live in the eclume tray icon
 // - no network, and no key is read other than the bindings and, while one is held, its release.
 import Clutter from "gi://Clutter";
@@ -21,6 +24,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
 import { CANCEL_ARGUMENTS, STOP_ARGUMENTS, configPath, parseBindings, pressArguments } from "./lib/config.js";
 import { HoldTracker } from "./lib/hold.js";
+import { FocusMemory, indicatorPosition, isIndicatorTitle } from "./lib/indicator.js";
 import { pasteEvents } from "./lib/paste.js";
 
 const APP_COMMAND = "eclume-desktop";
@@ -57,7 +61,13 @@ export default class EclumeDictation extends Extension {
     this._loadBindings();
     this._watchConfig();
 
+    this._focusMemory = new FocusMemory(
+      (window) => isIndicatorTitle(window.get_title()),
+      (window) => window.get_compositor_private() !== null,
+    );
     this._mapId = global.window_manager.connect("map", (_wm, actor) => this._anchor(actor.meta_window));
+    this._createdId = global.display.connect("window-created", (_display, window) => this._anchor(window));
+    this._focusId = global.display.connect("notify::focus-window", () => this._onFocusWindow());
 
     this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE_XML, this);
     this._exported.export(Gio.DBus.session, OBJECT_PATH);
@@ -72,6 +82,11 @@ export default class EclumeDictation extends Extension {
 
     if (this._mapId) global.window_manager.disconnect(this._mapId);
     this._mapId = 0;
+    if (this._createdId) global.display.disconnect(this._createdId);
+    this._createdId = 0;
+    if (this._focusId) global.display.disconnect(this._focusId);
+    this._focusId = 0;
+    this._focusMemory = null;
 
     this._endGrab();
     this._hold = null;
@@ -111,7 +126,7 @@ export default class EclumeDictation extends Extension {
   }
 
   get Version() {
-    return 2;
+    return 3;
   }
 
   // ---- bindings -------------------------------------------------------------------------------
@@ -242,6 +257,7 @@ export default class EclumeDictation extends Extension {
     this._grab = null;
     this._grabActor?.destroy();
     this._grabActor = null;
+    this._restoreFocus();
   }
 
   // ---- the app ----------------------------------------------------------------------------------
@@ -256,14 +272,44 @@ export default class EclumeDictation extends Extension {
 
   /** The dictation window opens at the top right, under the panel, near the clock. */
   _anchor(window) {
-    if (!window || window.get_title() !== WINDOW_TITLE) return;
+    const title = window?.get_title();
+    if (title === WINDOW_TITLE) {
+      this._placeWindow(window, (area, frame) => ({ x: area.x + area.width - frame.width - 12, y: area.y + 8 }));
+    } else if (isIndicatorTitle(title)) {
+      this._holdIndicator(window);
+    }
+  }
+
+  /** The indicator: centred under the top bar, above every window, on every workspace. */
+  _holdIndicator(window) {
+    this._placeWindow(window, indicatorPosition);
+    window.make_above();
+    window.stick();
+  }
+
+  _placeWindow(window, position) {
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       const monitor = Main.layoutManager.primaryMonitor;
-      if (!monitor) return GLib.SOURCE_REMOVE;
-      const area = window.get_work_area_for_monitor(monitor.index);
-      const frame = window.get_frame_rect();
-      window.move_frame(true, area.x + area.width - frame.width - 12, area.y + 8);
+      if (!monitor || !window.get_compositor_private()) return GLib.SOURCE_REMOVE;
+      const { x, y } = position(window.get_work_area_for_monitor(monitor.index), window.get_frame_rect());
+      window.move_frame(true, x, y);
       return GLib.SOURCE_REMOVE;
     });
+  }
+
+  /**
+   * The indicator must never keep the focus: the paste key goes to whatever has it. The window
+   * the person was in gets it back. Under a hold the modal grab is active, so the return waits for
+   * `_endGrab` instead of fighting it.
+   */
+  _onFocusWindow() {
+    const back = this._focusMemory?.focusChanged(global.display.focus_window);
+    if (back && !this._grab) back.focus(global.get_current_time());
+  }
+
+  _restoreFocus() {
+    const focused = global.display.focus_window;
+    if (!focused || !isIndicatorTitle(focused.get_title())) return;
+    this._focusMemory?.restore()?.focus(global.get_current_time());
   }
 }
