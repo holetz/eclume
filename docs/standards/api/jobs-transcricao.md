@@ -348,7 +348,7 @@ enqueue `detect_agenda_type` (`Ingested.waiting`); otherwise, `done` and the cha
   integrity violation —, or a transient one on the fourth attempt, makes `ingest_transcript` mark,
   in a new transaction, the revision's job and the recording with the usual `fail()`, code
   `ingest_failed` (recoverable), and log the exception. Retranscribing resolves it. A
-  `transcription_failed` that exhausts its attempts re-raises, and the reaper covers the job.
+  `transcription_failed` that exhausts its attempts re-raises, and the reaper covers the job with the failure's own code and message (the arq result of `transcribe`), never `ingest_failed`.
 
 ## Idempotency
 
@@ -377,7 +377,8 @@ the job's state in arq, the progress hash and the heartbeat:
 | held in the database, without `dispatched_at` (waiting for the account's turn or the minutes window) | nothing — it is not in arq, it is not a dead job |
 | in arq `queued`/`deferred` (delayed queue) | nothing — a queue is not a failure |
 | arq `complete` with success up to `ECLUME_JOB_STALL_SECONDS` ago (the ingestion may be in the `eclume:default` queue) | nothing |
-| arq `complete` with success more than `ECLUME_JOB_STALL_SECONDS` ago and the job still open in the database (the ingestion was lost) | `ingest_failed` |
+| arq `complete` with a result that is not `status: failed`, more than `ECLUME_JOB_STALL_SECONDS` ago and the job still open in the database (the ingestion was lost) | `ingest_failed` |
+| arq `complete` with success and `status: failed` (the GPU worker's own failure; `transcription_failed` never ran) more than `ECLUME_JOB_STALL_SECONDS` ago and the job still open | the result's own `error_code` and `message`; retryable only if the code is in `RETRYABLE_CODES`, as `transcription_failed` records it |
 | arq `complete` with failure (arq's retry ended the job of a dead worker) | `worker_lost` |
 | `queued` in the database, gone from arq (`not_found`) and without a progress hash, for the first time | requeued with the same `_job_id`, the job's `options` and the encrypted HF token; marks `eclume:reaper:requeued:<_job_id>` (7 days) |
 | gone from arq (`not_found`) and without a progress hash, with the mark (or already `running`) | `job_lost` |

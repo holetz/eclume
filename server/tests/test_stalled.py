@@ -364,6 +364,48 @@ def test_transcript_ready_without_ingestion_beyond_ceiling_becomes_ingest_failed
     assert body["job"]["error"]["retryable"] is True
 
 
+FAILED_MESSAGE = "O áudio está corrompido."
+
+
+@pytest.mark.parametrize("failure", [("audio_corrupt", False), ("gpu_oom", True)], ids=["definitive", "retryable"])
+@SERIALIZERS
+def test_gpu_failure_result_beyond_ceiling_keeps_its_own_code_and_message(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    serializer: Callable[[dict], bytes] | None,
+    failure: tuple[str, bool],
+):
+    code, retryable = failure
+    api = as_user(make_user())
+    recording = _recording(api)
+
+    async def failed(_ctx: dict[str, Any], *_args: Any) -> dict[str, str]:  # noqa: ANN401
+        return {"status": "failed", "error_code": code, "message": FAILED_MESSAGE}
+
+    # `transcribe` ends successfully with `status: failed`, and `transcription_failed` never got to run.
+    run(
+        _drain(
+            [func(failed, name="transcribe")],
+            queue_name=GPU_QUEUE,
+            redis_settings=RedisSettings.from_dsn(services.settings.redis_url),
+            max_jobs=1,
+            **({"job_serializer": serializer} if serializer else {}),
+        )
+    )
+    now = datetime.now(UTC)
+    # Within the ceiling, `transcription_failed` may still be in the `eclume:default` queue.
+    assert _sweep(services, now + LATER, recording["id"]) is None
+    assert _sweep(services, now + LATER + AFTER_GRACE, recording["id"]) is None
+    late = now + timedelta(seconds=services.settings.job_stall_seconds) + LATER
+    assert _sweep(services, late, recording["id"]) is None
+    assert _sweep(services, late + AFTER_GRACE, recording["id"]) == code
+    error = _state(api, recording["id"])["job"]["error"]
+    assert error["code"] == code
+    assert error["message"] == FAILED_MESSAGE
+    assert error["retryable"] is retryable
+
+
 def test_job_held_for_account_turn_is_not_dead(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
