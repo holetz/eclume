@@ -455,7 +455,9 @@ def test_merging_collections_keeps_what_the_user_put_there_against_a_later_autom
 def test_merging_an_automatic_collection_into_an_absent_one_stays_removable(user: Api, services: Services):
     rule = "Reuniões em que participa alguém da empresa Agro Sul."
     auto = user.post("/api/v1/collections", json={"name": "Agro Sul", "instructions": rule, "auto_assign": True}).json()
-    target = user.post("/api/v1/collections", json={"name": "Destino", "auto_assign": False}).json()
+    target = user.post(
+        "/api/v1/collections", json={"name": "Destino", "instructions": "Nunca.", "auto_assign": True}
+    ).json()
     recording = _process(user, services, FakeAgents(replies={"fields": ['{"colecoes": ["C1"]}']}))
     assert recording["collection_ids"] == [auto["id"]]
 
