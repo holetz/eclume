@@ -223,7 +223,7 @@ describe('summary document', () => {
         const values = fixtures.recordingFieldValues()
         if (switched) {
           values.items = values.items.map((item) =>
-            item.name === 'Título' ? { ...item, value: 'Título do tipo 1:1' } : item,
+            item.field.builtin === 'title' ? { ...item, value: 'Título do tipo 1:1' } : item,
           )
         }
         return values
