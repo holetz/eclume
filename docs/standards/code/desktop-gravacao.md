@@ -7,7 +7,7 @@ tags: [code, desktop, audio, opus, fila, sqlite, tauri]
 timestamp: 2026-12-06
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628
 maintainer: holetz
 ---
 
@@ -363,6 +363,21 @@ Implemented by `holetz/eclume#13`; the detail is in
   only waits on the clipboard) and the error message — and is emitted right before the final
   `dictation-changed` to idle. **Neither event carries dictated text or audio**; the text stays in
   the clipboard and the local history.
+- **Retry** (spec 628). The session keeps, **in memory only**, the last usable clip that was not
+  delivered — one whose dictation failed (the server was unavailable, the 45 s timeout, the rate
+  limit, a network drop) or that the person cancelled while recording or working — with its slot
+  (`eclume_dictation::kept::Keeper`, held by the session; the template is looked up again from the
+  slot). It is never written to disk and the server stores nothing. It is dropped when a dictation
+  is delivered (or finds no speech), when a new dictation starts recording, when dictation is turned
+  off in the settings, 10 minutes after it was kept (an expiry timer, plus a check on every read) and
+  when the app quits. A retry (`dictation::retry`) sends the same clip through the same `deliver` →
+  `flow::run`: same slot and template, same history and paste rules, and a retry that fails keeps the
+  clip again. Another dictation in progress gets the busy answer, and no clip kept gets a "No
+  dictation to retry" notice. The `dictation-outcome` event carries a boolean `retry`, true when a
+  clip was kept and — for a cancel — lasted 5 s or more, never the clip. It is offered by the
+  indicator ("Tentar de novo" on a failure, "Desfazer" for about 5 s on such a cancel), by the tray
+  (while a clip is kept and nothing is in progress: "Tentar o último ditado de novo") and by
+  `eclume-desktop --dictate-retry` ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)).
 - **History** is a local file in the app data folder, newest first, trimmed to `history_size`
   (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
 - The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus

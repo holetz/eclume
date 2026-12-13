@@ -7,7 +7,7 @@ tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
 timestamp: 2026-12-06
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628
 maintainer: holetz
 ---
 
@@ -174,7 +174,8 @@ In the order of `index.html`:
   shortcut then works as start/stop. Key auto-repeat is ignored.
 - **Control surface** (`system` mode, and the GNOME Shell extension of spec 435): the single
   instance takes `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`,
-  `--dictate-cancel` and `--dictate-window`; slot 1 is the raw text. GNOME shortcuts are written as
+  `--dictate-cancel`, `--dictate-retry` (send the kept undelivered clip again) and `--dictate-window`;
+  slot 1 is the raw text. GNOME shortcuts are written as
   `eclume-dictate-…` custom keybindings calling `--dictate-toggle`. There is no D-Bus name on the
   app: the extension calls it through this command line, and it answers the extension's own bus
   name (below).
@@ -213,12 +214,16 @@ In the order of `index.html`:
     0.05 ("Nada ouvido: confira o microfone"), `data-countdown` in the last 15 s (the timer then
     shows the time left), `transcribing`, `rewriting`, `pasting`, then the result: `pasted`,
     `copied` (with the paste key), `no_speech`, `rewrite_failed`, `failed` (with the message).
-    The ✕ calls `dictation_cancel`. The theme follows the system (`prefers-color-scheme`).
+    The ✕ calls `dictation_cancel`. When the outcome carries `retry` (a clip was kept, spec 628), a
+    result button calls `dictation_retry`: "Tentar de novo" on `failed`, and "Desfazer" on a
+    `cancelled` result, which is then shown for 5 s instead of hiding at once (a cancel that kept
+    nothing still hides at once); the button goes away on click and the session's next status clears
+    the result. The theme follows the system (`prefers-color-scheme`).
   - **Hiding.** The page keeps the result on screen — Pasted 1.5 s, Copied 5 s, No speech and
-    Rewrite failed 3 s, Failed 6 s, Cancelled at once — then calls `dictation_indicator_hide`,
-    which hides it only while the session is idle (a new dictation keeps it). Rust also hides it
-    8 s after idle, guarded by a show counter, so a page that never loaded cannot leave it on
-    screen.
+    Rewrite failed 3 s, Failed 6 s, Cancelled at once (5 s when it offers "Desfazer") — then calls
+    `dictation_indicator_hide`, which hides it only while the session is idle (a new dictation
+    keeps it). Rust also hides it 8 s after idle, guarded by a show counter, so a page that never
+    loaded cannot leave it on screen.
 
 ### GNOME Shell extension
 
