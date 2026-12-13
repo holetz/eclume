@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- `publish-desktop.sh` no longer swaps the root manifests for a release that lacks a platform of the current
+  `latest.json` (a `--no-windows` release used to stop installed Windows apps from updating and drop the Windows
+  download); it exits with a message, and `FORCE=1` overrides (#585).
 - Host watchdog: a stopped or unreachable Docker daemon now raises a `docker` alert instead of ending the script silently,
   and the "GPU job queued for more than 2 h" alert counts from the dispatch, not from the time a job was held in the
   database by the fair queue (#582).
