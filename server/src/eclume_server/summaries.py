@@ -708,9 +708,9 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
         # An edit or an adjustment that arrived during generation took a higher number: the
         # requested generation takes the next one when it finishes, to become the current one.
         following = await next_version(conn, summary["transcript_id"])
-        if following > summary["version"] + 1:
-            values["version"] = following
         s = t.summaries.c
+        if following > summary["version"] + 1 and not await _superseded_automatic(conn, summary):
+            values["version"] = following
         finished = await conn.execute(
             update(t.summaries).where(s.id == summary_id, s.status.in_(["queued", "running"])).values(**values)
         )
@@ -718,6 +718,29 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
             await touch_recording(conn, summary["transcript_id"])
         await _finish_step(conn, summary_id, "done", None)
     return "done"
+
+
+async def _superseded_automatic(conn: AsyncConnection, summary: Row) -> bool:
+    """Whether a newer automatic summary of the transcript already finished: this one is stale.
+
+    The recording's agenda type changed while this automatic generation ran, and the new type's
+    generation won the race. The stale one keeps its own version, so it does not overtake the
+    newer one and become the current summary.
+    """
+    s = t.summaries.c
+    if summary["trigger"] != "automatic":
+        return False
+    newer = await conn.execute(
+        select(s.id)
+        .where(
+            s.transcript_id == summary["transcript_id"],
+            s.trigger == "automatic",
+            s.status == "done",
+            s.version > summary["version"],
+        )
+        .limit(1)
+    )
+    return newer.first() is not None
 
 
 async def _on_error(
