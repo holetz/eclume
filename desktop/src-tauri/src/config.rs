@@ -518,6 +518,8 @@ pub struct DictationConfig {
     pub restore_clipboard: bool,
     /// Notifies every pasted dictation; the copied-only notice is shown regardless (on by default).
     pub notify_ready: bool,
+    /// Shows the small dictation indicator near the clock while dictating (on by default).
+    pub indicator: bool,
     /// The combinations the person changed; the rest keep `Ctrl+Alt+<n>`.
     pub shortcuts: DictationShortcuts,
 }
@@ -530,6 +532,7 @@ impl Default for DictationConfig {
             history_size: DEFAULT_HISTORY_SIZE,
             restore_clipboard: true,
             notify_ready: true,
+            indicator: true,
             shortcuts: DictationShortcuts::default(),
         }
     }
@@ -662,6 +665,18 @@ mod tests {
         assert!(config.dictation.restore_clipboard);
         assert!(config.dictation.notify_ready);
         assert_eq!(config.dictation.paste_key, PasteKey::CtrlV);
+    }
+
+    #[test]
+    fn a_dictation_block_from_before_the_indicator_shows_it() {
+        let config: Config =
+            serde_json::from_str(r#"{"dictation": {"enabled": true, "notify_ready": false}}"#)
+                .unwrap();
+        assert!(config.dictation.indicator);
+        assert!(!config.dictation.notify_ready);
+        assert!(Config::default().dictation.indicator);
+        let off: Config = serde_json::from_str(r#"{"dictation": {"indicator": false}}"#).unwrap();
+        assert!(!off.dictation.indicator);
     }
 
     #[test]
