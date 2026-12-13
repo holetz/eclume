@@ -43,6 +43,31 @@ published=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ver
 [ "$published" = "$version" ] || { echo "latest.json says $published, the tag says $version" >&2; exit 1; }
 chmod -R a+rX "$tmp"
 
+# Decides the root swap before anything under $DEST changes, so a refusal leaves it untouched.
+current=""
+if [ -f "$DEST/latest.json" ]; then
+  current=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$DEST/latest.json")
+fi
+newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n1)
+swap_root=0
+if [ -z "$current" ] || [ "$newest" = "$version" ] || [ "$FORCE" = 1 ]; then
+  swap_root=1
+  # Refuses a swap that would drop a platform the installed apps poll for (e.g. a --no-windows release).
+  if [ -n "$current" ] && [ "$FORCE" != 1 ]; then
+    missing=$(python3 -c '
+import json, sys
+def platforms(path):
+    value = json.load(open(path)).get("platforms")
+    return set(value) if isinstance(value, dict) else set()
+print(" ".join(sorted(platforms(sys.argv[1]) - platforms(sys.argv[2]))))' "$DEST/latest.json" "$tmp/latest.json")
+    if [ -n "$missing" ]; then
+      echo "refusing to swap the root manifests: $version lacks the platform(s) of the current $current: $missing" >&2
+      echo "installed apps on those platforms would stop updating; publish a release that includes them, or FORCE=1" >&2
+      exit 1
+    fi
+  fi
+fi
+
 # Swaps the version folder (republishing the same version replaces the previous one).
 if [ -d "$DEST/$version" ]; then
   mv "$DEST/$version" "$tmp.old"
@@ -52,25 +77,7 @@ rm -rf "$tmp.old"
 trap - EXIT
 
 # Points the root manifests at this version only if it is not older than the current one.
-current=""
-if [ -f "$DEST/latest.json" ]; then
-  current=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$DEST/latest.json")
-fi
-newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n1)
-if [ -z "$current" ] || [ "$newest" = "$version" ] || [ "$FORCE" = 1 ]; then
-  # Refuses a swap that would drop a platform the installed apps poll for (e.g. a --no-windows release).
-  if [ -n "$current" ] && [ "$FORCE" != 1 ]; then
-    missing=$(python3 -c '
-import json, sys
-old = set(json.load(open(sys.argv[1])).get("platforms", {}))
-new = set(json.load(open(sys.argv[2])).get("platforms", {}))
-print(" ".join(sorted(old - new)))' "$DEST/latest.json" "$DEST/$version/latest.json")
-    if [ -n "$missing" ]; then
-      echo "refusing to swap the root manifests: $version lacks the platform(s) of the current $current: $missing" >&2
-      echo "installed apps on those platforms would stop updating; publish a release that includes them, or FORCE=1" >&2
-      exit 1
-    fi
-  fi
+if [ "$swap_root" = 1 ]; then
   for f in latest.json instaladores.json INSTALACAO.md; do
     cp "$DEST/$version/$f" "$DEST/.$f.new"
     chmod a+r "$DEST/.$f.new"
