@@ -171,7 +171,7 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
 5. **Busy GPU:** it waits for the heartbeat's `busy` to drop up to `--gpu-wait` (30 min); at the end, it refuses,
    unless `--interrupt-gpu`. SIGTERM drains (the worker finishes the current job).
 6. With a pending migration, it writes `pg_dump -Fc` to `/srv/eclume/backups/pre-deploy/` before
-   `migrate`; `restore-backup.sh --database <dump> --confirmo` restores only the database from it.
+   `migrate`; `restore-backup.sh --database <dump> --confirm` restores only the database from it.
 7. `up --wait postgres redis minio` → `run --rm minio-init` → `run --rm migrate` →
    `up --wait server worker worker-gpu` → `up --force-recreate --remove-orphans --wait caddy`.
    The one-shots stay out of `--wait`, which treats exit 0 of a service nobody expects as a
@@ -647,18 +647,18 @@ are reused, without build; only what is missing is built (and, in the full one, 
 ssh holetz@192.168.15.199 /srv/eclume/bin/backup.sh                    # backup now
 ssh holetz@192.168.15.199 /srv/eclume/bin/staging.sh rehearse            # rehearsal now
 ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --test   # proves the most recent, on the host
-ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --apply 2026-09-25 --confirmo
+ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --apply 2026-09-25 --confirm
 ```
 
-- **`[--repository local|fora] --test [<snap>]`** restores the snapshot (default `latest`; also the
-  restic id or the date YYYY-MM-DD) into a temporary folder, the dump into a database `eclume_restore_teste` and the
-  bucket into an `eclume-restore-teste`. Then it compares the counts (users, recordings,
+- **`[--repository local|offsite] --test [<snap>]`** restores the snapshot (default `latest`; also the
+  restic id or the date YYYY-MM-DD) into a temporary folder, the dump into a database `eclume_restore_test` and the
+  bucket into an `eclume-restore-test`. Then it compares the counts (users, recordings,
   transcriptions, summaries and objects) with production and deletes everything.
-- **`[--repository local|fora] --apply <snap> --confirmo`** validates the dump and restores it into a temporary
+- **`[--repository local|offsite] --apply <snap> --confirm`** validates the dump and restores it into a temporary
   database (`eclume_restore_novo`) before stopping anything; only then does it stop server and workers
   and swap the `eclume` database for the temporary one. Then it mirrors the snapshot's bucket back, without deleting objects
   that are not in the backup, and brings the services up.
-- **`--database <dump> --confirmo`** returns only the database to a `pre-deploy/` dump (holetz/eclume#92).
+- **`--database <dump> --confirm`** returns only the database to a `pre-deploy/` dump (holetz/eclume#92).
 - **Prior validation (`--database` and `--apply`).** The script runs `pg_restore --list` and restores the
   dump into a temporary database with the services still up. A truncated or corrupt dump refuses the
   restore with `FALHA`, deletes the temporary one and leaves the `eclume` database and the services as they were.
@@ -671,7 +671,7 @@ ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --apply 2026-09-25 -
 2. `restore-backup.sh --new-host /srv/eclume` returns `secrets/` (with `env.prod`) and Caddy's
    PKI in `caddy/data/caddy/pki`, **before** the first deploy, to keep the clients' CA.
 3. Run the deploy (with the restored `env.prod` as `deploy/.env.prod`) and then
-   `restore-backup.sh --repository fora --apply latest --confirmo`.
+   `restore-backup.sh --repository offsite --apply latest --confirm`.
 
 With the destination on OneDrive, the credential does not go to the vault: step 1 includes authorizing rclone
 again on the new host, as below, because the owner's account is the credential.
