@@ -168,7 +168,10 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   the owner's preference and does not write the vector. The reread takes the owner's `users` row and the
   `platform_settings` row `FOR SHARE` (connection role, no extra grant), so it is serialized with the
   opt-out: a switch-off committing meanwhile waits for ingestion to commit and its purge sees the vectors, or
-  ingestion waits for it and reads false. `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a
+  ingestion waits for it and reads false. Ingestion takes both shares (platform, then owner) right after the
+  recording lock, **before any row lock of its own** (a retranscription's embeddings delete): the opt-out and the
+  admin switch-off hold those rows and then delete embeddings, so taking the shares later would cross them and
+  deadlock (proved by `test_retranscription_takes_the_opt_out_locks_before_touching_the_embeddings`). `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a
   confirmation never creates a sample for an account that opted out.
 - **The embeddings JSON does not stay in the bucket.** Whether the vector is kept or discarded, ingestion puts the
   `speaker_embeddings.json` of the revision that arrived (the key the job carries) on the bucket's
