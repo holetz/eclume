@@ -121,10 +121,19 @@ async def edit_collections(conn: AsyncConnection, recording_id: UUID, *, add: li
     return True
 
 
-async def change_agenda_type(conn: AsyncConnection, recording_id: UUID, agenda_type_id: UUID | None) -> UUID | None:
+async def change_agenda_type(
+    conn: AsyncConnection,
+    recording_id: UUID,
+    agenda_type_id: UUID | None,
+    *,
+    deferred: list[tuple[UUID, int]],
+) -> UUID | None:
     """The type the user chose: apply title and tags and, once transcribed, open the new automatic summary.
 
     `None` removes the type and hands the choice back to detection. Return the summary to enqueue, if any.
+
+    Under the owner's RLS a finished summary of the type cannot be promoted here: it lands in `deferred`
+    (`(summary_id, revision)`), and the caller runs `promote_done_summaries` after the transaction commits.
     """
     agenda_type = None
     if agenda_type_id is not None:
@@ -138,7 +147,7 @@ async def change_agenda_type(conn: AsyncConnection, recording_id: UUID, agenda_t
     revision = await current_revision(conn, recording_id)
     if agenda_type is None or current["status"] != "transcribed" or revision is None:
         return None
-    return await start_auto_summary(conn, recording_id, revision)
+    return await start_auto_summary(conn, recording_id, revision, deferred=deferred)
 
 
 __all__ = ["change_agenda_type", "edit_collections", "edit_tags", "regenerate_summary"]

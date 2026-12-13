@@ -27,7 +27,7 @@ from eclume_server.problems import ApiProblemError, conflict, insufficient_scope
 from eclume_server.queue import AGENT_QUEUE, enqueue_summary
 from eclume_server.quotas import refund_agent_request, refunding
 from eclume_server.recordings import Library
-from eclume_server.summaries import TRANSCRIPT_MISSING
+from eclume_server.summaries import TRANSCRIPT_MISSING, promote_done_summaries
 
 if TYPE_CHECKING:
     from arq.connections import ArqRedis
@@ -372,8 +372,8 @@ async def _record(conn: AsyncConnection, action_id: UUID, rid: str, outcome: dic
     await conn.execute(update(t.agent_actions).where(A.id == action_id).values(results={**current, rid: outcome}))
 
 
-async def _apply(
-    conn: AsyncConnection, redis: ArqRedis, owner_id: UUID, row: Row, rid: UUID
+async def _apply(  # noqa: PLR0913 — the connection, redis, owner, target and where promotions are deferred
+    conn: AsyncConnection, redis: ArqRedis, owner_id: UUID, row: Row, rid: UUID, *, promotions: list[tuple[UUID, int]]
 ) -> tuple[dict[str, Any], UUID | None, str | None]:
     """Executes the action on one target; returns the result and the summary to enqueue."""
     params, tool = row["params"], row["tool"]
@@ -396,7 +396,7 @@ async def _apply(
     agenda_type_id = UUID(params["agenda_type"]["id"])
     if current.agenda_type_id == agenda_type_id:
         return {"status": "skipped", "detail": "já era deste tipo"}, None, None
-    summary_id = await change_agenda_type(conn, rid, agenda_type_id)
+    summary_id = await change_agenda_type(conn, rid, agenda_type_id, deferred=promotions)
     return {"status": "done", "summary_id": str(summary_id) if summary_id else None}, summary_id, None
 
 
@@ -404,10 +404,13 @@ async def _one(ctx: dict[str, Any], owner_id: UUID, row: Row, rid: str) -> bool:
     """One target in one transaction (the operation and the result together); `False` ends the rest (quota)."""
     engine: AsyncEngine = ctx["engine"]
     redis: ArqRedis = ctx["redis"]
+    promotions: list[tuple[UUID, int]] = []
     async with refunding(redis, owner_id) as charge:
         try:
             async with user_tx(engine, owner_id) as conn:
-                outcome, summary_id, charge.token = await _apply(conn, redis, owner_id, row, UUID(rid))
+                outcome, summary_id, charge.token = await _apply(
+                    conn, redis, owner_id, row, UUID(rid), promotions=promotions
+                )
                 await _record(conn, row["id"], rid, outcome)
         except ApiProblemError as exc:
             # The transaction was rolled back: the request did not go out, the charged quota comes back.
@@ -422,6 +425,7 @@ async def _one(ctx: dict[str, Any], owner_id: UUID, row: Row, rid: str) -> bool:
             async with user_tx(engine, owner_id) as conn:
                 await _record(conn, row["id"], rid, outcome)
             return exc.code != "quota_exceeded"
+        await promote_done_summaries(engine, UUID(rid), promotions)
         if summary_id is not None:
             await enqueue_summary(redis, summary_id)
     return True

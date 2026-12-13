@@ -81,7 +81,7 @@ v1) has its own line and each entry cites it.
 
 - Switching a recording back to an agenda type that already has a finished automatic summary now makes
   that summary current again, with no new generation; a failed one no longer blocks a new generation,
-  and a queued or running one still prevents a duplicate (#564). Migration 047_summary_promote_version lets the owner role renumber a summary's `version` (column grant only).
+  and a queued or running one still prevents a duplicate (#564).
 - A stale automatic summary can no longer become the current one under concurrent agenda-type changes:
   staleness is now decided by meaning (its agenda type or transcript revision no longer matches the
   recording's), not by `created_at`, which is only the transaction start (#561).

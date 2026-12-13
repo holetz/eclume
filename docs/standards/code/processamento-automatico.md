@@ -298,7 +298,7 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
 `trigger: automatic` with the instructions of the recording's type and the `summaries` provider, and marks the `summary` step `active` with the `summary_id`. No type
 → `skipped` (`no_agenda_type`); no provider → `no_provider`. When the automatic one of the same
 revision and the same type is queued or running, nothing is created; when it is done and the current version
-is of another type, `_promote_done` gives it the next `version` under `lock_versions` (no LLM call), closes the
+is of another type, it is promoted — in the connection role, after the user's transaction commits when the type was changed by hand (`promote_done_summaries`; the owner role cannot update `summaries`) — to the next `version` under `lock_versions` (no LLM call), re-checking that it belongs to the recording and its current type, and closes the
 `summary` step `done` and moves `updated_at`; a failed one is ignored and a new one is made. `summarize` closes the step; a summary deleted before
 generating closes it `skipped` (`summary_deleted`). A single-call summary reads the transcript like
 `fill_fields` (same `system` and same `context`), so the provider's prompt cache serves both
