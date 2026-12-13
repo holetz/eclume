@@ -139,6 +139,17 @@ def _embeddings(document: Any, mapping: dict[str, str]) -> tuple[str, dict[str, 
     return model, result
 
 
+async def _lock_voice_switches(conn: AsyncConnection, owner_id: UUID, embeddings_key: str | None) -> None:
+    """Take the platform and owner voice switches `FOR SHARE`, before any row lock of the ingestion.
+
+    The opt-out and the admin switch-off hold these rows and then delete embeddings; a retranscription
+    deleting its embeddings first and locking these later would cross them and deadlock.
+    """
+    if embeddings_key:
+        await platform_voice(conn, lock=True)
+        await keeps_samples(conn, owner_id, lock=True)
+
+
 async def _store_embeddings(  # noqa: PLR0913, PLR0917 — the ingestion state is passed explicitly
     conn: AsyncConnection,
     storage: Storage,
@@ -287,6 +298,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         return Ingested("gravação inexistente", gone=True)
     if job is None:
         return Ingested(_obsolete(revision))
+    await _lock_voice_switches(conn, recording["owner_id"], embeddings_key)
 
     raw = await storage.read_json(transcript_key)
     speakers, segments, mapping = normalize_raw(raw)
