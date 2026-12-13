@@ -10,7 +10,8 @@ from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents import base as codes
 from eclume_server.agents.base import ProviderError
-from eclume_server.db.session import enter_user_context
+from eclume_server.db.session import enter_user_context, make_engine
+from eclume_server.summaries import run_summary
 from eclume_server_testing.api import agenda_types, audio_bytes, override_quotas, upload_file
 from eclume_server_testing.fakes import FakeAgents, run_cpu, run_gpu
 from eclume_server_testing.harness import run
@@ -407,6 +408,45 @@ def test_automatic_summary_by_recording_type(
     transcript_id = _transcribed(uploader, services, agents)
     (detected,) = owner.get(f"/api/v1/transcripts/{transcript_id}/summaries").json()["items"]
     assert detected["agenda_type"]["name"] == "Reunião de equipe"
+
+
+def test_stale_automatic_summary_finishing_late_does_not_overtake_the_newer_one(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+):
+    owner_account = make_user()
+    owner = as_user(owner_account)
+    types = _types(services, owner_account)
+    # No provider yet: transcribing leaves the recording without an automatic summary.
+    transcript_id = _transcribed(owner.pat("recordings:write", "recordings:read"), services)
+    (recording_id,) = _sql(services, "SELECT recording_id FROM transcripts WHERE id = :t", t=transcript_id)[0]
+    team["admin"].post("/api/v1/admin/agent-providers", json=CLAUDE)
+    # Type A, then B: two automatic generations (v1 and v2), neither run yet.
+    for name in ("1:1", "Reunião de equipe"):
+        changed = owner.patch(f"/api/v1/recordings/{recording_id}", json={"agenda_type_id": types[name]["id"]})
+        assert changed.status_code == 200, changed.text
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    by_type = {item["agenda_type"]["name"]: item for item in owner.get(url).json()["items"]}
+    assert (by_type["1:1"]["version"], by_type["Reunião de equipe"]["version"]) == (1, 2)
+
+    async def generate(*ids: str) -> None:
+        engine = make_engine(services.settings.database_url)
+        ctx = {"engine": engine, "settings": services.settings, "provider_factory": FakeAgents()}
+        try:
+            for summary_id in ids:
+                assert await run_summary(ctx, summary_id) == "done"
+        finally:
+            await engine.dispose()
+
+    # B finishes first; A, requested for the old type, finishes late.
+    run(generate(by_type["Reunião de equipe"]["id"], by_type["1:1"]["id"]))
+    state = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()
+    assert (state["current"]["id"], state["current"]["version"]) == (by_type["Reunião de equipe"]["id"], 2)
+    versions = {item["agenda_type"]["name"]: item["version"] for item in owner.get(url).json()["items"]}
+    assert versions == {"1:1": 1, "Reunião de equipe": 2}
+    run_cpu(services.settings)
 
 
 def test_each_purpose_has_a_single_provider(team: dict[str, Any], services: Services):
