@@ -108,13 +108,17 @@ async def reconcile(engine: AsyncEngine, storage: Storage, now: datetime | None 
     cutoff = (now or datetime.now(UTC)) - ORPHAN_AGE
     async with system_tx(engine) as conn:
         r = t.recordings.c
-        audio_keys = set((await conn.execute(select(r.audio_key).where(r.audio_key.is_not(None)))).scalars())
+        # Every key a table owns under the walked roots: audio, the Agent attachments and the
+        # multipart target of an upload row.
+        owned_keys: set[str] = set()
+        for column in (r.audio_key, t.agent_files.c.storage_key, t.uploads.c.audio_key):
+            owned_keys.update((await conn.execute(select(column).where(column.is_not(None)))).scalars())
         recording_ids = {str(value) for value in (await conn.execute(select(r.id))).scalars()}
         u = t.uploads.c
         open_uploads = set((await conn.execute(select(u.s3_upload_id).where(u.status == "in_progress"))).scalars())
         queued_keys, queued_prefixes, queued_uploads = await _queued(conn)
 
-    known_keys, known_uploads = audio_keys | queued_keys, open_uploads | queued_uploads
+    known_keys, known_uploads = owned_keys | queued_keys, open_uploads | queued_uploads
     rows: list[dict[str, str]] = []
     for root in AUDIO_ROOTS:
         rows.extend(

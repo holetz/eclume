@@ -178,3 +178,23 @@ def test_reconciliation_queues_only_the_old_orphans(
     before = _sql(services, "SELECT count(*) FROM storage_deletions")[0][0]
     _run_with_engine(services, reconcile, storage, now=later)
     assert _sql(services, "SELECT count(*) FROM storage_deletions")[0][0] == before
+
+
+def test_reconciliation_keeps_an_old_agent_attachment(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    session = api.post("/api/v1/agent/sessions", json={"title": ""}).json()
+    attached = api.post(
+        f"/api/v1/agent/sessions/{session['id']}/files", files={"file": ("nota.txt", b"oi", "text/plain")}
+    )
+    assert attached.status_code == 201, attached.text
+    [(key,)] = _sql(services, "SELECT storage_key FROM agent_files WHERE id = :f", f=attached.json()["id"])
+    stray = f"users/{uuid4()}/agent/{uuid4()}/{uuid4()}"
+    services.s3().put_object(Bucket=services.settings.s3_bucket, Key=stray, Body=b"x")
+
+    later = datetime.now(UTC) + timedelta(days=2)
+    _run_with_engine(services, reconcile, Storage(services.settings), now=later)
+    queued = {row[0] for row in _sql(services, "SELECT key FROM storage_deletions WHERE key IS NOT NULL")}
+    assert key not in queued
+    assert stray in queued

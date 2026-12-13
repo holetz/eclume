@@ -534,8 +534,9 @@ meetings recorded back to back or a recording left running; contract in
   the multipart (`NoSuchUpload` = done) and removes the row. A failure adds to `attempts`, stores `last_error`
   and postpones (1 min doubling up to 1 h). It never gives up: a stuck row is the signal for observability.
 - **Reconciliation** (`reconcile_storage`, Sunday 04:00, `unique`): enqueues every object of
-  `users/`, `orgs/` and `recordings/` older than 24 h whose key is the `audio_key` of no
-  recording (or whose `recordings/{id}/` has no recording), and every multipart older than 24 h with no
+  `users/`, `orgs/` and `recordings/` older than 24 h whose key no table owns (`recordings.audio_key`,
+  `agent_files.storage_key` and `uploads.audio_key` under `users/` and `orgs/`; or whose `recordings/{id}/`
+  has no recording), and every multipart older than 24 h with no
   `in_progress` upload with that `s3_upload_id`. The margin covers a `complete` not yet committed.
 - **Minimum retention** (`purge_expired`, daily): user and admin sessions expired for more than
   1 day and terminal uploads (`completed`, `deduplicated`, `aborted`, `expired`) older than 30
