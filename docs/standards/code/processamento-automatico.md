@@ -174,7 +174,9 @@ same id.
   the default tags again to the ones it has just written.
 - **Switching the type by hand** (`PATCH /recordings/{id}` with `agenda_type_id`): origin `edited`, title
   and tags reapplied and, on a transcribed recording, a new automatic summary with the `summary` step
-  redone — if there is not yet an automatic one of the same revision for that type. `null` removes the type and
+  redone — unless one of the same revision for that type is already queued or running. A finished one
+  for that type is promoted to the current version (next `version`, no new generation) when the current
+  version is not already of that type; a failed one does not block a new generation. `null` removes the type and
   returns the choice to detection.
 
 ## Resume
@@ -295,7 +297,9 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
 `summaries.start_auto_summary`, called by the worker at the end of `fill_fields`, opens the summary
 `trigger: automatic` with the instructions of the recording's type and the `summaries` provider, and marks the `summary` step `active` with the `summary_id`. No type
 → `skipped` (`no_agenda_type`); no provider → `no_provider`. When the automatic one of the same
-revision and the same type already exists, nothing is created. `summarize` closes the step; a summary deleted before
+revision and the same type is queued or running, nothing is created; when it is done and the current version
+is of another type, `_promote_done` gives it the next `version` under `lock_versions` (no LLM call), closes the
+`summary` step `done` and moves `updated_at`; a failed one is ignored and a new one is made. `summarize` closes the step; a summary deleted before
 generating closes it `skipped` (`summary_deleted`). A single-call summary reads the transcript like
 `fill_fields` (same `system` and same `context`), so the provider's prompt cache serves both
 steps and the `fill_fields` retry.
