@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Operator docs: the MCP smoke and `bootstrap-admin.sh` commands now pass the `--base`/`--email` flags they require, the
+  local-development how-to names `ECLUME_S3_ENDPOINT_URL` for the GPU worker, and the desktop install guide names
+  `--unsigned` (#574).
 - MCP `search_recordings` with a `query` now refuses `agenda_type`, `status`, `awaiting` and more than one
   tag with an error naming the filters full-text search supports, instead of silently ignoring them and
   returning unfiltered hits (#571).
