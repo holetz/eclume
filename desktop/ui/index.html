@@ -495,6 +495,22 @@
             ><input type="checkbox" id="dictation-indicator" /><span class="track"></span><span data-i18n="dictation.settings.indicator">Show the indicator while dictating</span></label
           >
           <span class="text-muted small" data-i18n="dictation.settings.indicatorHint">A small window near the clock shows the level, the time and the result. It never takes the focus.</span>
+          <label class="switch"
+            ><input type="checkbox" id="dictation-sounds" /><span class="track"></span><span data-i18n="dictation.settings.sounds">Play sounds while dictating</span></label
+          >
+          <span class="text-muted small" data-i18n="dictation.settings.soundsHint">A short sound when the microphone starts listening, when it stops and when something fails. Never while a meeting or note is being recorded.</span>
+          <div class="list">
+            <div class="list-row">
+              <label class="list-row-title" for="dictation-sound-volume" data-i18n="dictation.settings.soundVolume">Sound volume</label>
+              <span class="list-row-actions">
+                <select class="input" id="dictation-sound-volume">
+                  <option value="low" data-i18n="dictation.settings.volumeLow">Low</option>
+                  <option value="medium" data-i18n="dictation.settings.volumeMedium">Medium</option>
+                  <option value="high" data-i18n="dictation.settings.volumeHigh">High</option>
+                </select>
+              </span>
+            </div>
+          </div>
         </div>
         <div class="tray-section">
           <span class="kicker" data-i18n="dictation.settings.shortcuts">Dictation shortcuts</span>

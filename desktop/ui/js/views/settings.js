@@ -305,6 +305,9 @@ export function mount(section, app) {
     $("#dictation-restore", section).checked = dictation.restore_clipboard;
     $("#dictation-notify", section).checked = dictation.notify_ready;
     $("#dictation-indicator", section).checked = dictation.indicator;
+    $("#dictation-sounds", section).checked = dictation.sounds;
+    $("#dictation-sound-volume", section).value = dictation.sound_volume;
+    $("#dictation-sound-volume", section).disabled = !dictation.sounds;
     replace($("#dictation-shortcuts", section), dictation.shortcuts.map(dictationRow));
   }
 
@@ -629,6 +632,12 @@ export function mount(section, app) {
   );
   $("#dictation-indicator", section).addEventListener("change", (event) =>
     save({ dictation: { indicator: event.target.checked } }),
+  );
+  $("#dictation-sounds", section).addEventListener("change", (event) =>
+    save({ dictation: { sounds: event.target.checked } }),
+  );
+  $("#dictation-sound-volume", section).addEventListener("change", (event) =>
+    save({ dictation: { sound_volume: event.target.value } }),
   );
   $("#config-back", section).addEventListener("click", () => app.back());
 
