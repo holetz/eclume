@@ -10,12 +10,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import redis
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
 from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.app import create_app
 from eclume_server.db import tables as t
+from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, GPU_QUEUE
 from eclume_server_testing.api import Account, Api, admin_login, login, new_admin, new_user
 from eclume_server_testing.conformance import CONFORMANCE
 from eclume_server_testing.harness import REQUIRE_SERVICES, Services, provision, run, teardown, unreachable_services
@@ -46,6 +48,24 @@ def services() -> Iterator[Services]:
     svc = provision()
     yield svc
     teardown(svc)
+
+
+@pytest.fixture(autouse=True)
+def _clean_queues(request: pytest.FixtureRequest) -> None:
+    """Drops the jobs an earlier test left in the session's Redis database.
+
+    `run_gpu`/`run_cpu` drain the whole queue, so a recording uploaded by another test would be processed
+    (and counted by the fake agents) in this one. Only for tests that use the services; the keys are arq's
+    own, never a `flushdb`. A test that enqueues on purpose does it in its body, after this runs.
+    """
+    if "services" not in request.fixturenames:
+        return
+    redis_client = redis.Redis.from_url(request.getfixturevalue("services").settings.redis_url)
+    try:
+        keys = [*redis_client.scan_iter("arq:*"), GPU_QUEUE, DEFAULT_QUEUE, AGENT_QUEUE]
+        redis_client.delete(*keys)
+    finally:
+        redis_client.close()
 
 
 @pytest.fixture(scope="session")
