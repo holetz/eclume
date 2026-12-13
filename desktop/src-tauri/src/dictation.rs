@@ -1694,6 +1694,8 @@ mod tests {
         clipboard: std::cell::RefCell<Option<String>>,
         /// What each dictation read as "the clipboard from before".
         before: std::cell::RefCell<Vec<Option<String>>>,
+        /// A text the person copies while the template is being applied.
+        copied_while_rewriting: std::cell::Cell<Option<&'static str>>,
     }
 
     impl Fake {
@@ -1711,6 +1713,9 @@ mod tests {
         }
 
         fn rewrite(&self, _id: &str, text: &str) -> Result<String> {
+            if let Some(copy) = self.copied_while_rewriting.get() {
+                *self.clipboard.borrow_mut() = Some(copy.to_string());
+            }
             self.land(CancelAt::Rewrite);
             Ok(format!("Prezados, {text}"))
         }
@@ -1762,6 +1767,7 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
+            copied_while_rewriting: Default::default(),
         };
         let transcriber = GuardedTranscriber {
             inner: &fake,
@@ -1884,6 +1890,7 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
+            copied_while_rewriting: Default::default(),
         }
     }
 
@@ -1916,6 +1923,68 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn dictation_cancelled_with_no_clipboard_text_before_leaves_it_empty() {
+        let email = email();
+        for (name, at, template) in [
+            ("empty-rewrite", CancelAt::Rewrite, Some(&email)),
+            ("empty-paste", CancelAt::AfterCopy, None),
+        ] {
+            static FLAG: AtomicBool = AtomicBool::new(false);
+            let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut history = History::open(&dir, 20);
+            let fake = guarded_fake(&FLAG, at);
+            *fake.clipboard.borrow_mut() = None;
+            let outcome = guarded_run(&fake, &mut history, template, 1);
+            assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{name}");
+            assert!(history.entries().is_empty(), "{name}: nothing is saved");
+            assert_eq!(
+                fake.clipboard.borrow().as_deref(),
+                None,
+                "{name}: the cancelled text is not left on the clipboard"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn dictation_a_copy_made_during_a_cancelled_dictation_is_kept() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-kept-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::Rewrite);
+        *fake.clipboard.borrow_mut() = None;
+        fake.copied_while_rewriting.set(Some("copiado depois"));
+        let outcome = guarded_run(&fake, &mut history, Some(&email()), 1);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(
+            fake.clipboard.borrow().as_deref(),
+            Some("copiado depois"),
+            "a copy made since the dictation started is never cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dictation_delivered_with_no_clipboard_text_before_keeps_its_text() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-kept-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::Never);
+        *fake.clipboard.borrow_mut() = None;
+        let outcome = guarded_run(&fake, &mut history, None, 1);
+        assert!(matches!(outcome, Ok(Outcome::Delivered(_))));
+        assert_eq!(
+            fake.clipboard.borrow().as_deref(),
+            Some("oi time"),
+            "a delivered dictation stays on the clipboard"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
