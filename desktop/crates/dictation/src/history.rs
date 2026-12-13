@@ -95,6 +95,16 @@ impl History {
         self.save()
     }
 
+    /// Drops one dictation (a cancelled one leaves none behind); an unknown id changes nothing.
+    pub fn remove(&mut self, id: u64) -> Result<()> {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        if self.entries.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
     /// Changes how many dictations are kept.
     pub fn resize(&mut self, size: usize) -> Result<()> {
         self.size = size.clamp(1, MAX_SIZE);
@@ -148,6 +158,20 @@ mod tests {
             reopened.entries()[1].template_name.as_deref(),
             Some("E-mail")
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remove_drops_one_entry_and_persists() {
+        let dir = dir("remove");
+        let mut history = History::open(&dir, 5);
+        history.push(1, "um", None).unwrap();
+        let second = history.push(2, "dois", None).unwrap();
+        history.remove(second).unwrap();
+        history.remove(999).unwrap();
+        let raws: Vec<_> = history.entries().iter().map(|e| e.raw.as_str()).collect();
+        assert_eq!(raws, ["um"]);
+        assert_eq!(History::open(&dir, 5).entries(), history.entries());
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -47,6 +47,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   pressed right after "Tentar de novo" or "Desfazer" is no longer lost, and the retry no longer
   makes the tray wait for the keyring. When the indicator window cannot be built, the start,
   pasted and no-speech notices come back (holetz/eclume#637).
+- A dictation cancelled while its template is being applied or right before the paste no longer
+  leaves its text in the history or on the clipboard: the clipboard text from before comes back,
+  so "Desfazer" adds one history entry, not two, and restores what you had copied. A cancel that
+  lands after the paste key was sent is still reported as pasted ("Ditado colado"), not as
+  cancelled (holetz/eclume#645).
 - The updater retries a skipped or failed check after a few minutes (5 min, doubling up to 1 h)
   instead of waiting 6 h, and a download deferred while the app was busy is installed on the
   retry (holetz/eclume#595).

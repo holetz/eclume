@@ -147,7 +147,7 @@ fn outcome_event(
         message: None,
         retry,
     };
-    if cancelled {
+    if cancelled_outcome(result, cancelled) {
         return event;
     }
     match result {
@@ -167,6 +167,13 @@ fn outcome_event(
         }
     }
     event
+}
+
+/// Whether the dictation ended as a cancel: the person cancelled and nothing was delivered. A
+/// delivery (the paste key sent, or the text waiting on the clipboard) stays a delivery whatever
+/// the flag says, because the text is already in the app or on the clipboard.
+fn cancelled_outcome(result: &Result<Outcome>, flag: bool) -> bool {
+    flag && !matches!(result, Ok(Outcome::Delivered(_)))
 }
 
 /// Whether the outcome offers a retry: a clip was kept, and a cancelled one is long enough that
@@ -485,6 +492,10 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.restore(previous, delivered);
     }
 
+    fn restore_cancelled(&self, previous: &str, copied: &str) {
+        self.inner.restore_cancelled(previous, copied);
+    }
+
     fn cancelled(&self) -> bool {
         is_cancelled(self.cancelled)
     }
@@ -533,6 +544,14 @@ impl Delivery for System<'_> {
             app.state::<Dictation>()
                 .restore_clipboard(&previous, &delivered);
         });
+    }
+
+    fn restore_cancelled(&self, previous: &str, copied: &str) {
+        // At once and on this thread: no paste is waiting, and a quick "Desfazer" must find the
+        // clipboard as it was.
+        self.app
+            .state::<Dictation>()
+            .restore_clipboard(previous, copied);
     }
 }
 
@@ -930,7 +949,7 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     app.state::<Dictation>().begin_work();
     emit_status(app);
     let result = deliver(app, slot, &clip, templates);
-    let cancelled = is_cancelled(&app.state::<Dictation>().cancelled);
+    let cancelled = cancelled_outcome(&result, is_cancelled(&app.state::<Dictation>().cancelled));
     let config = app
         .state::<AppState>()
         .dictation_shortcuts()
@@ -1497,7 +1516,7 @@ mod tests {
             "a failure that kept its clip offers the retry"
         );
 
-        let cancelled = outcome_event(&delivered(true, false), true, false, key, true);
+        let cancelled = outcome_event(&Err(Cancelled.into()), true, false, key, true);
         assert_eq!(cancelled.kind, OutcomeKind::Cancelled);
 
         for event in [&pasted, &copied, &quiet, &failed, &cancelled] {
@@ -1540,18 +1559,24 @@ mod tests {
         Rewrite,
         /// Once the text is on the clipboard, right before the paste key.
         AfterCopy,
+        /// Right after the paste key was sent.
+        AfterPaste,
     }
 
     struct Fake {
         text: &'static str,
         log: std::cell::RefCell<Vec<String>>,
         flag: &'static AtomicBool,
-        cancel_at: CancelAt,
+        cancel_at: std::cell::Cell<CancelAt>,
+        /// The system clipboard's text.
+        clipboard: std::cell::RefCell<Option<String>>,
+        /// What each dictation read as "the clipboard from before".
+        before: std::cell::RefCell<Vec<Option<String>>>,
     }
 
     impl Fake {
         fn land(&self, at: CancelAt) {
-            if self.cancel_at == at {
+            if self.cancel_at.get() == at {
                 self.flag.store(true, Ordering::SeqCst);
             }
         }
@@ -1572,20 +1597,31 @@ mod tests {
     impl Delivery for Fake {
         fn set_text(&self, text: &str) -> Result<()> {
             self.log.borrow_mut().push(format!("set {text}"));
+            *self.clipboard.borrow_mut() = Some(text.to_string());
             self.land(CancelAt::AfterCopy);
             Ok(())
         }
 
         fn paste(&self, _key: PasteKey) -> bool {
             self.log.borrow_mut().push("paste".into());
+            self.land(CancelAt::AfterPaste);
             true
         }
 
         fn get_text(&self) -> Option<String> {
-            None
+            let text = self.clipboard.borrow().clone();
+            self.before.borrow_mut().push(text.clone());
+            text
         }
 
         fn restore(&self, _previous: &str, _delivered: &str) {}
+
+        fn restore_cancelled(&self, previous: &str, copied: &str) {
+            let mut clipboard = self.clipboard.borrow_mut();
+            if clipboard.as_deref() == Some(copied) {
+                *clipboard = Some(previous.to_string());
+            }
+        }
     }
 
     fn run_guarded(
@@ -1601,7 +1637,9 @@ mod tests {
             text: "oi time",
             log: Default::default(),
             flag,
-            cancel_at,
+            cancel_at: std::cell::Cell::new(cancel_at),
+            clipboard: std::cell::RefCell::new(Some("antes".into())),
+            before: Default::default(),
         };
         let transcriber = GuardedTranscriber {
             inner: &fake,
@@ -1685,6 +1723,130 @@ mod tests {
             "a paste key the cancel held back is a cancel: {outcome:?}"
         );
         assert_eq!(log, ["set oi time"], "the paste key is not sent");
+    }
+
+    /// One dictation through the session's guards, over a history and a clipboard the caller keeps.
+    fn guarded_run(
+        fake: &Fake,
+        history: &mut History,
+        template: Option<&Template>,
+        now_ms: u64,
+    ) -> Result<Outcome> {
+        let transcriber = GuardedTranscriber {
+            inner: fake,
+            cancelled: fake.flag,
+        };
+        let delivery = GuardedDelivery {
+            inner: fake,
+            cancelled: fake.flag,
+        };
+        flow::run(
+            vec![],
+            template,
+            PasteKey::ShiftInsert,
+            true,
+            &transcriber,
+            &delivery,
+            history,
+            now_ms,
+            &mut |_| {},
+        )
+    }
+
+    fn guarded_fake(flag: &'static AtomicBool, cancel_at: CancelAt) -> Fake {
+        flag.store(false, Ordering::SeqCst);
+        Fake {
+            text: "oi time",
+            log: Default::default(),
+            flag,
+            cancel_at: std::cell::Cell::new(cancel_at),
+            clipboard: std::cell::RefCell::new(Some("antes".into())),
+            before: Default::default(),
+        }
+    }
+
+    fn email() -> Template {
+        Template {
+            id: "t1".into(),
+            name: "E-mail".into(),
+        }
+    }
+
+    #[test]
+    fn dictation_cancelled_while_working_leaves_no_history_and_the_clipboard_as_it_was() {
+        let email = email();
+        for (name, at, template) in [
+            ("leave-rewrite", CancelAt::Rewrite, Some(&email)),
+            ("leave-paste", CancelAt::AfterCopy, None),
+        ] {
+            static FLAG: AtomicBool = AtomicBool::new(false);
+            let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut history = History::open(&dir, 20);
+            let fake = guarded_fake(&FLAG, at);
+            let outcome = guarded_run(&fake, &mut history, template, 1);
+            assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{name}");
+            assert!(history.entries().is_empty(), "{name}: nothing is saved");
+            assert_eq!(
+                fake.clipboard.borrow().as_deref(),
+                Some("antes"),
+                "{name}: the clipboard text from before is back"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn dictation_undo_after_a_cancel_leaves_one_entry_and_restores_the_original_clipboard() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::Rewrite);
+        let first = guarded_run(&fake, &mut history, Some(&email()), 1);
+        assert!(first.is_err_and(|err| err.is::<Cancelled>()));
+
+        // "Desfazer": the retry runs the same clip again, uncancelled.
+        FLAG.store(false, Ordering::SeqCst);
+        fake.cancel_at.set(CancelAt::Never);
+        let second = guarded_run(&fake, &mut history, Some(&email()), 2);
+        assert!(matches!(second, Ok(Outcome::Delivered(_))));
+        assert_eq!(history.entries().len(), 1, "one entry for one speech");
+        assert_eq!(
+            *fake.before.borrow(),
+            [Some("antes".to_string()), Some("antes".to_string())],
+            "the retry reads what the person had copied, not the cancelled raw text"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dictation_a_cancel_after_the_paste_was_sent_is_reported_as_pasted() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-sent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::AfterPaste);
+        let outcome = guarded_run(&fake, &mut history, None, 1);
+        assert!(is_cancelled(&FLAG), "the cancel landed");
+        assert!(matches!(&outcome, Ok(Outcome::Delivered(done)) if done.pasted));
+        assert!(!cancelled_outcome(&outcome, true));
+        let event = outcome_event(&outcome, true, false, PasteKey::ShiftInsert, false);
+        assert_eq!(event.kind, OutcomeKind::Pasted);
+        assert_eq!(history.entries().len(), 1, "the delivered dictation stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dictation_outcome_reports_a_delivery_as_such_whatever_the_cancel_flag() {
+        let key = PasteKey::CtrlShiftV;
+        let copied = outcome_event(&delivered(false, false), true, false, key, false);
+        assert_eq!(copied.kind, OutcomeKind::Copied);
+        assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
+        let quiet = outcome_event(&Ok(Outcome::NoSpeech), true, false, key, false);
+        assert_eq!(quiet.kind, OutcomeKind::Cancelled);
+        assert!(cancelled_outcome(&Err(anyhow!("x")), true));
+        assert!(!cancelled_outcome(&Err(anyhow!("x")), false));
     }
 
     fn clip(ms: u64) -> Clip {
