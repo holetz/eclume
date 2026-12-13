@@ -9,6 +9,11 @@ from typing import Any, Protocol
 PROVIDER_AUTH = "provider_auth"
 PROVIDER_BAD_REQUEST = "provider_bad_request"
 PROVIDER_REFUSED = "provider_refused"
+# The reply hit the output-token limit and ends mid-sentence; the same request truncates again.
+PROVIDER_OUTPUT_TRUNCATED = "provider_output_truncated"
+OUTPUT_TRUNCATED_MESSAGE = (
+    "A resposta foi cortada no limite de tokens de saída; aumente options.max_tokens do provider."
+)
 PROVIDER_NOT_CONFIGURED = "provider_not_configured"
 CONTEXT_TOO_LONG = "context_too_long"
 # Retryable: a failure on the other side or in the network.

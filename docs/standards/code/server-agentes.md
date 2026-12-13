@@ -53,7 +53,7 @@ and `temperature` (sent only when set); without them the per-kind defaults apply
   The CLI's failure is read from its own JSON (`is_error`, `result`, `api_error_status`).
 - **`anthropic`** requires `api_key` in the registration; without it the SDK would fall back to the process credentials. The
   SDK's retries are turned off (`max_retries=0`): the job is what retries, counting each
-  attempt. `stop_reason: refusal` → `provider_refused`.
+  attempt. `stop_reason: refusal` → `provider_refused`; `stop_reason: max_tokens` → `provider_output_truncated`.
 - **`ollama` does not stay resident and yields the GPU to ASR.** Before each call, `ZCARD eclume:gpu`
   must be 0 — arq keeps the job in the queue until it finishes, so zero means nothing queued or
   running. Busy → `gpu_busy`, which the job postpones by 60 s without spending an attempt, up to
@@ -82,8 +82,10 @@ LM Studio, Ollama's `/v1`). The other paths send the transcript to an external v
 
 | Retryable (up to 3 attempts, waits of 30 s and 120 s) | Definitive |
 |---|---|
-| `provider_timeout`, `provider_rate_limited`, `provider_unavailable`, `provider_bad_output` | `provider_auth`, `provider_bad_request`, `provider_refused`, `provider_not_configured`, `context_too_long` |
+| `provider_timeout`, `provider_rate_limited`, `provider_unavailable`, `provider_bad_output` | `provider_auth`, `provider_bad_request`, `provider_refused`, `provider_output_truncated`, `provider_not_configured`, `context_too_long` |
 
+`provider_output_truncated` is a reply cut at the output-token limit (`stop_reason: max_tokens`, `finish_reason: length`, Ollama
+`done_reason: length`): the same request truncates again, so it is definitive and the admin raises `options.max_tokens`.
 `gpu_busy` postpones without counting an attempt; `internal_error` is an unexpected exception, recorded in the log.
 `provider_bad_output` is a response outside the requested format (the JSON of the fields, of the detection and of the
 chat). The retry rules are a single set (`summaries.next_try`), for the summary and for the
