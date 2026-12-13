@@ -5,7 +5,7 @@ import { api, type Schemas } from '../../api/client'
 import { ApiError, unwrap } from '../../api/problem'
 import { pollWhile } from '../../app/polling'
 import { i18n } from '../../i18n'
-import { recordingKey, summaryKey } from './queries'
+import { fieldsKey, recordingKey, summaryKey } from './queries'
 
 type Summary = Schemas['Summary']
 export type SummaryState = Schemas['SummaryState']
@@ -87,6 +87,8 @@ export function useSummaryMutations(recording: Pick<Schemas['Recording'], 'id' |
     onSuccess: (updated) => {
       queryClient.setQueryData(recordingKey(recording.id), updated)
       void refresh()
+      // The server rewrites the title and the default tags for the new type: the Fields panel reads them.
+      void queryClient.invalidateQueries({ queryKey: fieldsKey(recording.id) })
       void queryClient.invalidateQueries({ queryKey: ['recordings'] })
     },
   })
