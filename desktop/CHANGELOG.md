@@ -42,6 +42,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Cancelling a dictation while it is "Writing…" now discards it: nothing is pasted, copied or
   saved to the history (holetz/eclume#595).
+- Cancelling a dictation while its template is being applied or right before the paste is now a
+  cancel: nothing more is pasted, and "Desfazer" brings a dictation of 5 s or more back. A cancel
+  pressed right after "Tentar de novo" or "Desfazer" is no longer lost, and the retry no longer
+  makes the tray wait for the keyring. When the indicator window cannot be built, the start,
+  pasted and no-speech notices come back (holetz/eclume#637).
 - The updater retries a skipped or failed check after a few minutes (5 min, doubling up to 1 h)
   instead of waiting 6 h, and a download deferred while the app was busy is installed on the
   retry (holetz/eclume#595).
