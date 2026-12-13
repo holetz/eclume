@@ -170,6 +170,26 @@ describe('import queue', () => {
     expect(vi.mocked(runUpload).mock.calls[1][1]?.uploadId).toBe('upload-9')
   })
 
+  it('does not offer to resume an upload the server expired, and the retry starts another', async () => {
+    const { result } = await ready()
+    act(() => result.current.remove(result.current.items[1].id))
+    vi.mocked(convertAudio).mockResolvedValue(converted('m4a'))
+    vi.mocked(runUpload)
+      .mockImplementationOnce(async (_, options?: UploadOptions) => {
+        options?.onCreated?.('upload-7')
+        throw new UploadError('upload_gone', 'O envio expirou.')
+      })
+      .mockResolvedValueOnce({ recordingId: 'rec-1', deduplicated: false })
+
+    act(() => result.current.send())
+    await waitFor(() =>
+      expect(result.current.items[0].state).toEqual({ kind: 'error', message: 'O envio expirou.', resumable: false }),
+    )
+    act(() => result.current.retry(result.current.items[0].id))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('done'))
+    expect(vi.mocked(runUpload).mock.calls[1][1]?.uploadId).toBeUndefined()
+  })
+
   it('does not remove from the queue the file that is uploading', async () => {
     const { result } = await ready()
     vi.mocked(convertAudio).mockResolvedValue(converted('m4a'))
