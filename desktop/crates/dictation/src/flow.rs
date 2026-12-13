@@ -2,12 +2,26 @@
 //! rewrite never loses the dictation), rewrite when a template was asked for, replace the
 //! clipboard with the result and paste. After a paste that was sent, the clipboard text from before
 //! the dictation can be put back, so the dictation is pasted without staying on the clipboard. The
-//! network and the system are traits so the order is tested without either.
+//! network and the system are traits so the order is tested without either. A cancel ends the
+//! dictation as [`Cancelled`] at whichever step it lands, never as a delivery.
 
 use anyhow::Result;
 
 use crate::history::History;
 use crate::paste::PasteKey;
+
+/// A dictation the person cancelled while it was being written. The session's guards return it,
+/// [`run`] passes it on, and the session discards the result without a notice and keeps the clip.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the dictation was cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 /// What the server does with the clip and the text.
 pub trait Transcriber {
@@ -28,6 +42,11 @@ pub trait Delivery {
     /// Puts `previous` back on the clipboard once the focused app had time to read `delivered`,
     /// unless the clipboard no longer holds `delivered` by then.
     fn restore(&self, previous: &str, delivered: &str);
+    /// Whether the person cancelled the dictation: a paste key not sent then ends it as
+    /// [`Cancelled`] rather than as text waiting on the clipboard.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// A template picked by a shortcut slot.
@@ -109,6 +128,8 @@ pub fn run(
         match transcriber.rewrite(&template.id, &raw) {
             Ok(text) if !text.trim().is_empty() => rewritten = Some(text.trim().to_string()),
             Ok(_) => rewrite_failed = true,
+            // A cancel is not a failed rewrite: nothing more is copied or pasted.
+            Err(err) if err.is::<Cancelled>() => return Err(err),
             Err(err) => {
                 log::warn!("dictation rewrite failed: {err:#}");
                 rewrite_failed = true;
@@ -128,6 +149,10 @@ pub fn run(
         progress(Stage::Pasting);
     }
     let pasted = paste.injects() && delivery.paste(paste);
+    if !pasted && delivery.cancelled() {
+        // The cancel held the paste back, or landed after the text was copied.
+        return Err(Cancelled.into());
+    }
     let restored = match previous {
         Some(previous) if pasted && previous != text => {
             delivery.restore(&previous, &text);
@@ -159,6 +184,10 @@ mod tests {
         log: RefCell<Vec<String>>,
         can_paste: bool,
         clipboard: Option<String>,
+        /// The rewrite ends as the session's guard ends it after a cancel.
+        rewrite_cancelled: bool,
+        /// What `Delivery::cancelled` answers.
+        cancelled: bool,
     }
 
     impl Transcriber for Fake {
@@ -171,6 +200,9 @@ mod tests {
             self.log
                 .borrow_mut()
                 .push(format!("rewrite {template_id} {text}"));
+            if self.rewrite_cancelled {
+                return Err(Cancelled.into());
+            }
             match self.rewrite.clone().unwrap() {
                 Ok(text) => Ok(text),
                 Err(err) => Err(anyhow::anyhow!(err)),
@@ -198,6 +230,10 @@ mod tests {
             self.log
                 .borrow_mut()
                 .push(format!("restore {previous} over {delivered}"));
+        }
+
+        fn cancelled(&self) -> bool {
+            self.cancelled
         }
     }
 
@@ -317,6 +353,73 @@ mod tests {
         assert_eq!(done.text, "oi");
         assert_eq!(done.rewritten, None);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_cancelled_rewrite_ends_the_dictation_as_cancelled_and_pastes_nothing() {
+        let (mut history, dir) = history("cancelrewrite");
+        let fake = Fake {
+            text: "oi".into(),
+            rewrite_cancelled: true,
+            can_paste: true,
+            ..Fake::default()
+        };
+        let template = template();
+        let outcome = run(
+            vec![],
+            Some(&template),
+            PasteKey::CtrlV,
+            false,
+            &fake,
+            &fake,
+            &mut history,
+            1,
+            &mut |_| {},
+        );
+        let err = outcome.expect_err("a cancel is not a failed rewrite");
+        assert!(err.is::<Cancelled>(), "{err:#}");
+        assert_eq!(
+            *fake.log.borrow(),
+            ["transcribe", "set oi", "rewrite t1 oi"],
+            "nothing is pasted after the cancel"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_paste_key_not_sent_because_of_a_cancel_ends_the_dictation_as_cancelled() {
+        for key in [PasteKey::ShiftInsert, PasteKey::None] {
+            let (mut history, dir) = history("cancelpaste");
+            let fake = Fake {
+                text: "oi".into(),
+                cancelled: true,
+                ..Fake::default()
+            };
+            let outcome = run(
+                vec![],
+                None,
+                key,
+                false,
+                &fake,
+                &fake,
+                &mut history,
+                1,
+                &mut |_| {},
+            );
+            let err = outcome.expect_err("a cancel is not text waiting on the clipboard");
+            assert!(err.is::<Cancelled>(), "{key:?}: {err:#}");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        // A paste key already sent stays a delivery: the text is in the app.
+        let sent = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            cancelled: true,
+            ..Fake::default()
+        };
+        let done = restoring("cancelsent", &sent, PasteKey::ShiftInsert, false);
+        assert!(done.pasted);
     }
 
     #[test]
