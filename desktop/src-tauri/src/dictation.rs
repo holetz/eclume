@@ -424,6 +424,56 @@ impl Dictation {
         guard.as_mut()?.get_text().ok()
     }
 
+    /// The PRIMARY selection text, when it holds text; always `None` where there is none.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn primary_text(&self) -> Option<String> {
+        use arboard::{GetExtLinux, LinuxClipboardKind};
+        let mut guard = locked(&self.clipboard);
+        if guard.is_none() {
+            *guard = arboard::Clipboard::new().ok();
+        }
+        guard
+            .as_mut()?
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text()
+            .ok()
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    fn primary_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Puts `previous` back on PRIMARY while it still holds `copied`: a selection made since wins.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn restore_primary(&self, previous: &str, copied: &str) {
+        use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text()
+        {
+            Ok(current) if current == copied => {
+                if let Err(err) = clipboard
+                    .set()
+                    .clipboard(LinuxClipboardKind::Primary)
+                    .text(previous.to_string())
+                {
+                    log::warn!("could not restore the primary selection: {err}");
+                }
+            }
+            _ => log::debug!("the primary selection changed after the dictation; not restored"),
+        }
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    fn restore_primary(&self, _previous: &str, _copied: &str) {}
+
     /// Puts `previous` back on CLIPBOARD while it still holds `delivered`: a copy made since wins.
     fn restore_clipboard(&self, previous: &str, delivered: &str) {
         let mut guard = locked(&self.clipboard);
@@ -500,6 +550,14 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.restore_cancelled(previous, copied);
     }
 
+    fn primary_text(&self) -> Option<String> {
+        self.inner.primary_text()
+    }
+
+    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
+        self.inner.restore_primary_cancelled(previous, copied);
+    }
+
     fn cancelled(&self) -> bool {
         is_cancelled(self.cancelled)
     }
@@ -556,6 +614,16 @@ impl Delivery for System<'_> {
         self.app
             .state::<Dictation>()
             .restore_clipboard(previous, copied);
+    }
+
+    fn primary_text(&self) -> Option<String> {
+        self.app.state::<Dictation>().primary_text()
+    }
+
+    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
+        self.app
+            .state::<Dictation>()
+            .restore_primary(previous, copied);
     }
 }
 

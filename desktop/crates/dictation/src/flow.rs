@@ -51,6 +51,14 @@ pub trait Delivery {
     fn restore_cancelled(&self, previous: &str, copied: &str) {
         self.restore(previous, copied);
     }
+    /// The primary selection text now (Linux middle-click); `None` where there is none, it holds no
+    /// text or it cannot be read.
+    fn primary_text(&self) -> Option<String> {
+        None
+    }
+    /// Puts `previous` back on the primary selection at once after a cancelled dictation, unless
+    /// it no longer holds `copied`. Nothing where there is no primary selection.
+    fn restore_primary_cancelled(&self, _previous: &str, _copied: &str) {}
     /// Whether the person cancelled the dictation: a paste key not sent then ends it as
     /// [`Cancelled`] rather than as text waiting on the clipboard.
     fn cancelled(&self) -> bool {
@@ -126,6 +134,7 @@ pub fn run(
     // Read before the first write: afterwards the clipboard holds the dictation. A cancel needs it
     // too, to put it back.
     let before = delivery.get_text();
+    let before_primary = delivery.primary_text();
     let previous = if restore && paste.injects() {
         before.clone()
     } else {
@@ -193,9 +202,12 @@ pub fn run(
         // as it was (when there was no text before, there is nothing to put back and the copied
         // text stays).
         let _ = history.undo_push(entry, evicted);
-        if let (Some(before), Some(copied)) = (before, copied) {
-            if before != copied {
+        if let Some(copied) = copied {
+            if let Some(before) = before.filter(|before| *before != copied) {
                 delivery.restore_cancelled(&before, &copied);
+            }
+            if let Some(before) = before_primary.filter(|before| *before != copied) {
+                delivery.restore_primary_cancelled(&before, &copied);
             }
         }
     }
@@ -219,6 +231,10 @@ mod tests {
         rewrite_cancelled: bool,
         /// What `Delivery::cancelled` answers.
         cancelled: bool,
+        /// What the primary selection holds before the dictation.
+        primary: Option<String>,
+        /// The primary restores, as `previous over copied`.
+        primary_log: RefCell<Vec<String>>,
     }
 
     impl Transcriber for Fake {
@@ -267,6 +283,16 @@ mod tests {
             self.log
                 .borrow_mut()
                 .push(format!("restore-cancelled {previous} over {copied}"));
+        }
+
+        fn primary_text(&self) -> Option<String> {
+            self.primary.clone()
+        }
+
+        fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
+            self.primary_log
+                .borrow_mut()
+                .push(format!("{previous} over {copied}"));
         }
 
         fn cancelled(&self) -> bool {
@@ -507,6 +533,38 @@ mod tests {
             ],
             "the clipboard text from before is put back over the raw text"
         );
+    }
+
+    #[test]
+    fn a_cancel_puts_the_primary_selection_back_too() {
+        let fake = Fake {
+            text: "oi".into(),
+            rewrite_cancelled: true,
+            clipboard: Some("antes".into()),
+            primary: Some("selecionado".into()),
+            ..Fake::default()
+        };
+        let (outcome, _) = ended("primary", &fake, Some(&template()), PasteKey::CtrlV);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(*fake.primary_log.borrow(), ["selecionado over oi"]);
+
+        // No primary text before: nothing to put back. A delivered dictation restores none.
+        let none = Fake {
+            text: "oi".into(),
+            cancelled: true,
+            clipboard: Some("antes".into()),
+            ..Fake::default()
+        };
+        let _ = ended("primary-none", &none, None, PasteKey::CtrlV);
+        assert!(none.primary_log.borrow().is_empty());
+        let sent = Fake {
+            text: "oi".into(),
+            can_paste: true,
+            primary: Some("selecionado".into()),
+            ..Fake::default()
+        };
+        let _ = ended("primary-sent", &sent, None, PasteKey::CtrlV);
+        assert!(sent.primary_log.borrow().is_empty());
     }
 
     #[test]
