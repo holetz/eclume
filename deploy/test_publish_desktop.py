@@ -72,3 +72,29 @@ def test_complete_release_swaps(tmp_path: Path) -> None:
     dest, _ = _setup(tmp_path, ALL)
     assert _run(tmp_path, dest, "1.1.0").returncode == 0
     assert json.loads((dest / "latest.json").read_text())["version"] == "1.1.0"
+
+
+def _tree(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_same_version_republish_without_a_platform_is_refused_before_touching_the_folder(tmp_path: Path) -> None:
+    dest, before = _setup(tmp_path, ALL)
+    folder_before = _tree(dest / "1.0.0")
+    (tmp_path / "assets" / "1.0.0").rename(tmp_path / "assets" / "1.0.0.full")
+    _release(tmp_path, "1.0.0", ["linux-x86_64"])
+    result = _run(tmp_path, dest, "1.0.0")
+    assert result.returncode != 0
+    assert "windows-x86_64" in result.stderr
+    assert _tree(dest / "1.0.0") == folder_before
+    assert (dest / "latest.json").read_text() == before
+    assert not [p for p in dest.iterdir() if p.name.startswith(".downloading-")]
+
+
+def test_root_with_null_platforms_does_not_crash(tmp_path: Path) -> None:
+    dest, _ = _setup(tmp_path, ALL)
+    (dest / "latest.json").write_text(json.dumps({"version": "1.0.0", "platforms": None}))
+    result = _run(tmp_path, dest, "1.1.0")
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    assert json.loads((dest / "latest.json").read_text())["version"] == "1.1.0"
