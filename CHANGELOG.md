@@ -82,6 +82,7 @@ v1) has its own line and each entry cites it.
 - Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at
   upload; the agent now remembers which collections it added (internal column `recordings.auto_collection_ids`, copied to
   the parts of a split) and removes only those (#599).
+- Merging collections now recomputes `recordings.auto_collection_ids` in the same UPDATE: the source leaves it, and the destination stays the agent's only if the source was and the destination was absent or already the agent's. A collection the user chose (or merged into) is therefore never dropped by a later automatic run (#605).
 - Deleting a person that voice identification had linked automatically (and the owner never confirmed) no longer fails
   with a 500: the delete clears the speakers' automatic-match score first, so the speakers are left with their label and
   no person (#598).
