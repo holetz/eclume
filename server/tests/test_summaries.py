@@ -603,6 +603,35 @@ def test_switching_back_to_a_summarized_type_promotes_its_done_summary(
     run_cpu(services.settings)
 
 
+def test_switching_back_while_another_types_summary_generates_keeps_the_switched_back_type_current(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+):
+    owner, types, transcript_id, recording_id = _type_switch_setup(team, make_user, as_user, services)
+    x, y = types["1:1"]["id"], types["Reunião de equipe"]["id"]
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    _switch(owner, recording_id, x)
+    (first,) = owner.get(url).json()["items"]
+    assert run(_generate(services, (first["id"], FakeAgents()))) == ["done"]
+    _switch(owner, recording_id, y)  # Y queued at v2, still generating
+    _switch(owner, recording_id, x)  # back to X before Y finishes: X is promoted over the pending Y
+    by_type = {item["agenda_type"]["name"]: item for item in owner.get(url).json()["items"]}
+    assert run(_generate(services, (by_type["Reunião de equipe"]["id"], FakeAgents()))) == ["done"]
+
+    current = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]
+    assert current["id"] == first["id"]
+    assert current["agenda_type"]["id"] == x
+    (step,) = _sql(
+        services,
+        "SELECT state, detail->>'summary_id' FROM pipeline_steps WHERE recording_id = :r AND step = 'summary'",
+        r=recording_id,
+    )
+    assert (step[0], step[1]) == ("done", first["id"])
+    run_cpu(services.settings)
+
+
 def test_a_failed_automatic_summary_does_not_block_a_new_generation_but_a_queued_one_dedupes(
     team: dict[str, Any],
     make_user: Callable[..., Account],
