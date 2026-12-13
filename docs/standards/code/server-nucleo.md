@@ -355,7 +355,10 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   file size (`file_bytes`), the open uploads (`open_uploads`, unexpired `in_progress`,
   counting the new one) and the storage (`storage_bytes` = `recordings.size_bytes` + the
   open uploads + the new one; transcript artifacts are left out); when exceeded, **403**
-  `quota_exceeded` with `quota`, `limit` and `used`. Dedup and resume do not go through the quota. The
+  `quota_exceeded` with `quota`, `limit` and `used`. Dedup and resume do not go through the quota. The check, and the recording's
+  creation at `complete`, run under a per-account transaction advisory lock (`quotas.lock_owner_uploads`):
+  parallel uploads of one account cannot both pass the same limit, and a concurrent completion of the same
+  content deduplicates (a unique violation that still escapes answers 409 `conflict`, never 500). The
   audio minutes (`gpu_minutes_24h`) never refuse: the charge of the jobs dispatched in the last
   24 h decides the [dispatch](../api/jobs-transcricao.md#queues), and the recording waits, held.
   The charge is settled in `transcription_jobs.charged_ms` when the job closes: a `succeeded` job

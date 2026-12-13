@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Uploads: parallel uploads of one account can no longer both pass the storage or open-upload quota (the check now
+  runs under a per-account lock), and two completions of the same content no longer answer 500 — the second
+  deduplicates, and a unique violation that still escapes answers 409 (#613).
 - Web: changing a recording's agenda type now refreshes the Fields panel, which showed the old title and lacked the new
   type's default tags until a reload, and editing the tags from it no longer drops those default tags (#610).
 - Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at

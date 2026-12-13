@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import redis
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from eclume_server.worker import expire_uploads, shutdown, startup
 from eclume_server_testing.api import audio_bytes, put_parts, upload_file
@@ -423,3 +425,43 @@ def test_complete_with_another_in_progress_is_409_upload_completing_and_expired_
     done = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
     assert done.status_code == 201, done.text
     assert conn.exists(key) == 0
+
+
+def test_complete_unique_violation_is_409_not_500(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    monkeypatch: Any,  # noqa: ANN401
+):
+    api = as_user(make_user())
+    data = audio_bytes(1600, seed="conflito")
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    sent = put_parts(api, upload, data)
+
+    async def collide(*_args: object, **_kwargs: object) -> None:
+        raise IntegrityError("insert", {}, Exception("recordings_owner_id_content_hash_key"))
+
+    monkeypatch.setattr("eclume_server.routes.uploads._finish", collide)
+    response = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
+    assert response.status_code == 409, response.text
+
+
+def test_concurrent_complete_of_the_same_content_never_fails(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    api = as_user(make_user())
+    data = audio_bytes(1600, seed="mesmo-conteudo")
+    uploads = []
+    for n in range(3):  # the default quota allows three open uploads
+        # A declared hash that differs from the content: every completion stores the real hash.
+        declared = hashlib.sha256(f"declarado-{n}".encode()).hexdigest()
+        upload = api.post("/api/v1/uploads", json=_body(data, sha256=declared)).json()
+        uploads.append((upload, put_parts(api, upload, data)))
+
+    def complete(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> Any:  # noqa: ANN401
+        upload, sent = item
+        return api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
+
+    with ThreadPoolExecutor(max_workers=len(uploads)) as pool:
+        results = list(pool.map(complete, uploads))
+    assert [r.status_code for r in results] == [201] * len(uploads), [r.text for r in results]
+    assert len({r.json()["id"] for r in results}) == 1

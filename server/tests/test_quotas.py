@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from arq.connections import RedisSettings, create_pool
@@ -100,6 +101,35 @@ def test_upload_refused_by_quota(
 
     override_quotas(services, api, None)
     assert _create(api, audio_bytes(16 * KIB, seed="tres")).status_code == 201
+
+
+def _parallel_creates(api: Api, files: list[bytes]) -> list[Any]:
+    with ThreadPoolExecutor(max_workers=len(files)) as pool:
+        return list(pool.map(lambda data: _create(api, data), files))
+
+
+def test_parallel_uploads_at_the_open_limit_admit_exactly_one(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    override_quotas(services, api, {"open_uploads": 1})
+    results = _parallel_creates(api, [audio_bytes(8 * KIB, seed=f"paralelo-{n}") for n in range(6)])
+    codes = sorted(r.status_code for r in results)
+    assert codes == [201] + [403] * 5, codes
+    assert {r.json()["quota"] for r in results if r.status_code == 403} == {"open_uploads"}
+    assert api.get("/api/v1/me/usage").json()["usage"]["open_uploads"] == 1
+
+
+def test_parallel_uploads_at_the_storage_limit_stay_within_it(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    override_quotas(services, api, {"open_uploads": None, "storage_bytes": 20 * KIB})
+    results = _parallel_creates(api, [audio_bytes(8 * KIB, seed=f"armazenamento-{n}") for n in range(6)])
+    codes = sorted(r.status_code for r in results)
+    assert codes == [201, 201] + [403] * 4, codes
+    assert {r.json()["quota"] for r in results if r.status_code == 403} == {"storage_bytes"}
+    assert api.get("/api/v1/me/usage").json()["usage"]["storage_bytes"] == 16 * KIB
 
 
 # --- agent quota: atomic and given back when the request does not go out --------------------------

@@ -41,7 +41,7 @@ from eclume_server.problems import (
     unauthorized,
     validation_failed,
 )
-from eclume_server.quotas import check_upload
+from eclume_server.quotas import check_upload, lock_owner_uploads
 from eclume_server.recordings import get_visible, insert_job, render
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
@@ -469,14 +469,17 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
         except MultipartGoneError:
             await _expire(ctx, upload_id)
             raise _expired() from None
-        async with user_tx(ctx.engine, principal.user_id) as conn:
-            row = await _get_upload(conn, upload_id, lock=True)
-            if row["status"] in {"completed", "deduplicated"}:
-                recording_id, discard = row["recording_id"], False
-            else:
-                _require_open(row)
-                recording_id, dispatch, discard = await _finish(conn, row, principal, actual)
-            recording = await get_visible(conn, recording_id)
+        try:
+            async with user_tx(ctx.engine, principal.user_id) as conn:
+                row = await _get_upload(conn, upload_id, lock=True)
+                if row["status"] in {"completed", "deduplicated"}:
+                    recording_id, discard = row["recording_id"], False
+                else:
+                    _require_open(row)
+                    recording_id, dispatch, discard = await _finish(conn, row, principal, actual)
+                recording = await get_visible(conn, recording_id)
+        except IntegrityError as exc:
+            raise conflict("Another upload of this content completed at the same time; try again.") from exc
     if discard:
         await ctx.storage.delete_recording(row["audio_key"], row["new_recording_id"])
     if dispatch:
@@ -589,6 +592,8 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         "metadata": requested.get("metadata") or {},
         "capture": capture,
     }
+    # Same lock as the quota check: a concurrent completion of the same content sees this recording, not a unique violation.
+    await lock_owner_uploads(conn, principal.user_id)
     duplicate = (
         await conn.execute(
             select(t.recordings.c.id).where(
