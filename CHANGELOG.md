@@ -85,6 +85,12 @@ v1) has its own line and each entry cites it.
 - `publish-desktop.sh` now makes that refusal before replacing the version folder, so a refused same-version republish
   no longer deletes the installers the root manifest points at, and a root `latest.json` with `platforms: null` gets
   is read as having no platforms instead of failing with a Python traceback (#590).
+- Transcription: a Hugging Face hub 5xx, 429 or connection error while loading the diarization model no longer reads as
+  "no access" (the recording used to finish with one speaker and a warning telling the admin to accept the model terms);
+  access is decided by the response status (401/403/404) and the job now fails with the retryable `transient_failure`.
+  A killed or timed-out ffmpeg, a full disk, and a killed audio read fail with `transient_failure` instead of the
+  permanent `audio_decode_failed`; a `MemoryError` reading the audio and the cuBLAS/cuDNN `ALLOC_FAILED` errors now
+  take the `out_of_memory` path (batch halving, fallback model) instead of `asr_failed` (#593).
 - Agent providers: an Anthropic error that arrives mid-stream (overloaded, API or rate-limit error inside a 200 response)
   and HTTP 408/409 from the Anthropic and OpenAI-compatible providers are now retried instead of failing the summary,
   step or chat reply for good, and the `claude-cli` provider no longer reads the digits `401` inside a usage-limit
