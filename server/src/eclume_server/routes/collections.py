@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import any_, case, delete, func, insert, select, tuple_, update
+from sqlalchemy import and_, any_, case, delete, func, insert, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import array
 
 from eclume_server.agents.extraction import MAX_INSTRUCTIONS
@@ -183,6 +183,16 @@ async def merge_collection(collection_id: UUID, body: CollectionMerge, principal
         except ApiProblemError as exc:
             raise invalid_field("into", "collection does not exist") from exc
         without = func.array_remove(r.collection_ids, collection_id, type_=r.collection_ids.type)
+        # The destination is the agent's only if the source was and the destination is absent or already its
+        # own: a collection the user chose makes the merged one the user's, so a later run never drops it.
+        auto = r.auto_collection_ids
+        auto_without = func.array_remove(
+            func.array_remove(auto, collection_id, type_=auto.type), body.into, type_=auto.type
+        )
+        into_stays_automatic = and_(
+            auto.contains([collection_id]),
+            or_(~r.collection_ids.contains([body.into]), auto.contains([body.into])),
+        )
         moved = (
             (
                 await conn.execute(
@@ -192,6 +202,10 @@ async def merge_collection(collection_id: UUID, body: CollectionMerge, principal
                         collection_ids=case(
                             (r.collection_ids.contains([body.into]), without),
                             else_=without.concat(array([body.into])),
+                        ),
+                        auto_collection_ids=case(
+                            (into_stays_automatic, auto_without.concat(array([body.into]))),
+                            else_=auto_without,
                         ),
                         updated_at=now,
                     )
