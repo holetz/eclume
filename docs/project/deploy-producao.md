@@ -748,8 +748,9 @@ bash deploy/deploy.sh --context gpu-host --services "server caddy"   # only serv
 - **Alerts (`watchdog.sh`):** the `# eclume-watchdog` cron runs `/srv/eclume/bin/watchdog.sh` every 5 min
   (`deploy.sh` installs it). It warns when: disk ≥ 85%; backup, off-host copy or rehearsal without
   `ok` for more than 26 h (`estado/*.json`; without them, the last `ok:` line of `backup.log`);
-  a container of the `eclume` project `unhealthy`, restarting or stopped in two consecutive rounds; a job
-  in the GPU queue for more than 2 h; 3 or more failures in 24 h or any `provider_auth`; Claude
+  a container of the `eclume` project `unhealthy`, restarting or stopped in two consecutive rounds; the Docker
+  daemon unreachable (`docker info` failing; the run ends there); a job dispatched to the GPU queue more than 2 h ago
+  and still waiting (time held in the database by the fair queue does not count); 3 or more failures in 24 h or any `provider_auth`; Claude
   token expiring in 30 days; `nvidia-smi` failing or no GPU worker heartbeat; `saude --json`
   not responding. Each alert goes out once, repeats every 6 h and sends the back-to-normal notice;
   state in `/srv/eclume/estado/vigia/`. Limits per environment (`WATCHDOG_DISK_PCT`,
