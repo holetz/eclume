@@ -4,10 +4,10 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
-timestamp: 2026-12-06
+timestamp: 2026-12-13
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637
 maintainer: holetz
 ---
 
@@ -206,8 +206,12 @@ In the order of `index.html`:
     `dictation-changed` out of idle shows it; geometry and visibility run in `run_on_main_thread`.
     Placement uses the primary monitor's work area: on GNOME X11 centred 8 px under the top bar
     (the extension's gap), on Windows bottom right with a 12 px margin (above the taskbar clock),
-    elsewhere top right with 12 px; on GNOME Wayland the extension places it. The decisions
-    (availability, placement, which notices it replaces) are pure functions in `indicator.rs`.
+    elsewhere top right with 12 px; on GNOME Wayland the extension places it. A window that
+    cannot be built is logged and gives the dictation back to the notices (spec 637): that
+    dictation raises them as if the indicator were off, and the later ones do not build it again
+    until the app restarts, because a web view that fails to build fails the same way again. The
+    decisions (availability, placement, which notices it replaces, the build failure) are pure
+    functions in `indicator.rs`.
   - **The page** (`dictation-indicator.html`, `js/dictation-indicator.js`, the
     `.dictation-indicator` block of `app.css`) listens only to `dictation-changed`,
     `dictation-level` and `dictation-outcome` and sets `data-state`: `opening` (grey dot),

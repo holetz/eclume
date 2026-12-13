@@ -21,9 +21,9 @@ use anyhow::{anyhow, Result};
 use eclume_audio_capture::AudioSource;
 use eclume_dictation::clip::{self, Clip, Control, Ended, Reading, MAX_CLIP};
 use eclume_dictation::cue::{self, Cue};
-use eclume_dictation::flow::{self, Delivery, Outcome, Template, Transcriber};
+use eclume_dictation::flow::{self, Cancelled, Delivery, Outcome, Template, Transcriber};
 use eclume_dictation::history::{Entry, History};
-use eclume_dictation::kept::{Keeper, KEEP_FOR_MS, UNDO_MIN_MS};
+use eclume_dictation::kept::{Keeper, Kept, KEEP_FOR_MS, UNDO_MIN_MS};
 use eclume_dictation::paste::PasteKey;
 use eclume_dictation::wav;
 use eclume_sync::api::{DictationTemplate, DictationTemplateInput};
@@ -226,6 +226,64 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why a retry did not start.
+#[derive(Debug, PartialEq, Eq)]
+enum NoRetry {
+    /// Another dictation is recording or being written.
+    Busy,
+    /// No clip is kept, or it expired.
+    NothingKept,
+}
+
+impl Dictation {
+    /// Moves the idle session to Working with the kept clip, so a dictation that starts now gets
+    /// the busy answer.
+    fn begin_retry(&self, now_ms: u64) -> Result<Kept, NoRetry> {
+        let mut inner = locked(&self.inner);
+        if inner.phase != Phase::Idle {
+            return Err(NoRetry::Busy);
+        }
+        let kept = locked(&self.kept)
+            .take(now_ms)
+            .ok_or(NoRetry::NothingKept)?;
+        // Cleared under the lock that sets Working: a cancel from here on finds Working and stands.
+        self.cancelled.store(false, Ordering::SeqCst);
+        *inner = Inner {
+            phase: Phase::Working,
+            slot: Some(kept.slot),
+            stage: Some(Stage::Transcribing),
+            ..Inner::default()
+        };
+        Ok(kept)
+    }
+
+    /// Moves the session to Working to send a clip. A capture starts it uncancelled; a retry is
+    /// already in Working, and a cancel that landed since [`Dictation::begin_retry`] stands.
+    fn begin_work(&self) {
+        let mut inner = locked(&self.inner);
+        if inner.phase == Phase::Recording {
+            self.cancelled.store(false, Ordering::SeqCst);
+        }
+        inner.phase = Phase::Working;
+        inner.stage = Some(Stage::Transcribing);
+        inner.control = None;
+    }
+
+    /// Stops the capture, or marks the dictation being written as cancelled.
+    fn request_cancel(&self) {
+        let (control, working) = {
+            let inner = locked(&self.inner);
+            (inner.control.clone(), inner.phase == Phase::Working)
+        };
+        if let Some(control) = control {
+            control.cancel();
+        } else if working {
+            // The clip is already sent: the delivery drops its result instead of pasting it.
+            self.cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// What a release does to a capture that started `held` ago.
 #[derive(Debug, PartialEq, Eq)]
 enum Release {
@@ -372,18 +430,6 @@ impl Dictation {
     }
 }
 
-/// A dictation the person cancelled while it was being written: discarded without a notice.
-#[derive(Debug)]
-struct Cancelled;
-
-impl std::fmt::Display for Cancelled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the dictation was cancelled")
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
 /// Whether the dictation in Working was cancelled.
 fn is_cancelled(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
@@ -437,6 +483,10 @@ impl Delivery for GuardedDelivery<'_> {
 
     fn restore(&self, previous: &str, delivered: &str) {
         self.inner.restore(previous, delivered);
+    }
+
+    fn cancelled(&self) -> bool {
+        is_cancelled(self.cancelled)
     }
 }
 
@@ -750,17 +800,7 @@ fn release_now(app: &AppHandle) {
 
 /// Esc in the window, the tray or `--dictate-cancel`: discard what is being captured.
 pub fn cancel(app: &AppHandle) {
-    let dictation = app.state::<Dictation>();
-    let (control, working) = {
-        let inner = locked(&dictation.inner);
-        (inner.control.clone(), inner.phase == Phase::Working)
-    };
-    if let Some(control) = control {
-        control.cancel();
-    } else if working {
-        // The clip is already sent: the delivery drops its result instead of pasting it.
-        dictation.cancelled.store(true, Ordering::SeqCst);
-    }
+    app.state::<Dictation>().request_cancel();
 }
 
 fn open_mic(app: &AppHandle) -> Result<Box<dyn AudioSource>> {
@@ -887,14 +927,7 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
 /// Sends a usable clip to the server and delivers the text. A clip that was not delivered stays
 /// in memory for [`retry`]; a delivered one (or one with no speech) is dropped.
 fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
-    {
-        let dictation = app.state::<Dictation>();
-        let mut inner = locked(&dictation.inner);
-        dictation.cancelled.store(false, Ordering::SeqCst);
-        inner.phase = Phase::Working;
-        inner.stage = Some(Stage::Transcribing);
-        inner.control = None;
-    }
+    app.state::<Dictation>().begin_work();
     emit_status(app);
     let result = deliver(app, slot, &clip, templates);
     let cancelled = is_cancelled(&app.state::<Dictation>().cancelled);
@@ -1012,32 +1045,25 @@ pub fn retry(app: &AppHandle) {
     if !enabled(app) {
         return;
     }
-    let dictation = app.state::<Dictation>();
-    let kept = {
-        let mut inner = locked(&dictation.inner);
-        if inner.phase != Phase::Idle {
-            drop(inner);
+    let kept = match app.state::<Dictation>().begin_retry(now_ms()) {
+        Ok(kept) => kept,
+        Err(NoRetry::Busy) => {
             notice(app, Notice::Busy, texts(app).dictation_busy, "");
             return;
         }
-        let Some(kept) = locked(&dictation.kept).take(now_ms()) else {
-            drop(inner);
+        Err(NoRetry::NothingKept) => {
             notify::info(texts(app).dictation_nothing_to_retry, "");
             return;
-        };
-        // Working from here on, so a dictation that starts now gets the busy answer.
-        *inner = Inner {
-            phase: Phase::Working,
-            slot: Some(kept.slot),
-            stage: Some(Stage::Transcribing),
-            ..Inner::default()
-        };
-        kept
+        }
     };
-    emit_status(app);
-    let templates = prefetch_templates(app, kept.slot);
+    // A tray click or the command runs on the caller's thread: the keyring read and the template
+    // lookup wait on this one instead.
     let app = app.clone();
-    std::thread::spawn(move || work(&app, kept.slot, kept.clip, templates));
+    std::thread::spawn(move || {
+        emit_status(&app);
+        let templates = prefetch_templates(&app, kept.slot);
+        work(&app, kept.slot, kept.clip, templates);
+    });
 }
 
 fn deliver(
@@ -1506,29 +1532,47 @@ mod tests {
         assert!(offers_retry(true, true, UNDO_MIN_MS));
     }
 
+    /// Where the fake sets the cancel flag, as the ✕ arriving at that moment would.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CancelAt {
+        Never,
+        Transcribe,
+        Rewrite,
+        /// Once the text is on the clipboard, right before the paste key.
+        AfterCopy,
+    }
+
     struct Fake {
         text: &'static str,
         log: std::cell::RefCell<Vec<String>>,
-        /// Set when the clip is transcribed, as a cancel arriving mid-request would.
-        cancel_during_transcribe: Option<&'static AtomicBool>,
+        flag: &'static AtomicBool,
+        cancel_at: CancelAt,
+    }
+
+    impl Fake {
+        fn land(&self, at: CancelAt) {
+            if self.cancel_at == at {
+                self.flag.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     impl Transcriber for Fake {
         fn transcribe(&self, _wav: Vec<u8>) -> Result<String> {
-            if let Some(flag) = self.cancel_during_transcribe {
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+            self.land(CancelAt::Transcribe);
             Ok(self.text.into())
         }
 
         fn rewrite(&self, _id: &str, text: &str) -> Result<String> {
-            Ok(text.into())
+            self.land(CancelAt::Rewrite);
+            Ok(format!("Prezados, {text}"))
         }
     }
 
     impl Delivery for Fake {
         fn set_text(&self, text: &str) -> Result<()> {
             self.log.borrow_mut().push(format!("set {text}"));
+            self.land(CancelAt::AfterCopy);
             Ok(())
         }
 
@@ -1547,7 +1591,8 @@ mod tests {
     fn run_guarded(
         name: &str,
         flag: &'static AtomicBool,
-        cancel_mid: bool,
+        cancel_at: CancelAt,
+        template: Option<&Template>,
     ) -> (usize, Vec<String>, Result<Outcome>) {
         let dir = std::env::temp_dir().join(format!("eclume-cancel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1555,7 +1600,8 @@ mod tests {
         let fake = Fake {
             text: "oi time",
             log: Default::default(),
-            cancel_during_transcribe: cancel_mid.then_some(flag),
+            flag,
+            cancel_at,
         };
         let transcriber = GuardedTranscriber {
             inner: &fake,
@@ -1567,7 +1613,7 @@ mod tests {
         };
         let outcome = flow::run(
             vec![],
-            None,
+            template,
             PasteKey::ShiftInsert,
             false,
             &transcriber,
@@ -1585,7 +1631,7 @@ mod tests {
     #[test]
     fn dictation_cancelled_while_working_pastes_and_saves_nothing() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let (entries, log, outcome) = run_guarded("mid", &FLAG, true);
+        let (entries, log, outcome) = run_guarded("mid", &FLAG, CancelAt::Transcribe, None);
         assert!(outcome.is_err(), "a cancelled dictation ends as an error");
         assert!(outcome.unwrap_err().downcast_ref::<Cancelled>().is_some());
         assert_eq!(entries, 0, "nothing goes to the history");
@@ -1595,9 +1641,85 @@ mod tests {
     #[test]
     fn dictation_not_cancelled_still_delivers() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let (entries, log, outcome) = run_guarded("ok", &FLAG, false);
+        let (entries, log, outcome) = run_guarded("ok", &FLAG, CancelAt::Never, None);
         assert!(matches!(outcome, Ok(Outcome::Delivered(_))));
         assert_eq!(entries, 1);
         assert_eq!(log, ["set oi time", "paste"]);
+    }
+
+    #[test]
+    fn dictation_cancelled_while_rewriting_keeps_the_clip_and_offers_undo() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let email = Template {
+            id: "t1".into(),
+            name: "E-mail".into(),
+        };
+        let (_, log, outcome) = run_guarded("rewrite", &FLAG, CancelAt::Rewrite, Some(&email));
+        assert!(
+            outcome.as_ref().is_err_and(|err| err.is::<Cancelled>()),
+            "a cancel while rewriting is a cancel, never a failed rewrite: {outcome:?}"
+        );
+        assert_eq!(
+            log,
+            ["set oi time"],
+            "the rewrite is neither copied nor pasted"
+        );
+        // `work` keeps the clip of an error and offers "Desfazer" from 5 s on.
+        let event = outcome_event(
+            &outcome,
+            true,
+            false,
+            PasteKey::ShiftInsert,
+            offers_retry(outcome.is_err(), true, UNDO_MIN_MS),
+        );
+        assert_eq!(event.kind, OutcomeKind::Cancelled);
+        assert!(event.retry);
+    }
+
+    #[test]
+    fn dictation_cancelled_right_before_the_paste_keeps_the_clip() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let (_, log, outcome) = run_guarded("paste", &FLAG, CancelAt::AfterCopy, None);
+        assert!(
+            outcome.as_ref().is_err_and(|err| err.is::<Cancelled>()),
+            "a paste key the cancel held back is a cancel: {outcome:?}"
+        );
+        assert_eq!(log, ["set oi time"], "the paste key is not sent");
+    }
+
+    fn clip(ms: u64) -> Clip {
+        Clip {
+            samples: vec![0.1; (ms * u64::from(wav::RATE) / 1000) as usize],
+            ended: Ended::Released,
+        }
+    }
+
+    #[test]
+    fn dictation_a_cancel_right_after_a_retry_is_never_lost() {
+        let dictation = Dictation::default();
+        assert_eq!(dictation.begin_retry(0).unwrap_err(), NoRetry::NothingKept);
+        locked(&dictation.kept).keep(clip(6_000), 2, 0);
+        let kept = dictation.begin_retry(1).expect("a kept clip is retried");
+        assert_eq!(kept.slot, 2);
+        assert_eq!(locked(&dictation.inner).phase, Phase::Working);
+        assert!(!is_cancelled(&dictation.cancelled));
+        // The ✕ or the tray lands before the spawned thread starts sending the clip.
+        dictation.request_cancel();
+        dictation.begin_work();
+        assert!(
+            is_cancelled(&dictation.cancelled),
+            "the cancel survives the move to Working, so the clip is not pasted"
+        );
+        assert_eq!(dictation.begin_retry(2).unwrap_err(), NoRetry::Busy);
+    }
+
+    #[test]
+    fn dictation_a_capture_moves_to_working_uncancelled() {
+        let dictation = Dictation::default();
+        locked(&dictation.inner).phase = Phase::Recording;
+        dictation.cancelled.store(true, Ordering::SeqCst);
+        dictation.begin_work();
+        assert!(!is_cancelled(&dictation.cancelled));
+        assert_eq!(locked(&dictation.inner).phase, Phase::Working);
     }
 }

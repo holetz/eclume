@@ -4,10 +4,10 @@ title: Recording in the desktop app
 description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-06
+timestamp: 2026-12-13
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637
 maintainer: holetz
 ---
 
@@ -338,8 +338,8 @@ Implemented by `holetz/eclume#13`; the detail is in
   ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)), it replaces the start,
   toggle hint, busy, pasted, no-speech and rewrite-failed notices; "Texto copiado" and a failure
   still go to the notification centre, because they leave something for the person to do, and so
-  does the no-template notice. Where the indicator is unavailable or switched off, every notice
-  stays as above.
+  does the no-template notice. Where the indicator is unavailable, switched off or its window
+  cannot be built, every notice stays as above.
 - **Injection** uses `enigo` on X11, Windows and macOS. On GNOME Wayland the app asks the Shell
   extension to type the key (`Paste` on its session bus name, see
   [desktop-interface.md](desktop-interface.md#gnome-shell-extension)), and the extension also
@@ -373,8 +373,16 @@ Implemented by `holetz/eclume#13`; the detail is in
   when the app quits. A retry (`dictation::retry`) sends the same clip through the same `deliver` →
   `flow::run`: same slot and template, same history and paste rules, and a retry that fails keeps the
   clip again. Another dictation in progress gets the busy answer, and no clip kept gets a "No
-  dictation to retry" notice. The `dictation-outcome` event carries a boolean `retry`, true when a
-  clip was kept and — for a cancel — lasted 5 s or more, never the clip. It is offered by the
+  dictation to retry" notice. The caller's thread (a tray click, the command) only takes the kept
+  clip and moves the session to Working; the status, the keyring read and the template lookup run
+  on the retry's own thread. A dictation cancelled while rewriting or pasting keeps its clip like
+  one cancelled while transcribing (spec 637): `flow::run` ends it as `eclume_dictation::flow::Cancelled`
+  when the rewrite was cancelled or the cancel held the paste key back, never as a failed rewrite
+  or as text waiting on the clipboard; a paste key already sent stays a delivery, because the text
+  is in the app. A cancel right after a retry is never lost: the retry clears the cancel under the
+  same lock that moves the session to Working, and the move to Working clears it only when it
+  leaves Recording. The `dictation-outcome` event carries a boolean `retry`, true when a clip was
+  kept and — for a cancel — lasted 5 s or more, never the clip. It is offered by the
   indicator ("Tentar de novo" on a failure, "Desfazer" for about 5 s on such a cancel), by the tray
   (while a clip is kept and nothing is in progress: "Tentar o último ditado de novo") and by
   `eclume-desktop --dictate-retry` ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)).

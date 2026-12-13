@@ -178,6 +178,8 @@ struct Inner {
     undecided: bool,
     /// Bumped at every show, so a safety hide from an earlier dictation does nothing.
     generation: u64,
+    /// The window could not be built; a web view that fails does so again until the app restarts.
+    unbuildable: bool,
 }
 
 impl Default for Inner {
@@ -186,7 +188,26 @@ impl Default for Inner {
             active: false,
             undecided: true,
             generation: 0,
+            unbuildable: false,
         }
+    }
+}
+
+impl Inner {
+    /// The first status out of idle decides the dictation; returns whether to show the indicator.
+    fn begin(&mut self, wanted: bool) -> bool {
+        self.undecided = false;
+        self.active = wanted && !self.unbuildable;
+        if self.active {
+            self.generation += 1;
+        }
+        self.active
+    }
+
+    /// The window could not be built: this dictation and the later ones go back to the notices.
+    fn window_failed(&mut self) {
+        self.unbuildable = true;
+        self.active = false;
     }
 }
 
@@ -246,15 +267,8 @@ pub fn follow(app: &AppHandle, phase: Phase) {
         return;
     }
     // Decided outside the lock: it reads the settings and may ask the GNOME extension.
-    let shown = wanted(app);
-    {
-        let mut inner = locked(&indicator.inner);
-        inner.undecided = false;
-        inner.active = shown;
-        if shown {
-            inner.generation += 1;
-        }
-    }
+    let want = wanted(app);
+    let shown = locked(&indicator.inner).begin(want);
     if shown {
         show(app);
     }
@@ -298,6 +312,7 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
         Ok(window) => Some(window),
         Err(err) => {
             log::error!("could not build the dictation indicator: {err}");
+            locked(&indicator.inner).window_failed();
             None
         }
     }
@@ -567,6 +582,24 @@ mod tests {
             [Notice::Copied, Notice::Failed, Notice::NoTemplate],
             "with the indicator only what leaves something to do still notifies"
         );
+    }
+
+    #[test]
+    fn indicator_that_cannot_be_built_gives_the_notices_back() {
+        let mut inner = Inner::default();
+        assert!(inner.begin(true), "wanted: shown");
+        assert!(!notify_too(Notice::Start, inner.active));
+        inner.window_failed();
+        for notice in [Notice::Start, Notice::Pasted, Notice::NoSpeech] {
+            assert!(
+                notify_too(notice, inner.active),
+                "{notice:?} after a failed build"
+            );
+        }
+        // The next dictation does not wait on the broken web view.
+        assert!(!inner.begin(true));
+        assert!(notify_too(Notice::Start, inner.active));
+        assert!(!Inner::default().begin(false), "not wanted: never shown");
     }
 
     #[test]
