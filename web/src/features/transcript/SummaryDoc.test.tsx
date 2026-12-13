@@ -215,6 +215,42 @@ describe('summary document', () => {
     expect(await within(section).findByText('Gerando uma versão nova…')).toBeInTheDocument()
   })
 
+  it('switching the agenda type rereads the fields, which the server rewrote for the new type', async () => {
+    const user = userEvent.setup()
+    let switched = false
+    const http = mockTranscriptApi({
+      'GET /api/v1/recordings/:id/fields': () => {
+        const values = fixtures.recordingFieldValues()
+        if (switched) {
+          values.items = values.items.map((item) =>
+            item.name === 'Título' ? { ...item, value: 'Título do tipo 1:1' } : item,
+          )
+        }
+        return values
+      },
+      'PATCH /api/v1/recordings/:id': () => {
+        switched = true
+        return {
+          ...fixtures.recordingTranscribed(),
+          agenda_type: { id: ONE_ON_ONE, name: '1:1', origin: 'edited' },
+        }
+      },
+    })
+    renderApp(`/gravacoes/${RECORDING}`)
+    const section = await summarySection()
+    const fields = await screen.findByRole('region', { name: 'Campos' })
+    await within(fields).findByRole('group', { name: 'Título' })
+    const before = http.requests('GET /api/v1/recordings/:id/fields').length
+    await user.click(within(section).getByRole('button', { name: 'Trocar tipo' }))
+    const dialog = screen.getByRole('dialog', { name: 'Trocar o tipo de agenda' })
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Tipo de agenda' }), '1:1')
+    await user.click(within(dialog).getByRole('button', { name: 'Trocar e gerar' }))
+    await waitFor(() =>
+      expect(http.requests('GET /api/v1/recordings/:id/fields').length).toBeGreaterThan(before),
+    )
+    expect(await within(fields).findByText('Título do tipo 1:1')).toBeInTheDocument()
+  })
+
   it('deletes the summary with confirmation', async () => {
     const user = userEvent.setup()
     let deleted = false
