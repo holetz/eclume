@@ -564,7 +564,11 @@ meetings recorded back to back or a recording left running; contract in
   run. Only the audio goes, the original and its listening rendition (the same personal audio):
   the other derived artefacts under `recordings/{id}/`, the transcript, summary, chat, markers and
   voiceprints stay. Deleting the recording already takes the rendition with the `recordings/{id}/`
-  prefix.
+  prefix. A retranscription replaces the rendition key: the ingestion queues the previous
+  `listening_audio_key` into `storage_deletions` in the same transaction (when it is set and differs
+  from the new one), so a previous revision's rendition never outlives the purge even when the cleanup
+  after the commit failed. Objects already left behind by a failed cleanup before this rule are not
+  swept by the purge.
 - **A recording without audio** is the single state `audio_deleted_at IS NOT NULL`, exposed as
   `Recording.audio_deleted_at`. Both audio routes (`GET /recordings/{id}/audio` and the signed
   media URL), for either variant, answer `410` with code `audio_deleted`, and
