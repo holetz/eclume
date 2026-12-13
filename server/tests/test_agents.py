@@ -17,7 +17,7 @@ from eclume_server.agents import ProviderConfig, ProviderError, build_provider
 from eclume_server.agents import base as codes
 from eclume_server.agents.anthropic_api import AnthropicProvider
 from eclume_server.agents.base import Completion, with_context
-from eclume_server.agents.claude_cli import ClaudeCliProvider, claude_command
+from eclume_server.agents.claude_cli import ClaudeCliProvider, classify_failure, claude_command
 from eclume_server.agents.extraction import (
     FIELDS_SYSTEM,
     FieldSpec,
@@ -194,6 +194,23 @@ def test_claude_cli_classifies_the_failures(fake_claude: FakeClaude):
     error = error_of(slow.complete("s", "p"))
     assert error.code == codes.PROVIDER_TIMEOUT
     assert error.retryable
+
+
+@pytest.mark.parametrize(
+    ("detail", "code"),
+    [
+        ("Claude AI usage limit reached|1765401600", codes.PROVIDER_RATE_LIMITED),
+        ("API Error: 500 request_id req_011CTx401abc", codes.PROVIDER_UNAVAILABLE),
+        ("API Error: 500 request id 14014", codes.PROVIDER_UNAVAILABLE),
+        ("API Error: 401 invalid credentials", codes.PROVIDER_AUTH),
+        ("HTTP 401", codes.PROVIDER_AUTH),
+        ("Not logged in · Please run /login", codes.PROVIDER_AUTH),
+        ("API Error: 429 too many", codes.PROVIDER_RATE_LIMITED),
+        ("API Error: 529 overloaded_error", codes.PROVIDER_RATE_LIMITED),
+    ],
+)
+def test_claude_cli_classify_failure_matches_codes_as_tokens(detail: str, code: str):
+    assert classify_failure(detail) == code
 
 
 def test_claude_cli_missing_binary():
