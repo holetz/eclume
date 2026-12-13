@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server.voice import DEFAULT_THRESHOLD
 from eclume_server_testing.api import agenda_types, audio_bytes, upload_file
@@ -540,6 +542,66 @@ def test_job_from_before_stop_keeping_does_not_keep_the_vector(account: VoiceAcc
     assert _embeddings(services, tid) == 0
     drain_storage(services.settings)
     assert _embedding_objects(services, recording["id"]) == []
+
+
+def test_confirming_a_speaker_of_an_opted_out_account_creates_no_sample(account: VoiceAccount, services: Services):
+    account.voice_on()
+    rafael = account.person("Rafael Lima")
+    tid = account.transcript()
+    assert _embeddings(services, tid) == 3
+    # The state the race leaves: vectors stored for an account that no longer keeps samples (no purge ran).
+    _sql(services, "UPDATE users SET voice_keep_samples = false WHERE id = :u", u=account.owner_id)
+    account.link(tid, "S2", rafael["id"])
+    assert _sql(services, "SELECT count(*) FROM voice_samples WHERE owner_id = :u", u=account.owner_id) == [(0,)]
+
+
+_SWITCH_OFFS = {
+    "account": "UPDATE users SET voice_keep_samples = false WHERE id = :owner",
+    "platform": (
+        "UPDATE platform_settings SET voice_identification = "
+        "jsonb_set(COALESCE(voice_identification, '{}'::jsonb), '{enabled}', 'false')"
+    ),
+}
+
+
+@pytest.mark.parametrize("switch_off", _SWITCH_OFFS)
+def test_ingest_waits_for_an_opt_out_in_flight_and_keeps_no_vector(
+    account: VoiceAccount, services: Services, switch_off: str
+):
+    """The opt-out UPDATE is uncommitted when ingestion starts: ingestion waits for it and reads its false."""
+    account.voice_on()
+    recording = upload_file(account.owner, audio_bytes(2100))
+    run_gpu(services.settings)
+
+    async def ingest_while_opting_out() -> None:
+        engine = create_async_engine(services.settings.database_url)
+        watcher = engine.execution_options(isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as opt_out, watcher.connect() as watch:
+                await opt_out.execute(text(_SWITCH_OFFS[switch_off]), {"owner": account.owner_id})
+                pid = (await opt_out.execute(text("SELECT pg_backend_pid()"))).scalar()
+                pending = asyncio.ensure_future(asyncio.to_thread(run_cpu, services.settings))
+                blocked = text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND CAST(:pid AS int) = ANY(pg_blocking_pids(pid))"
+                )
+                for _ in range(200):
+                    if (await watch.execute(blocked, {"pid": pid})).scalar():
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    await opt_out.rollback()
+                    await pending
+                    msg = "ingestion did not wait for the opt-out row lock"
+                    raise AssertionError(msg)
+                await opt_out.commit()
+                await pending
+        finally:
+            await engine.dispose()
+
+    run(ingest_while_opting_out())
+    tid = account.owner.get(f"/api/v1/recordings/{recording['id']}").json()["transcript_id"]
+    assert _embeddings(services, tid) == 0
 
 
 def test_keeping_again_applies_to_the_next_ones(account: VoiceAccount, services: Services):

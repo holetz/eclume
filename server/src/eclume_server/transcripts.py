@@ -159,7 +159,10 @@ async def _store_embeddings(  # noqa: PLR0913, PLR0917 — the ingestion state i
     if not embeddings_key:
         return None, {}
     await conn.execute(insert(t.storage_deletions).values(key=embeddings_key))
-    if not keep or not (await platform_voice(conn))["enabled"] or not await keeps_samples(conn, owner_id):
+    # The shares serialize with the opt-out (`purge_account` / `purge_embeddings`): it waits for this
+    # transaction, so its purge sees the vectors written below, or the check here reads its committed false.
+    platform_on = (await platform_voice(conn, lock=True))["enabled"]
+    if not keep or not platform_on or not await keeps_samples(conn, owner_id, lock=True):
         return None, {}
     model, vectors = _embeddings(await storage.read_json(embeddings_key), mapping)
     for sid, vector in vectors.items():

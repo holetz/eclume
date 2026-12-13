@@ -50,9 +50,15 @@ def voice_settings(block: dict[str, Any] | None) -> dict[str, Any]:
     return {key: block.get(key, default) for key, default in VOICE_DEFAULTS.items()}
 
 
-async def platform_voice(conn: AsyncConnection) -> dict[str, Any]:
-    """The platform's voice configuration (readable under RLS by any user)."""
-    return voice_settings((await conn.execute(select(t.platform_settings.c.voice_identification))).scalar())
+async def platform_voice(conn: AsyncConnection, *, lock: bool = False) -> dict[str, Any]:
+    """The platform's voice configuration (readable under RLS by any user).
+
+    `lock` takes the row `FOR SHARE` (connection role): a concurrent switch-off waits for this transaction.
+    """
+    query = select(t.platform_settings.c.voice_identification)
+    if lock:
+        query = query.with_for_update(read=True)
+    return voice_settings((await conn.execute(query)).scalar())
 
 
 # --- amostras -----------------------------------------------------------------------------------
@@ -65,10 +71,12 @@ _ADD_SAMPLE = text(
     JOIN speakers sp ON sp.transcript_id = e.transcript_id AND sp.speaker_id = e.speaker_id
     JOIN transcripts tr ON tr.id = e.transcript_id
     JOIN recordings rec ON rec.id = tr.recording_id
+    JOIN users u ON u.id = e.owner_id
     CROSS JOIN platform_settings o
     WHERE e.transcript_id = :transcript AND e.speaker_id = :speaker
       AND sp.person_id IS NOT NULL AND sp.auto_score IS NULL
       AND (o.voice_identification ->> 'enabled')::boolean
+      AND u.voice_keep_samples IS NOT FALSE
       AND sp.talk_ms >= :min_talk
       AND rec.audio_deleted_at IS NULL
     ON CONFLICT (transcript_id, speaker_id) DO NOTHING
@@ -410,9 +418,14 @@ async def reject(conn: AsyncConnection, principal: Principal, key: SpeakerKey, p
     return result.rowcount > 0
 
 
-async def keeps_samples(conn: AsyncConnection, user_id: UUID) -> bool:
-    """Whether the account keeps voice samples (the default, if the account no longer exists)."""
+async def keeps_samples(conn: AsyncConnection, user_id: UUID, *, lock: bool = False) -> bool:
+    """Whether the account keeps voice samples (the default, if the account no longer exists).
+
+    `lock` takes the `users` row `FOR SHARE` (connection role): a concurrent opt-out waits for this transaction.
+    """
     query = select(t.users.c.voice_keep_samples).where(t.users.c.id == user_id)
+    if lock:
+        query = query.with_for_update(read=True)
     return (await conn.execute(query)).scalar() is not False
 
 
