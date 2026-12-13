@@ -25,6 +25,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   and failures. It works on Windows, macOS and Linux X11, and on GNOME Wayland with the
   extension (after a log-out and in); switch it off in Settings · Ditado, "Mostrar o indicador
   durante o ditado" (holetz/eclume#627).
+- A dictation that failed or was cancelled can be retried without speaking again: the last clip
+  that was not delivered stays in memory only (never on disk, nothing on the server) for 10
+  minutes. The indicator offers "Tentar de novo" on a failure and "Desfazer" for 5 s after a
+  cancel of 5 s or more; the tray has "Tentar o último ditado de novo" and the system shortcut
+  path has `eclume-desktop --dictate-retry`. The clip goes when a dictation is delivered, a new
+  one starts, dictation is turned off or the app quits (holetz/eclume#628).
 
 ### Corrigido
 
