@@ -387,9 +387,12 @@ Implemented by `holetz/eclume#13`; the detail is in
   (`Delivery::restore_cancelled`) and, on Linux, the PRIMARY text from before
   (`Delivery::restore_primary_cancelled`, read with CLIPBOARD before the first write), each only
   while it still holds the text the dictation copied, so a middle-click never pastes the
-  cancelled text and the retry reads what the person had copied; with no text before, there is
-  nothing to put back and the copied text stays. A late cancel, one that lands after the capture
-  returned, also ends as `Cancelled`: `capture` turns the clip into `Ended::Cancelled` when its
+  cancelled text and the retry reads what the person had copied. When a selection held no text
+  before (empty, an image, files), the text from before is `None` and the cancel
+  clears that selection instead, under the same guard (spec 652): an empty selection ends empty,
+  non-text content was already overwritten by the dictation, and a copy or selection made since
+  is kept. A late cancel, one that lands after the capture returned, also ends as `Cancelled`:
+  `capture` turns the clip into `Ended::Cancelled` when its
   control was cancelled (`Clip::honoring_cancel`), so `finish` plays no stop cue, whatever the
   clip's length, and keeps the clip like any cancelled capture. A delivery is reported as `pasted` or `copied` whatever the cancel flag
   says, with its notice, never as `cancelled`. A cancel right after a retry is never lost: the retry clears the cancel under the

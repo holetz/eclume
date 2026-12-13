@@ -56,9 +56,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   lands after the paste key was sent is still reported as pasted ("Ditado colado"), not as
   cancelled (holetz/eclume#645).
 - A cancelled dictation now leaves no trace at all: a full history keeps every entry (the oldest
-  is no longer lost), the PRIMARY selection (middle-click) gets its text from before back along
-  with the clipboard, and a cancel that lands right after the key release ends as cancelled with
-  no stop sound, whatever the clip's length, keeping the clip for "Desfazer" (holetz/eclume#649).
+  is no longer lost), the clipboard and the PRIMARY selection (middle-click) get their text from
+  before back, or are emptied when they held no text (a copy made since is kept), and a cancel
+  that lands right after the key release ends as cancelled with no stop sound, whatever the
+  clip's length, keeping the clip for "Desfazer" (holetz/eclume#649, holetz/eclume#652).
 - The updater retries a skipped or failed check after a few minutes (5 min, doubling up to 1 h)
   instead of waiting 6 h, and a download deferred while the app was busy is installed on the
   retry (holetz/eclume#595).

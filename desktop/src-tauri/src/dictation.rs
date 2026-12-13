@@ -474,6 +474,50 @@ impl Dictation {
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     fn restore_primary(&self, _previous: &str, _copied: &str) {}
 
+    /// Empties PRIMARY while it still holds `copied`: a selection made since wins.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn clear_primary(&self, copied: &str) {
+        use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind};
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text()
+        {
+            Ok(current) if current == copied => {
+                if let Err(err) = clipboard
+                    .clear_with()
+                    .clipboard(LinuxClipboardKind::Primary)
+                {
+                    log::warn!("could not clear the primary selection: {err}");
+                }
+            }
+            _ => log::debug!("the primary selection changed after the dictation; not cleared"),
+        }
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    fn clear_primary(&self, _copied: &str) {}
+
+    /// Empties CLIPBOARD while it still holds `copied`: a copy made since wins.
+    fn clear_clipboard(&self, copied: &str) {
+        let mut guard = locked(&self.clipboard);
+        let Some(clipboard) = guard.as_mut() else {
+            return;
+        };
+        match clipboard.get_text() {
+            Ok(current) if current == copied => {
+                if let Err(err) = clipboard.clear() {
+                    log::warn!("could not clear the clipboard: {err}");
+                }
+            }
+            _ => log::debug!("the clipboard changed after the dictation; not cleared"),
+        }
+    }
+
     /// Puts `previous` back on CLIPBOARD while it still holds `delivered`: a copy made since wins.
     fn restore_clipboard(&self, previous: &str, delivered: &str) {
         let mut guard = locked(&self.clipboard);
@@ -546,7 +590,7 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.restore(previous, delivered);
     }
 
-    fn restore_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
         self.inner.restore_cancelled(previous, copied);
     }
 
@@ -554,7 +598,7 @@ impl Delivery for GuardedDelivery<'_> {
         self.inner.primary_text()
     }
 
-    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_primary_cancelled(&self, previous: Option<&str>, copied: &str) {
         self.inner.restore_primary_cancelled(previous, copied);
     }
 
@@ -608,22 +652,26 @@ impl Delivery for System<'_> {
         });
     }
 
-    fn restore_cancelled(&self, previous: &str, copied: &str) {
+    fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
         // At once and on this thread: no paste is waiting, and a quick "Desfazer" must find the
         // clipboard as it was.
-        self.app
-            .state::<Dictation>()
-            .restore_clipboard(previous, copied);
+        let dictation = self.app.state::<Dictation>();
+        match previous {
+            Some(previous) => dictation.restore_clipboard(previous, copied),
+            None => dictation.clear_clipboard(copied),
+        }
     }
 
     fn primary_text(&self) -> Option<String> {
         self.app.state::<Dictation>().primary_text()
     }
 
-    fn restore_primary_cancelled(&self, previous: &str, copied: &str) {
-        self.app
-            .state::<Dictation>()
-            .restore_primary(previous, copied);
+    fn restore_primary_cancelled(&self, previous: Option<&str>, copied: &str) {
+        let dictation = self.app.state::<Dictation>();
+        match previous {
+            Some(previous) => dictation.restore_primary(previous, copied),
+            None => dictation.clear_primary(copied),
+        }
     }
 }
 
@@ -1646,6 +1694,8 @@ mod tests {
         clipboard: std::cell::RefCell<Option<String>>,
         /// What each dictation read as "the clipboard from before".
         before: std::cell::RefCell<Vec<Option<String>>>,
+        /// A text the person copies while the template is being applied.
+        copied_while_rewriting: std::cell::Cell<Option<&'static str>>,
     }
 
     impl Fake {
@@ -1663,6 +1713,9 @@ mod tests {
         }
 
         fn rewrite(&self, _id: &str, text: &str) -> Result<String> {
+            if let Some(copy) = self.copied_while_rewriting.get() {
+                *self.clipboard.borrow_mut() = Some(copy.to_string());
+            }
             self.land(CancelAt::Rewrite);
             Ok(format!("Prezados, {text}"))
         }
@@ -1690,10 +1743,10 @@ mod tests {
 
         fn restore(&self, _previous: &str, _delivered: &str) {}
 
-        fn restore_cancelled(&self, previous: &str, copied: &str) {
+        fn restore_cancelled(&self, previous: Option<&str>, copied: &str) {
             let mut clipboard = self.clipboard.borrow_mut();
             if clipboard.as_deref() == Some(copied) {
-                *clipboard = Some(previous.to_string());
+                *clipboard = previous.map(str::to_string);
             }
         }
     }
@@ -1714,6 +1767,7 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
+            copied_while_rewriting: Default::default(),
         };
         let transcriber = GuardedTranscriber {
             inner: &fake,
@@ -1836,6 +1890,7 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
+            copied_while_rewriting: Default::default(),
         }
     }
 
@@ -1868,6 +1923,68 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn dictation_cancelled_with_no_clipboard_text_before_leaves_it_empty() {
+        let email = email();
+        for (name, at, template) in [
+            ("empty-rewrite", CancelAt::Rewrite, Some(&email)),
+            ("empty-paste", CancelAt::AfterCopy, None),
+        ] {
+            static FLAG: AtomicBool = AtomicBool::new(false);
+            let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut history = History::open(&dir, 20);
+            let fake = guarded_fake(&FLAG, at);
+            *fake.clipboard.borrow_mut() = None;
+            let outcome = guarded_run(&fake, &mut history, template, 1);
+            assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{name}");
+            assert!(history.entries().is_empty(), "{name}: nothing is saved");
+            assert_eq!(
+                fake.clipboard.borrow().as_deref(),
+                None,
+                "{name}: the cancelled text is not left on the clipboard"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn dictation_a_copy_made_during_a_cancelled_dictation_is_kept() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-kept-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::Rewrite);
+        *fake.clipboard.borrow_mut() = None;
+        fake.copied_while_rewriting.set(Some("copiado depois"));
+        let outcome = guarded_run(&fake, &mut history, Some(&email()), 1);
+        assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+        assert_eq!(
+            fake.clipboard.borrow().as_deref(),
+            Some("copiado depois"),
+            "a copy made since the dictation started is never cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dictation_delivered_with_no_clipboard_text_before_keeps_its_text() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("eclume-kept-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 20);
+        let fake = guarded_fake(&FLAG, CancelAt::Never);
+        *fake.clipboard.borrow_mut() = None;
+        let outcome = guarded_run(&fake, &mut history, None, 1);
+        assert!(matches!(outcome, Ok(Outcome::Delivered(_))));
+        assert_eq!(
+            fake.clipboard.borrow().as_deref(),
+            Some("oi time"),
+            "a delivered dictation stays on the clipboard"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
