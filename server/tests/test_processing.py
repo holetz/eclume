@@ -430,6 +430,40 @@ def test_automatic_collections_by_the_rule_with_participants(user: Api, services
     assert (body["collection_ids"], body["collections_origin"]) == ([agro["id"]], "edited")
 
 
+def _rerun_fields(user: Api, services: Services, recording_id: str, reply: str) -> dict[str, Any]:
+    user.post(f"/api/v1/recordings/{recording_id}/retranscribe")
+    run_gpu(services.settings)
+    run_cpu(services.settings, FakeAgents(replies={"fields": [reply]}))
+    return user.get(f"/api/v1/recordings/{recording_id}").json()
+
+
+def test_merging_collections_keeps_what_the_user_put_there_against_a_later_automatic_run(user: Api, services: Services):
+    rule = "Reuniões em que participa alguém da empresa Agro Sul."
+    mine = user.post("/api/v1/collections", json={"name": "Minha", "auto_assign": False}).json()
+    agro = user.post("/api/v1/collections", json={"name": "Agro Sul", "instructions": rule, "auto_assign": True}).json()
+    recording = _process(
+        user, services, FakeAgents(replies={"fields": ['{"colecoes": ["C1"]}']}), collection_ids=[mine["id"]]
+    )
+    assert (recording["collection_ids"], recording["collections_origin"]) == ([mine["id"], agro["id"]], "auto")
+
+    # The user's own collection is merged into the one the agent added: the recording stays there for good.
+    assert user.post(f"/api/v1/collections/{mine['id']}/merge", json={"into": agro["id"]}).status_code == 200
+    body = _rerun_fields(user, services, recording["id"], '{"colecoes": []}')
+    assert body["collection_ids"] == [agro["id"]]
+
+
+def test_merging_an_automatic_collection_into_an_absent_one_stays_removable(user: Api, services: Services):
+    rule = "Reuniões em que participa alguém da empresa Agro Sul."
+    auto = user.post("/api/v1/collections", json={"name": "Agro Sul", "instructions": rule, "auto_assign": True}).json()
+    target = user.post("/api/v1/collections", json={"name": "Destino", "auto_assign": False}).json()
+    recording = _process(user, services, FakeAgents(replies={"fields": ['{"colecoes": ["C1"]}']}))
+    assert recording["collection_ids"] == [auto["id"]]
+
+    assert user.post(f"/api/v1/collections/{auto['id']}/merge", json={"into": target["id"]}).status_code == 200
+    body = _rerun_fields(user, services, recording["id"], '{"colecoes": []}')
+    assert body["collection_ids"] == []
+
+
 def test_only_automatic_collections_also_call_the_agent(user: Api, services: Services):
     for item in user.get("/api/v1/fields").json()["items"]:
         user.patch(f"/api/v1/fields/{item['id']}", json={"auto_fill": False})
