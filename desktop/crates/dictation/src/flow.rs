@@ -118,7 +118,7 @@ pub fn run(
     if raw.is_empty() {
         return Ok(Outcome::NoSpeech);
     }
-    let entry = history.push(
+    let (entry, evicted) = history.push_evicting(
         now_ms,
         &raw,
         template.map(|template| (template.id.as_str(), template.name.as_str())),
@@ -188,10 +188,11 @@ pub fn run(
     };
     let result = deliver();
     if result.as_ref().is_err_and(|err| err.is::<Cancelled>()) {
-        // A cancelled dictation leaves what a cancel while transcribing leaves: no history entry
-        // and the clipboard as it was (when there was no text before, there is nothing to put
-        // back and the copied text stays).
-        let _ = history.remove(entry);
+        // A cancelled dictation leaves what a cancel while transcribing leaves: the history as it
+        // was (the entry it added gone, what a full history dropped for it back) and the clipboard
+        // as it was (when there was no text before, there is nothing to put back and the copied
+        // text stays).
+        let _ = history.undo_push(entry, evicted);
         if let (Some(before), Some(copied)) = (before, copied) {
             if before != copied {
                 delivery.restore_cancelled(&before, &copied);
@@ -506,6 +507,41 @@ mod tests {
             ],
             "the clipboard text from before is put back over the raw text"
         );
+    }
+
+    #[test]
+    fn a_cancel_leaves_a_full_history_exactly_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("eclume-flow-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut history = History::open(&dir, 2);
+        history.push(1, "um", None).unwrap();
+        history.push(2, "dois", None).unwrap();
+        let before = history.entries().to_vec();
+        for (rewrite_cancelled, cancelled) in [(true, false), (false, true)] {
+            let fake = Fake {
+                text: "três".into(),
+                rewrite: Some(Ok("Prezados,".into())),
+                rewrite_cancelled,
+                cancelled,
+                clipboard: Some("antes".into()),
+                ..Fake::default()
+            };
+            let outcome = run(
+                vec![],
+                Some(&template()),
+                PasteKey::CtrlV,
+                false,
+                &fake,
+                &fake,
+                &mut history,
+                3,
+                &mut |_| {},
+            );
+            assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
+            assert_eq!(history.entries(), before, "every entry is unchanged");
+            assert_eq!(History::open(&dir, 2).entries(), before, "and on disk");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
