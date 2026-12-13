@@ -471,10 +471,10 @@ def test_self_managed_tags_respect_the_limit_and_the_ceiling(
 
 def test_upload_collection_survives_two_automatic_runs(user: Api, services: Services):
     rule = "Meetings about the field."
-    upload = user.post("/api/v1/collections", json={"name": "Upload", "instructions": rule, "auto_assign": True}).json()
-    picked = user.post("/api/v1/collections", json={"name": "Picked", "instructions": rule, "auto_assign": True}).json()
+    upload = user.post("/api/v1/collections", json={"name": "A upload", "instructions": rule, "auto_assign": True}).json()
+    picked = user.post("/api/v1/collections", json={"name": "B picked", "instructions": rule, "auto_assign": True}).json()
 
-    # The upload's collection is eligible too: the agent picks only the other one.
+    # The upload's collection is eligible too: the agent picks only the other one (C2, by name order).
     agents = FakeAgents(replies={"fields": ['{"colecoes": ["C2"]}']})
     recording = _process(user, services, agents, collection_ids=[upload["id"]])
     assert recording["collection_ids"] == [upload["id"], picked["id"]]
