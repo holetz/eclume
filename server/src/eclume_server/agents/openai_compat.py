@@ -25,6 +25,8 @@ from eclume_server.agents.base import (
 
 _UNAUTHORIZED = {401, 403}
 _RATE_LIMITED = 429
+_REQUEST_TIMEOUT = 408
+_CONFLICT = 409
 _SERVER_ERROR = 500
 _DETAIL_LIMIT = 300
 
@@ -37,7 +39,9 @@ def http_error(response: httpx.Response, who: str) -> ProviderError:
         return ProviderError(PROVIDER_AUTH, message)
     if response.status_code == _RATE_LIMITED:
         return ProviderError(PROVIDER_RATE_LIMITED, message)
-    if response.status_code >= _SERVER_ERROR:
+    if response.status_code == _REQUEST_TIMEOUT:
+        return ProviderError(PROVIDER_TIMEOUT, message)
+    if response.status_code == _CONFLICT or response.status_code >= _SERVER_ERROR:
         return ProviderError(PROVIDER_UNAVAILABLE, message)
     if "context" in detail.lower() and ("length" in detail.lower() or "window" in detail.lower()):
         return ProviderError(CONTEXT_TOO_LONG, message)

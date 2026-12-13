@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,8 +39,11 @@ API_KEY_ENV = "ANTHROPIC_API_KEY"
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 — the variable's name, not the secret
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"  # noqa: S105 — prefix of the `claude setup-token` token
 OAUTH_CREDENTIALS = Path(".claude") / ".credentials.json"
-_AUTH_MARKERS = ("authentication_failed", "not logged in", "please run /login", "invalid api key", "401", "oauth")
-_RATE_MARKERS = ("rate limit", "rate_limit", "429", "overloaded", "529", "usage limit")
+_AUTH_MARKERS = ("authentication_failed", "not logged in", "please run /login", "invalid api key", "oauth")
+_RATE_MARKERS = ("rate limit", "rate_limit", "overloaded", "usage limit")
+# An HTTP status counts only as a token of its own: the digits inside an epoch or a request id are not a code.
+_AUTH_STATUS = re.compile(r"(?<![\w.-])401(?![\w-])")
+_RATE_STATUS = re.compile(r"(?<![\w.-])(?:429|529)(?![\w-])")
 _CONTEXT_MARKERS = ("prompt is too long", "context length", "context window", "too many tokens")
 _MODEL_MARKERS = ("model", "not_found", "404")
 _DETAIL_LIMIT = 300
@@ -89,9 +93,12 @@ def missing_credentials(env: Mapping[str, str]) -> bool:
 def classify_failure(detail: str) -> str:
     """Error code from the cause the CLI declared."""
     lowered = detail.lower()
-    if any(marker in lowered for marker in _AUTH_MARKERS):
-        return PROVIDER_AUTH
+    # Words before bare numeric codes: `usage limit reached|1765401600` carries `401` inside the reset epoch.
     if any(marker in lowered for marker in _RATE_MARKERS):
+        return PROVIDER_RATE_LIMITED
+    if any(marker in lowered for marker in _AUTH_MARKERS) or _AUTH_STATUS.search(lowered):
+        return PROVIDER_AUTH
+    if _RATE_STATUS.search(lowered):
         return PROVIDER_RATE_LIMITED
     if any(marker in lowered for marker in _CONTEXT_MARKERS):
         return CONTEXT_TOO_LONG
