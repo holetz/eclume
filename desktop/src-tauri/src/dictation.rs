@@ -720,6 +720,7 @@ fn deliver(
         &delivery,
         &mut history,
         now_ms(),
+        &mut |_| {},
     )
 }
 
@@ -1051,6 +1052,7 @@ mod tests {
             &delivery,
             &mut history,
             1,
+            &mut |_| {},
         );
         let entries = history.entries().len();
         let log = fake.log.borrow().clone();
