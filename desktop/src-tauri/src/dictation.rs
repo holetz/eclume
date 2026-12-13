@@ -589,7 +589,7 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
             },
         );
     }
-    let clip = clip::record(&mut *source, control, MAX_CLIP);
+    let clip = clip::record(&mut *source, control, MAX_CLIP, &mut |_| {});
     drop(source);
     finish(app, slot, clip, templates);
 }

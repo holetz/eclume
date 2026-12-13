@@ -14,7 +14,10 @@ pub const MAX_CLIP: Duration = Duration::from_secs(100);
 /// A clip shorter than this holds no speech worth sending.
 pub const MIN_CLIP_MS: u64 = 300;
 
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(50);
+
+/// The quietest level the meter tells from silence, in dBFS.
+const FLOOR_DB: f32 = -60.0;
 
 /// Why capture ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +72,47 @@ impl Clip {
     }
 }
 
-/// Reads `source` until `control` stops or cancels it, the source ends, or `max` of audio is held.
-pub fn record(source: &mut dyn AudioSource, control: &Control, max: Duration) -> Clip {
+/// What one read of the microphone measured, for whoever draws the meter. It carries no audio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    /// RMS of the chunk, from 0 (silence, -60 dBFS or below) to 1 (full scale).
+    pub level: f32,
+    /// The loudest sample of the chunk, on the same 0..1 scale.
+    pub peak: f32,
+    /// How much audio the clip holds so far.
+    pub captured_ms: u64,
+    /// The first chunk with samples: the microphone is really listening from here.
+    pub first: bool,
+}
+
+/// RMS mapped to 0..1 from [`FLOOR_DB`]..0 dBFS.
+pub fn level_of(rms: f32) -> f32 {
+    if rms <= 0.0 {
+        return 0.0;
+    }
+    ((20.0 * rms.log10() - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// The level and the peak of `chunk`; both 0 for an empty one.
+pub fn measure(chunk: &[f32]) -> (f32, f32) {
+    if chunk.is_empty() {
+        return (0.0, 0.0);
+    }
+    let energy = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
+    let peak = chunk
+        .iter()
+        .fold(0.0_f32, |top, sample| top.max(sample.abs()));
+    (level_of(energy.sqrt()), level_of(peak))
+}
+
+/// Reads `source` until `control` stops or cancels it, the source ends, or `max` of audio is held;
+/// `observer` sees every chunk that was read.
+pub fn record(
+    source: &mut dyn AudioSource,
+    control: &Control,
+    max: Duration,
+    observer: &mut dyn FnMut(Reading),
+) -> Clip {
     let limit = (max.as_secs_f64() * f64::from(wav::RATE)) as usize;
     let mut samples: Vec<f32> = Vec::new();
     let ended = loop {
@@ -81,7 +123,15 @@ pub fn record(source: &mut dyn AudioSource, control: &Control, max: Duration) ->
         match source.read(POLL) {
             None => break Ended::SourceEnded,
             Some(chunk) => {
+                let first = samples.is_empty() && !chunk.is_empty();
                 samples.extend(wav::resample(&chunk, source.sample_rate(), wav::RATE));
+                let (level, peak) = measure(&chunk);
+                observer(Reading {
+                    level,
+                    peak,
+                    captured_ms: samples.len() as u64 * 1000 / u64::from(wav::RATE),
+                    first,
+                });
             }
         }
         // One more read after the stop signal drains what the device already delivered.
@@ -148,7 +198,7 @@ mod tests {
                 stopper.stop();
             }
         }));
-        let clip = record(&mut source, &control, MAX_CLIP);
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
         assert_eq!(clip.ended, Ended::Released);
         assert_eq!(clip.duration_ms(), 1500);
         assert!(clip.is_usable());
@@ -160,7 +210,7 @@ mod tests {
         let control = Control::default();
         control.cancel();
         let mut source = fake(16_000, vec![Some(vec![0.1; 16_000])]);
-        let clip = record(&mut source, &control, MAX_CLIP);
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
         assert_eq!(clip.ended, Ended::Cancelled);
         assert!(!clip.is_usable());
     }
@@ -169,7 +219,7 @@ mod tests {
     fn the_cap_ends_the_clip_and_truncates_it() {
         let control = Control::default();
         let mut source = fake(16_000, vec![Some(vec![0.1; 16_000]); 5]);
-        let clip = record(&mut source, &control, Duration::from_secs(2));
+        let clip = record(&mut source, &control, Duration::from_secs(2), &mut |_| {});
         assert_eq!(clip.ended, Ended::MaxDuration);
         assert_eq!(clip.duration_ms(), 2000);
     }
@@ -178,9 +228,67 @@ mod tests {
     fn a_vanished_source_ends_the_clip_and_a_tap_is_not_usable() {
         let control = Control::default();
         let mut source = fake(16_000, vec![Some(vec![0.1; 1600]), None]);
-        let clip = record(&mut source, &control, MAX_CLIP);
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
         assert_eq!(clip.ended, Ended::SourceEnded);
         assert_eq!(clip.duration_ms(), 100);
         assert!(!clip.is_usable());
+    }
+
+    #[test]
+    fn the_level_maps_minus_60_to_0_dbfs_onto_0_to_1() {
+        assert_eq!(level_of(0.0), 0.0);
+        assert_eq!(level_of(0.0001), 0.0);
+        assert!((level_of(1.0) - 1.0).abs() < 1e-6);
+        assert!((level_of(0.1) - 2.0 / 3.0).abs() < 1e-4, "-20 dBFS");
+        assert!((level_of(0.001) - 1.0 / 3.0).abs() < 1e-4, "-40 dBFS");
+        assert_eq!(level_of(5.0), 1.0);
+        assert_eq!(measure(&[]), (0.0, 0.0));
+        let (level, peak) = measure(&[0.1, -0.1, 0.1, -0.1]);
+        assert!((level - 2.0 / 3.0).abs() < 1e-4);
+        assert!((peak - 2.0 / 3.0).abs() < 1e-4);
+        let (level, peak) = measure(&[0.0, 0.0, 0.0, 1.0]);
+        assert!(level < peak);
+        assert!((peak - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_observer_sees_every_read_and_marks_the_first_chunk_with_samples() {
+        let control = Control::default();
+        let stopper = control.clone();
+        let mut source = fake(
+            16_000,
+            vec![
+                Some(vec![]),
+                Some(vec![0.1; 800]),
+                Some(vec![0.0; 800]),
+                Some(vec![]),
+            ],
+        );
+        let mut reads = 0;
+        source.on_read = Some(Box::new(move || {
+            reads += 1;
+            if reads == 3 {
+                stopper.stop();
+            }
+        }));
+        let mut seen = Vec::new();
+        record(&mut source, &control, MAX_CLIP, &mut |reading| {
+            seen.push(reading)
+        });
+        // The read after the stop signal drains the device, and is observed too.
+        assert_eq!(seen.len(), 4);
+        assert_eq!(
+            seen.iter().map(|reading| reading.first).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            seen.iter()
+                .map(|reading| reading.captured_ms)
+                .collect::<Vec<_>>(),
+            [0, 50, 100, 100]
+        );
+        assert_eq!(seen[0].level, 0.0);
+        assert!(seen[1].level > 0.5);
+        assert_eq!(seen[2].level, 0.0);
     }
 }
