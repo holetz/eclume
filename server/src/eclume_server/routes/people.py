@@ -163,6 +163,9 @@ async def update_person(person_id: UUID, body: PersonPatch, principal: Writer, c
 async def delete_person(person_id: UUID, principal: Writer, ctx: Ctx) -> Response:
     """Delete the person; the speakers linked to them are left with no person and keep the `label`."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # The FK's `SET NULL (person_id)` leaves `auto_score`, which `speakers_auto_score_check` ties to a
+        # person: clear it first (the touch trigger still reads the links, which stay until the delete).
+        await conn.execute(update(t.speakers).where(t.speakers.c.person_id == person_id).values(auto_score=None))
         result = await conn.execute(delete(t.people).where(t.people.c.id == person_id))
     if result.rowcount == 0:
         raise not_found("Person does not exist or is not accessible.")

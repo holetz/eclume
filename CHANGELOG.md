@@ -82,6 +82,9 @@ v1) has its own line and each entry cites it.
 - Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at
   upload; the agent now remembers which collections it added (internal column `recordings.auto_collection_ids`, copied to
   the parts of a split) and removes only those (#599).
+- Deleting a person that voice identification had linked automatically (and the owner never confirmed) no longer fails
+  with a 500: the delete clears the speakers' automatic-match score first, so the speakers are left with their label and
+  no person (#598).
 - `publish-desktop.sh` no longer swaps the root manifests for a release that lacks a platform of the current
   `latest.json` (a `--no-windows` release used to stop installed Windows apps from updating and drop the Windows
   download); it exits with a message, and `FORCE=1` overrides (#585).

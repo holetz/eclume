@@ -1187,11 +1187,17 @@ pub struct WorkerReport {
 
 /// The `SyncWorker`'s probe, before deciding on the foreground: it assumes the unmetered network
 /// WorkManager guarantees (the process opened only for it has no screen that would report the
-/// Wi-Fi).
+/// Wi-Fi). With the automatic sync off the worker syncs nothing (`prepare_sync(false)` refuses), so
+/// it reports nothing pending: the worker must not enter the foreground to "upload" nothing.
 pub fn worker_probe(core: &Mutex<Core>) -> Result<WorkerProbe> {
     lock(core)?.network_changed(true);
     let on_network = probe(core, false)?.on_network;
-    let (pending, bytes) = lock(core)?.pending()?;
+    let core = lock(core)?;
+    let (pending, bytes) = if core.config().sync_auto {
+        core.pending()?
+    } else {
+        (0, 0)
+    };
     Ok(WorkerProbe {
         on_network,
         pending,

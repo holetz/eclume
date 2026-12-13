@@ -8,6 +8,11 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
 
 ## [Unreleased]
 
+### Corrigido
+
+- Com o envio automático desligado, o envio em segundo plano não mostra mais "enviando N" nem abre
+  o serviço em primeiro plano sem enviar nada; "Sincronizar agora" segue igual.
+
 ## [0.1.1] - 2026-10-01
 
 Ainda não publicada.
