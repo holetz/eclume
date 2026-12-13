@@ -47,6 +47,10 @@ impl Control {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 /// A captured clip at [`wav::RATE`].
@@ -203,6 +207,15 @@ mod tests {
         assert_eq!(clip.duration_ms(), 1500);
         assert!(clip.is_usable());
         assert_eq!(clip.to_wav().len(), 44 + clip.samples.len() * 2);
+    }
+
+    #[test]
+    fn a_control_reports_its_cancel_to_every_clone() {
+        let control = Control::default();
+        let clone = control.clone();
+        assert!(!clone.is_cancelled());
+        control.cancel();
+        assert!(clone.is_cancelled());
     }
 
     #[test]
