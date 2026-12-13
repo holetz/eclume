@@ -79,6 +79,8 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web: changing a recording's agenda type now refreshes the Fields panel, which showed the old title and lacked the new
+  type's default tags until a reload, and editing the tags from it no longer drops those default tags (#610).
 - Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at
   upload; the agent now remembers which collections it added (internal column `recordings.auto_collection_ids`, copied to
   the parts of a split) and removes only those (#599).
