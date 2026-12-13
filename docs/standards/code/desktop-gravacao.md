@@ -379,7 +379,13 @@ Implemented by `holetz/eclume#13`; the detail is in
   one cancelled while transcribing (spec 637): `flow::run` ends it as `eclume_dictation::flow::Cancelled`
   when the rewrite was cancelled or the cancel held the paste key back, never as a failed rewrite
   or as text waiting on the clipboard; a paste key already sent stays a delivery, because the text
-  is in the app. A cancel right after a retry is never lost: the retry clears the cancel under the
+  is in the app. Such a cancel leaves what one while transcribing leaves (spec 645): `flow::run`
+  removes the dictation's history entry (`History::remove`) and puts the clipboard text from before
+  back at once (`Delivery::restore_cancelled`, only while the clipboard still holds the text the
+  dictation copied), so the clip kept for "Desfazer" produces one entry and the retry reads what
+  the person had copied; with no text before, there is nothing to put back and the copied text
+  stays on the clipboard. A delivery is reported as `pasted` or `copied` whatever the cancel flag
+  says, with its notice, never as `cancelled`. A cancel right after a retry is never lost: the retry clears the cancel under the
   same lock that moves the session to Working, and the move to Working clears it only when it
   leaves Recording. The `dictation-outcome` event carries a boolean `retry`, true when a clip was
   kept and — for a cancel — lasted 5 s or more, never the clip. It is offered by the
