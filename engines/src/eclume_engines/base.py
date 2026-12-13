@@ -6,6 +6,8 @@ to `transcript.raw.json`. Times here are in seconds (`float`), as in WhisperX.
 
 from __future__ import annotations
 
+import errno
+import subprocess
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -27,6 +29,10 @@ OUT_OF_MEMORY = "out_of_memory"
 ASR_FAILED = "asr_failed"
 ALIGNMENT_FAILED = "alignment_failed"
 DIARIZATION_FAILED = "diarization_failed"
+# The host or the model hub failed for a moment (a 5xx/429, a killed subprocess, a full disk): retrying tends to fix it.
+TRANSIENT_FAILURE = "transient_failure"
+
+_OOM_MARKERS = ("out of memory", "is probably too large", "cublas_status_alloc_failed", "cudnn_status_alloc_failed")
 
 
 class EngineError(Exception):
@@ -172,4 +178,20 @@ def is_oom(exc: BaseException) -> bool:
     if isinstance(exc, MemoryError):
         return True
     text = str(exc).lower()
-    return "out of memory" in text or "is probably too large" in text
+    return any(marker in text for marker in _OOM_MARKERS)
+
+
+def is_host_interrupted(exc: BaseException) -> bool:
+    """A subprocess killed by a signal, a timeout or a full disk anywhere in the chain: the host's blip, not the input's."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, subprocess.CalledProcessError) and seen.returncode < 0:
+            return True
+        if isinstance(seen, subprocess.TimeoutExpired):
+            return True
+        if isinstance(seen, OSError) and seen.errno == errno.ENOSPC:
+            return True
+        if "no space left on device" in str(seen).lower():
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False

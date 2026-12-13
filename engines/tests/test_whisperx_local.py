@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 import sys
 import types
 import weakref
@@ -441,6 +442,90 @@ def test_decode_error(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX):
     with pytest.raises(EngineError) as info:
         engine().transcribe(AUDIO, EngineOptions())
     assert info.value.code == "audio_decode_failed"
+
+
+class _Response:
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+
+def _hub_error(status: int, message: str = "hub answered") -> Exception:
+    """Stand-in for huggingface_hub's `HfHubHTTPError`: same class name, the response on `.response`."""
+    error = type("HfHubHTTPError", (Exception,), {})(message)
+    error.response = _Response(status)  # type: ignore[attr-defined]
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _hub_error(503, "503 Server Error: Service Unavailable"),
+        _hub_error(429, "429 Client Error: Too Many Requests"),
+        _hub_error(500, "restricted upstream: 403 shards unavailable"),
+        type("ConnectionError", (Exception,), {})("Max retries exceeded"),
+        type("LocalEntryNotFoundError", (Exception,), {})("cannot find the files and outgoing traffic is disabled"),
+    ],
+    ids=["503", "429", "500-with-misleading-text", "connection", "offline-cache-miss"],
+)
+def test_a_hub_blip_fails_retryable_and_never_skips_diarization(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX, error: Exception
+):
+    class Blip:
+        def __init__(self, **_kw: Any) -> None:
+            raise error
+
+    monkeypatch.setattr(sys.modules["whisperx.diarize"], "DiarizationPipeline", Blip)
+    with pytest.raises(EngineError) as info:
+        engine().transcribe(AUDIO, EngineOptions())
+    assert info.value.code == "transient_failure"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_hub_refusal_status_is_no_access(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX, status: int):
+    class Refused:
+        def __init__(self, **_kw: Any) -> None:
+            raise _hub_error(status)
+
+    monkeypatch.setattr(sys.modules["whisperx.diarize"], "DiarizationPipeline", Refused)
+    assert engine().transcribe(AUDIO, EngineOptions()).warnings == [WARN_NO_ACCESS]
+
+
+def test_status_numbers_inside_other_numbers_are_not_access(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX):
+    class Boom:
+        def __init__(self, **_kw: Any) -> None:
+            msg = "shard 14031 of 14403 failed"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr(sys.modules["whisperx.diarize"], "DiarizationPipeline", Boom)
+    with pytest.raises(EngineError) as info:
+        engine().transcribe(AUDIO, EngineOptions())
+    assert info.value.code == "diarization_failed"
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (MemoryError(), "out_of_memory"),
+        (subprocess.CalledProcessError(-9, ["ffmpeg"]), "transient_failure"),
+        (subprocess.TimeoutExpired(["ffmpeg"], 60), "transient_failure"),
+        (OSError(28, "No space left on device"), "transient_failure"),
+        (RuntimeError("ffmpeg: invalid data"), "audio_decode_failed"),
+    ],
+    ids=["memory", "killed", "timeout", "enospc", "plain"],
+)
+def test_load_audio_failures_are_classified(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX, error: Exception, code: str
+):
+    def boom(_path: str) -> None:
+        raise error
+
+    monkeypatch.setattr(sys.modules["whisperx"], "load_audio", boom)
+    with pytest.raises(EngineError) as info:
+        engine().transcribe(AUDIO, EngineOptions())
+    assert info.value.code == code
+    with pytest.raises(EngineError) as dictation:
+        engine().dictate(AUDIO, EngineOptions())
+    assert dictation.value.code == code
 
 
 def test_diarization_failure_with_a_token_fails_the_job(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX):

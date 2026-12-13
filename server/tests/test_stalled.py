@@ -19,7 +19,7 @@ from arq.worker import func
 from eclume_engines.fila import serializar
 from eclume_server.db.session import make_engine
 from eclume_server.queue import GPU_HEALTH_KEY, GPU_LAST_SEEN_KEY, GPU_QUEUE, progress_key, transcribe_job_id
-from eclume_server.stalled import reap
+from eclume_server.stalled import is_retryable, reap
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import _drain
 from eclume_server_testing.harness import run
@@ -365,6 +365,19 @@ def test_transcript_ready_without_ingestion_beyond_ceiling_becomes_ingest_failed
 
 
 FAILED_MESSAGE = "O áudio está corrompido."
+
+
+@pytest.mark.parametrize(
+    ("code", "retryable"),
+    [
+        ("transient_failure", True),
+        ("out_of_memory", True),
+        ("audio_decode_failed", False),
+        ("diarization_failed", False),
+    ],
+)
+def test_only_host_and_hub_blips_are_retryable(code: str, *, retryable: bool):
+    assert is_retryable(code) is retryable
 
 
 @pytest.mark.parametrize("failure", [("audio_corrupt", False), ("gpu_oom", True)], ids=["definitive", "retryable"])

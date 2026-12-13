@@ -54,6 +54,9 @@ JOB_LOST = "job_lost"
 JOB_STALLED = "job_stalled"
 # The transcript was ready on the GPU worker, but ingestion on the CPU worker failed or never happened.
 INGEST_FAILED = "ingest_failed"
+# The host or the model hub failed for a moment (hub 5xx/429, ffmpeg killed or out of disk): raised by the GPU worker.
+TRANSIENT_FAILURE = "transient_failure"
+TRANSIENT_FAILURE_MESSAGE = "A transcrição foi interrompida por uma falha momentânea do servidor. Tente de novo."
 INGEST_FAILED_MESSAGE = "A transcrição ficou pronta, mas não foi possível gravá-la. Tente de novo."
 # The owner cancelled the transcription (or deleted the recording): job state and error code.
 CANCELLED = "cancelled"
@@ -67,6 +70,7 @@ RETRYABLE_CODES = frozenset(
         CANCELLED,
         "gpu_oom",
         "out_of_memory",
+        TRANSIENT_FAILURE,
         "audio_download_failed",
         "upload_failed",
     }
@@ -76,6 +80,7 @@ _MESSAGES = {
     JOB_LOST: "O job de transcrição sumiu da fila sem resposta. Tente de novo.",
     JOB_STALLED: "A transcrição ficou parada, sem progresso, além do tempo máximo. Tente de novo.",
     INGEST_FAILED: INGEST_FAILED_MESSAGE,
+    TRANSIENT_FAILURE: TRANSIENT_FAILURE_MESSAGE,
 }
 _SUSPECT_PREFIX = "eclume:reaper:suspect:"
 _REQUEUED_PREFIX = "eclume:reaper:requeued:"

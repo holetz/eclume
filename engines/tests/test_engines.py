@@ -89,6 +89,8 @@ def test_engine_error_carries_the_code():
         ("CUDA failed with error out of memory", True),
         ("RuntimeError: shape mismatch", False),
         ("batch_size ( 32) is probably too large. Try with a smaller value until memory error disappears.", True),
+        ("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED", True),
+        ("cuDNN error: CUDNN_STATUS_ALLOC_FAILED", True),
     ],
 )
 def test_recognizes_oom(message: str, *, expected: bool):

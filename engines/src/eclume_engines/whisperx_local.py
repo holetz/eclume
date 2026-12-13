@@ -27,6 +27,7 @@ import dataclasses
 import gc
 import importlib
 import logging
+import re
 import statistics
 import sys
 import threading
@@ -42,6 +43,7 @@ from eclume_engines.base import (
     DIARIZATION_FAILED,
     OUT_OF_MEMORY,
     SEQUENTIAL,
+    TRANSIENT_FAILURE,
     EngineError,
     EngineOptions,
     EngineResult,
@@ -49,6 +51,7 @@ from eclume_engines.base import (
     Segment,
     Turn,
     Word,
+    is_host_interrupted,
     is_oom,
 )
 from eclume_engines.hint_guard import redecode_windows, splice
@@ -327,10 +330,7 @@ class WhisperXLocalEngine:
         Safe beside a `transcribe` running in another thread. `options.language=None` detects it.
         """
         whisperx = importlib.import_module("whisperx")
-        try:
-            audio = whisperx.load_audio(str(audio_path))
-        except Exception as exc:
-            raise EngineError(AUDIO_DECODE_FAILED, f"falha ao decodificar o áudio: {exc}") from exc
+        audio = _load_audio(whisperx, audio_path)
         try:
             segments, info = self._dictation_asr(whisperx, options).model.transcribe(
                 audio,
@@ -360,10 +360,7 @@ class WhisperXLocalEngine:
         whisperx = importlib.import_module("whisperx")
         warnings: list[str] = []
 
-        try:
-            audio = whisperx.load_audio(str(audio_path))
-        except Exception as exc:
-            raise EngineError(AUDIO_DECODE_FAILED, f"falha ao decodificar o áudio: {exc}") from exc
+        audio = _load_audio(whisperx, audio_path)
         duration_s = len(audio) / SAMPLE_RATE
 
         try:
@@ -548,6 +545,8 @@ class WhisperXLocalEngine:
                 model_name,
             )
         except Exception as exc:
+            if _is_hub_unavailable(exc):
+                raise EngineError(TRANSIENT_FAILURE, f"o hub de modelos não respondeu na diarização: {exc}") from exc
             if not _is_access_denied(exc):
                 raise _stage_error(DIARIZATION_FAILED, "diarização", exc) from exc
             logger.warning(
@@ -591,27 +590,86 @@ def _align_model_name(language: str) -> str | None:
     return None
 
 
-_ACCESS_ERROR_NAMES = frozenset({"GatedRepoError", "RepositoryNotFoundError", "HfHubHTTPError"})
-_ACCESS_MARKERS = ("401", "403", "gated", "authorized list", "restricted")
+_ACCESS_ERROR_NAMES = frozenset({"GatedRepoError", "RepositoryNotFoundError"})
+_ACCESS_STATUSES = frozenset({401, 403, 404})
+_ACCESS_MARKERS = ("gated", "authorized list", "restricted")
+_ACCESS_STATUS_TOKEN = re.compile(r"\b(?:401|403)\b")
+_HUB_UNAVAILABLE_NAMES = frozenset(
+    {
+        "ConnectionError",
+        "ConnectTimeout",
+        "ConnectError",
+        "ReadTimeout",
+        "ReadError",
+        "Timeout",
+        "ChunkedEncodingError",
+        "ProxyError",
+        "SSLError",
+        "LocalEntryNotFoundError",
+    }
+)
+_TOO_MANY_REQUESTS = 429
+_SERVER_ERROR = 500
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: BaseException | None = exc
+    while seen is not None:
+        yield seen
+        seen = seen.__cause__ or seen.__context__
+
+
+def _hub_status(exc: BaseException) -> int | None:
+    """The HTTP status of the first hub response in the chain (`HfHubHTTPError.response.status_code`)."""
+    for link in _chain(exc):
+        status = getattr(getattr(link, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+
+def _is_hub_unavailable(exc: BaseException) -> bool:
+    """The model hub failed for a moment (429, 5xx, no connection): retrying tends to fix it, access is not in question."""
+    status = _hub_status(exc)
+    if status is not None:
+        return status == _TOO_MANY_REQUESTS or status >= _SERVER_ERROR
+    return any(
+        type(link).__name__ in _HUB_UNAVAILABLE_NAMES or isinstance(link, ConnectionError | TimeoutError)
+        for link in _chain(exc)
+    )
 
 
 def _is_access_denied(exc: BaseException) -> bool:
     """No access to the gated model: token refused or model terms not accepted.
 
     On a 401/403 pyannote 4 only prints the error and returns `None` from `Pipeline.from_pretrained`,
-    and WhisperX then fails on `None.to(device)`; the other cases arrive as a huggingface_hub error.
+    and WhisperX then fails on `None.to(device)`; the other cases arrive as a huggingface_hub error,
+    decided by the status of its response. A message only counts when no response status contradicts it.
     """
-    seen: BaseException | None = exc
-    while seen is not None:
-        if type(seen).__name__ in _ACCESS_ERROR_NAMES:
+    status = _hub_status(exc)
+    if status is not None:
+        return status in _ACCESS_STATUSES
+    for link in _chain(exc):
+        if type(link).__name__ in _ACCESS_ERROR_NAMES:
             return True
-        message = str(seen).lower()
-        if isinstance(seen, AttributeError) and "'nonetype' object has no attribute 'to'" in message:
+        message = str(link).lower()
+        if isinstance(link, AttributeError) and "'nonetype' object has no attribute 'to'" in message:
             return True
-        if any(marker in message for marker in _ACCESS_MARKERS):
+        if _ACCESS_STATUS_TOKEN.search(message) or any(marker in message for marker in _ACCESS_MARKERS):
             return True
-        seen = seen.__cause__ or seen.__context__
     return False
+
+
+def _load_audio(whisperx: Any, audio_path: Path) -> Any:  # noqa: ANN401
+    """Decode with WhisperX; the preprocessing already wrote a decodable WAV, so only the input's own fault is a decode error."""
+    try:
+        return whisperx.load_audio(str(audio_path))
+    except Exception as exc:
+        if is_oom(exc):
+            raise EngineError(OUT_OF_MEMORY, f"memória insuficiente ao carregar o áudio: {exc}") from exc
+        if is_host_interrupted(exc):
+            raise EngineError(TRANSIENT_FAILURE, f"o host interrompeu a leitura do áudio: {exc}") from exc
+        raise EngineError(AUDIO_DECODE_FAILED, f"falha ao decodificar o áudio: {exc}") from exc
 
 
 def _clear_frames(exc: BaseException) -> None:
