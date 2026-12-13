@@ -213,12 +213,26 @@ only loads it after one log-out and in. The AppImage does not carry it.
 - **Interface for the app.** Session bus name `io.github.holetz.eclume.Shell`, path
   `/io/github/holetz/eclume/Shell`, same interface name: `Paste(s key) -> b` types a paste key id
   (`shift-insert`, `ctrl-v`, `ctrl-shift-v`) through a virtual keyboard into the focused window,
-  and `Version` is `2` (`1` also had `SetState`, which fed the panel button removed in spec 462).
+  and `Version` is `3` (`1` also had `SetState`, which fed the panel button removed in spec 462;
+  `3` means the indicator anchoring and focus return below are present, so the app reads
+  `Version >= 3` to know the dictation indicator is safe on GNOME Wayland).
   The app calls `Paste` with `gdbus` (`gnome_extension.rs`) before its own injection. The
   extension absent, or answering `false`, leaves the text on the clipboard with the notice.
 - **Single owner of the keys.** With the extension present the app writes no dictation custom
   keybindings in GNOME (the ones already written are dropped on the next registration) and the
   Ditado tab reports the dictation shortcuts as registered.
+- **The app's dictation indicator.** The app's indicator window (Tauri label
+  `dictation-indicator`) is recognised by its title, exactly `eclume · ditado · indicador`, the
+  only contract between the two. GTK3 on Wayland ignores the app's own placement, keep-above and
+  no-focus flags, so on `map` and `window-created` the extension moves it to the primary
+  monitor's work area, horizontally centred right under the top bar (where the clock is) with an
+  8 px gap, calls `make_above()` and `stick()` (every workspace), and follows
+  `notify::focus-window`: when the indicator takes the focus it gives it back
+  (`focus(global.get_current_time())`) to the last focused window that is not the indicator and
+  still exists, because the paste key goes to whatever has the focus. Under a hold the modal grab
+  is active, so the return waits for the grab to end (right after `_endGrab`) instead of fighting
+  it. The decisions are pure (`lib/indicator.js`), proved in
+  `desktop/ui-tests/gnome-extension.spec.ts`; the handlers are disconnected in `disable()`.
 - **No indicator of its own.** The extension draws nothing in the panel: dictation is part of
   the eclume app, so its state and its "Abrir a janela de ditado" and "Cancelar o ditado" items
   live on the app's tray icon ([desktop-gravacao.md](desktop-gravacao.md#app-and-tray)), the
