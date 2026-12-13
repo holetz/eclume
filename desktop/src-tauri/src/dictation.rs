@@ -20,10 +20,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use eclume_audio_capture::AudioSource;
 use eclume_dictation::clip::{self, Clip, Control, Ended, Reading, MAX_CLIP};
+use eclume_dictation::cue::{self, Cue};
 use eclume_dictation::flow::{self, Delivery, Outcome, Template, Transcriber};
 use eclume_dictation::history::{Entry, History};
 use eclume_dictation::kept::{Keeper, KEEP_FOR_MS, UNDO_MIN_MS};
 use eclume_dictation::paste::PasteKey;
+use eclume_dictation::wav;
 use eclume_sync::api::{DictationTemplate, DictationTemplateInput};
 use eclume_sync::Client;
 use serde::Serialize;
@@ -566,6 +568,25 @@ fn set_stage(app: &AppHandle, stage: Stage, template: Option<String>) {
     emit_status(app);
 }
 
+/// Plays `cue` on a thread of its own, so the capture never waits for the audio output; a device
+/// that cannot play is only logged. Returns the cue's length when it was played: nothing plays
+/// with the sounds off or while a meeting or voice note is being recorded (the cue would enter it).
+fn play_cue(app: &AppHandle, cue: Cue) -> Option<u64> {
+    let state = app.state::<AppState>();
+    let config = state.dictation_shortcuts().ok()?;
+    if !cue::should_play(config.sounds, state.is_recording()) {
+        return None;
+    }
+    let volume = config.sound_volume;
+    std::thread::spawn(move || {
+        let played = eclume_audio_capture::play_mono(|rate| cue::synthesize(cue, volume, rate));
+        if let Err(err) = played {
+            log::warn!("dictation cue {cue:?} could not play: {err:#}");
+        }
+    });
+    Some(cue::duration_ms(cue))
+}
+
 /// The first audio arrived: the microphone is really listening from now on.
 fn mark_listening(app: &AppHandle) {
     {
@@ -770,6 +791,7 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
         Ok(source) => source,
         Err(err) => {
             log::warn!("dictation could not open the microphone: {err:#}");
+            play_cue(app, Cue::Error);
             let message = i18n::render(&err, locale(app));
             notice(app, Notice::Failed, texts(app).dictation_failed, &message);
             end_with(
@@ -804,15 +826,21 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
         );
     }
     let mut throttle = Throttle::new(LEVEL_GAP_MS);
-    let clip = clip::record(&mut *source, control, MAX_CLIP, &mut |reading: Reading| {
+    // The start cue is heard by the microphone: what was captured while it played is zeroed.
+    let mut muted: Option<(u64, u64)> = None;
+    let mut clip = clip::record(&mut *source, control, MAX_CLIP, &mut |reading: Reading| {
         if reading.first {
             mark_listening(app);
+            muted = play_cue(app, Cue::Start).map(|cue_ms| (reading.captured_ms, cue_ms));
         }
         if throttle.allow(now_ms()) {
             emit_level(app, reading.level);
         }
     });
     drop(source);
+    if let Some((from_ms, cue_ms)) = muted {
+        cue::mute_window(&mut clip.samples, wav::RATE, from_ms, cue_ms);
+    }
     finish(app, slot, clip, templates);
 }
 
@@ -821,6 +849,9 @@ fn locale(app: &AppHandle) -> Locale {
 }
 
 fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
+    if let Some(cue) = cue::cue_for_capture(clip.ended, clip.is_usable()) {
+        play_cue(app, cue);
+    }
     if !clip.is_usable() {
         let cancelled = clip.ended == Ended::Cancelled;
         if !cancelled {
@@ -873,6 +904,13 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         .unwrap_or_default();
     let max_duration = clip.ended == Ended::MaxDuration;
     let duration_ms = clip.duration_ms();
+    if let Some(cue) = cue::cue_for_result(
+        result.is_err(),
+        matches!(result, Ok(Outcome::NoSpeech)),
+        cancelled,
+    ) {
+        play_cue(app, cue);
+    }
     let kept = if result.is_err() {
         keep(app, clip, slot)
     } else {
