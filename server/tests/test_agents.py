@@ -447,6 +447,39 @@ def test_anthropic_refusal_and_errors():
     assert error_of(_anthropic(bad_key, api_key=None).complete("s", "p")).code == codes.PROVIDER_NOT_CONFIGURED
 
 
+def _mid_stream_error(error_type: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    """A 200 stream that starts normally and then carries an SSE `error` event, as the API does when overloaded."""
+    start = _sse("").split("event: content_block_start")[0]
+    error = {"type": "error", "error": {"type": error_type, "message": "falha no meio"}}
+    body = f"{start}event: error\ndata: {json.dumps(error)}\n\n"
+    return lambda _: httpx2.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+
+@pytest.mark.parametrize(
+    ("error_type", "code", "retryable"),
+    [
+        ("overloaded_error", codes.PROVIDER_UNAVAILABLE, True),
+        ("api_error", codes.PROVIDER_UNAVAILABLE, True),
+        ("rate_limit_error", codes.PROVIDER_RATE_LIMITED, True),
+        ("authentication_error", codes.PROVIDER_AUTH, False),
+        ("invalid_request_error", codes.PROVIDER_BAD_REQUEST, False),
+    ],
+)
+def test_anthropic_error_event_mid_stream_is_classified_by_its_type(error_type: str, code: str, retryable: bool):  # noqa: FBT001
+    error = error_of(_anthropic(_mid_stream_error(error_type)).complete("s", "p"))
+    assert (error.code, error.retryable) == (code, retryable)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(408, codes.PROVIDER_TIMEOUT), (409, codes.PROVIDER_UNAVAILABLE), (400, codes.PROVIDER_BAD_REQUEST)],
+)
+def test_anthropic_408_and_409_are_transient(status: int, code: str):
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "x"}}
+    error = error_of(_anthropic(lambda _: httpx2.Response(status, json=body)).complete("s", "p"))
+    assert error.code == code
+
+
 # --- prompt and chunking --------------------------------------------------------------------------
 
 

@@ -38,9 +38,27 @@ def _content(context: str, prompt: str) -> str | list[dict[str, Any]]:
     ]
 
 
+# The `error.type` of the API's error body. It is the only signal of an error that arrives mid-stream,
+# as an SSE `error` event inside a 200 response, where the status code says nothing.
+_TYPE_CODES = {
+    "overloaded_error": PROVIDER_UNAVAILABLE,
+    "api_error": PROVIDER_UNAVAILABLE,
+    "rate_limit_error": PROVIDER_RATE_LIMITED,
+    "timeout_error": PROVIDER_TIMEOUT,
+    "authentication_error": PROVIDER_AUTH,
+    "permission_error": PROVIDER_AUTH,
+}
+_REQUEST_TIMEOUT = 408
+_CONFLICT = 409
+
+
 def _status_error(exc: anthropic.APIStatusError) -> ProviderError:
     message = f"API da Anthropic respondeu {exc.status_code}: {exc.message}"
-    if exc.status_code >= _SERVER_ERROR:
+    if exc.type in _TYPE_CODES:
+        return ProviderError(_TYPE_CODES[exc.type], message)
+    if exc.status_code == _REQUEST_TIMEOUT:
+        return ProviderError(PROVIDER_TIMEOUT, message)
+    if exc.status_code == _CONFLICT or exc.status_code >= _SERVER_ERROR:
         return ProviderError(PROVIDER_UNAVAILABLE, message)
     if "prompt is too long" in exc.message.lower():
         return ProviderError(CONTEXT_TOO_LONG, message)
