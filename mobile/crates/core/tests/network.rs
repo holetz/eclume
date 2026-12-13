@@ -715,6 +715,33 @@ fn worker_probe_and_report() {
     let _ = std::fs::remove_dir_all(queue_dir);
 }
 
+/// With automatic sync off the worker's probe reports nothing pending, so the `SyncWorker` neither
+/// enters the foreground nor claims to upload; the network state stays real.
+#[test]
+fn worker_probe_reports_nothing_pending_with_automatic_sync_off() {
+    use eclume_mobile_core::{lock, worker_probe};
+
+    let (core, _script, _guard) = connected_core("worker-sonda-manual");
+    let queue_dir = {
+        let mut core = lock(&core).unwrap();
+        let queue = core.queue();
+        let queue = queue.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("eclume-worker-manual-{}", std::process::id()));
+        recording(&queue, &dir, "g1", 10);
+        drop(queue);
+        let mut preferences = core.preferences();
+        preferences.sync_auto = false;
+        core.save_preferences(&preferences).unwrap();
+        dir
+    };
+    let outcome = worker_probe(&core).unwrap();
+    assert!(outcome.on_network);
+    assert_eq!((outcome.pending, outcome.bytes), (0, 0));
+    // The raw count the UI reads is untouched.
+    assert_eq!(lock(&core).unwrap().pending().unwrap(), (1, 10));
+    let _ = std::fs::remove_dir_all(queue_dir);
+}
+
 /// A 401 on an authenticated read (the agenda types), with nothing to upload, also leads to sign-in.
 #[test]
 fn credential_revoked_on_a_read_goes_back_to_sign_in() {
