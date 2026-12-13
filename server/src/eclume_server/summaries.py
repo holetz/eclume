@@ -391,16 +391,36 @@ async def start_auto_summary(conn: AsyncConnection, recording_id: UUID, revision
         return None
     await lock_versions(conn, transcript["id"])
     s = t.summaries.c
-    existing = await conn.execute(
-        select(s.id).where(
-            s.transcript_id == transcript["id"],
-            s.transcript_revision == transcript["revision"],
-            s.agenda_type_id == agenda_type["id"],
-            s.trigger == "automatic",
+    same = (
+        (
+            await conn.execute(
+                select(s.id, s.status, s.version)
+                .where(
+                    s.transcript_id == transcript["id"],
+                    s.transcript_revision == transcript["revision"],
+                    s.agenda_type_id == agenda_type["id"],
+                    s.trigger == "automatic",
+                )
+                .order_by(s.version.desc())
+            )
         )
+        .mappings()
+        .all()
     )
-    if existing.first() is not None:
+    if any(row["status"] in {"queued", "running"} for row in same):
+        return None  # a repeated step, or the type chosen again while it generates
+    done = next((row for row in same if row["status"] == "done"), None)
+    if done is not None:
+        await _promote_done(
+            conn,
+            recording=recording,
+            transcript=transcript,
+            revision=revision,
+            summary_id=done["id"],
+            agenda_type_id=agenda_type["id"],
+        )
         return None
+    # Only failed generations (or none) for this type and revision: a new one is made.
     provider = await provider_for(conn, "summaries")
     if provider is None:
         await set_step(conn, recording, revision, "summary", "skipped", detail={"reason": "no_provider"})
@@ -415,6 +435,25 @@ async def start_auto_summary(conn: AsyncConnection, recording_id: UUID, revision
     )
     await set_step(conn, recording, revision, "summary", "active", detail={"summary_id": str(row["id"])})
     return row["id"]
+
+
+async def _promote_done(  # noqa: PLR0913 — the recording, transcript, revision, summary and type
+    conn: AsyncConnection, *, recording: Row, transcript: Row, revision: int, summary_id: UUID, agenda_type_id: UUID
+) -> None:
+    """Makes an already generated automatic summary of the recording's type the current one, with no LLM call.
+
+    Under the caller's `lock_versions`. It takes the next `version` only when the current version is
+    not already of this type (a later hand edit of the type's summary stays current), then closes the
+    `summary` step and moves `updated_at` so the clients see the change.
+    """
+    s = t.summaries.c
+    current = await current_version(conn, transcript["id"])
+    if current is not None and current["agenda_type_id"] != agenda_type_id:
+        await conn.execute(
+            update(t.summaries).where(s.id == summary_id).values(version=await next_version(conn, transcript["id"]))
+        )
+        await touch_recording(conn, transcript["id"])
+    await set_step(conn, recording, revision, "summary", "done", detail={"summary_id": str(summary_id)})
 
 
 async def _finish_step(

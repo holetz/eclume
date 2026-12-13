@@ -538,6 +538,92 @@ def test_summary_of_a_stale_type_never_becomes_current_whatever_created_at_says(
     run_cpu(services.settings)
 
 
+def _type_switch_setup(
+    team: dict[str, Any], make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+) -> tuple[Api, dict[str, dict[str, Any]], str, str]:
+    owner_account = make_user()
+    owner = as_user(owner_account)
+    types = _types(services, owner_account)
+    transcript_id = _transcribed(owner.pat("recordings:write", "recordings:read"), services)
+    (recording_id,) = _sql(services, "SELECT recording_id FROM transcripts WHERE id = :t", t=transcript_id)[0]
+    team["admin"].post("/api/v1/admin/agent-providers", json=CLAUDE)
+    return owner, types, transcript_id, str(recording_id)
+
+
+def _switch(owner: Api, recording_id: str, type_id: str) -> None:
+    changed = owner.patch(f"/api/v1/recordings/{recording_id}", json={"agenda_type_id": type_id})
+    assert changed.status_code == 200, changed.text
+
+
+async def _generate(services: Services, *steps: tuple[str, Any]) -> list[str]:
+    engine = make_engine(services.settings.database_url)
+    try:
+        return [
+            await run_summary({"engine": engine, "settings": services.settings, "provider_factory": agents}, sid)
+            for sid, agents in steps
+        ]
+    finally:
+        await engine.dispose()
+
+
+def test_switching_back_to_a_summarized_type_promotes_its_done_summary(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+):
+    owner, types, transcript_id, recording_id = _type_switch_setup(team, make_user, as_user, services)
+    x, y = types["1:1"]["id"], types["Reunião de equipe"]["id"]
+    _switch(owner, recording_id, x)
+    _switch(owner, recording_id, y)
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    by_type = {item["agenda_type"]["name"]: item for item in owner.get(url).json()["items"]}
+    assert run(
+        _generate(services, (by_type["1:1"]["id"], FakeAgents()), (by_type["Reunião de equipe"]["id"], FakeAgents()))
+    )
+    assert owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]["agenda_type"]["id"] == y
+    before = _sql(services, "SELECT updated_at FROM recordings WHERE id = :r", r=recording_id)[0][0]
+
+    _switch(owner, recording_id, x)  # back to X: its done summary is promoted, nothing new is generated
+    items = owner.get(url).json()["items"]
+    assert len(items) == 2
+    current = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]
+    assert (current["id"], current["version"]) == (by_type["1:1"]["id"], 3)
+    assert _sql(services, "SELECT updated_at FROM recordings WHERE id = :r", r=recording_id)[0][0] > before
+    (step,) = _sql(
+        services,
+        "SELECT state, detail->>'summary_id' FROM pipeline_steps WHERE recording_id = :r AND step = 'summary'",
+        r=recording_id,
+    )
+    assert (step[0], step[1]) == ("done", by_type["1:1"]["id"])
+
+    _switch(owner, recording_id, x)  # repeated: already current, nothing changes
+    current = owner.get(f"/api/v1/recordings/{recording_id}/summary").json()["current"]
+    assert (current["id"], current["version"]) == (by_type["1:1"]["id"], 3)
+    run_cpu(services.settings)
+
+
+def test_a_failed_automatic_summary_does_not_block_a_new_generation_but_a_queued_one_dedupes(
+    team: dict[str, Any],
+    make_user: Callable[..., Account],
+    as_user: Callable[[Account], Api],
+    services: Services,
+):
+    owner, types, transcript_id, recording_id = _type_switch_setup(team, make_user, as_user, services)
+    x = types["1:1"]["id"]
+    url = f"/api/v1/transcripts/{transcript_id}/summaries"
+    _switch(owner, recording_id, x)
+    _switch(owner, recording_id, x)  # queued: deduped
+    (first,) = owner.get(url).json()["items"]
+    failing = FakeAgents(errors=[ProviderError(codes.PROVIDER_AUTH, "Not logged in")])
+    (result,) = run(_generate(services, (first["id"], failing)))
+    assert result.startswith("falhou")
+    _switch(owner, recording_id, x)  # the failed one does not block: a new generation is queued
+    items = owner.get(url).json()["items"]
+    assert sorted(item["status"] for item in items) == ["failed", "queued"]
+    run_cpu(services.settings)
+
+
 def test_each_purpose_has_a_single_provider(team: dict[str, Any], services: Services):
     admin: Api = team["admin"]
     url = "/api/v1/admin/agent-providers"
