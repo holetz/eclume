@@ -304,6 +304,7 @@ export function mount(section, app) {
     $("#dictation-history-size", section).value = String(dictation.history_size);
     $("#dictation-restore", section).checked = dictation.restore_clipboard;
     $("#dictation-notify", section).checked = dictation.notify_ready;
+    $("#dictation-indicator", section).checked = dictation.indicator;
     replace($("#dictation-shortcuts", section), dictation.shortcuts.map(dictationRow));
   }
 
@@ -625,6 +626,9 @@ export function mount(section, app) {
   );
   $("#dictation-notify", section).addEventListener("change", (event) =>
     save({ dictation: { notify_ready: event.target.checked } }),
+  );
+  $("#dictation-indicator", section).addEventListener("change", (event) =>
+    save({ dictation: { indicator: event.target.checked } }),
   );
   $("#config-back", section).addEventListener("click", () => app.back());
 

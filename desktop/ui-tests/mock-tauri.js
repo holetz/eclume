@@ -125,6 +125,7 @@
           history_size: 20,
           restore_clipboard: true,
           notify_ready: true,
+          indicator: true,
           shortcuts: [
             ["dictate-raw", "Ctrl+Alt+1"],
             ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`dictate-${n}`, `Ctrl+Alt+${n}`]),
@@ -578,6 +579,7 @@
     dictation_copy: () => null,
     dictation_paste: () => true,
     dictation_cancel: () => null,
+    dictation_indicator_hide: () => null,
     dictation_close_window: () => null,
     dictation_open_window: () => null,
     storage_info: (e) => e.storage,

@@ -143,3 +143,54 @@ test("the chosen theme overrides the system and follows it again under System", 
   await page.locator('#theme .seg-opt', { hasText: 'Sistema' }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 })
+
+// The dictation indicator (spec 627): 320 × 64 near the clock, in both themes, while listening.
+for (const theme of THEMES) {
+  test(`dictation-indicator · 320x64 · ${theme.name}`, async ({ open, externalRequests, page }) => {
+    await page.setViewportSize({ width: 320, height: 64 })
+    await page.emulateMedia({ colorScheme: theme.scheme })
+    await open()
+    await page.goto('http://eclume.test/dictation-indicator.html')
+    await expect(page.locator('#indicator-meter .dictation-indicator-bar')).toHaveCount(12)
+    await page.evaluate(() => {
+      const mock = (window as any).__mock
+      mock.emit('dictation-changed', {
+        phase: 'recording', slot: 2, hold: true, stage: 'listening',
+        listening_since_ms: Date.now() - 42000, max_ms: 100000, template: 'E-mail',
+      })
+      mock.emit('dictation-level', 0.6)
+    })
+    await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'listening')
+    await expect(page.locator('#indicator')).not.toHaveAttribute('data-silent', '')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme.scheme)
+    const measurement = await page.evaluate(async () => {
+      await document.fonts.ready
+      const root = document.querySelector<HTMLElement>('#indicator')!
+      const parts = [root, ...root.querySelectorAll<HTMLElement>('*')]
+      const box = root.getBoundingClientRect()
+      const probe = document.createElement('i')
+      probe.style.color = 'var(--color-rec)'
+      document.body.append(probe)
+      const rec = getComputedStyle(probe).color
+      probe.remove()
+      return {
+        families: [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replaceAll('"', '')),
+        scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        vertical: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        rounded: parts.filter((e) => getComputedStyle(e).borderRadius !== '0px').map((e) => `${e.tagName}.${e.className}`),
+        fits: box.width <= 320 && box.height <= 64,
+        dot: getComputedStyle(root.querySelector('.dictation-indicator-dot')!).backgroundColor,
+        rec,
+      }
+    })
+    expect(measurement.families).toContain('Archivo')
+    expect(measurement.scroll, 'rolagem horizontal').toBeLessThanOrEqual(0)
+    expect(measurement.vertical, 'rolagem vertical').toBeLessThanOrEqual(0)
+    expect(measurement.rounded).toEqual([])
+    expect(measurement.fits).toBe(true)
+    expect(measurement.dot).toBe(measurement.rec)
+    await mkdir(SCREENSHOTS, { recursive: true })
+    await page.screenshot({ path: path.join(SCREENSHOTS, `dictation-indicator-320x64-${theme.name}.png`) })
+    expect(externalRequests).toEqual([])
+  })
+}

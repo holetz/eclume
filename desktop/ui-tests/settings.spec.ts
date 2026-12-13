@@ -541,7 +541,7 @@ test("Audio: shortcut labels and registration codes follow locale changes while 
   await expect(rows.nth(1).locator('.list-row-sub')).toHaveText('Backend detail')
 })
 
-test("Dictation tab shows the shortcuts and saves the paste key, history size and switch", async ({ open }) => {
+test("Dictation tab shows the shortcuts and saves the paste key, history size and switches", async ({ open }) => {
   const page = await open()
   await page.keyboard.press('Control+,')
   await page.locator('[data-tab="dictation"]').click()
@@ -561,6 +561,9 @@ test("Dictation tab shows the shortcuts and saves the paste key, history size an
   await expect(page.locator('#dictation-notify')).toBeChecked()
   await page.locator('label.switch', { has: page.locator('#dictation-notify') }).click()
   await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ notify_ready: false })
+  await expect(page.locator('#dictation-indicator')).toBeChecked()
+  await page.locator('label.switch', { has: page.locator('#dictation-indicator') }).click()
+  await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ indicator: false })
 })
 
 test("Dictation tab captures a new combination for a slot", async ({ open }) => {

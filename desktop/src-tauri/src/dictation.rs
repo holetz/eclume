@@ -26,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::gnome_extension;
 use crate::i18n::{self, Locale, Texts};
+use crate::indicator::{self, Notice};
 use crate::notify;
 use crate::shortcuts::{self, DictationAction, DictationEvent};
 use crate::state::AppState;
@@ -40,7 +41,7 @@ const LEVEL: &str = "dictation-level";
 const OUTCOME: &str = "dictation-outcome";
 /// The windows that draw the level, and only they get it: unthrottled broadcast events grew
 /// WebKit's memory in Handy #1279. The indicator's label is the epic's contract (#630).
-const LEVEL_TARGETS: [&str; 2] = [WINDOW, "dictation-indicator"];
+const LEVEL_TARGETS: [&str; 2] = [WINDOW, indicator::LABEL];
 /// At most 30 level events a second.
 const LEVEL_GAP_MS: u64 = 33;
 /// A hold shorter than this is a tap: the shortcut then works as start/stop.
@@ -517,8 +518,18 @@ pub fn phase(app: &AppHandle) -> Phase {
 }
 
 fn emit_status(app: &AppHandle) {
-    let _ = app.emit(CHANGED, status(app));
+    let status = status(app);
+    let phase = status.phase;
+    let _ = app.emit(CHANGED, status);
     crate::tray::refresh(app);
+    indicator::follow(app, phase);
+}
+
+/// Raises a notice unless the indicator already shows it.
+fn notice(app: &AppHandle, kind: Notice, title: &str, body: &str) {
+    if indicator::notifies(app, kind) {
+        notify::info(title, body);
+    }
 }
 
 /// Moves the working session to `stage`; `template` is the name a rewrite is applying.
@@ -622,7 +633,7 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
             Phase::Recording => return,
             Phase::Working => {
                 drop(inner);
-                notify::info(texts(app).dictation_busy, "");
+                notice(app, Notice::Busy, texts(app).dictation_busy, "");
                 return;
             }
             Phase::Idle => {}
@@ -666,7 +677,12 @@ fn release(app: &AppHandle, action: Option<DictationAction>) {
         Release::BecomeToggle => {
             inner.hold = false;
             drop(inner);
-            notify::info(texts(app).dictation_recording, texts(app).dictation_toggle);
+            notice(
+                app,
+                Notice::ToggleHint,
+                texts(app).dictation_recording,
+                texts(app).dictation_toggle,
+            );
             emit_status(app);
         }
     }
@@ -677,7 +693,7 @@ fn toggle(app: &AppHandle, action: DictationAction) {
     match phase {
         Phase::Recording => release_now(app),
         Phase::Idle => start(app, action, false),
-        Phase::Working => notify::info(texts(app).dictation_busy, ""),
+        Phase::Working => notice(app, Notice::Busy, texts(app).dictation_busy, ""),
     }
 }
 
@@ -734,7 +750,7 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
         Err(err) => {
             log::warn!("dictation could not open the microphone: {err:#}");
             let message = i18n::render(&err, locale(app));
-            notify::info(texts(app).dictation_failed, &message);
+            notice(app, Notice::Failed, texts(app).dictation_failed, &message);
             end_with(
                 app,
                 &OutcomeEvent {
@@ -754,7 +770,9 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
         .is_none_or(|window| !window.is_visible().unwrap_or(false))
     {
         let texts = texts(app);
-        notify::info(
+        notice(
+            app,
+            Notice::Start,
             texts.dictation_recording,
             if hold {
                 texts.dictation_hold
@@ -837,10 +855,15 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     }
     let texts = texts(app);
     match result {
-        Ok(Outcome::NoSpeech) => notify::info(texts.dictation_no_speech, ""),
+        Ok(Outcome::NoSpeech) => notice(app, Notice::NoSpeech, texts.dictation_no_speech, ""),
         Ok(Outcome::Delivered(done)) => {
             if done.rewrite_failed {
-                notify::info(texts.dictation_rewrite_failed, "");
+                notice(
+                    app,
+                    Notice::RewriteFailed,
+                    texts.dictation_rewrite_failed,
+                    "",
+                );
             }
             if !done.pasted {
                 // The person still has to paste: this notice is never turned off.
@@ -848,19 +871,24 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
                     texts.dictation_copied_body,
                     &[("key", config.paste_key.label())],
                 );
-                notify::info(texts.dictation_copied, &body);
+                notice(app, Notice::Copied, texts.dictation_copied, &body);
             } else if config.notify_ready {
                 let body = if done.restored {
                     texts.dictation_pasted_restored
                 } else {
                     texts.dictation_pasted_kept
                 };
-                notify::info(texts.dictation_pasted, body);
+                notice(app, Notice::Pasted, texts.dictation_pasted, body);
             }
         }
         Err(err) => {
             log::warn!("dictation failed: {err:#}");
-            notify::info(texts.dictation_failed, &format!("{err:#}"));
+            notice(
+                app,
+                Notice::Failed,
+                texts.dictation_failed,
+                &format!("{err:#}"),
+            );
         }
     }
     let _ = app.emit("dictation-history-changed", ());
@@ -898,7 +926,9 @@ fn deliver(
                 Ok(templates) => {
                     let found = template_for_slot(&templates, slot);
                     if found.is_none() {
-                        notify::info(
+                        notice(
+                            app,
+                            Notice::NoTemplate,
                             &i18n::fill(
                                 texts(app).dictation_no_template,
                                 &[("slot", &slot.to_string())],

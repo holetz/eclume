@@ -4,7 +4,8 @@
 //! including the detected meeting question, which adds two items while waiting for a response, and
 //! the Recent section, with the latest recordings and an action submenu for each. Dictation lives
 //! here too: the icon, its label and the status line follow a dictation in progress, and the menu
-//! opens the dictation window or cancels the dictation (no other indicator is drawn, on any system).
+//! opens the dictation window or cancels the dictation (the dictation indicator window, where the
+//! system allows it, is `indicator.rs`).
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

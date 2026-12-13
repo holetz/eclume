@@ -271,6 +271,8 @@ export default {
       "restoreHint": "Depois de colar, a área de transferência volta ao que tinha antes. O ditado continua no histórico.",
       "notify": "Avisar quando o ditado ficar pronto",
       "notifyHint": "Quando o texto só pôde ser copiado, o aviso aparece sempre.",
+      "indicator": "Mostrar o indicador durante o ditado",
+      "indicatorHint": "Uma janela pequena perto do relógio mostra o nível, o tempo e o resultado. Ela nunca rouba o foco.",
       "shortcuts": "Atalhos de ditado",
       "raw": "Ditar (texto bruto)",
       "slot": "Ditar com o modelo {n}",
@@ -306,6 +308,16 @@ export default {
       "new": "Novo modelo",
       "delete": "Excluir",
       "failed": "Não deu para concluir a ação."
+    },
+    "indicator": {
+      "pasted": "Colado",
+      "copied": "Copiado: cole você mesmo",
+      "copiedKey": "Copiado: pressione {key} para colar",
+      "noSpeech": "Nenhuma fala ouvida",
+      "rewriteFailed": "O modelo falhou: foi o texto bruto",
+      "failed": "O ditado falhou",
+      "maxDuration": "Parou no limite de tempo",
+      "silent": "Nada ouvido: confira o microfone"
     }
   },
   "settings": {
