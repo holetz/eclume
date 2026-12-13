@@ -17,6 +17,8 @@
 #   gpu        nvidia-smi failing or the GPU worker heartbeat missing in two runs in a row (the
 #              clean restart of the idle recycle, #149, deletes the heartbeat for a few seconds)
 #   saude      `eclume-server saude --json` without an answer (server down)
+#   docker     the Docker daemon unreachable (`docker info` failing): the container and application
+#              checks need it, so the run ends after this alert
 # The keys, the state folder (estado/vigia/) and its files keep their pt-BR names: they are host
 # data, and an active alert's marker must survive the English rename.
 # Each alert goes out once, repeats every WATCHDOG_REPEAT_HOURS (6) h while it lasts and sends a
@@ -70,7 +72,7 @@ condition() {
 
 container() {
   docker ps -q --filter label=com.docker.compose.project=eclume \
-    --filter "label=com.docker.compose.service=$1" | head -n 1
+    --filter "label=com.docker.compose.service=$1" | head -n 1 || true
 }
 
 # --- disk -----------------------------------------------------------------------------------------
@@ -100,6 +102,15 @@ for stage in backup fora ensaio; do
     *) condition "$stage" "$(( age > BACKUP_HOURS ))" "last $stage with ok ${age} h ago" ;;
   esac
 done
+
+# --- Docker daemon: everything below talks to it -------------------------------------------------------
+# A stopped daemon (or a cron user without the socket) must alert, not end the script under errexit
+# before any alert is raised.
+if ! docker info > /dev/null 2>&1; then
+  condition docker 1 "Docker daemon unreachable (docker info failed): the container and application checks did not run"
+  exit 0
+fi
+condition docker 0 ""
 
 # --- containers: two runs in a row ----------------------------------------------------------------
 bad=""

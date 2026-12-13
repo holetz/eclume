@@ -34,6 +34,7 @@ class Host:
         self.health: dict | None = HEALTH_OK
         self.containers = CONTAINERS_OK
         self.nvidia_ok = True
+        self.docker_up = True
         self.extra_env: dict[str, str] = {}
         self.backup_ok("state")
 
@@ -60,7 +61,9 @@ class Host:
         (self.bin / "ps-a.txt").write_text(self.containers)
         self._fake(
             "docker",
-            f"""case "$1 $2" in
+            "exit 1\n"
+            if not self.docker_up
+            else f"""case "$1 $2" in
   "ps -q") echo cid-server ;;
   "ps -a") cat {self.bin}/ps-a.txt ;;
   "exec cid-server") [[ -s {self.bin}/saude.json ]] && cat {self.bin}/saude.json || exit 1 ;;
@@ -208,3 +211,18 @@ def test_failing_nvidia_smi_and_server_down(host: Host) -> None:
     assert "nvidia-smi failed" in host.run("--simulate")
     host.health = None
     assert "ALERT saude" in host.run("--simulate")
+
+
+def test_unreachable_docker_daemon_alerts_instead_of_exiting_silently(host: Host) -> None:
+    """A `docker` that exits 1 raises ALERT docker once, repeats nothing early and notices the return."""
+    host.docker_up = False
+    assert "ALERT docker" in host.run("--simulate")
+    host.run()
+    host.run()
+    assert [line for line in host.alerts() if "ALERT docker" in line] == [host.alerts()[0]]
+    assert "daemon unreachable" in host.alerts()[0]
+    # The checks that depend on docker do not report a false healthy or a false server-down.
+    assert not any("saude" in line or "conteiner" in line for line in host.alerts())
+    host.docker_up = True
+    host.run()
+    assert "normal docker" in host.alerts()[-1]

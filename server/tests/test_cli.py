@@ -223,3 +223,34 @@ def test_saude_json_summarizes_health_and_the_token(
     assert report["claude_token"]["days_left"] in {24, 25}
     assert set(report["summary"]) == {"queued_over_2h", "failed_last_24h", "provider_auth_last_24h", "services_down"}
     assert "services" in report["health"]
+
+
+def _queued_over_2h(monkeypatch: pytest.MonkeyPatch, services: Services, capsys: pytest.CaptureFixture[str]) -> int:
+    monkeypatch.setattr(cli, "get_settings", lambda: services.settings)
+    assert cli.main(["saude", "--json"]) == 0
+    return json.loads(capsys.readouterr().out)["summary"]["queued_over_2h"]
+
+
+def test_saude_counts_the_wait_from_the_dispatch_not_from_the_queueing(
+    monkeypatch: pytest.MonkeyPatch,
+    services: Services,
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    capsys: pytest.CaptureFixture[str],
+):
+    """A job the fair queue held for 3 h and dispatched just now is not stale; one dispatched 3 h ago is."""
+    recording = upload_file(as_user(make_user()), audio_bytes(1200), title="Held then dispatched")
+
+    async def stamp(conn: Any, dispatched_ago: timedelta) -> None:  # noqa: ANN401
+        await conn.execute(
+            text(
+                "UPDATE transcription_jobs SET queued_at = now() - interval '3 hours', "
+                "dispatched_at = :dispatched WHERE recording_id = :r"
+            ),
+            {"r": recording["id"], "dispatched": datetime.now(UTC) - dispatched_ago},
+        )
+
+    run(services.sql(lambda conn: stamp(conn, timedelta(minutes=1))))
+    fresh = _queued_over_2h(monkeypatch, services, capsys)
+    run(services.sql(lambda conn: stamp(conn, timedelta(hours=3))))
+    assert _queued_over_2h(monkeypatch, services, capsys) == fresh + 1
