@@ -334,7 +334,12 @@ Implemented by `holetz/eclume#13`; the detail is in
 - **Notices.** Every delivered dictation raises one notice: "Texto copiado — cole com …" when the
   key was not sent (always shown: the person still has to paste), or "Ditado colado" when it was,
   saying whether the clipboard was restored or also holds the text (shown when `notify_ready` is
-  on, the default). A failed rewrite has its own notice.
+  on, the default). A failed rewrite has its own notice. While the dictation indicator is shown
+  ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)), it replaces the start,
+  toggle hint, busy, pasted, no-speech and rewrite-failed notices; "Texto copiado" and a failure
+  still go to the notification centre, because they leave something for the person to do, and so
+  does the no-template notice. Where the indicator is unavailable or switched off, every notice
+  stays as above.
 - **Injection** uses `enigo` on X11, Windows and macOS. On GNOME Wayland the app asks the Shell
   extension to type the key (`Paste` on its session bus name, see
   [desktop-interface.md](desktop-interface.md#gnome-shell-extension)), and the extension also
@@ -392,7 +397,9 @@ Implemented by `holetz/eclume#13`; the detail is in
   says "Ditado" (unless a voice note shows its clock), and the icon is the recording one while
   the microphone is open and the syncing one while the server works on it; a meeting or voice
   note being recorded keeps its own icon. Every change of the dictation session calls
-  `tray::refresh`. This is the only dictation indicator on every system.
+  `tray::refresh`. The tray is the dictation state on every system; where the system allows it,
+  the dictation indicator window near the clock also shows it live (`indicator.rs`,
+  [desktop-interface.md](desktop-interface.md#dictation-shortcuts)).
 - **The menu is only rebuilt when it changes.** `tray::apply` builds the section on every update
   and only calls `set_menu` when the question, the recording, the shortcuts, the Recentes
   section or whether a dictation is in progress changed; progress does not enter the section, so transcription progress does not

@@ -161,11 +161,12 @@ In the order of `index.html`:
 - **Slots.** `Ctrl+Alt+1` dictates the raw text; `Ctrl+Alt+2` to `Ctrl+Alt+9` dictate and apply the
   server template whose `shortcut` is that number (the desktop keeps no slot map);
   `Ctrl+Alt+0` opens the dictation window. The combinations live in `config.json`
-  (`dictation: {enabled, paste_key, history_size, restore_clipboard, notify_ready, shortcuts}`;
-  `shortcuts` holds only the combinations the person changed, a file from before dictation gets
-  every default, and one from before the two booleans gets both `true`) and change in Settings ·
-  Ditado, with the same capture as the meeting ones; the tab also carries the "Restaurar a área de
-  transferência" and "Avisar quando o ditado ficar pronto" switches
+  (`dictation: {enabled, paste_key, history_size, restore_clipboard, notify_ready, indicator,
+  shortcuts}`; `shortcuts` holds only the combinations the person changed, a file from before
+  dictation gets every default, and one from before the booleans gets them `true`) and change in
+  Settings · Ditado, with the same capture as the meeting ones; the tab also carries the
+  "Restaurar a área de transferência", "Avisar quando o ditado ficar pronto" and "Mostrar o
+  indicador durante o ditado" switches
   ([desktop-gravacao.md](desktop-gravacao.md#dictation)). A combination that repeats another
   one, meeting shortcuts included, is refused on save.
 - **Hold to talk.** In `global` mode the plugin's `Pressed` starts and `Released` stops; the portal
@@ -183,6 +184,41 @@ In the order of `index.html`:
   history entry is a block of text, not a settings row (`.dictation-entry`): the text spans the
   window in the body font at regular weight and wraps by word, with the template label and the
   actions below it — the settings `.list-row` grid would squeeze it beside the actions.
+- **Indicator** (spec 627). A third Tauri window labelled `dictation-indicator` and titled exactly
+  `eclume · ditado · indicador` (the page's `<title>` is the same; the title is the contract with
+  the GNOME Shell extension, below), 320 × 64, frameless, always on top, on every workspace, out
+  of the taskbar, without shadow, `focused(false)` and `focusable(false)` (GTK `accept-focus` off
+  on Linux, `WS_EX_NOACTIVATE` on Windows) and `accept_first_mouse(true)`, so the ✕ works with
+  one click. It joins the `default` capability with `core:default` only. It never takes the
+  focus, because the paste key goes to whatever has it: on Windows it is shown and hidden through
+  `user32` `ShowWindow(SW_SHOWNOACTIVATE / SW_HIDE)` and `SetWindowPos(HWND_TOPMOST,
+  SWP_NOACTIVATE)`, never tao's `show()` (which activates after the first show).
+  - **Where it is available.** Windows, macOS and Linux X11; on Linux Wayland only on GNOME with
+    the extension answering `Version >= 3` (`gnome_extension::version()`; a positive read holds
+    for the process, a negative one is asked again on the next dictation). Any other Wayland gets
+    no indicator: the tray and the notices stay. With `dictation.indicator` off (the switch,
+    default on) or dictation off, it never appears.
+  - **Lifecycle.** Built hidden once, off the main thread — at start-up when it will be used, else
+    on the first dictation — so the first dictation does not wait for the web view. The first
+    `dictation-changed` out of idle shows it; geometry and visibility run in `run_on_main_thread`.
+    Placement uses the primary monitor's work area: on GNOME X11 centred 8 px under the top bar
+    (the extension's gap), on Windows bottom right with a 12 px margin (above the taskbar clock),
+    elsewhere top right with 12 px; on GNOME Wayland the extension places it. The decisions
+    (availability, placement, which notices it replaces) are pure functions in `indicator.rs`.
+  - **The page** (`dictation-indicator.html`, `js/dictation-indicator.js`, the
+    `.dictation-indicator` block of `app.css`) listens only to `dictation-changed`,
+    `dictation-level` and `dictation-outcome` and sets `data-state`: `opening` (grey dot),
+    `listening` (a `--color-rec` dot, 12 square bars lit by `round(level × 12)`, an `m:ss` timer
+    from `listening_since_ms`, the template name), `data-silent` after 3 s with every level under
+    0.05 ("Nada ouvido: confira o microfone"), `data-countdown` in the last 15 s (the timer then
+    shows the time left), `transcribing`, `rewriting`, `pasting`, then the result: `pasted`,
+    `copied` (with the paste key), `no_speech`, `rewrite_failed`, `failed` (with the message).
+    The ✕ calls `dictation_cancel`. The theme follows the system (`prefers-color-scheme`).
+  - **Hiding.** The page keeps the result on screen — Pasted 1.5 s, Copied 5 s, No speech and
+    Rewrite failed 3 s, Failed 6 s, Cancelled at once — then calls `dictation_indicator_hide`,
+    which hides it only while the session is idle (a new dictation keeps it). Rust also hides it
+    8 s after idle, guarded by a show counter, so a page that never loaded cannot leave it on
+    screen.
 
 ### GNOME Shell extension
 
@@ -236,7 +272,7 @@ only loads it after one log-out and in. The AppImage does not carry it.
 - **No indicator of its own.** The extension draws nothing in the panel: dictation is part of
   the eclume app, so its state and its "Abrir a janela de ditado" and "Cancelar o ditado" items
   live on the app's tray icon ([desktop-gravacao.md](desktop-gravacao.md#app-and-tray)), the
-  same on every system. A window titled `eclume · ditado` is moved under the panel at the top
+  same on every system, and the live state is the app's own indicator window (above). A window titled `eclume · ditado` is moved under the panel at the top
   right of the primary monitor whenever it is mapped.
 - **A new extension needs a new session.** GNOME Shell keeps the extension code it loaded at
   log-in; a package that changes the extension takes effect only after a log-out and in, and
@@ -292,9 +328,14 @@ only loads it after one log-out and in. The AppImage does not carry it.
   label and progress, the unknown state as "Precisa de você" with Abrir no web, Copiar
   resumo through Tauri (and the error without copying anything), Tentar agora, Ocultar and the
   absence of horizontal scrolling at 520 × 600 and 380 × 420.
+- **`dictation-indicator.spec.ts`** proves the indicator page: the contract title, each stage,
+  the level bars, the timer, the countdown, the silence hint, the ✕ calling `dictation_cancel`,
+  each result and its linger before `dictation_indicator_hide` (with Playwright's clock), and a
+  new dictation during the linger keeping it.
 - **`visual.spec.ts`** goes through each view at 520 × 600 and 380 × 420, in the light and dark
   themes, and checks Archivo loaded, no external request, no horizontal scrolling, the square
-  corners of the DS pieces and the record button in `--color-rec`. The screenshots go to
+  corners of the DS pieces and the record button in `--color-rec`; the dictation indicator is
+  checked the same way at 320 × 64 while listening, with its dot in `--color-rec`. The screenshots go to
   `desktop/ui-tests/captures/<view>-<size>-<theme>.png` (outside git), for review.
 - **In the real window**, `node desktop/scripts/cdp.mjs eval "<expr>"` and
   `node desktop/scripts/cdp.mjs screenshot janela.png` talk to WebView2 through debugging
