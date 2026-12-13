@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Automatic collections: re-running them (retranscription, a split) no longer removes a collection the person picked at
+  upload; the agent now remembers which collections it added (internal column `recordings.auto_collection_ids`, copied to
+  the parts of a split) and removes only those (#599).
 - `publish-desktop.sh` no longer swaps the root manifests for a release that lacks a platform of the current
   `latest.json` (a `--no-windows` release used to stop installed Windows apps from updating and drop the Windows
   download); it exits with a message, and `FORCE=1` overrides (#585).
