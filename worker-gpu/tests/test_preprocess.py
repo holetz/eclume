@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from eclume_engines.base import TRANSIENT_FAILURE
 from eclume_worker import preprocess as module
 from eclume_worker.preprocess import (
     AUDIO_DECODE_FAILED,
@@ -536,3 +537,30 @@ def test_input_carries_demuxer_and_protocol_whitelist(tmp_path: Path, monkeypatc
     for command in inputs:
         assert command[command.index("-protocol_whitelist") + 1] == "file"
         assert command[command.index("-f") + 1] in {"ogg", "wav"}
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "code"),
+    [
+        (-9, "", "transient_failure"),
+        (-1, "tempo limite de 60 s esgotado", "transient_failure"),
+        (1, "av_interleaved_write_frame(): No space left on device", "transient_failure"),
+        (1, "Invalid data found when processing input", AUDIO_DECODE_FAILED),
+    ],
+    ids=["killed", "timeout", "disk-full", "broken-file"],
+)
+def test_ffmpeg_failing_even_just_converting_is_classified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str, code: str
+):
+    monkeypatch.setattr(module, "demuxer", lambda _src: "ogg")
+    monkeypatch.setattr(module, "probe", lambda _src, _fmt: (1, 1000))
+    monkeypatch.setattr(
+        module, "_render", lambda *args, **_kwargs: subprocess.CompletedProcess(args, returncode, "", stderr)
+    )
+    with pytest.raises(PreprocessError) as info:
+        preprocess(tmp_path / "audio.ogg", tmp_path, {}, None)
+    assert info.value.code == code
+
+
+def test_the_transient_code_matches_the_engines():
+    assert module.TRANSIENT_FAILURE == TRANSIENT_FAILURE

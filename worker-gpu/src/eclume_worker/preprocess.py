@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 
 AUDIO_DECODE_FAILED = "audio_decode_failed"
+# The host interrupted ffmpeg (a signal, the timeout, a full disk): not the file's fault, retrying tends to fix it.
+TRANSIENT_FAILURE = "transient_failure"
 PREPROCESS_FAILED = "preprocess_failed"
 WARN_RNNOISE_MODEL_MISSING = "rnnoise_model_missing"
 SAMPLE_RATE = 16_000
@@ -71,12 +73,12 @@ _MAGIC = (
 
 
 class PreprocessError(Exception):
-    """The audio does not open even when only converted: the job fails with `audio_decode_failed`."""
+    """The audio does not open even when only converted: the job fails with `audio_decode_failed`, or `transient_failure`."""
 
-    def __init__(self, message: str) -> None:
-        """Message with the tail of ffmpeg's stderr."""
+    def __init__(self, message: str, code: str = AUDIO_DECODE_FAILED) -> None:
+        """Message with the tail of ffmpeg's stderr; `code` is `transient_failure` when the host interrupted ffmpeg."""
         super().__init__(message)
-        self.code = AUDIO_DECODE_FAILED
+        self.code = code
         self.message = message
 
 
@@ -162,6 +164,11 @@ def _run(*args: str, timeout: float = FFMPEG_MAX_TIMEOUT_S) -> subprocess.Comple
         return subprocess.run(command, capture_output=True, text=True, check=False, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(command, -1, "", f"tempo limite de {timeout:g} s esgotado")
+
+
+def _interrupted(result: subprocess.CompletedProcess[str]) -> bool:
+    """Killed by a signal, past the timeout (`_run` maps it to -1) or out of disk space."""
+    return result.returncode < 0 or "no space left on device" in result.stderr.lower()
 
 
 def _tail(stderr: str) -> str:
@@ -551,6 +558,9 @@ def preprocess(src: Path, workdir: Path, config: dict[str, Any] | None, model: s
         ]
         failed = next((r for r in results if r.returncode != 0), None)
         if failed is not None:
+            if _interrupted(failed):
+                msg = f"o ffmpeg foi interrompido ao converter o áudio: {_tail(failed.stderr)}"
+                raise PreprocessError(msg, TRANSIENT_FAILURE)
             msg = f"o áudio não abre nem só convertido: {_tail(failed.stderr)}"
             raise PreprocessError(msg)
     steps += chain_steps
