@@ -18,6 +18,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - The GNOME Shell extension (D-Bus `Version` 3) places the dictation indicator window
   (`eclume · ditado · indicador`) centred under the top bar, keeps it above on every workspace and
   gives the focus back to the window the person was dictating into (holetz/eclume#626).
+- A small dictation indicator near the clock shows each dictation live, from the first word to
+  the result: the microphone level, the time (counting down in the last 15 s), a hint when
+  nothing is heard, the template, the stage and how it ended, with ✕ to cancel. It never takes
+  the focus. While it is shown it replaces the dictation notifications, except "Texto copiado"
+  and failures. It works on Windows, macOS and Linux X11, and on GNOME Wayland with the
+  extension (after a log-out and in); switch it off in Settings · Ditado, "Mostrar o indicador
+  durante o ditado" (holetz/eclume#627).
 
 ### Corrigido
 
