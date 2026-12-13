@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -415,6 +416,58 @@ def test_cancelled_mid_asr_stops_with_no_return(tmp_path: Path):
     assert ctx["store"].saved == {}
     assert not any((tmp_path / "work").iterdir())
     assert (ctx["engines"].busy, ctx["engines"].current_job) == (False, None)
+
+
+class TimeoutEngine(FakeEngine):
+    """Long ASR that tells the test it started and records how the callback ended it."""
+
+    def __init__(self, name: str, started: threading.Event, **kwargs: Any) -> None:
+        super().__init__(name, **kwargs)
+        self.started = started
+        self.finished = threading.Event()
+        self.stopped_by: BaseException | None = None
+
+    def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any) -> EngineResult:
+        self.started.set()
+        try:
+            for batch in range(300):
+                progress("asr", batch / 3)
+                time.sleep(0.01)
+        except BaseException as exc:
+            self.stopped_by = exc
+            raise
+        finally:
+            self.finished.set()
+        return super().transcribe(audio_path, options, progress)
+
+
+def test_job_timeout_stops_the_engine_thread_and_frees_the_lock(tmp_path: Path):
+    ctx = make_ctx(tmp_path) | {"cancel_poll_s": 60}
+    engines: list[TimeoutEngine] = []
+    started = threading.Event()
+
+    def factory(name: str, **kwargs: Any) -> TimeoutEngine:
+        engines.append(TimeoutEngine(name, started, **kwargs))
+        return engines[0]
+
+    registry = EngineRegistry(ctx["config"], factory=factory, hf_token=lambda: None)
+    ctx["engines"] = registry
+
+    async def scenario() -> None:
+        job = asyncio.ensure_future(transcribe(ctx, RECORDING, f"orgs/o/users/u/{RECORDING}.ogg", None))
+        assert await asyncio.to_thread(started.wait, 5)
+        # arq's `job_timeout` cancels the coroutine; the cancellation key was never written.
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert await asyncio.to_thread(engines[0].finished.wait, 5)
+
+    asyncio.run(scenario())
+    # The engine thread stopped on the next batch through the progress callback, far from the end.
+    assert isinstance(engines[0].stopped_by, jobs.JobCancelledError)
+    assert registry._lock.acquire(blocking=False)
+    registry._lock.release()
+    assert (registry.busy, registry.current_job) == (False, None)
 
 
 def test_engine_failure_carries_the_code(tmp_path: Path):

@@ -395,12 +395,12 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
     revision = parse_revision(ctx.get("job_id"))
     registry.current_job = ctx.get("job_id") or return_job_id("transcribe", recording_id, revision)
     job_context(registry.current_job, recording_id, revision)
+    stop = threading.Event()
     try:
         cancel = cancel_key(recording_id, revision)
         if await redis.exists(cancel):
             logger.info("recording %s (revision %s): cancelled before starting", recording_id, revision)
             return {"status": "cancelled"}
-        stop = threading.Event()
         watcher = asyncio.create_task(_watch_cancel(redis, cancel, stop, ctx.get("cancel_poll_s", CANCEL_POLL_S)))
         config.work_dir.mkdir(parents=True, exist_ok=True)
         workdir = Path(tempfile.mkdtemp(prefix=f"{recording_id}-", dir=config.work_dir))
@@ -417,6 +417,9 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             return await _fail(redis, reporter, JobFailedError(INTERNAL_ERROR, f"{type(exc).__name__}: {exc}"))
         finally:
             watcher.cancel()
+            # arq's timeout cancels this coroutine (a `BaseException`, so no `except` above sees it): the engine
+            # thread keeps running and holding the registry lock unless it is told to stop at its next batch.
+            stop.set()
             shutil.rmtree(workdir, ignore_errors=True)
     finally:
         registry.current_job = None
