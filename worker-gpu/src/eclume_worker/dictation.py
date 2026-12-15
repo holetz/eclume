@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from eclume_engines import EngineError, EngineOptions, rpc
 from eclume_worker.jobs import INTERNAL_ERROR, JobFailedError
 from eclume_worker.preprocess import AUDIO_DECODE_FAILED, SAMPLE_RATE, PreprocessError, demuxer
+from eclume_worker.workdirs import claim_workdir
 
 if TYPE_CHECKING:
     from eclume_worker.config import WorkerConfig
@@ -64,9 +65,14 @@ def _transcribe(
     if options.get("engine") and name != options["engine"]:
         # As in `transcribe`: the admin's model belongs to the engine they chose.
         engine_options = dataclasses.replace(engine_options, model=None, compute_type=None)
-    memory = MEMORY_DIR if MEMORY_DIR.is_dir() else config.work_dir
-    memory.mkdir(parents=True, exist_ok=True)
-    workdir = Path(tempfile.mkdtemp(prefix="eclume-dictation-", dir=memory))
+    if MEMORY_DIR.is_dir():
+        # tmpfs is emptied by a restart and never swept: no claim, no lock file in it.
+        claim = None
+        workdir = Path(tempfile.mkdtemp(prefix="eclume-dictation-", dir=MEMORY_DIR))
+    else:
+        # Under `work_dir` the startup sweep applies: the directory is claimed like a job's.
+        claim = claim_workdir(config.work_dir, "eclume-dictation-")
+        workdir = claim.path
     try:
         source = workdir / "clip"
         source.write_bytes(audio)
@@ -76,7 +82,10 @@ def _transcribe(
             raise JobFailedError(AUDIO_TOO_LONG, f"the clip passes {MAX_CLIP_S} s")
         text, language = registry.dictate(name, wav, engine_options, base_url=options.get("endpoint_url"))
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        if claim is None:
+            shutil.rmtree(workdir, ignore_errors=True)
+        else:
+            claim.release()
     return {"ok": True, "text": text, "language": language, "duration_ms": round(duration_s * 1000)}
 
 

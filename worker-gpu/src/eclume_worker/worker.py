@@ -31,6 +31,7 @@ from eclume_worker.dictation import serve_dictations
 from eclume_worker.health import GpuDeviceProbe, heartbeat_loop, withdraw
 from eclume_worker.jobs import EngineRegistry, transcribe
 from eclume_worker.storage import ArtifactStore
+from eclume_worker.workdirs import sweep_orphans
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -86,6 +87,8 @@ async def idle_unloader(
 async def startup(ctx: dict[str, Any]) -> None:
     """Set up the log, S3, the engine, the idle unload and the heartbeat."""
     configure_logs()
+    # Before the dictation task and the first job: what is left under `work_dir` belongs to a dead process.
+    await asyncio.to_thread(sweep_orphans, CONFIG.work_dir)
     ctx["config"] = CONFIG
     ctx["store"] = ArtifactStore.from_config(CONFIG)
     ctx["engines"] = registry = EngineRegistry(CONFIG)
