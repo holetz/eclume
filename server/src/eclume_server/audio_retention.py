@@ -4,8 +4,9 @@
 is `platform_settings.retention.audio_max_days` (null = none) and only caps a user value; it never
 deletes audio of an account that left retention off. The daily `purge_audio` cron removes the audio
 of every recording older than the effective window: `audio_key` and `listening_audio_key` become
-null, `audio_deleted_at` is set, and both objects (the original and its listening rendition) go to
-the `storage_deletions` queue, which retries until the bucket lets go. Transcript, summary and the
+null, `audio_deleted_at` is set, and the original and every listening rendition the recording can
+have (one per job revision, stored or stranded by a failed ingestion) go to the `storage_deletions`
+queue, which retries until the bucket lets go. Transcript, summary and the
 other per-recording artefacts stay. Rules in
 docs/standards/code/server-nucleo.md §Audio retention.
 """
@@ -16,10 +17,11 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import bindparam, insert, select, text, update
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.storage import revision_prefix
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -47,6 +49,7 @@ _DUE = """
 _FROM = "FROM recordings r JOIN users u ON u.id = r.owner_id CROSS JOIN platform_settings p"
 _CANDIDATES = text(f"SELECT r.id {_FROM} WHERE {_DUE} ORDER BY r.created_at LIMIT :limit")
 _LOCK = text(f"SELECT r.audio_key, r.listening_audio_key {_FROM} WHERE r.id = :id AND {_DUE} FOR UPDATE OF r")
+_REVISIONS = select(t.transcription_jobs.c.revision).where(t.transcription_jobs.c.recording_id == bindparam("id"))
 
 
 def effective_days(user_days: int | None, max_days: int | None) -> int | None:
@@ -83,8 +86,13 @@ async def _purge_one(engine: AsyncEngine, recording_id: UUID, now: datetime) -> 
             .where(t.recordings.c.id == recording_id)
             .values(audio_key=None, listening_audio_key=None, audio_deleted_at=now)
         )
-        # The rendition is the same personal audio: it leaves with the original.
-        await conn.execute(insert(t.storage_deletions), [{"key": key} for key in row if key is not None])
+        # The rendition is the same personal audio: it leaves with the original. A revision whose
+        # ingestion failed never stored its key, so every revision's deterministic key is queued.
+        revisions = (await conn.execute(_REVISIONS, {"id": recording_id})).scalars()
+        keys = {key for key in row if key is not None} | {
+            f"{revision_prefix(recording_id, revision)}listening.ogg" for revision in revisions
+        }
+        await conn.execute(insert(t.storage_deletions), [{"key": key} for key in sorted(keys)])
     return True
 
 
