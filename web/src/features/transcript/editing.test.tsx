@@ -105,6 +105,75 @@ describe('transcript editing', () => {
     expect(http.calls.some((r) => r.method === 'PATCH')).toBe(false)
   })
 
+  describe('an unsaved correction', () => {
+    const FIX_SECOND = 'Corrigir a fala de Locutor 2 em 00:00:12'
+
+    async function typeCorrection() {
+      mockTranscriptApi()
+      await openPage()
+      const segmentList = screen.getByRole('list', { name: 'Falas' })
+      await userEvent.click(within(segmentList).getByRole('button', { name: FIX_SECOND }))
+      const field = within(segmentList).getByRole('textbox')
+      await userEvent.type(field, ' extra')
+      return { segmentList, field }
+    }
+
+    it('asks before another segment is opened, and keeps the text on continuing', async () => {
+      const { segmentList, field } = await typeCorrection()
+      await userEvent.click(within(segmentList).getAllByRole('button', { name: /^Corrigir a fala de/ })[0])
+      const dialog = await screen.findByRole('dialog', { name: 'Descartar a correção?' })
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(within(segmentList).getAllByRole('textbox')).toHaveLength(1)
+      expect((field as HTMLTextAreaElement).value).toContain(' extra')
+    })
+
+    it('opens the other segment once the discard is confirmed', async () => {
+      const { segmentList } = await typeCorrection()
+      await userEvent.click(within(segmentList).getAllByRole('button', { name: /^Corrigir a fala de/ })[0])
+      const dialog = await screen.findByRole('dialog', { name: 'Descartar a correção?' })
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Descartar' }))
+      expect(within(segmentList).getAllByRole('textbox')).toHaveLength(1)
+      expect((within(segmentList).getByRole('textbox') as HTMLTextAreaElement).value).not.toContain(' extra')
+    })
+
+    it('asks before the transcript is collapsed', async () => {
+      const { segmentList, field } = await typeCorrection()
+      const summary = screen.getByText(
+        (_, element) => element?.tagName === 'SUMMARY' && Boolean(element.textContent?.startsWith('Transcrição')),
+      )
+      await userEvent.click(summary)
+      const dialog = await screen.findByRole('dialog', { name: 'Descartar a correção?' })
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+      expect(segmentList).toBeInTheDocument()
+      expect((field as HTMLTextAreaElement).value).toContain(' extra')
+    })
+
+    it('asks before leaving the recording', async () => {
+      const { segmentList } = await typeCorrection()
+      const nav = screen.getByRole('navigation', { name: 'Principal' })
+      await userEvent.click(within(nav).getByRole('link', { name: 'Biblioteca' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Descartar a correção?' })
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Continuar editando' }))
+      expect((within(segmentList).getByRole('textbox') as HTMLTextAreaElement).value).toContain(' extra')
+    })
+
+    it('never asks when the text is unchanged', async () => {
+      mockTranscriptApi()
+      await openPage()
+      const segmentList = screen.getByRole('list', { name: 'Falas' })
+      await userEvent.click(within(segmentList).getByRole('button', { name: FIX_SECOND }))
+      await userEvent.click(within(segmentList).getAllByRole('button', { name: /^Corrigir a fala de/ })[0])
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      const summary = screen.getByText(
+        (_, element) => element?.tagName === 'SUMMARY' && Boolean(element.textContent?.startsWith('Transcrição')),
+      )
+      await userEvent.click(summary)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Falas' })).not.toBeInTheDocument()
+    })
+  })
+
   it('splits a segment at a word, with a speaker per part', async () => {
     const before = fixtures.transcript()
     const words = before.segments[1].words ?? []

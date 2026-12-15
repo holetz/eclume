@@ -111,6 +111,8 @@ const transcript = {
     fix: 'Fix',
     saving: 'Saving…',
     hint: 'Ctrl+Enter saves · Esc cancels',
+    discardTitle: 'Discard the correction?',
+    discardText: 'The text you typed in this utterance is lost.',
     unknownSpeaker: 'Unknown speaker',
   },
   segmentSplit: {

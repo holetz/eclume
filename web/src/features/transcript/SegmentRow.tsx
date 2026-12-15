@@ -111,6 +111,7 @@ interface SegmentRowProps {
   onSeek: (ms: number, play?: boolean) => void
   onEdit: (segmentId: string | null) => void
   onSplit: (segmentId: string | null) => void
+  onDirtyChange: (dirty: boolean) => void
 }
 
 /**
@@ -130,6 +131,7 @@ export const SegmentRow = memo(function SegmentRow({
   onSeek,
   onEdit,
   onSplit,
+  onDirtyChange,
 }: SegmentRowProps) {
   const { t } = useTranslation('transcript')
   const clock = hms(segment.start_ms)
@@ -169,6 +171,7 @@ export const SegmentRow = memo(function SegmentRow({
               segment={segment}
               label={t('segment.textLabel', { name, time: clock })}
               onClose={() => onEdit(null)}
+              onDirtyChange={onDirtyChange}
             />
           ) : splitting ? (
             <SegmentSplitter

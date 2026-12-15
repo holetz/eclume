@@ -114,6 +114,8 @@ const transcript: Catalog<typeof en> = {
     fix: 'Corrigir',
     saving: 'Salvando…',
     hint: 'Ctrl+Enter salva · Esc cancela',
+    discardTitle: 'Descartar a correção?',
+    discardText: 'O texto digitado nesta fala se perde.',
     unknownSpeaker: 'Locutor desconhecido',
   },
   segmentSplit: {
