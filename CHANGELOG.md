@@ -79,6 +79,8 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agenda types editor: inserting a title placeholder returns the cursor to the title as soon as the field updates, so
+  text typed in the next field right after can no longer land in the title (#692).
 - Recording page: an unsaved segment correction and an unsaved summary edit no longer cancel each other's leave
   warning (the page asks once, whichever is open or typed in, even when the transcript loads after the summary edit
   began), the leave dialog goes away when a save in flight lands, opening an editor or typing no longer re-renders every
