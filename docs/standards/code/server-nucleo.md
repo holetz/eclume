@@ -495,7 +495,8 @@ meetings recorded back to back or a recording left running; contract in
   deletes the parts of a split already `done`. A worker killed outright runs no handler; the
   30-minute stale rule of the request is the backstop: it applies to any request, at the same
   point or another, so a stale open split is failed and replaced by a new, enqueued one, while a
-  fresh one at the same point is returned unchanged (200, not enqueued again).
+  fresh one at the same point is returned unchanged (200, never enqueued a second time, so it
+  is not cut twice).
 - **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
   collections (with their origin), metadata and capture are copied. `recorded_at` is the
   original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and

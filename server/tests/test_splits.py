@@ -148,9 +148,12 @@ def test_a_split_near_the_stale_limit_is_not_cut_twice(
         " created_at = now() - interval '29 minutes' WHERE id = :id",
         id=running["id"],
     )
+    queue = redis.Redis.from_url(services.settings.redis_url)
+    queue.zrem("eclume:default", f"split:{running['id']}")
     again = _split(api, recording["id"])
     assert again.status_code == 200
     assert again.json()["id"] == running["id"]
+    assert queue.zscore("eclume:default", f"split:{running['id']}") is None
 
 
 def test_busy_recording_is_409(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):
