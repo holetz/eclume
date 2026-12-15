@@ -1,3 +1,6 @@
+// The leave guard is split in three files because the react-refresh lint rule forbids a component and a hook in one:
+// this one holds the context and the helpers, `LeaveGuardHost.tsx` the host and dialog components, `useLeaveGuard.tsx`
+// the hook.
 import { createContext, useEffect, type ReactNode } from 'react'
 
 export interface LeaveOptions {
