@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
@@ -60,21 +60,54 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
 
 function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['segments']; speakerId: string; name: string }) {
   const { t } = useTranslation('transcript')
-  const { clock, seek, toggle, playing } = usePlayback()
+  const { clock, seek, toggle, playing, onSeek } = usePlayback()
   const sample = pickSample(segments, speakerId)
   const startMs = sample?.startMs ?? 0
   const endMs = sample?.endMs ?? 0
-  // The sample is sounding while the audio plays inside its window.
+  // The person asked for this sample: normal playback crossing its window is not a request.
+  const [requested, setRequested] = useState(false)
   const inside = usePlaybackSelect((ms) => ms >= startMs && ms < endMs)
-  const sounding = Boolean(sample) && playing && inside
+  const sounding = Boolean(sample) && requested && playing && inside
+
+  // A pause, or a seek made by anyone else, ends the request.
+  const wasPlaying = useRef(false)
+  useEffect(() => {
+    if (playing) {
+      wasPlaying.current = true
+    } else if (wasPlaying.current) {
+      wasPlaying.current = false
+      setRequested(false)
+    }
+  }, [playing])
+  // Read by the clock's listener, which runs before the render that would drop the subscription.
+  const live = useRef(false)
+  useEffect(
+    () =>
+      onSeek(() => {
+        live.current = false
+        setRequested(false)
+      }),
+    [onSeek],
+  )
 
   useEffect(() => {
     if (!sounding) return
+    live.current = true
     // Stop by itself at the sample's end.
     return clock.subscribe(() => {
-      if (clock.get() >= endMs) toggle()
+      if (live.current && clock.get() >= endMs) {
+        live.current = false
+        setRequested(false)
+        toggle()
+      }
     })
   }, [sounding, clock, toggle, endMs])
+
+  function play() {
+    seek(startMs, true)
+    // After the seek, which ends any earlier request, this one's own.
+    setRequested(true)
+  }
 
   if (!sample) return null
   return (
@@ -83,7 +116,7 @@ function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['se
       className="btn btn-ghost btn-sm"
       aria-pressed={sounding}
       aria-label={t(sounding ? 'speakers.stopSampleLabel' : 'speakers.playSampleLabel', { name })}
-      onClick={() => (sounding ? toggle() : seek(startMs, true))}
+      onClick={() => (sounding ? toggle() : play())}
     >
       {t(sounding ? 'speakers.stopSample' : 'speakers.playSample')}
     </button>

@@ -62,6 +62,8 @@ export interface Playback {
    * next recordings in this browser.
    */
   setVariant: (variant: PlaybackVariant) => void
+  /** Calls the listener on every `seek`, whoever made it; returns the unsubscribe. */
+  onSeek: (listener: () => void) => () => void
 }
 
 export type PlaybackError = 'network' | 'format'
