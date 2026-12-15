@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Importing the same file twice now finds it already in the library: the converted Ogg carried a random stream
+  serial from the muxer, so every conversion hashed differently and the upload deduplication, and resuming an
+  upload by hash after a reload, never matched. The serial is now fixed and the page checksums recomputed, for both
+  the WebCodecs and the ffmpeg conversion (#659).
 - Voice identification: a retranscription's ingestion now takes the voice opt-out locks before it touches the
   transcript's embeddings, so it can no longer deadlock against the user opt-out or the admin switch-off and make
   that LGPD write fail with a 500 (#622).
