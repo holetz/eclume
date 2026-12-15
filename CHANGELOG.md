@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
+  restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
+  answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the
+  error (#685).
 - Recording page: an unsaved segment correction and an unsaved summary edit no longer cancel each other's leave
   warning (the page asks once, whichever is open or typed in, even when the transcript loads after the summary edit
   began), the leave dialog goes away when a save in flight lands, opening an editor or typing no longer re-renders every
