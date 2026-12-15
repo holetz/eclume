@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 PROGRESS_TTL_SECONDS = 86_400
+# A repeated (stage, pct) still refreshes `updated_at` this often: the server measures stalling by it.
+PROGRESS_REFRESH_SECONDS = 30.0
 STAGE_RANGES: dict[str, tuple[float, float]] = {
     "download": (0, 3),
     "preprocess": (3, 10),
@@ -46,7 +48,7 @@ def _rfc3339(moment: datetime) -> str:
 
 
 class ProgressReporter:
-    """Write the progress only when the overall `pct` or the stage changes."""
+    """Write the progress when the overall `pct` or the stage changes, and refresh `updated_at` while it repeats."""
 
     def __init__(
         self,
@@ -64,6 +66,7 @@ class ProgressReporter:
         self.started_at = _rfc3339(clock())
         self._last: tuple[str, int] | None = None
         self._pct = 0
+        self._written_at: datetime | None = None
 
     @property
     def stage(self) -> str | None:
@@ -71,17 +74,23 @@ class ProgressReporter:
         return self._last[0] if self._last else None
 
     async def report(self, stage: str, stage_pct: float = 0.0) -> None:
-        """Record the stage; `pct` never goes back."""
+        """Record the stage; `pct` never goes back. A repeat is written only to refresh `updated_at`, throttled."""
         self._pct = max(self._pct, overall_pct(stage, stage_pct))
-        if self._last == (stage, self._pct):
+        now = self.clock()
+        if (
+            self._last == (stage, self._pct)
+            and self._written_at is not None
+            and (now - self._written_at).total_seconds() < PROGRESS_REFRESH_SECONDS
+        ):
             return
         self._last = (stage, self._pct)
+        self._written_at = now
         mapping = {
             "revision": self.revision,
             "stage": stage,
             "pct": self._pct,
             "started_at": self.started_at,
-            "updated_at": _rfc3339(self.clock()),
+            "updated_at": _rfc3339(now),
         }
         await self.redis.hset(self.key, mapping=mapping)
         await self.redis.expire(self.key, PROGRESS_TTL_SECONDS)
