@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Importing the same file twice now finds it already in the library: the converted Ogg carried a random stream
+  serial from the muxer, so every conversion hashed differently and the upload deduplication, and resuming an
+  upload by hash after a reload, never matched. The serial is now fixed and the page checksums recomputed, for both
+  the WebCodecs and the ffmpeg conversion (#659).
 - Web: normal playback that crosses a speaker's voice-sample window no longer pauses by itself at the sample's end
   (only a sample the person asked for stops there), and Retry after an audio failure, or switching the audio variant
   twice before it loads, now resumes at the original instant instead of restarting from zero (#657).
