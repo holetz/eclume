@@ -468,6 +468,9 @@ The home screen (`/`, `src/features/library/`) is a calendar (frame "Library · 
 - **The queue lives in the shell** (`ImportProvider` wrapping the `ShellFrame` of `AppShell`, `useImportQueue`, `importContext.ts`):
   closing the modal or navigating does not lose the upload. The files are converted and uploaded **one at a
   time**; cancelling aborts and deletes the upload; "Tentar de novo" resumes through `uploadId` or reconverts.
+  Only the files **confirmed by Send** (the ones ready at that moment, also when Send is clicked during a running
+  import) or the one retried are converted and uploaded; a file added later, or left ready when another is
+  retried, waits for Send, so its date and language are reviewed before they lock.
   The queue keeps the items in a ref, the source of truth of the upload loop, and the state only mirrors the ref
   (the loop does not wait for React to render). While there is a conversion or an upload, `beforeunload` warns,
   and "Sair" asks for confirmation ("O envio em andamento será interrompido.").

@@ -98,6 +98,9 @@ export function useImportQueue(): ImportQueue {
   const itemsRef = useRef(items)
   const runtime = useRef(new Map<string, Runtime>())
   const running = useRef(false)
+  // Ids the person confirmed: by Send (the files ready at that moment) or by retrying the file. The upload loop takes
+  // only these, so a file added later, or left ready, waits for its own confirmation of date and language.
+  const confirmed = useRef(new Set<string>())
 
   // The queue lives in the ref, the source of truth of the upload loop (which does not wait for React to render); the
   // state only mirrors the ref for the screen.
@@ -162,6 +165,7 @@ export function useImportQueue(): ImportQueue {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item || BUSY.includes(item.state.kind)) return
       runtime.current.delete(id)
+      confirmed.current.delete(id)
       commit(itemsRef.current.filter((candidate) => candidate.id !== id))
     },
     [commit],
@@ -228,8 +232,11 @@ export function useImportQueue(): ImportQueue {
     running.current = true
     try {
       for (;;) {
-        const next = itemsRef.current.find((item) => item.state.kind === 'ready' && item.date.value)
+        const next = itemsRef.current.find(
+          (item) => item.state.kind === 'ready' && item.date.value && confirmed.current.has(item.id),
+        )
         if (!next) break
+        confirmed.current.delete(next.id)
         await process(next.id)
       }
     } finally {
@@ -237,7 +244,12 @@ export function useImportQueue(): ImportQueue {
     }
   }, [process])
 
-  const send = useCallback(() => void drain(), [drain])
+  const send = useCallback(() => {
+    for (const item of itemsRef.current) {
+      if (item.state.kind === 'ready' && item.date.value) confirmed.current.add(item.id)
+    }
+    void drain()
+  }, [drain])
 
   const cancel = useCallback(
     (id: string) => {
@@ -248,6 +260,7 @@ export function useImportQueue(): ImportQueue {
         if (entry.uploadId) void cancelUpload(entry.uploadId).catch(() => {})
         runtime.current.delete(id)
       }
+      confirmed.current.delete(id)
       setState(id, { kind: 'canceled' })
     },
     [setState],
@@ -255,6 +268,7 @@ export function useImportQueue(): ImportQueue {
 
   const retry = useCallback(
     (id: string) => {
+      confirmed.current.add(id)
       setState(id, { kind: 'ready' })
       void drain()
     },
