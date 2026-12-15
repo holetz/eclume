@@ -559,16 +559,21 @@ meetings recorded back to back or a recording left running; contract in
   transaction under a row lock re-checks the predicate (so a job that appeared meanwhile is
   honoured), sets `audio_key = NULL`, `listening_audio_key = NULL` and `audio_deleted_at = now()`
   together (CHECKs keep the three in agreement: no audio key and no rendition once deleted) and
-  inserts both keys into `storage_deletions`; the existing drain removes the objects and retries
-  until the bucket lets go. A recording with a `queued` or `running` job is skipped until the next
+  inserts the original's key and the rendition key of every `transcription_jobs` revision of the
+  recording (`recordings/{id}/r{revision}/listening.ogg`, deterministic) into `storage_deletions`,
+  so a rendition a failed ingestion or a reaped job never stored in the row is purged too; the
+  existing drain removes the objects and retries until the bucket lets go (deleting a key that
+  never existed is harmless). A recording with a `queued` or `running` job is skipped until the next
   run. Only the audio goes, the original and its listening rendition (the same personal audio):
   the other derived artefacts under `recordings/{id}/`, the transcript, summary, chat, markers and
   voiceprints stay. Deleting the recording already takes the rendition with the `recordings/{id}/`
   prefix. A retranscription replaces the rendition key: the ingestion queues the previous
   `listening_audio_key` into `storage_deletions` in the same transaction (when it is set and differs
   from the new one), so a previous revision's rendition never outlives the purge even when the cleanup
-  after the commit failed. Objects already left behind by a failed cleanup before this rule are not
-  swept by the purge.
+  after the commit failed. The weekly `reconcile_storage` queues every `recordings/{id}/r{n}/listening.ogg`
+  object older than 24 h of a recording whose `audio_deleted_at` is set (a purged recording keeps no
+  rendition), so copies left behind before the rule are swept; a recording whose audio is retained
+  is never matched, and no other artefact under `recordings/{id}/` is touched.
 - **A recording without audio** is the single state `audio_deleted_at IS NOT NULL`, exposed as
   `Recording.audio_deleted_at`. Both audio routes (`GET /recordings/{id}/audio` and the signed
   media URL), for either variant, answer `410` with code `audio_deleted`, and
