@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { placeMarkers, type Marker } from './markers'
@@ -32,23 +32,36 @@ function Segments({
   const [follow, setFollow] = useState(true)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [splittingId, setSplittingId] = useState<string | null>(null)
-  // Opening another segment while the correction has unsaved text waits for the answer here.
+  // Opening another segment while the correction has unsaved text waits for the answer here. `dirty` and
+  // `editingId` are read through refs: a callback that changed with them would render every memoized row.
   const [dirty, setDirty] = useState(false)
   const [pendingId, setPendingId] = useState<string | null>(null)
+  const dirtyRef = useRef(false)
+  const editingRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    editingRef.current = editingId
+  }, [editingId])
   const setDirtyState = useCallback(
     (value: boolean) => {
+      dirtyRef.current = value
       setDirty(value)
       onDirtyChange(value)
     },
     [onDirtyChange],
   )
-  const requestEdit = useCallback(
-    (segmentId: string | null) => {
-      if (segmentId !== null && dirty && segmentId !== editingId) setPendingId(segmentId)
-      else setEditingId(segmentId)
-    },
-    [dirty, editingId],
-  )
+  const requestEdit = useCallback((segmentId: string) => {
+    if (dirtyRef.current && segmentId !== editingRef.current) setPendingId(segmentId)
+    else setEditingId(segmentId)
+  }, [])
+  // A save in flight that lands while the dialog is open: nothing is lost any more, so the switch goes on.
+  if (!dirty && pendingId !== null) {
+    setEditingId(pendingId)
+    setPendingId(null)
+  }
+  // A slow save of one segment never closes the editor the person opened meanwhile.
+  const closeEdit = useCallback((segmentId: string) => {
+    setEditingId((current) => (current === segmentId ? null : current))
+  }, [])
   const { segments, speakers } = transcript
   // Only changing the active segment renders the list; a tick that does not change it never reaches here.
   const active = usePlaybackSelect((ms) => findSegmentAt(segments, ms))
@@ -116,6 +129,7 @@ function Segments({
               recordingId={recordingId}
               onSeek={seek}
               onEdit={requestEdit}
+              onCloseEdit={closeEdit}
               onSplit={setSplittingId}
               onDirtyChange={setDirtyState}
             />
@@ -169,6 +183,10 @@ export function TranscriptDisclosure({
   // The correction being typed in an open segment; `Segments` unmounts on collapsing, so the flag lives here.
   const [dirty, setDirty] = useState(false)
   const [confirmCollapse, setConfirmCollapse] = useState(false)
+  // A save in flight that lands while the collapse dialog is open: nothing is lost any more, so it collapses.
+  useEffect(() => {
+    if (!dirty && confirmCollapse) onOpenChange(false)
+  }, [dirty, confirmCollapse, onOpenChange])
   const leaveDialog = useLeaveGuard(open && dirty, {
     title: t('segment.discardTitle'),
     message: <p>{t('segment.discardText')}</p>,
@@ -183,10 +201,9 @@ export function TranscriptDisclosure({
     >
       <summary
         onClick={(event) => {
-          if (open && dirty) {
-            event.preventDefault()
-            setConfirmCollapse(true)
-          }
+          // Any click starts over: a collapse asked before and settled by a save must not come back.
+          setConfirmCollapse(open && dirty)
+          if (open && dirty) event.preventDefault()
         }}
       >
         {t('disclosure.title')}
@@ -207,7 +224,7 @@ export function TranscriptDisclosure({
           <Segments transcript={transcript} markers={markers} recordingId={recordingId} anchorMs={anchorMs} onDirtyChange={setDirty} />
         </div>
       )}
-      {confirmCollapse && (
+      {confirmCollapse && dirty && (
         <ConfirmDialog
           title={t('segment.discardTitle')}
           confirmLabel={t('editor.discard')}

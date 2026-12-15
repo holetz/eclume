@@ -35,7 +35,7 @@ from eclume_worker import __version__
 from eclume_worker.config import DEFAULT_QUEUE
 from eclume_worker.listening import CONTENT_TYPE, render
 from eclume_worker.preprocess import PreprocessError, PreprocessResult, preprocess
-from eclume_worker.progress import ProgressReporter, overall_pct, progress_key
+from eclume_worker.progress import PROGRESS_REFRESH_SECONDS, ProgressReporter, overall_pct, progress_key
 from eclume_worker.secrets import SecretError, open_secret
 from eclume_worker.storage import ArtifactStore, embeddings_key, listening_key, sha256_file, transcript_key
 from eclume_worker.transcript import build_embeddings, build_transcript
@@ -366,21 +366,30 @@ def _asr(run: Callable[..., EngineResult], paths: list[Path], options: EngineOpt
 
 
 def _thread_progress(
-    reporter: ProgressReporter, loop: asyncio.AbstractEventLoop, stop: threading.Event
+    reporter: ProgressReporter,
+    loop: asyncio.AbstractEventLoop,
+    stop: threading.Event,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[Callable[[str, float], None], list[Any]]:
-    """Callback for the engine thread: schedule on the loop only when the overall `pct` changes.
+    """Callback for the engine thread: schedule on the loop when the overall `pct` changes.
+
+    An identical mark is forwarded again once `PROGRESS_REFRESH_SECONDS` have passed, so the reporter
+    refreshes `updated_at` for an engine stuck on one value; the reporter keeps its own throttle.
 
     With cancellation requested, raise `JobCancelledError` in the engine thread, on the next batch.
     """
     futures: list[Any] = []
     last: list[tuple[str, int]] = []
+    forwarded_at: list[float] = []
 
     def progress(stage: str, stage_pct: float) -> None:
         _checkpoint(stop)
         mark = (stage, overall_pct(stage, stage_pct))
-        if last and last[-1] == mark:
+        now = clock()
+        if last and last[-1] == mark and now - forwarded_at[-1] < PROGRESS_REFRESH_SECONDS:
             return
-        last.append(mark)
+        last[:] = [mark]
+        forwarded_at[:] = [now]
         futures.append(asyncio.run_coroutine_threadsafe(reporter.report(stage, stage_pct), loop))
 
     return progress, futures
