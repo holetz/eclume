@@ -44,7 +44,8 @@ log = logging.getLogger("eclume_server.splits")
 
 # Each part keeps at least this much audio.
 MIN_PART_MS = 30_000
-# An open split older than this belongs to a dead worker: the next request fails it and starts over.
+# An open split older than this belongs to a dead worker: the next request, at the same cut point or
+# another, fails it and starts over.
 STALE_AFTER = timedelta(minutes=30)
 OPEN_STATES = ("queued", "running")
 SPLITTABLE = ("transcribed", "failed")
