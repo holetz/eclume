@@ -88,7 +88,10 @@ async def startup(ctx: dict[str, Any]) -> None:
     """Set up the log, S3, the engine, the idle unload and the heartbeat."""
     configure_logs()
     # Before the dictation task and the first job: what is left under `work_dir` belongs to a dead process.
-    await asyncio.to_thread(sweep_orphans, CONFIG.work_dir)
+    try:
+        await asyncio.to_thread(sweep_orphans, CONFIG.work_dir)
+    except OSError:
+        logger.exception("the sweep of %s failed; starting without it", CONFIG.work_dir)
     ctx["config"] = CONFIG
     ctx["store"] = ArtifactStore.from_config(CONFIG)
     ctx["engines"] = registry = EngineRegistry(CONFIG)

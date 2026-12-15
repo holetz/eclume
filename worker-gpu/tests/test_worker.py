@@ -116,7 +116,7 @@ def test_idle_recycle_is_on_and_turns_off_through_the_environment():
 
 def test_startup_sweeps_the_job_directories_a_dead_process_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     work = tmp_path / "work"
-    leftover = work / "rec-abc123"
+    leftover = work / "01928f3a-1c00-7a00-8000-000000000401-abc123xy"
     leftover.mkdir(parents=True)
     (leftover / "source.ogg").write_bytes(b"audio of a deleted recording")
     bystander = work / "notes.txt"
@@ -141,3 +141,28 @@ def test_startup_sweeps_the_job_directories_a_dead_process_left(tmp_path: Path, 
     asyncio.run(run())
     assert not leftover.exists()
     assert bystander.read_text() == "not a job directory"
+
+
+def test_startup_goes_on_when_the_sweep_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def boom(_root: Path) -> list[Path]:
+        raise PermissionError("work dir is read-only")
+
+    async def forever(*_args: object, **_kwargs: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "CONFIG", WorkerConfig(work_dir=tmp_path / "work"))
+    monkeypatch.setattr(worker, "sweep_orphans", boom)
+    monkeypatch.setattr(worker.ArtifactStore, "from_config", staticmethod(lambda _config: object()))
+    monkeypatch.setattr(worker, "EngineRegistry", lambda _config: object())
+    monkeypatch.setattr(worker, "idle_unloader", forever)
+    monkeypatch.setattr(worker, "heartbeat_loop", forever)
+    monkeypatch.setattr(worker, "serve_dictations", forever)
+    ctx: dict = {"redis": object()}
+
+    async def run() -> None:
+        await worker.startup(ctx)
+        for name in ("idle_task", "heartbeat_task", "dictation_task"):
+            ctx[name].cancel()
+
+    asyncio.run(run())
+    assert "engines" in ctx
