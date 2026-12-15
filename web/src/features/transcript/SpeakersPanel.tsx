@@ -60,7 +60,7 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
 
 function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['segments']; speakerId: string; name: string }) {
   const { t } = useTranslation('transcript')
-  const { clock, seek, toggle, playing, onSeek } = usePlayback()
+  const { clock, seek, toggle, playing, onSeek, error } = usePlayback()
   const sample = pickSample(segments, speakerId)
   const startMs = sample?.startMs ?? 0
   const endMs = sample?.endMs ?? 0
@@ -70,11 +70,16 @@ function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['se
   const sounding = Boolean(sample) && requested && playing && inside
 
   // A pause, or a seek made by anyone else, ends the request.
+  // A stop the provider makes after an audio failure is not a pause: the request survives it and Retry.
+  const failed = useRef(false)
+  useEffect(() => {
+    failed.current = error !== null
+  }, [error])
   const wasPlaying = useRef(false)
   useEffect(() => {
     if (playing) {
       wasPlaying.current = true
-    } else if (wasPlaying.current) {
+    } else if (wasPlaying.current && !failed.current) {
       wasPlaying.current = false
       setRequested(false)
     }

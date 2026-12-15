@@ -72,6 +72,24 @@ describe('speaker sample', () => {
     expect(audio.pause).not.toHaveBeenCalled()
   })
 
+  it('a sample resumed with Retry after two audio errors still stops at its end', async () => {
+    const { region, audio, play, at } = await open()
+    fireEvent.loadedMetadata(audio)
+    await userEvent.click(within(region).getByRole('button', { name: FIRST_SAMPLE }))
+    play()
+    at(55)
+    fireEvent.error(audio)
+    audio.currentTime = 55
+    fireEvent.error(audio)
+    await userEvent.click(await screen.findByRole('button', { name: 'Tentar de novo' }))
+    audio.currentTime = 55
+    fireEvent.loadedMetadata(audio)
+    play()
+    vi.mocked(audio.pause).mockClear()
+    at(61)
+    expect(audio.pause).toHaveBeenCalledTimes(1)
+  })
+
   it('seeking elsewhere ends the request, and the new sample stops only at its own end', async () => {
     const { region, audio, play, at } = await open()
     await userEvent.click(within(region).getByRole('button', { name: FIRST_SAMPLE }))
