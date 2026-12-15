@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Audio retention: the listening copy of a recording whose transcription failed (or whose job was reaped) after the
+  copy was uploaded is now deleted with the audio, every revision's copy included, and the weekly storage
+  reconciliation removes the ones earlier failures left behind for recordings whose audio was already purged (#664).
 - A recording split whose cut died (Redis failed at the enqueue, or the worker was killed) can be asked again at the
   same cut point: a split stalled for over 30 minutes is now failed and replaced by a new one instead of being returned
   forever (#663).

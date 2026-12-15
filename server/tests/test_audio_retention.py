@@ -266,3 +266,48 @@ def test_purge_after_a_retranscription_leaves_no_rendition_behind(
     assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
     drain_storage(services.settings)
     assert [key for key in _keys(services, f"recordings/{rid}/") if key.endswith("/listening.ogg")] == []
+
+
+def test_purge_after_a_failed_ingestion_leaves_no_rendition_behind(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = upload_file(owner, audio_bytes(4605))
+    rid = recording["id"]
+    # The worker uploaded the rendition, then the job was failed (the reaper) before the ingestion.
+    run_gpu(services.settings)
+    _sql(services, "UPDATE transcription_jobs SET state = 'failed' WHERE recording_id = :r", r=rid)
+    run_cpu(services.settings)
+    stranded = f"recordings/{rid}/r1/listening.ogg"
+    assert _listening_key(services, rid) is None
+    assert _object_count(services, stranded) == 1
+
+    owner.patch(URL, json={"days": 1})
+    assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
+    assert _queued(services, stranded) == {stranded}
+    drain_storage(services.settings)
+    assert _keys(services, f"recordings/{rid}/r1/listening") == []
+
+
+def test_a_retained_recording_keeps_its_rendition_when_a_later_revision_failed(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = transcribed(owner, services.settings)
+    rid = recording["id"]
+    current = _listening_key(services, rid)
+    assert current is not None
+    assert owner.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    run_gpu(services.settings)
+    _sql(services, "UPDATE transcription_jobs SET state = 'failed' WHERE recording_id = :r AND revision = 2", r=rid)
+    run_cpu(services.settings)
+    # Not due: the purge leaves everything in place.
+    assert _purge(services, datetime.now(UTC)) == 0
+    drain_storage(services.settings)
+    assert _listening_key(services, rid) == current
+    assert _object_count(services, current) == 1
+
+    owner.patch(URL, json={"days": 1})
+    assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
+    drain_storage(services.settings)
+    assert [key for key in _keys(services, f"recordings/{rid}/") if key.endswith("/listening.ogg")] == []
