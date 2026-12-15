@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -154,6 +155,99 @@ def test_a_split_near_the_stale_limit_is_not_cut_twice(
     assert again.status_code == 200
     assert again.json()["id"] == running["id"]
     assert queue.zscore("eclume:default", f"split:{running['id']}") is None
+
+
+def test_a_running_split_is_not_stale_inside_its_own_timeout(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    """Staleness runs from `started_at`: a split that waited in the queue is not replaced while it works."""
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    running = _split(api, recording["id"]).json()
+    _sql(
+        services,
+        "UPDATE recording_splits SET state = 'running', started_at = now() - interval '2 minutes',"
+        " created_at = now() - interval '31 minutes' WHERE id = :id",
+        id=running["id"],
+    )
+    same = _split(api, recording["id"])
+    assert (same.status_code, same.json()["id"]) == (200, running["id"])
+    other = _split(api, recording["id"], AT_MS + 1000)
+    assert (other.status_code, other.json()["code"]) == (409, "split_in_progress")
+
+
+def test_a_running_split_whose_worker_died_is_replaced(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    running = _split(api, recording["id"]).json()
+    _sql(
+        services,
+        "UPDATE recording_splits SET state = 'running', started_at = now() - interval '31 minutes',"
+        " created_at = now() - interval '40 minutes' WHERE id = :id",
+        id=running["id"],
+    )
+    again = _split(api, recording["id"])
+    assert again.status_code == 202
+    assert again.json()["id"] != running["id"]
+    assert api.get(f"/api/v1/recording-splits/{running['id']}").json()["state"] == "failed"
+
+
+class _ReplacedMidUploadStorage(Storage):
+    """Runs `hook` (in a thread) right after the first part is uploaded, as if time passed during the upload."""
+
+    def __init__(self, settings: Settings, hook: Callable[[], None]) -> None:
+        super().__init__(settings)
+        self.hook = hook
+        self.uploaded: list[str] = []
+
+    async def upload_from(self, path: Path, key: str, content_type: str) -> None:
+        await super().upload_from(path, key, content_type)
+        self.uploaded.append(key)
+        if len(self.uploaded) == 1:
+            await asyncio.to_thread(self.hook)
+
+
+@pytest.mark.parametrize("same_point", [True, False])
+def test_a_split_replaced_while_running_does_not_commit(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, *, same_point: bool
+):
+    account = make_user()
+    api = as_user(account)
+    recording = _settled(services, api)
+    first = _split(api, recording["id"]).json()
+    second: dict[str, Any] = {}
+
+    def replace() -> None:
+        _sql(
+            services,
+            "UPDATE recording_splits SET started_at = now() - interval '31 minutes',"
+            " created_at = now() - interval '40 minutes' WHERE id = :id",
+            id=first["id"],
+        )
+        response = _split(api, recording["id"], AT_MS if same_point else AT_MS + 1000)
+        assert response.status_code == 202, response.text
+        second.update(response.json())
+
+    async def go() -> str:
+        engine = make_engine(services.settings.database_url)
+        storage = _ReplacedMidUploadStorage(services.settings, replace)
+        try:
+            return await run_split(engine, storage, AsyncMock(), first["id"], fake_cut)
+        finally:
+            await engine.dispose()
+
+    assert run(go()) == "replaced"
+    old = api.get(f"/api/v1/recording-splits/{first['id']}").json()
+    assert (old["state"], old["recording_ids"]) == ("failed", [])
+    parts = _sql(services, "SELECT part_ids FROM recording_splits WHERE id = :id", id=first["id"])[0][0]
+    assert not any(_exists(services, audio_key(account.user_id, part)) for part in parts)
+    assert api.get(f"/api/v1/recordings/{recording['id']}").json()["status"] == "transcribed"
+    run_cpu(services.settings)
+    done = api.get(f"/api/v1/recording-splits/{second['id']}").json()
+    assert (done["state"], done["error"]) == ("done", None)
+    assert len(done["recording_ids"]) == 2
 
 
 def test_busy_recording_is_409(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):

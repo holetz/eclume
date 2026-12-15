@@ -465,8 +465,9 @@ meetings recorded back to back or a recording left running; contract in
 
 - **Request, under the recording's lock.** `request_split` takes `lock_recording` and checks, in
   order: an open split of the recording (the same point and `discard_after` answer it with 200,
-  another point is 409 `split_in_progress`, and one open for more than 30 minutes is failed with
-  `storage_failed` and replaced); the status (`transcribed` or `failed` with no queued or running
+  another point is 409 `split_in_progress`, and one silent for more than 30 minutes, counted from
+  `started_at` once running and from `created_at` while queued, is failed with `storage_failed` and
+  replaced); the status (`transcribed` or `failed` with no queued or running
   job, else 409 `recording_busy`); the audio (`audio_deleted_at` → 409 `audio_deleted`); and the
   duration (unknown, or under 30 s on either side → 422 on `at_ms`). The scopes are
   `recordings:write` and `recordings:delete`, since the original is deleted.
@@ -496,7 +497,9 @@ meetings recorded back to back or a recording left running; contract in
   30-minute stale rule of the request is the backstop: it applies to any request, at the same
   point or another, so a stale open split is failed and replaced by a new, enqueued one, while a
   fresh one at the same point is returned unchanged (200, never enqueued a second time, so it
-  is not cut twice).
+  is not cut twice). The commit also locks the split row and only goes on while it is still
+  `running`: a worker whose split was replaced meanwhile deletes its parts and ends `replaced`,
+  never `done`.
 - **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
   collections (with their origin), metadata and capture are copied. `recorded_at` is the
   original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and
