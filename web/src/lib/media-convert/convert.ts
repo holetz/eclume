@@ -3,6 +3,7 @@ import { assertSecureContext, checkEnvironment } from './environment'
 import { MediaConvertError, toMediaConvertError } from './errors'
 import { estimateOutputSize, normalizeBitrate } from './estimate'
 import { sha256Hex } from './hash'
+import { normalizeOggSerial } from './ogg-serial'
 import { ProgressTracker, type ProgressCallback } from './progress'
 
 export interface ConvertOptions {
@@ -69,7 +70,11 @@ export function createConverter(engines: Engines = defaultEngines, scope?: Scope
       // A new engine restarts the progress: the ratio is monotonic only within one attempt.
       const progress = new ProgressTracker(file.size, options.onProgress)
       try {
-        const blob = await engines[name]({ file, bitrate, signal: options.signal, progress })
+        const written = await engines[name]({ file, bitrate, signal: options.signal, progress })
+        // The muxer's random stream serial would give the same file a new hash on every conversion.
+        const blob = new Blob([normalizeOggSerial(new Uint8Array(await written.arrayBuffer()))], {
+          type: written.type,
+        })
         progress.complete()
         const subtle = (scope ?? globalThis).crypto?.subtle
         const [sha256, durationSec] = await Promise.all([
