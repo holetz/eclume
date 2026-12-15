@@ -39,6 +39,13 @@ if TYPE_CHECKING:
 PROPOSAL_TTL = timedelta(hours=24)
 RETRY_DEFER_S = 30
 MAX_RETRIES = 120
+# The longest a live action can stay open, counted from the confirmation: the reschedule chain
+# (`MAX_RETRIES` x `RETRY_DEFER_S` = 60 min) plus the arq tries (3 x the job timeout of 10 min, in
+# `worker.py`, which imports this module) plus a margin. Past it, nobody is going to finish the action.
+STALE_AFTER = timedelta(minutes=100)
+STALE_CODE = "action_stale"
+STALE_MESSAGE = "A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações."
+OPEN = ("queued", "running")
 FINAL = ("done", "failed", "cancelled", "expired")
 log = logging.getLogger(__name__)
 
@@ -237,7 +244,7 @@ async def actions_by_message(conn: AsyncConnection, message_ids: list[UUID]) -> 
     """The proposals of each reply, in order."""
     if not message_ids:
         return {}
-    await expire_proposals(conn)
+    await _expire(conn)
     rows = (
         (await conn.execute(select(t.agent_actions).where(A.message_id.in_(message_ids)).order_by(A.created_at, A.id)))
         .mappings()
@@ -261,8 +268,22 @@ async def expire_proposals(conn: AsyncConnection) -> None:
     )
 
 
-async def _action(conn: AsyncConnection, action_id: UUID, *, lock: bool = False) -> Row:
+async def expire_stale_actions(conn: AsyncConnection) -> None:
+    """The owner's confirmed actions open for longer than `STALE_AFTER` (the job died or vanished) become `failed`."""
+    await conn.execute(
+        update(t.agent_actions)
+        .where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
+        .values(status="failed", error={"code": STALE_CODE, "message": STALE_MESSAGE}, finished_at=func.now())
+    )
+
+
+async def _expire(conn: AsyncConnection) -> None:
     await expire_proposals(conn)
+    await expire_stale_actions(conn)
+
+
+async def _action(conn: AsyncConnection, action_id: UUID, *, lock: bool = False) -> Row:
+    await _expire(conn)
     stmt = select(t.agent_actions).where(A.id == action_id)
     if lock:
         stmt = stmt.with_for_update()
@@ -279,7 +300,7 @@ async def read_action(conn: AsyncConnection, action_id: UUID) -> dict[str, Any]:
 
 async def list_actions(conn: AsyncConnection, cursor: str | None, limit: int) -> dict[str, Any]:
     """The audit log: the account's actions, from the most recent backwards."""
-    await expire_proposals(conn)
+    await _expire(conn)
     stmt = select(t.agent_actions).order_by(A.created_at.desc(), A.id.desc()).limit(limit + 1)
     if cursor:
         stmt = stmt.where(tuple_(A.created_at, A.id) < decode_cursor(cursor))
@@ -367,8 +388,14 @@ class _Retry(Exception):  # noqa: N818 — internal signal, not an error
     """The open summaries are at the ceiling: the job comes back in `RETRY_DEFER_S`."""
 
 
+class _Abandoned(Exception):  # noqa: N818 — internal signal, not an error
+    """The action was failed (stale) while the job ran: the target's operation rolls back and the job stops."""
+
+
 async def _record(conn: AsyncConnection, action_id: UUID, rid: str, outcome: dict[str, Any]) -> None:
-    current = (await conn.execute(select(A.results).where(A.id == action_id).with_for_update())).scalar_one()
+    status, current = (await conn.execute(select(A.status, A.results).where(A.id == action_id).with_for_update())).one()
+    if status not in OPEN:
+        raise _Abandoned
     await conn.execute(update(t.agent_actions).where(A.id == action_id).values(results={**current, rid: outcome}))
 
 
@@ -433,10 +460,14 @@ async def _one(ctx: dict[str, Any], owner_id: UUID, row: Row, rid: str) -> bool:
 
 async def _finish(engine: AsyncEngine, owner_id: UUID, action_id: UUID, **values: Any) -> None:  # noqa: ANN401
     async with user_tx(engine, owner_id) as conn:
-        await conn.execute(update(t.agent_actions).where(A.id == action_id).values(**values, finished_at=func.now()))
+        await conn.execute(
+            update(t.agent_actions)
+            .where(and_(A.id == action_id, A.status.in_(OPEN)))
+            .values(**values, finished_at=func.now())
+        )
 
 
-async def run_agent_action_job(ctx: dict[str, Any], action_id: str, attempt: int = 0) -> str:
+async def run_agent_action_job(ctx: dict[str, Any], action_id: str, attempt: int = 0) -> str:  # noqa: PLR0911 — one outcome per return
     """The `agent_action` job: executes the confirmed action, target by target, until `done`."""
     engine: AsyncEngine = ctx["engine"]
     aid = UUID(action_id)
@@ -470,6 +501,8 @@ async def run_agent_action_job(ctx: dict[str, Any], action_id: str, attempt: int
                     for other in rest:
                         await _record(conn, aid, other, skipped)
                 break
+    except _Abandoned:
+        return "abandonada: a ação já falhou por tempo"
     except _Retry:
         if attempt >= MAX_RETRIES:
             error = {"code": "rate_limited", "message": "Os resumos em aberto não liberaram a tempo."}
