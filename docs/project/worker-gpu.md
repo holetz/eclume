@@ -449,7 +449,7 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
 | `ECLUME_KEEP_ASR_RESIDENT` | `1` | keeps the ASR loaded between steps and between jobs; `0` goes back to one model at a time |
 | `ECLUME_RESIDENT_MIN_FREE_MB` | `2500` | minimum free VRAM, with the ASR loaded, for it to stay when loading the aligner or pyannote |
 | `ECLUME_JOB_TIMEOUT_SECONDS` | `21600` | limit of a job (6 h) |
-| `ECLUME_WORK_DIR` | `/tmp/eclume-work` | where the audio is downloaded; cleaned at the end of the job, and at startup the worker removes the job directories a killed process left (a directory a live process holds a lock on is never touched, so two workers may share it) |
+| `ECLUME_WORK_DIR` | `/tmp/eclume-work` | where the audio is downloaded; cleaned at the end of the job, and at startup the worker removes the job directories a killed process left (only the ones it created: marked `.eclume-workdir` or named like its own; a directory a live process holds a lock on is never touched, so two workers may share it; a failing sweep is logged and the worker starts anyway) |
 | `HF_TOKEN`, `ECLUME_HF_TOKEN_FILE` | —, `/run/secrets/hf_token` | Hugging Face token (the platform's, arriving in the job, wins) |
 | `ECLUME_ENCRYPTION_KEY`, `ECLUME_SECRET_KEY` | — | the same as the server's: open the HF token that arrives encrypted in the job |
 | `ECLUME_REMOTE_BASE_URL`, `ECLUME_REMOTE_API_KEY`, `ECLUME_REMOTE_MODEL` | — | `openai-compatible` engine (speaches) |
