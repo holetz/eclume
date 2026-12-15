@@ -539,6 +539,13 @@ moves down; below 56rem, the fields too):
   player shows the toggle "Áudio realçado" beside the speed (`aria-pressed`, on for the rendition,
   the explanation in `title`) only when the rendition exists; without it, the original plays and
   there is no toggle.
+  **A reload keeps the instant it first held** (holetz/eclume#657): `renew()` and `setVariant()` take
+  `audio.currentTime` only when no resume is pending, because the changed `src` has already reset it to 0
+  before its metadata loads; a second renewal (Retry) or a second variant switch in that window keeps the
+  first instant, and a `seek` made meanwhile replaces it. **A speaker sample stops only a sample the person
+  asked for**: `SpeakerSample` marks its own request on the button; a pause, or any other seek (the context's
+  `onSeek(listener)`, called before the clock moves), ends it, and normal playback crossing a sample window
+  never pauses.
   **The instant does not go through the context**: it stays in a store (`PlaybackClock`, written on `timeupdate`
   and on `seek`), read by `usePlaybackTime()` (the player) or by `usePlaybackSelect(seletor)`, which only
   renders when the selected primitive value changes (the active segment). The context carries duration,

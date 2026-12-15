@@ -74,10 +74,22 @@ export function PlaybackProvider({
     if (startMs !== null && audioRef.current) audioRef.current.currentTime = startMs / 1000
   }, [startMs])
 
+  const seekListeners = useRef(new Set<() => void>())
+  const onSeek = useCallback((listener: () => void) => {
+    seekListeners.current.add(listener)
+    return () => {
+      seekListeners.current.delete(listener)
+    }
+  }, [])
+
   const seek = useCallback((ms: number, play = false) => {
     const audio = audioRef.current
+    // Before the clock moves: whoever stops on a time of its own must not read the jump as reaching it.
+    for (const listener of [...seekListeners.current]) listener()
     // The player shows the sought instant before the audio loads.
     clock.set(ms)
+    // A seek made while a reload is pending wins over the instant it would resume.
+    if (resumeAt.current !== null) resumeAt.current = ms
     if (!audio) return
     audio.currentTime = ms / 1000
     if (play) {
@@ -94,11 +106,20 @@ export function PlaybackProvider({
     else audio.pause()
   }, [])
 
-  const renew = useCallback(() => {
+  /**
+   * Keeps the instant to resume at. Before the new `src` loads its metadata, `currentTime` has already been
+   * reset to 0, so a reload still pending keeps the instant it already holds.
+   */
+  const holdInstant = useCallback(() => {
+    if (resumeAt.current !== null) return
     const audio = audioRef.current
     resumeAt.current = audio ? audio.currentTime * 1000 : null
-    setRenewal((count) => count + 1)
   }, [])
+
+  const renew = useCallback(() => {
+    holdInstant()
+    setRenewal((count) => count + 1)
+  }, [holdInstant])
 
   const setVariant = useCallback(
     (next: PlaybackVariant) => {
@@ -106,12 +127,11 @@ export function PlaybackProvider({
       writeStored(STORAGE_KEYS.playbackVariant, next)
       // The new `src` loads from scratch: its metadata resumes the instant, the speed and the play state,
       // like the renewal, but without spending the automatic one.
-      const audio = audioRef.current
-      resumeAt.current = audio ? audio.currentTime * 1000 : null
+      holdInstant()
       wantsPlay.current = playing
       setChosen(next)
     },
-    [listening, variant, playing],
+    [listening, variant, playing, holdInstant],
   )
 
   const retry = useCallback(() => {
@@ -157,8 +177,9 @@ export function PlaybackProvider({
       listening,
       variant,
       setVariant,
+      onSeek,
     }),
-    [clock, loadedMs, durationMs, playing, rate, seek, toggle, cycleRate, error, retry, listening, variant, setVariant],
+    [clock, loadedMs, durationMs, playing, rate, seek, toggle, cycleRate, error, retry, listening, variant, setVariant, onSeek],
   )
 
   return (
