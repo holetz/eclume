@@ -190,6 +190,77 @@ describe('import queue', () => {
     expect(vi.mocked(runUpload).mock.calls[1][1]?.uploadId).toBeUndefined()
   })
 
+  async function addLate(result: { current: ReturnType<typeof useImportQueue> }, name: string) {
+    const before = result.current.items.length
+    act(() => result.current.add([new File(['c'], name, { lastModified: MODIFIED.getTime() })]))
+    await waitFor(() => expect(result.current.items).toHaveLength(before + 1))
+    await waitFor(() => expect(result.current.items[before].state.kind).toBe('ready'))
+  }
+
+  it('does not upload a file added while another one runs until Send confirms it', async () => {
+    const { result } = await ready()
+    act(() => result.current.remove(result.current.items[1].id))
+    const first = deferred<ReturnType<typeof converted>>()
+    vi.mocked(convertAudio).mockImplementationOnce(() => first.promise).mockResolvedValue(converted('late'))
+    vi.mocked(runUpload).mockResolvedValue({ recordingId: 'rec-1', deduplicated: false })
+
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('converting'))
+    await addLate(result, 'tarde.m4a')
+
+    await act(async () => first.resolve(converted('m4a')))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('done'))
+    expect(result.current.items[1].state.kind).toBe('ready')
+    expect(convertAudio).toHaveBeenCalledTimes(1)
+    expect(runUpload).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[1].state.kind).toBe('done'))
+    expect(runUpload).toHaveBeenCalledTimes(2)
+  })
+
+  it('a Send during a running import queues the files that are ready at that moment', async () => {
+    const { result } = await ready()
+    act(() => result.current.remove(result.current.items[1].id))
+    const first = deferred<ReturnType<typeof converted>>()
+    vi.mocked(convertAudio).mockImplementationOnce(() => first.promise).mockResolvedValue(converted('late'))
+    vi.mocked(runUpload).mockResolvedValue({ recordingId: 'rec-1', deduplicated: false })
+
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('converting'))
+    await addLate(result, 'tarde.m4a')
+    act(() => result.current.send())
+    await addLate(result, 'depois.m4a')
+
+    await act(async () => first.resolve(converted('m4a')))
+    await waitFor(() => expect(result.current.items[1].state.kind).toBe('done'))
+    expect(result.current.items[0].state.kind).toBe('done')
+    expect(result.current.items[2].state.kind).toBe('ready')
+    expect(runUpload).toHaveBeenCalledTimes(2)
+  })
+
+  it('retrying a failed file does not send the other files that are ready', async () => {
+    const { result } = await ready()
+    act(() => result.current.remove(result.current.items[1].id))
+    vi.mocked(convertAudio).mockResolvedValue(converted('m4a'))
+    vi.mocked(runUpload)
+      .mockImplementationOnce(async (_, options?: UploadOptions) => {
+        options?.onCreated?.('upload-3')
+        throw new UploadError('part_failed', 'A parte 2 falhou.')
+      })
+      .mockResolvedValueOnce({ recordingId: 'rec-1', deduplicated: false })
+
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    await addLate(result, 'sem-enviar.m4a')
+
+    act(() => result.current.retry(result.current.items[0].id))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('done'))
+    expect(result.current.items[1].state.kind).toBe('ready')
+    expect(runUpload).toHaveBeenCalledTimes(2)
+    expect(convertAudio).toHaveBeenCalledTimes(1)
+  })
+
   it('does not remove from the queue the file that is uploading', async () => {
     const { result } = await ready()
     vi.mocked(convertAudio).mockResolvedValue(converted('m4a'))
