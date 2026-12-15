@@ -577,6 +577,11 @@ meetings recorded back to back or a recording left running; contract in
   object older than 24 h of a recording whose `audio_deleted_at` is set (a purged recording keeps no
   rendition), so copies left behind before the rule are swept; a recording whose audio is retained
   is never matched, and no other artefact under `recordings/{id}/` is touched.
+  A rendition a late worker uploads after the purge is queued at once: an ingestion or a failure
+  message that finds no open job for a recording with `audio_deleted_at` set inserts that revision's
+  `listening.ogg` into `storage_deletions`, so the weekly pass is only the backstop. The purge reads
+  the open job in a statement of its own after it holds the row lock, so a retranscription that
+  committed while it waited is honoured.
 - **A recording without audio** is the single state `audio_deleted_at IS NOT NULL`, exposed as
   `Recording.audio_deleted_at`. Both audio routes (`GET /recordings/{id}/audio` and the signed
   media URL), for either variant, answer `410` with code `audio_deleted`, and

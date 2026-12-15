@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -10,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from eclume_server.audio_retention import effective_days, purge_due_audio
-from eclume_server.db.session import make_engine
+from eclume_server.db.session import make_engine, system_tx
 from eclume_server.storage import Storage
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import drain_storage, run_cpu, run_gpu, transcribed
@@ -311,3 +312,62 @@ def test_a_retained_recording_keeps_its_rendition_when_a_later_revision_failed(
     assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
     drain_storage(services.settings)
     assert [key for key in _keys(services, f"recordings/{rid}/") if key.endswith("/listening.ogg")] == []
+
+
+def test_a_listening_copy_uploaded_after_the_purge_is_queued_at_once(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = upload_file(owner, audio_bytes(4606))
+    rid = recording["id"]
+    late = f"recordings/{rid}/r1/listening.ogg"
+    run_gpu(services.settings)
+    _sql(services, "UPDATE transcription_jobs SET state = 'failed' WHERE recording_id = :r", r=rid)
+    owner.patch(URL, json={"days": 1})
+    assert _purge(services, datetime.now(UTC) + timedelta(days=5)) >= 1
+    drain_storage(services.settings)
+    assert _object_count(services, late) == 0
+    # The worker's upload lands after the purge; its ingestion is then obsolete.
+    services.s3().put_object(Bucket=services.settings.s3_bucket, Key=late, Body=b"late")
+    run_cpu(services.settings)
+    assert _listening_key(services, rid) is None
+    assert _queued(services, late) == {late}
+    drain_storage(services.settings)
+    assert _object_count(services, late) == 0
+
+
+def test_a_purge_waiting_for_the_lock_honours_a_job_committed_meanwhile(
+    make_user: Callable[..., Account], as_user: Callable[[Account], Api], services: Services
+):
+    owner = as_user(make_user())
+    recording = transcribed(owner, services.settings)
+    rid = recording["id"]
+    owner.patch(URL, json={"days": 1})
+
+    async def go() -> int:
+        engine = make_engine(services.settings.database_url)
+        try:
+            async with system_tx(engine) as holder:
+                await holder.execute(text("SELECT 1 FROM recordings WHERE id = :r FOR UPDATE"), {"r": rid})
+                purge = asyncio.create_task(purge_due_audio(engine, datetime.now(UTC) + timedelta(days=5)))
+                # The purge selected its candidate and now waits for the row lock.
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    waiting = await holder.execute(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE OF r%'"
+                        )
+                    )
+                    if waiting.scalar_one():
+                        break
+                await holder.execute(
+                    text("UPDATE transcription_jobs SET state = 'queued' WHERE recording_id = :r"), {"r": rid}
+                )
+            return await purge
+        finally:
+            await engine.dispose()
+
+    assert run(go()) == 0
+    assert _audio_key(services, rid) is not None
+    assert _listening_key(services, rid) is not None
+    assert _queued(services, f"recordings/{rid}/r1/listening.ogg") == set()

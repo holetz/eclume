@@ -34,21 +34,26 @@ MIN_DAYS = 1
 MAX_DAYS = 3650
 PURGE_BATCH = 200
 
-# A recording is due when it is older than the account's effective window and no transcription job
-# is queued or running (the job reads the audio). The same predicate re-runs under the row lock.
+# A recording is due when it is older than the account's effective window. It is also picked only
+# while no transcription job is queued or running (the job reads the audio), but that check is not
+# part of the lock statement: under READ COMMITTED a statement that waited for the row lock keeps its
+# old snapshot for the subquery, so the open job is read again after the lock (`_OPEN_JOB`).
 _DUE = """
     r.audio_key IS NOT NULL
     AND u.audio_retention_days IS NOT NULL
     AND r.created_at < CAST(:now AS timestamptz) - make_interval(
         days => LEAST(u.audio_retention_days, COALESCE((p.retention ->> 'audio_max_days')::int, u.audio_retention_days))
     )
-    AND NOT EXISTS (
-        SELECT 1 FROM transcription_jobs j WHERE j.recording_id = r.id AND j.state IN ('queued', 'running')
-    )
 """
+_NO_OPEN_JOB = (
+    "NOT EXISTS (SELECT 1 FROM transcription_jobs j WHERE j.recording_id = r.id AND j.state IN ('queued', 'running'))"
+)
 _FROM = "FROM recordings r JOIN users u ON u.id = r.owner_id CROSS JOIN platform_settings p"
-_CANDIDATES = text(f"SELECT r.id {_FROM} WHERE {_DUE} ORDER BY r.created_at LIMIT :limit")
+_CANDIDATES = text(f"SELECT r.id {_FROM} WHERE {_DUE} AND {_NO_OPEN_JOB} ORDER BY r.created_at LIMIT :limit")
 _LOCK = text(f"SELECT r.audio_key, r.listening_audio_key {_FROM} WHERE r.id = :id AND {_DUE} FOR UPDATE OF r")
+_OPEN_JOB = text(
+    "SELECT EXISTS (SELECT 1 FROM transcription_jobs WHERE recording_id = :id AND state IN ('queued', 'running'))"
+)
 _REVISIONS = select(t.transcription_jobs.c.revision).where(t.transcription_jobs.c.recording_id == bindparam("id"))
 
 
@@ -80,6 +85,9 @@ async def _purge_one(engine: AsyncEngine, recording_id: UUID, now: datetime) -> 
     async with system_tx(engine) as conn:
         row = (await conn.execute(_LOCK, {"id": recording_id, "now": now})).first()
         if row is None:
+            return False
+        # A separate statement, after the lock: it sees a job a retranscription committed meanwhile.
+        if (await conn.execute(_OPEN_JOB, {"id": recording_id})).scalar_one():
             return False
         await conn.execute(
             update(t.recordings)
