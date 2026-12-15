@@ -17,6 +17,7 @@ import contextlib
 import fcntl
 import logging
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -25,6 +26,16 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 CLAIM_LOCK = ".claim.lock"
+MARKER = ".eclume-workdir"
+# Directories made before the marker: `<recording uuid>-<mkdtemp suffix>` and `eclume-dictation-<suffix>`.
+_LEGACY_NAME = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-|eclume-dictation-)[A-Za-z0-9_]{8}$"
+)
+
+
+def _is_ours(entry: Path) -> bool:
+    """The worker created it: the marker is inside, or the name is one its own `mkdtemp` produced."""
+    return (entry / MARKER).is_file() or bool(_LEGACY_NAME.match(entry.name))
 
 
 @dataclass
@@ -58,6 +69,7 @@ def claim_workdir(root: Path, prefix: str) -> WorkdirClaim:
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
+            (path / MARKER).touch()
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
@@ -67,13 +79,16 @@ def claim_workdir(root: Path, prefix: str) -> WorkdirClaim:
 
 
 def sweep_orphans(root: Path) -> list[Path]:
-    """Remove the directories under `root` that no live process holds; return them. Files are left alone."""
+    """Remove the job directories under `root` that no live process holds; return them.
+
+    Files and directories the worker did not create are left alone: `work_dir` may be shared.
+    """
     if not root.is_dir():
         return []
     removed: list[Path] = []
     with _claim_lock(root):
         for entry in sorted(root.iterdir()):
-            if entry.is_symlink() or not entry.is_dir():
+            if entry.is_symlink() or not entry.is_dir() or not _is_ours(entry):
                 continue
             try:
                 fd = os.open(entry, os.O_RDONLY | os.O_DIRECTORY)

@@ -20,7 +20,7 @@ def test_a_claimed_directory_survives_the_sweep_and_goes_when_released(tmp_path:
 
 
 def test_the_sweep_removes_unlocked_directories_and_nothing_else(tmp_path: Path):
-    orphan = tmp_path / "rec-dead"
+    orphan = tmp_path / "01928f3a-1c00-7a00-8000-000000000401-ab12_cd9"
     orphan.mkdir()
     (orphan / "audio.wav").write_bytes(b"x")
     stray = tmp_path / "keep.txt"
@@ -59,3 +59,23 @@ def test_a_directory_held_by_another_process_is_never_swept(tmp_path: Path):
         child.wait(timeout=30)
     # The holder exited without releasing: the kernel dropped its lock, so the directory is now an orphan.
     assert sweep_orphans(tmp_path) == [held]
+
+
+def test_the_sweep_leaves_a_directory_the_worker_did_not_create(tmp_path: Path):
+    unrelated = tmp_path / "unrelated-project"
+    unrelated.mkdir()
+    (unrelated / "data").write_text("someone else's")
+    assert sweep_orphans(tmp_path) == []
+    assert (unrelated / "data").read_text() == "someone else's"
+
+
+def test_the_sweep_removes_a_marked_directory_and_a_legacy_named_one(tmp_path: Path):
+    dead = claim_workdir(tmp_path, "rec-")
+    dead.path.joinpath("source").write_bytes(b"x")
+    # Simulate the death of the holder: drop the lock without removing the directory.
+    import os  # noqa: PLC0415
+
+    os.close(dead._fd)
+    legacy = tmp_path / "eclume-dictation-a1b2c3d4"
+    legacy.mkdir()
+    assert sorted(sweep_orphans(tmp_path)) == sorted([dead.path, legacy])
