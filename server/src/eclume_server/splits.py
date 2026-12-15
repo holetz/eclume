@@ -104,9 +104,10 @@ async def request_split(
         recording = await lock_recording(conn, recording_id)
         current = await _open_split(conn, recording_id)
         if current is not None:
-            if (current["at_ms"], current["discard_after"]) == (at_ms, discard_after):
+            fresh = current["created_at"] > datetime.now(UTC) - STALE_AFTER
+            if fresh and (current["at_ms"], current["discard_after"]) == (at_ms, discard_after):
                 return split_json(current), False
-            if current["created_at"] > datetime.now(UTC) - STALE_AFTER:
+            if fresh:
                 raise conflict("Another split of this recording is in progress.", "split_in_progress")
             await fail_split(conn, current["id"], STORAGE_FAILED, "The split stalled and was abandoned.")
         _check_limits(recording, at_ms)
