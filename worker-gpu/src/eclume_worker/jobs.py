@@ -22,8 +22,6 @@ import dataclasses
 import functools
 import hashlib
 import logging
-import shutil
-import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -41,6 +39,7 @@ from eclume_worker.progress import ProgressReporter, overall_pct, progress_key
 from eclume_worker.secrets import SecretError, open_secret
 from eclume_worker.storage import ArtifactStore, embeddings_key, listening_key, sha256_file, transcript_key
 from eclume_worker.transcript import build_embeddings, build_transcript
+from eclume_worker.workdirs import claim_workdir
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -402,8 +401,8 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             logger.info("recording %s (revision %s): cancelled before starting", recording_id, revision)
             return {"status": "cancelled"}
         watcher = asyncio.create_task(_watch_cancel(redis, cancel, stop, ctx.get("cancel_poll_s", CANCEL_POLL_S)))
-        config.work_dir.mkdir(parents=True, exist_ok=True)
-        workdir = Path(tempfile.mkdtemp(prefix=f"{recording_id}-", dir=config.work_dir))
+        claim = claim_workdir(config.work_dir, f"{recording_id}-")
+        workdir = claim.path
         reporter = ProgressReporter(redis, recording_id, revision)
         try:
             return await _run(ctx, recording_id, audio_key, dict(options or {}), workdir, reporter=reporter, stop=stop)
@@ -420,7 +419,7 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             # arq's timeout cancels this coroutine (a `BaseException`, so no `except` above sees it): the engine
             # thread keeps running and holding the registry lock unless it is told to stop at its next batch.
             stop.set()
-            shutil.rmtree(workdir, ignore_errors=True)
+            claim.release()
     finally:
         registry.current_job = None
 

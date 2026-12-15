@@ -13,9 +13,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
-import shutil
 import subprocess
-import tempfile
 import time
 import wave
 from pathlib import Path
@@ -24,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from eclume_engines import EngineError, EngineOptions, rpc
 from eclume_worker.jobs import INTERNAL_ERROR, JobFailedError
 from eclume_worker.preprocess import AUDIO_DECODE_FAILED, SAMPLE_RATE, PreprocessError, demuxer
+from eclume_worker.workdirs import claim_workdir
 
 if TYPE_CHECKING:
     from eclume_worker.config import WorkerConfig
@@ -65,8 +64,8 @@ def _transcribe(
         # As in `transcribe`: the admin's model belongs to the engine they chose.
         engine_options = dataclasses.replace(engine_options, model=None, compute_type=None)
     memory = MEMORY_DIR if MEMORY_DIR.is_dir() else config.work_dir
-    memory.mkdir(parents=True, exist_ok=True)
-    workdir = Path(tempfile.mkdtemp(prefix="eclume-dictation-", dir=memory))
+    claim = claim_workdir(memory, "eclume-dictation-")
+    workdir = claim.path
     try:
         source = workdir / "clip"
         source.write_bytes(audio)
@@ -76,7 +75,7 @@ def _transcribe(
             raise JobFailedError(AUDIO_TOO_LONG, f"the clip passes {MAX_CLIP_S} s")
         text, language = registry.dictate(name, wav, engine_options, base_url=options.get("endpoint_url"))
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        claim.release()
     return {"ok": True, "text": text, "language": language, "duration_ms": round(duration_s * 1000)}
 
 

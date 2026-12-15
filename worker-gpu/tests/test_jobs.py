@@ -280,7 +280,7 @@ def test_success_writes_artifacts_and_enqueues_ingest(tmp_path: Path):
     assert pcts == sorted(pcts)
     stages = [s for s, _ in history]
     assert stages.index("download") < stages.index("asr") < stages.index("diarize") < stages.index("upload")
-    assert not any((tmp_path / "work").iterdir())
+    assert not [entry for entry in (tmp_path / "work").iterdir() if entry.is_dir()]  # `.claim.lock` stays
 
 
 def test_download_failure(tmp_path: Path):
@@ -414,7 +414,7 @@ def test_cancelled_mid_asr_stops_with_no_return(tmp_path: Path):
     assert ctx["redis"].jobs == []
     assert f"eclume:progress:{RECORDING}" not in ctx["redis"].hashes
     assert ctx["store"].saved == {}
-    assert not any((tmp_path / "work").iterdir())
+    assert not [entry for entry in (tmp_path / "work").iterdir() if entry.is_dir()]  # `.claim.lock` stays
     assert (ctx["engines"].busy, ctx["engines"].current_job) == (False, None)
 
 
