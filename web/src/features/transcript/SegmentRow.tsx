@@ -109,7 +109,9 @@ interface SegmentRowProps {
   transcriptId: string
   recordingId: string
   onSeek: (ms: number, play?: boolean) => void
-  onEdit: (segmentId: string | null) => void
+  onEdit: (segmentId: string) => void
+  /** The editor of this segment closes; it only closes the editing when it is still this segment's. */
+  onCloseEdit: (segmentId: string) => void
   onSplit: (segmentId: string | null) => void
   onDirtyChange: (dirty: boolean) => void
 }
@@ -130,6 +132,7 @@ export const SegmentRow = memo(function SegmentRow({
   recordingId,
   onSeek,
   onEdit,
+  onCloseEdit,
   onSplit,
   onDirtyChange,
 }: SegmentRowProps) {
@@ -170,7 +173,7 @@ export const SegmentRow = memo(function SegmentRow({
               transcriptId={transcriptId}
               segment={segment}
               label={t('segment.textLabel', { name, time: clock })}
-              onClose={() => onEdit(null)}
+              onClose={() => onCloseEdit(segment.id)}
               onDirtyChange={onDirtyChange}
             />
           ) : splitting ? (

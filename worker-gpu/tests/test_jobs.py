@@ -809,3 +809,29 @@ def test_job_log_carries_job_id_recording_and_revision(tmp_path: Path):
     assert cancelled_line["recording_id"] == RECORDING
     assert cancelled_line["revision"] == 3
     assert cancelled_line["job_id"] == f"transcribe:{RECORDING}:3"
+
+
+def test_identical_progress_callbacks_are_forwarded_again_once_the_refresh_interval_passes():
+    now = [0.0]
+    forwarded: list[tuple[str, float]] = []
+
+    class Reporter:
+        async def report(self, stage: str, stage_pct: float) -> None:
+            forwarded.append((stage, stage_pct))
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        progress, futures = jobs._thread_progress(Reporter(), loop, threading.Event(), clock=lambda: now[0])
+
+        def drive() -> None:
+            progress("asr", 50.0)
+            progress("asr", 50.0)  # inside the interval: dropped
+            now[0] = jobs.PROGRESS_REFRESH_SECONDS + 1
+            progress("asr", 50.0)  # stuck on one value past the interval: refreshed
+
+        await asyncio.to_thread(drive)
+        for future in futures:
+            await asyncio.wrap_future(future)
+
+    asyncio.run(run())
+    assert forwarded == [("asr", 50.0), ("asr", 50.0)]
