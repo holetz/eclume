@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agent: an answer or a confirmed action no longer stays stuck on an error after one failed read (a network failure or a
+  server restart): the screen keeps polling and shows the finished result; a client error (4xx) still stops with the
+  error (#668).
 - Audio retention: the listening copy of a recording whose transcription failed (or whose job was reaped) after the
   copy was uploaded is now deleted with the audio, every revision's copy included, and the weekly storage
   reconciliation removes the ones earlier failures left behind for recordings whose audio was already purged (#664).
