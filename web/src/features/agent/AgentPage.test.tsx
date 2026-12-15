@@ -389,7 +389,9 @@ describe('Agent', () => {
       renderApp(`/agente/${SESSION}`)
       const card = await screen.findByRole('region', { name: 'Ação proposta' })
       await userEvent.click(within(card).getByRole('button', { name: 'Confirmar' }))
-      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      await advance(AGENT_POLL_MS)
+      expect(within(card).queryByRole('alert')).not.toBeInTheDocument()
+      for (let i = 0; i < 3; i++) await advance(AGENT_POLL_MS)
       expect(await within(card).findByText(/Concluída · 2 feita\(s\)/)).toBeInTheDocument()
     })
 

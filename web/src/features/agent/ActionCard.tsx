@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { errorMessage } from '../../api/problem'
+import { isTransient } from '../../app/polling'
 import { isRunning, useAgentAction, useDecideAction, type AgentAction } from './agent'
 import styles from './AgentPage.module.css'
 import { i18n } from '../../i18n'
@@ -75,7 +76,7 @@ export function ActionCard({ action }: { action: AgentAction }) {
         </div>
       )}
       {isRunning(current) && <span className={styles.working}>{t('action.running')}</span>}
-      {(decide.isError || query.isError) && (
+      {(decide.isError || (query.isError && !isTransient(query.error))) && (
         <p className="alert alert-error" role="alert">
           {errorMessage(decide.error ?? query.error)}
         </p>
