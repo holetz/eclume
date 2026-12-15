@@ -82,6 +82,8 @@ v1) has its own line and each entry cites it.
 - A long transcription whose progress stays at the same stage and percentage (the last channel of a split, or an ASR
   restarted on the fallback model) is no longer failed as `job_stalled` while the GPU keeps working: the worker refreshes
   the progress every 30 s (#662).
+- A GPU worker killed mid-job (out of memory, power loss) no longer leaves the meeting's audio under its work
+  directory: at startup it removes the job directories of the dead process, and never one a live worker holds (#665).
 - Web: a segment correction you have typed but not saved is no longer lost silently. Opening another segment's Fix,
   collapsing the transcript or leaving the recording now asks "Discard the correction?" first (an unchanged text never
   asks, and Esc still cancels at once) (#660).
