@@ -198,3 +198,33 @@ def test_reconciliation_keeps_an_old_agent_attachment(
     queued = {row[0] for row in _sql(services, "SELECT key FROM storage_deletions WHERE key IS NOT NULL")}
     assert key not in queued
     assert stray in queued
+
+
+def test_reconciliation_queues_the_renditions_a_purged_recording_left_behind(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    purged, retained = upload_file(api, audio_bytes(4301)), upload_file(api, audio_bytes(4302))
+    s3, bucket = services.s3(), services.settings.s3_bucket
+    stranded = f"recordings/{purged['id']}/r1/listening.ogg"
+    kept = f"recordings/{retained['id']}/r1/listening.ogg"
+    transcript = f"recordings/{purged['id']}/r1/transcript.raw.json"
+    for key in (stranded, kept, transcript):
+        s3.put_object(Bucket=bucket, Key=key, Body=b"x")
+    _sql(
+        services,
+        "UPDATE recordings SET audio_key = NULL, audio_deleted_at = now() WHERE id = :r",
+        r=purged["id"],
+    )
+
+    storage = Storage(services.settings)
+    later = datetime.now(UTC) + timedelta(days=2)
+    _run_with_engine(services, reconcile, storage)
+    assert _sql(services, "SELECT count(*) FROM storage_deletions WHERE key = :k", k=stranded)[0][0] == 0
+    _run_with_engine(services, reconcile, storage, now=later)
+    queued = {row[0] for row in _sql(services, "SELECT key FROM storage_deletions WHERE key IS NOT NULL")}
+    assert stranded in queued
+    assert kept not in queued
+    assert transcript not in queued
+    _run_with_engine(services, reconcile, storage, now=later)
+    assert _sql(services, "SELECT count(*) FROM storage_deletions WHERE key = :k", k=stranded)[0][0] == 1

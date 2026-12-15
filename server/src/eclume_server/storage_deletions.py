@@ -5,12 +5,14 @@ The migration 024 triggers enqueue, in the same transaction as the `DELETE`, the
 `drain_storage_deletions` cron (every minute) removes them from the bucket; a failure increments
 `attempts`, stores `last_error` and postpones (1 min, doubling up to 1 h), never giving up. The
 `reconcile_storage` cron (weekly) enqueues what is left in the bucket with no database row for more
-than 24 h. Rules in docs/standards/code/server-nucleo.md `§Exclusão no armazenamento`.
+than 24 h, and the listening renditions a purged recording still has in the bucket. Rules in
+docs/standards/code/server-nucleo.md `§Exclusão no armazenamento`.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -37,6 +39,8 @@ ORPHAN_AGE = timedelta(hours=24)
 # artifacts.
 AUDIO_ROOTS = ("users/", "orgs/")
 _ERROR_LIMIT = 500
+# A revision's listening rendition under the artifacts root; the recording id is group 1.
+_RENDITION = re.compile(rf"^{re.escape(ARTIFACTS_ROOT)}([^/]+)/r\d+/listening\.ogg$")
 
 
 def retry_delay(attempts: int) -> timedelta:
@@ -114,6 +118,9 @@ async def reconcile(engine: AsyncEngine, storage: Storage, now: datetime | None 
         for column in (r.audio_key, t.agent_files.c.storage_key, t.uploads.c.audio_key):
             owned_keys.update((await conn.execute(select(column).where(column.is_not(None)))).scalars())
         recording_ids = {str(value) for value in (await conn.execute(select(r.id))).scalars()}
+        purged_ids = {
+            str(value) for value in (await conn.execute(select(r.id).where(r.audio_deleted_at.is_not(None)))).scalars()
+        }
         u = t.uploads.c
         open_uploads = set((await conn.execute(select(u.s3_upload_id).where(u.status == "in_progress"))).scalars())
         queued_keys, queued_prefixes, queued_uploads = await _queued(conn)
@@ -132,6 +139,11 @@ async def reconcile(engine: AsyncEngine, storage: Storage, now: datetime | None 
         prefix = f"{ARTIFACTS_ROOT}{recording_id}/"
         if obj.last_modified <= cutoff and recording_id not in recording_ids and prefix not in queued_prefixes:
             orphan_prefixes.add(prefix)
+        # A purged recording keeps no rendition (the purge queued them); one left by a failed
+        # ingestion before that rule is personal audio past its retention.
+        rendition = _RENDITION.match(obj.key)
+        if rendition and obj.last_modified <= cutoff and rendition.group(1) in purged_ids and obj.key not in known_keys:
+            rows.append({"key": obj.key})
     rows.extend({"prefix": prefix} for prefix in sorted(orphan_prefixes))
     rows.extend(
         {"key": pending.key, "s3_upload_id": pending.upload_id}
