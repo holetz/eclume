@@ -5,13 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from eclume_worker.config import WorkerConfig
-from eclume_worker.progress import PROGRESS_TTL_SECONDS, ProgressReporter, overall_pct, progress_key
+from eclume_worker.progress import (
+    PROGRESS_REFRESH_SECONDS,
+    PROGRESS_TTL_SECONDS,
+    ProgressReporter,
+    overall_pct,
+    progress_key,
+)
 from eclume_worker.storage import ArtifactStore, embeddings_key, sha256_file, transcript_key
 
 
@@ -73,6 +79,58 @@ def test_reporter_writes_hash_with_ttl_and_never_goes_back():
     }
     assert redis.ttl[key] == PROGRESS_TTL_SECONDS
     assert redis.writes == 3
+
+
+class Ticking:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 9, 24, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+def test_repeated_report_refreshes_updated_at_throttled():
+    redis = FakeRedis()
+    ticking = Ticking()
+    reporter = ProgressReporter(redis, "rec-1", 1, clock=ticking)
+    key = progress_key("rec-1")
+
+    async def run() -> None:
+        await reporter.report("asr", 95)
+        assert redis.writes == 1
+        ticking.advance(PROGRESS_REFRESH_SECONDS / 2)
+        await reporter.report("asr", 95)  # inside the window: no write
+        await reporter.report("asr", 95)
+        assert redis.writes == 1
+        ticking.advance(PROGRESS_REFRESH_SECONDS)
+        await reporter.report("asr", 95)  # window elapsed: heartbeat of the progress
+        assert redis.writes == 2
+
+    asyncio.run(run())
+    assert redis.hashes[key]["updated_at"] == "2026-09-24T12:00:45Z"
+    assert redis.hashes[key]["pct"] == 52
+    assert redis.hashes[key]["started_at"] == "2026-09-24T12:00:00Z"
+
+
+def test_refresh_never_moves_pct_back():
+    redis = FakeRedis()
+    ticking = Ticking()
+    reporter = ProgressReporter(redis, "rec-1", 1, clock=ticking)
+
+    async def run() -> None:
+        await reporter.report("asr", 100)
+        ticking.advance(PROGRESS_REFRESH_SECONDS + 1)
+        await reporter.report("asr", 10)  # fallback model restarts below the reached pct
+
+    asyncio.run(run())
+    assert redis.hashes[progress_key("rec-1")]["pct"] == 55
+    assert redis.hashes[progress_key("rec-1")]["updated_at"] == "2026-09-24T12:00:31Z"
+    assert redis.writes == 2
 
 
 def test_reporter_writes_the_revision():
