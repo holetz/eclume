@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web: a segment correction you have typed but not saved is no longer lost silently. Opening another segment's Fix,
+  collapsing the transcript or leaving the recording now asks "Discard the correction?" first (an unchanged text never
+  asks, and Esc still cancels at once) (#660).
 - Web: normal playback that crosses a speaker's voice-sample window no longer pauses by itself at the sample's end
   (only a sample the person asked for stops there), and Retry after an audio failure, or switching the audio variant
   twice before it loads, now resumes at the original instant instead of restarting from zero (#657).
