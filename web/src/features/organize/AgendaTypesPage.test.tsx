@@ -123,6 +123,30 @@ describe('agenda types', () => {
     expect(await screen.findByRole('dialog', { name: 'Descartar alterações?' })).toBeInTheDocument()
   })
 
+  it('does not take focus back from the next field when animation frames are delayed', async () => {
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback))
+    try {
+      const http = mockAgendaTypes()
+      renderApp(`/config/agendas?tipo=${ONE_ON_ONE}`)
+      const panel = await screen.findByRole('form', { name: 'Editar 1:1' })
+      const markers = within(panel).getByRole('group', { name: 'Marcadores do título' })
+      await waitFor(() => expect(within(markers).getAllByRole('button')).toHaveLength(5))
+      const title = within(panel).getByRole<HTMLInputElement>('textbox', { name: /^Título da gravação/ })
+      await userEvent.click(within(markers).getByRole('button', { name: 'Inserir {cliente}' }))
+      const tags = within(panel).getByRole('textbox', { name: 'Tags padrão' })
+      await userEvent.click(tags)
+      // Whatever the insertion scheduled for a later frame runs only now, after the person moved on.
+      frames.splice(0).forEach((callback) => callback(0))
+      await userEvent.keyboard('equipe{Enter}')
+      expect(title).not.toHaveValue(expect.stringContaining('equipe'))
+      expect(tags).toHaveFocus()
+      expect(http.requests('PATCH /api/v1/agenda-types/:id')).toHaveLength(0)
+    } finally {
+      raf.mockRestore()
+    }
+  })
+
   it('offers the placeholders, with the keys of the user fields, and inserts them at the cursor', async () => {
     const http = mockAgendaTypes()
     renderApp(`/config/agendas?tipo=${ONE_ON_ONE}`)
@@ -142,8 +166,6 @@ describe('agenda types', () => {
     title.focus()
     title.setSelectionRange(6, 6)
     await userEvent.click(within(markers).getByRole('button', { name: 'Inserir {cliente}' }))
-    // The insertion returns the cursor on the next frame: wait for it before moving the cursor.
-    await new Promise((resolve) => requestAnimationFrame(resolve))
     await userEvent.click(title)
     title.setSelectionRange(title.value.length, title.value.length)
     await userEvent.click(within(markers).getByRole('button', { name: 'Inserir {data}' }))
