@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { errorMessage } from '../../api/problem'
 import { Dialog } from '../../app/Dialog'
@@ -68,6 +68,7 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
   const preview = usePreview(startAgendaTypePreview)
   const fields = useFields()
   const titleInput = useRef<HTMLInputElement>(null)
+  const pendingCursor = useRef<number | null>(null)
   const errors = invalidFields(save.error)
   const draftKey = JSON.stringify(cleanDraft(draft))
   const dirty = draftKey !== JSON.stringify(cleanDraft(initial))
@@ -83,6 +84,15 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
 
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
 
+  // Returns focus to the title right after the commit that carries the inserted placeholder, so no later frame can take it back from the next field.
+  useLayoutEffect(() => {
+    const cursor = pendingCursor.current
+    if (cursor === null) return
+    pendingCursor.current = null
+    titleInput.current?.focus()
+    titleInput.current?.setSelectionRange(cursor, cursor)
+  }, [draft.title_pattern])
+
   const set = (changes: Partial<AgendaTypeDraft>) => setDraft((current) => ({ ...current, ...changes }))
 
   /** Inserts the placeholder at the cursor position of the title pattern and returns focus to it. */
@@ -92,10 +102,7 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
     const start = input?.selectionStart ?? value.length
     const end = input?.selectionEnd ?? value.length
     set({ title_pattern: value.slice(0, start) + marker + value.slice(end) })
-    requestAnimationFrame(() => {
-      input?.focus()
-      input?.setSelectionRange(start + marker.length, start + marker.length)
-    })
+    pendingCursor.current = start + marker.length
   }
 
   function submit(event: FormEvent) {
