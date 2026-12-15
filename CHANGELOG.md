@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Audio retention: the listening copy of a recording whose transcription failed (or whose job was reaped) after the
+  copy was uploaded is now deleted with the audio, every revision's copy included, and the weekly storage
+  reconciliation removes the ones earlier failures left behind for recordings whose audio was already purged (#664).
 - Web: a segment correction you have typed but not saved is no longer lost silently. Opening another segment's Fix,
   collapsing the transcript or leaving the recording now asks "Discard the correction?" first (an unchanged text never
   asks, and Esc still cancels at once) (#660).
