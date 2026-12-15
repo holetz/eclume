@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Recording page: an unsaved segment correction and an unsaved summary edit no longer cancel each other's leave
+  warning (the page asks once, whichever is open or typed in, even when the transcript loads after the summary edit
+  began), the leave dialog goes away when a save in flight lands, opening an editor or typing no longer re-renders every
+  segment of a long transcript, and a slow save of one segment no longer closes the next editor (#674).
 - Agent: an answer or a confirmed action no longer stays stuck on an error after one failed read (a network failure or a
   server restart): the screen keeps polling and shows the finished result; a client error (4xx) still stops with the
   error (#668).
