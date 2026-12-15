@@ -8,6 +8,7 @@ import { enterAccount } from './accountScope'
 import { AppShell } from './AppShell'
 import styles from './RequireSession.module.css'
 import { ME_KEY, useLogout, useMe } from './session'
+import { LeaveGuardHost } from './LeaveGuardHost'
 
 /** The `Suspense` fallback of an on-demand page. */
 export function PageLoading() {
@@ -62,10 +63,12 @@ export function RequireSession() {
   }
   const { user } = me.data
   return (
-    <AppShell
-      user={{ name: user.name, email: user.email }}
-      onLogout={() => logout.mutate()}
-      loggingOut={logout.isPending}
-    />
+    <LeaveGuardHost>
+      <AppShell
+        user={{ name: user.name, email: user.email }}
+        onLogout={() => logout.mutate()}
+        loggingOut={logout.isPending}
+      />
+    </LeaveGuardHost>
   )
 }
