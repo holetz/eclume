@@ -44,8 +44,9 @@ log = logging.getLogger("eclume_server.splits")
 
 # Each part keeps at least this much audio.
 MIN_PART_MS = 30_000
-# An open split older than this belongs to a dead worker: the next request, at the same cut point or
-# another, fails it and starts over.
+# An open split silent for longer than this belongs to a dead worker: the next request, at the same cut
+# point or another, fails it and starts over. The clock starts when the worker claims it (`started_at`);
+# a split still queued counts from `created_at`.
 STALE_AFTER = timedelta(minutes=30)
 OPEN_STATES = ("queued", "running")
 SPLITTABLE = ("transcribed", "failed")
@@ -105,7 +106,7 @@ async def request_split(
         recording = await lock_recording(conn, recording_id)
         current = await _open_split(conn, recording_id)
         if current is not None:
-            fresh = current["created_at"] > datetime.now(UTC) - STALE_AFTER
+            fresh = (current["started_at"] or current["created_at"]) > datetime.now(UTC) - STALE_AFTER
             if fresh and (current["at_ms"], current["discard_after"]) == (at_ms, discard_after):
                 return split_json(current), False
             if fresh:
@@ -154,6 +155,10 @@ _COPIED = ("owner_id", "kind", "source", "recorded_at_source", "language", "tags
 _COPIED_TOO = ("collections_origin", "auto_collection_ids", "metadata", "capture")
 
 type Cutter = Callable[..., list[Path]]
+
+
+class SplitReplacedError(Exception):
+    """The split is no longer `running`: a request replaced it while its worker was still cutting."""
 
 
 class SplitAbortedError(Exception):
@@ -246,6 +251,13 @@ async def _move_markers(conn: AsyncConnection, original: Row, split: Row) -> Non
 async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> None:
     """Re-check the original, insert the parts, their markers and jobs, delete it and close the split."""
     original = await _original(conn, split, lock=True)
+    state = (
+        await conn.execute(
+            select(t.recording_splits.c.state).where(t.recording_splits.c.id == split["id"]).with_for_update()
+        )
+    ).scalar_one()
+    if state != "running":
+        raise SplitReplacedError(str(split["id"]))
     for index, path in enumerate(parts):
         await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
     await _move_markers(conn, original, split)
@@ -313,6 +325,12 @@ async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, spli
         except Exception:
             log.exception("split %s: the cleanup after the cancellation failed", split_id)
         raise
+    except SplitReplacedError:
+        # A request replaced this split (and failed it) while it was cutting: its parts are only orphans.
+        log.warning("split %s was replaced while running", split_id)
+        with contextlib.suppress(Exception):
+            await storage.delete_keys(keys)
+        return "replaced"
     except Exception as exc:
         # Every failure leaves the original as it was and fails the split.
         code = getattr(exc, "code", None)

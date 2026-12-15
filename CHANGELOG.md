@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
+  window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
+  original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
 - Agenda types editor: inserting a title placeholder returns the cursor to the title as soon as the field updates, so
   text typed in the next field right after can no longer land in the title (#692).
 - Recording page: a speaker sample resumed with Retry after an audio failure stops at the sample's end again, instead
