@@ -11,6 +11,10 @@ const statusLabel = (status: AgentAction['status']) => i18n.t(`agent:action.stat
 
 const resultLabel = (status: 'done' | 'skipped' | 'failed') => i18n.t(`agent:action.result.${status}`)
 
+/** Why a failed action failed: the text of the code the server gives, else the server's own message. */
+const failureNote = (error: NonNullable<AgentAction['error']>) =>
+  i18n.t(`agent:action.error.${error.code}`, { defaultValue: error.message })
+
 function countsNote(action: AgentAction): string {
   const { done, skipped, failed, pending } = action.counts
   const parts: string[] = [i18n.t('agent:action.counts.done', { n: done })]
@@ -39,6 +43,11 @@ export function ActionCard({ action }: { action: AgentAction }) {
         {statusLabel(current.status)}
         {finished && ` · ${countsNote(current)}`}
       </p>
+      {current.status === 'failed' && current.error && (
+        <p className="alert alert-error" role="alert">
+          {failureNote(current.error)}
+        </p>
+      )}
       <ul className={styles.actionTargets} aria-label={t('action.targets')}>
         {targets.slice(0, SHOWN).map((target) => (
           <li key={target.recording_id}>
