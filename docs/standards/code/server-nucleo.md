@@ -493,7 +493,10 @@ meetings recorded back to back or a recording left running; contract in
   `storage_failed` and delete the parts, shielded from a second cancellation, before re-raising it.
   Only a split still `running` is failed, so a cancellation that lands after the swap commit never
   deletes the parts of a split already `done`. A worker killed outright runs no handler; the
-  30-minute stale rule of the request is the backstop.
+  30-minute stale rule of the request is the backstop: it applies to any request, at the same
+  point or another, so a stale open split is failed and replaced by a new, enqueued one, while a
+  fresh one at the same point is returned unchanged (200, never enqueued a second time, so it
+  is not cut twice).
 - **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
   collections (with their origin), metadata and capture are copied. `recorded_at` is the
   original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and

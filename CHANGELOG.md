@@ -82,6 +82,9 @@ v1) has its own line and each entry cites it.
 - Audio retention: the listening copy of a recording whose transcription failed (or whose job was reaped) after the
   copy was uploaded is now deleted with the audio, every revision's copy included, and the weekly storage
   reconciliation removes the ones earlier failures left behind for recordings whose audio was already purged (#664).
+- A recording split whose cut died (Redis failed at the enqueue, or the worker was killed) can be asked again at the
+  same cut point: a split stalled for over 30 minutes is now failed and replaced by a new one instead of being returned
+  forever (#663).
 - A long transcription whose progress stays at the same stage and percentage (the last channel of a split, or an ASR
   restarted on the fallback model) is no longer failed as `job_stalled` while the GPU keeps working: the worker refreshes
   the progress every 30 s (#662).

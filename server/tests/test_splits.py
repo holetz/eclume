@@ -114,6 +114,48 @@ def test_a_stalled_split_is_failed_by_the_next_request(
     assert old["finished_at"] is not None
 
 
+def test_a_stalled_split_asked_again_at_the_same_point_is_replaced(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    stalled = _split(api, recording["id"]).json()
+    _sql(
+        services,
+        "UPDATE recording_splits SET created_at = now() - interval '31 minutes' WHERE id = :id",
+        id=stalled["id"],
+    )
+    queue = redis.Redis.from_url(services.settings.redis_url)
+    again = _split(api, recording["id"])
+    assert again.status_code == 202, again.text
+    fresh = again.json()
+    assert fresh["id"] != stalled["id"]
+    assert (fresh["state"], fresh["at_ms"]) == ("queued", AT_MS)
+    assert queue.zscore("eclume:default", f"split:{fresh['id']}")
+    old = api.get(f"/api/v1/recording-splits/{stalled['id']}").json()
+    assert (old["state"], old["error"]["code"]) == ("failed", "storage_failed")
+
+
+def test_a_split_near_the_stale_limit_is_not_cut_twice(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    running = _split(api, recording["id"]).json()
+    _sql(
+        services,
+        "UPDATE recording_splits SET state = 'running', started_at = now(),"
+        " created_at = now() - interval '29 minutes' WHERE id = :id",
+        id=running["id"],
+    )
+    queue = redis.Redis.from_url(services.settings.redis_url)
+    queue.zrem("eclume:default", f"split:{running['id']}")
+    again = _split(api, recording["id"])
+    assert again.status_code == 200
+    assert again.json()["id"] == running["id"]
+    assert queue.zscore("eclume:default", f"split:{running['id']}") is None
+
+
 def test_busy_recording_is_409(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):
     api = as_user(make_user())
     recording = upload_file(api, audio_bytes(300))
