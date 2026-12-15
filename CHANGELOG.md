@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Import: only the files you confirmed with Send, or the one you retry, are uploaded. A file added while another
+  one runs, or left ready when another is retried, now waits for Send, so its recording date and language are
+  reviewed before they lock (#658).
 - Voice identification: a retranscription's ingestion now takes the voice opt-out locks before it touches the
   transcript's embeddings, so it can no longer deadlock against the user opt-out or the admin switch-off and make
   that LGPD write fail with a 500 (#622).
