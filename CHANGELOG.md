@@ -79,6 +79,8 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agenda types editor: inserting a title placeholder returns the cursor to the title as soon as the field updates, so
+  text typed in the next field right after can no longer land in the title (#692).
 - Recording page: a speaker sample resumed with Retry after an audio failure stops at the sample's end again, instead
   of playing on (#675).
 - Recording page: an unsaved segment correction and an unsaved summary edit no longer cancel each other's leave
