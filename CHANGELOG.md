@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
+  window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
+  original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
 - Agent: an answer or a confirmed action no longer stays stuck on an error after one failed read (a network failure or a
   server restart): the screen keeps polling and shows the finished result; a client error (4xx) still stops with the
   error (#668).
