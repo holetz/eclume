@@ -79,6 +79,8 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Recording page: a speaker sample resumed with Retry after an audio failure stops at the sample's end again, instead
+  of playing on (#675).
 - Agent: an answer or a confirmed action no longer stays stuck on an error after one failed read (a network failure or a
   server restart): the screen keeps polling and shows the finished result; a client error (4xx) still stops with the
   error (#668).
