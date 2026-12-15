@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Recording page: an unsaved segment correction and an unsaved summary edit no longer cancel each other's leave
+  warning (the page asks once, whichever is open or typed in, even when the transcript loads after the summary edit
+  began), the leave dialog goes away when a save in flight lands, opening an editor or typing no longer re-renders every
+  segment of a long transcript, and a slow save of one segment no longer closes the next editor (#674).
 - GPU worker: the startup sweep removes only the job directories the worker created (a shared `ECLUME_WORK_DIR` no
   longer loses other data), an unwritable work directory no longer stops the worker from starting, and a transcription
   callback stuck on one value keeps refreshing the progress so the job is not reaped as stalled (#681).

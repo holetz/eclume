@@ -161,7 +161,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   selection in Custom fields and Agenda types use the guard, and so does the segment correction
   (`TranscriptDisclosure`, which owns the dirty flag `SegmentEditor` reports): "Descartar a correção?" also
   asks when another segment is opened and when the transcript is collapsed, never with an unchanged text,
-  and Esc keeps cancelling at once; `ImportProvider` keeps only
+  and Esc keeps cancelling at once. React Router keeps one blocker per router, so the guards never call
+  `useBlocker` themselves: `LeaveGuardHost` (mounted once in `RequireSession`) owns the page's single blocker and
+  dialog, every `useLeaveGuard` call registers its dirty flag with it, and it blocks while any is dirty; a save that
+  lands under the open dialog proceeds with the leave. Without a host (an isolated component test) the hook falls back
+  to its own blocker. Segment callbacks read `dirty` and `editingId` through refs, so the memoized rows stay stable;
+  `ImportProvider` keeps only
   `beforeunload`, because it lives in the shell and does not unmount on internal navigation.
 - **Retry the transcription.** Every `failed` recording shows "Tentar de novo" (Try again)
   (`RetryTranscription`, `POST .../retranscribe`), without comparing with `recording.owner` (obsolete: the
