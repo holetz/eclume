@@ -44,7 +44,8 @@ log = logging.getLogger("eclume_server.splits")
 
 # Each part keeps at least this much audio.
 MIN_PART_MS = 30_000
-# An open split older than this belongs to a dead worker: the next request fails it and starts over.
+# An open split older than this belongs to a dead worker: the next request, at the same cut point or
+# another, fails it and starts over.
 STALE_AFTER = timedelta(minutes=30)
 OPEN_STATES = ("queued", "running")
 SPLITTABLE = ("transcribed", "failed")
@@ -104,9 +105,10 @@ async def request_split(
         recording = await lock_recording(conn, recording_id)
         current = await _open_split(conn, recording_id)
         if current is not None:
-            if (current["at_ms"], current["discard_after"]) == (at_ms, discard_after):
+            fresh = current["created_at"] > datetime.now(UTC) - STALE_AFTER
+            if fresh and (current["at_ms"], current["discard_after"]) == (at_ms, discard_after):
                 return split_json(current), False
-            if current["created_at"] > datetime.now(UTC) - STALE_AFTER:
+            if fresh:
                 raise conflict("Another split of this recording is in progress.", "split_in_progress")
             await fail_split(conn, current["id"], STORAGE_FAILED, "The split stalled and was abandoned.")
         _check_limits(recording, at_ms)
