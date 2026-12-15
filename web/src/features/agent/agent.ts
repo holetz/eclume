@@ -105,7 +105,9 @@ export function useAgentMessage(message: AgentMessage) {
     // Ready from the start, there is nothing to poll.
     staleTime: isActive(message) ? 0 : Infinity,
     retry: false,
-    refetchInterval: pollWhile((data: AgentMessage | undefined) => isActive(data), AGENT_POLL_MS),
+    refetchInterval: pollWhile((data: AgentMessage | undefined) => isActive(data), AGENT_POLL_MS, {
+      resumeOnTransient: true,
+    }),
   })
 }
 
@@ -233,7 +235,9 @@ export function useAgentAction(action: AgentAction) {
     initialData: action,
     staleTime: isRunning(action) ? 0 : Infinity,
     retry: false,
-    refetchInterval: pollWhile((data: AgentAction | undefined) => isRunning(data), AGENT_POLL_MS),
+    refetchInterval: pollWhile((data: AgentAction | undefined) => isRunning(data), AGENT_POLL_MS, {
+      resumeOnTransient: true,
+    }),
   })
 }
 

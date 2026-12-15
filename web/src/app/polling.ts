@@ -3,6 +3,7 @@
 // while the read is in error. Returning to the tab or the network coming back restarts from the
 // initial pace; the refetch on focus and `refetchOnReconnect` resume the query that stopped on error.
 import { focusManager, onlineManager } from '@tanstack/react-query'
+import { ApiError } from '../api/problem'
 
 export const GROW_AFTER_MS = 2 * 60_000
 const STEP_MS = 60_000
@@ -11,7 +12,12 @@ export const MAX_POLL_MS = 30_000
 /** What the helper reads from the query: the same shape as React Query's `Query`. */
 interface PolledQuery<T> {
   queryHash: string
-  state: { data: T | undefined; status: string }
+  state: { data: T | undefined; status: string; error?: unknown }
+}
+
+/** A failure a later read can outlive: a network failure or a 5xx, never a 4xx. */
+function isTransient(error: unknown): boolean {
+  return !(error instanceof ApiError && error.status < 500)
 }
 
 const waitingSince = new Map<string, number>()
@@ -34,9 +40,17 @@ export function pollDelay(initialMs: number, elapsed: number): number {
  * The `refetchInterval` of a query waiting on a job: re-reads while `isWaiting(data)` holds,
  * at the `pollDelay` pace, and stops with the query in `error`.
  */
-export function pollWhile<T>(isWaiting: (data: T | undefined) => boolean, initialMs: number) {
+export function pollWhile<T>(
+  isWaiting: (data: T | undefined) => boolean,
+  initialMs: number,
+  options: { resumeOnTransient?: boolean } = {},
+) {
   return (query: PolledQuery<T>): number | false => {
-    if (query.state.status === 'error' || !isWaiting(query.state.data)) {
+    const { status, error } = query.state
+    // With `resumeOnTransient`, only a client error (4xx) stops the wait: a network failure or a 5xx
+    // (a server restart) keeps the pace until a read succeeds.
+    const stopsOnError = status === 'error' && !(options.resumeOnTransient && isTransient(error))
+    if (stopsOnError || !isWaiting(query.state.data)) {
       waitingSince.delete(query.queryHash)
       return false
     }
