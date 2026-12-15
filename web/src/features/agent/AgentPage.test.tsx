@@ -305,4 +305,88 @@ describe('Agent', () => {
     expect(await within(card).findByText('Descartada')).toBeInTheDocument()
     expect(http.requests('POST /api/v1/agent/actions/:id/confirm')).toHaveLength(0)
   })
+
+  describe('a failed poll', () => {
+    const running = { ...fixtures.agentTurn().answer, status: 'running' as const }
+
+    it('keeps polling the answer through a 5xx and shows the finished answer', async () => {
+      let polls = 0
+      const http = mockAgent({
+        'GET /api/v1/agent/sessions/:id/messages/:mid': () => {
+          polls++
+          if (polls === 1) return problem('internal_error', 502)
+          return polls === 2 ? running : fixtures.agentMessageDone()
+        },
+      })
+      renderApp('/agente')
+      await ask('Liste os prazos da ata e do kickoff numa tabela.')
+      const log = await screen.findByRole('log', { name: 'Conversa' })
+      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      expect(await within(log).findByText(/Preparei a tabela/)).toBeInTheDocument()
+      expect(http.requests('GET /api/v1/agent/sessions/:id/messages/:mid').length).toBeGreaterThanOrEqual(3)
+    })
+
+    it('keeps polling the answer through a network failure', async () => {
+      let polls = 0
+      mockAgent({
+        'GET /api/v1/agent/sessions/:id/messages/:mid': () => {
+          if (polls++ === 0) throw new TypeError('Failed to fetch')
+          return fixtures.agentMessageDone()
+        },
+      })
+      renderApp('/agente')
+      await ask('Liste os prazos da ata e do kickoff numa tabela.')
+      const log = await screen.findByRole('log', { name: 'Conversa' })
+      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      expect(await within(log).findByText(/Preparei a tabela/)).toBeInTheDocument()
+    })
+
+    it('stops polling the answer on a 4xx', async () => {
+      const http = mockAgent({
+        'GET /api/v1/agent/sessions/:id/messages/:mid': () => problem('not_found', 404),
+      })
+      renderApp('/agente')
+      await ask('Liste os prazos da ata e do kickoff numa tabela.')
+      await screen.findByRole('log', { name: 'Conversa' })
+      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      expect(http.requests('GET /api/v1/agent/sessions/:id/messages/:mid')).toHaveLength(1)
+    })
+
+    it('keeps polling a confirmed action through a 5xx and shows it finished', async () => {
+      const proposed = fixtures.agentActionProposed()
+      const answer = { ...fixtures.agentMessageDone(), actions: [proposed] }
+      const done = {
+        ...proposed,
+        status: 'done',
+        counts: { done: 2, skipped: 0, failed: 0, pending: 0 },
+        targets: proposed.targets.map((target) => ({ ...target, result: { status: 'done' } })),
+      }
+      let polls = 0
+      mockAgent({
+        'GET /api/v1/agent/sessions/:id': () => ({ ...emptyDetail(), messages: [answer] }),
+        'POST /api/v1/agent/actions/:id/confirm': () => ({ ...proposed, status: 'queued' }),
+        'GET /api/v1/agent/actions/:id': () => (polls++ === 0 ? problem('internal_error', 502) : done),
+      })
+      renderApp(`/agente/${SESSION}`)
+      const card = await screen.findByRole('region', { name: 'Ação proposta' })
+      await userEvent.click(within(card).getByRole('button', { name: 'Confirmar' }))
+      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      expect(await within(card).findByText(/Concluída · 2 feita\(s\)/)).toBeInTheDocument()
+    })
+
+    it('stops polling a confirmed action on a 4xx', async () => {
+      const proposed = fixtures.agentActionProposed()
+      const answer = { ...fixtures.agentMessageDone(), actions: [proposed] }
+      const http = mockAgent({
+        'GET /api/v1/agent/sessions/:id': () => ({ ...emptyDetail(), messages: [answer] }),
+        'POST /api/v1/agent/actions/:id/confirm': () => ({ ...proposed, status: 'queued' }),
+        'GET /api/v1/agent/actions/:id': () => problem('not_found', 404),
+      })
+      renderApp(`/agente/${SESSION}`)
+      const card = await screen.findByRole('region', { name: 'Ação proposta' })
+      await userEvent.click(within(card).getByRole('button', { name: 'Confirmar' }))
+      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      expect(http.requests('GET /api/v1/agent/actions/:id')).toHaveLength(1)
+    })
+  })
 })
