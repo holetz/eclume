@@ -1,5 +1,6 @@
 import { focusManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../api/problem'
 import { pollDelay, pollWhile } from './polling'
 
 beforeEach(() => {
@@ -34,6 +35,19 @@ describe('polling pace', () => {
     // After the error, the wait restarts from the initial pace.
     expect(interval(waiting())).toBe(3000)
     expect(interval({ queryHash: '["job"]', state: { data: { busy: false }, status: 'success' } })).toBe(false)
+  })
+
+  it('with resumeOnTransient, a network failure or a 5xx keeps polling and a 4xx stops', () => {
+    const resilient = pollWhile<{ busy: boolean }>((data) => data?.busy ?? false, 3000, { resumeOnTransient: true })
+    const failed = (error: unknown) => ({
+      queryHash: '["job"]',
+      state: { data: { busy: true }, status: 'error', error },
+    })
+    expect(resilient(failed(new TypeError('Failed to fetch')))).toBe(3000)
+    expect(resilient(failed(new ApiError(502, null)))).toBe(3000)
+    expect(resilient(failed(new ApiError(404, null)))).toBe(false)
+    // Without the option the contract is unchanged.
+    expect(interval(failed(new ApiError(502, null)))).toBe(false)
   })
 
   it('returning to the tab restarts from the initial pace', () => {
