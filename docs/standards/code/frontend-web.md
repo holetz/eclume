@@ -158,7 +158,10 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   tab fires the browser's warning (`beforeunload`), and going to another app route asks for confirmation
   through `useBlocker`, only when the `pathname` changes (the recording's `?t=` and the selection in the URL go through);
   it returns the dialog with "Continuar editando" (Keep editing) and "Descartar" (Discard). The summary editing and the
-  selection in Custom fields and Agenda types use the guard; `ImportProvider` keeps only
+  selection in Custom fields and Agenda types use the guard, and so does the segment correction
+  (`TranscriptDisclosure`, which owns the dirty flag `SegmentEditor` reports): "Descartar a correção?" also
+  asks when another segment is opened and when the transcript is collapsed, never with an unchanged text,
+  and Esc keeps cancelling at once; `ImportProvider` keeps only
   `beforeunload`, because it lives in the shell and does not unmount on internal navigation.
 - **Retry the transcription.** Every `failed` recording shows "Tentar de novo" (Try again)
   (`RetryTranscription`, `POST .../retranscribe`), without comparing with `recording.owner` (obsolete: the

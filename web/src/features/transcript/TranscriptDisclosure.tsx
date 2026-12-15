@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { placeMarkers, type Marker } from './markers'
@@ -7,6 +7,8 @@ import { scrollWithin } from './scroll'
 import { SegmentMarker, SegmentRow } from './SegmentRow'
 import { findSegmentAt, speakerColorIndex, speakerName, type Transcript } from './segments'
 import styles from './TranscriptView.module.css'
+import { ConfirmDialog } from '../../app/ConfirmDialog'
+import { useLeaveGuard } from '../../app/useLeaveGuard'
 import { markersLabel } from '../../shared/format'
 
 const NO_MARKERS: Marker[] = []
@@ -16,11 +18,13 @@ function Segments({
   markers,
   recordingId,
   anchorMs,
+  onDirtyChange,
 }: {
   transcript: Transcript
   markers: Marker[]
   recordingId: string
   anchorMs: number | null
+  onDirtyChange: (dirty: boolean) => void
 }) {
   const { t } = useTranslation('transcript')
   const { seek } = usePlayback()
@@ -28,6 +32,23 @@ function Segments({
   const [follow, setFollow] = useState(true)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [splittingId, setSplittingId] = useState<string | null>(null)
+  // Opening another segment while the correction has unsaved text waits for the answer here.
+  const [dirty, setDirty] = useState(false)
+  const [pendingId, setPendingId] = useState<string | null>(null)
+  const setDirtyState = useCallback(
+    (value: boolean) => {
+      setDirty(value)
+      onDirtyChange(value)
+    },
+    [onDirtyChange],
+  )
+  const requestEdit = useCallback(
+    (segmentId: string | null) => {
+      if (segmentId !== null && dirty && segmentId !== editingId) setPendingId(segmentId)
+      else setEditingId(segmentId)
+    },
+    [dirty, editingId],
+  )
   const { segments, speakers } = transcript
   // Only changing the active segment renders the list; a tick that does not change it never reaches here.
   const active = usePlaybackSelect((ms) => findSegmentAt(segments, ms))
@@ -94,8 +115,9 @@ function Segments({
               transcriptId={transcript.id}
               recordingId={recordingId}
               onSeek={seek}
-              onEdit={setEditingId}
+              onEdit={requestEdit}
               onSplit={setSplittingId}
+              onDirtyChange={setDirtyState}
             />
           ))}
         </div>
@@ -103,6 +125,19 @@ function Segments({
       {(markersAt.get(segments.length) ?? NO_MARKERS).map((marker) => (
         <SegmentMarker key={marker.id} marker={marker} recordingId={recordingId} />
       ))}
+      {pendingId !== null && (
+        <ConfirmDialog
+          title={t('segment.discardTitle')}
+          confirmLabel={t('editor.discard')}
+          onCancel={() => setPendingId(null)}
+          onConfirm={() => {
+            setEditingId(pendingId)
+            setPendingId(null)
+          }}
+        >
+          <p>{t('segment.discardText')}</p>
+        </ConfirmDialog>
+      )}
     </>
   )
 }
@@ -131,6 +166,13 @@ export function TranscriptDisclosure({
   onOpenChange,
 }: TranscriptDisclosureProps) {
   const { t } = useTranslation('transcript')
+  // The correction being typed in an open segment; `Segments` unmounts on collapsing, so the flag lives here.
+  const [dirty, setDirty] = useState(false)
+  const [confirmCollapse, setConfirmCollapse] = useState(false)
+  const leaveDialog = useLeaveGuard(open && dirty, {
+    title: t('segment.discardTitle'),
+    message: <p>{t('segment.discardText')}</p>,
+  })
   return (
     <details
       className={`disclosure ${styles.disclosure}`}
@@ -139,7 +181,14 @@ export function TranscriptDisclosure({
         if (event.currentTarget.open !== open) onOpenChange(event.currentTarget.open)
       }}
     >
-      <summary>
+      <summary
+        onClick={(event) => {
+          if (open && dirty) {
+            event.preventDefault()
+            setConfirmCollapse(true)
+          }
+        }}
+      >
         {t('disclosure.title')}
         <span className="text-muted">
           {t('disclosure.speakers', { count: transcript.speakers.length })} ·{' '}
@@ -155,9 +204,24 @@ export function TranscriptDisclosure({
       </summary>
       {open && (
         <div className={styles.view}>
-          <Segments transcript={transcript} markers={markers} recordingId={recordingId} anchorMs={anchorMs} />
+          <Segments transcript={transcript} markers={markers} recordingId={recordingId} anchorMs={anchorMs} onDirtyChange={setDirty} />
         </div>
       )}
+      {confirmCollapse && (
+        <ConfirmDialog
+          title={t('segment.discardTitle')}
+          confirmLabel={t('editor.discard')}
+          onCancel={() => setConfirmCollapse(false)}
+          onConfirm={() => {
+            setConfirmCollapse(false)
+            setDirty(false)
+            onOpenChange(false)
+          }}
+        >
+          <p>{t('segment.discardText')}</p>
+        </ConfirmDialog>
+      )}
+      {leaveDialog}
     </details>
   )
 }

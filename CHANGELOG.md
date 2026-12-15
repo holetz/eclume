@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web: a segment correction you have typed but not saved is no longer lost silently. Opening another segment's Fix,
+  collapsing the transcript or leaving the recording now asks "Discard the correction?" first (an unchanged text never
+  asks, and Esc still cancels at once) (#660).
 - Importing the same file twice now finds it already in the library: the converted Ogg carried a random stream
   serial from the muxer, so every conversion hashed differently and the upload deduplication, and resuming an
   upload by hash after a reload, never matched. The serial is now fixed and the page checksums recomputed, for both

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { errorMessage, unwrap } from '../../api/problem'
@@ -12,14 +12,21 @@ interface SegmentEditorProps {
   segment: Segment
   label: string
   onClose: () => void
+  /** Tells whether the typed text differs from the segment's, so the owner can ask before it is lost. */
+  onDirtyChange: (dirty: boolean) => void
 }
 
 /** Correction of a segment's text. Saves with Ctrl+Enter and cancels with Esc. */
-export function SegmentEditor({ transcriptId, segment, label, onClose }: SegmentEditorProps) {
+export function SegmentEditor({ transcriptId, segment, label, onClose, onDirtyChange }: SegmentEditorProps) {
   const { t } = useTranslation(['transcript', 'common'])
   const queryClient = useQueryClient()
   const [text, setText] = useState(segment.text)
   const fieldId = useId()
+  const dirty = text !== segment.text
+  useEffect(() => {
+    onDirtyChange(dirty)
+    return () => onDirtyChange(false)
+  }, [dirty, onDirtyChange])
   const save = useMutation({
     mutationFn: () =>
       unwrap(
