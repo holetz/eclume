@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- A recording split whose cut died (Redis failed at the enqueue, or the worker was killed) can be asked again at the
+  same cut point: a split stalled for over 30 minutes is now failed and replaced by a new one instead of being returned
+  forever (#663).
 - Web: a segment correction you have typed but not saved is no longer lost silently. Opening another segment's Fix,
   collapsing the transcript or leaving the recording now asks "Discard the correction?" first (an unchanged text never
   asks, and Esc still cancels at once) (#660).
