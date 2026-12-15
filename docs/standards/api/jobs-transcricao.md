@@ -279,6 +279,12 @@ The worker writes `HSET eclume:progress:{recording_id}` with `revision`, `stage`
 a TTL of 1 day. The server reads it for the job state. The hash also carries `started_at` (RFC 3339
 UTC), the job's start, written from the first write on.
 
+A report that repeats the same `stage` and `pct` writes nothing until `PROGRESS_REFRESH_SECONDS` (30 s)
+have passed since the last write, then it rewrites the hash to refresh `updated_at`: the job is alive
+even when its percentage cannot move (the last channel of a split sitting at 95%, or an ASR restarted
+on the fallback model below the percentage already reached). `pct` still never goes back, and a job
+that reports nothing at all keeps its old `updated_at`, so the stall rule below still diagnoses it.
+
 `transcription_jobs.started_at` is the job's real start on the GPU worker (holetz/eclume#93): on
 success, the `engine_info.started_at` of `ingest_transcript`; on failure, the `started_at` of the
 progress hash read by `transcription_failed` (never after the end). With neither, what was already
