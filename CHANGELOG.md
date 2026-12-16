@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Audio retention: a listening copy the GPU worker uploads after the purge is now queued for deletion as soon as
+  its obsolete or failed ingestion arrives, instead of waiting up to a week for the storage reconciliation; and a
+  purge that waited for the recording's lock while a retranscription committed no longer deletes the audio that
+  retranscription needs (#680).
 - Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
   window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
   original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
