@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
+  restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
+  answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the
+  error (#685).
 - Audio retention: a listening copy the GPU worker uploads after the purge is now queued for deletion as soon as
   its obsolete or failed ingestion arrives, instead of waiting up to a week for the storage reconciliation; and a
   purge that waited for the recording's lock while a retranscription committed no longer deletes the audio that

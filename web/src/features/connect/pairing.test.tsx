@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '../../app/queryClient'
 import { fixtures } from '../../test/fixtures'
-import { json, mockFetch } from '../../test/http'
+import { json, mockFetch, problem } from '../../test/http'
 import { anchorFrom, formatCountdown, useCreatePairingCode } from './pairing'
 import { PairingCode } from './PairingCode'
 
@@ -96,6 +96,21 @@ describe('pairing code', () => {
     expect(http.requests('GET /api/v1/devices/pairing-codes/:id')).toHaveLength(polled)
     const tokens = http.requests('GET /api/v1/tokens')
     expect(new URL(tokens[0].url).searchParams.get('kind')).toBe('device')
+  })
+
+  it('keeps polling through a 5xx and still switches to Pareado', async () => {
+    let polls = 0
+    const http = mockPairing(() => {
+      if (++polls === 1) throw new TypeError('Failed to fetch')
+      if (polls === 2) return problem('internal_error', 502) as never
+      return polls === 3 ? pending() : fixtures.pairingCodeUsed()
+    })
+    renderHarness()
+    await advance(0)
+    await advance(3000 * 4)
+    await advance(0)
+    expect(http.requests('GET /api/v1/devices/pairing-codes/:id').length).toBeGreaterThanOrEqual(4)
+    expect(screen.getByText('Pareado: Pixel 8 · Mariana')).toBeInTheDocument()
   })
 
   it('warns in the last minute, expires at zero, stops polling and generates another', async () => {
