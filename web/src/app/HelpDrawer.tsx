@@ -3,10 +3,9 @@ import { X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useRef } from 'react'
 import { Link } from 'react-router'
 import type { HelpPageKey } from '../features/help/pages'
-import { isChunkError } from './chunkReload'
+import { isChunkError, reloadAsking } from './chunkReload'
 import { LoadBoundary } from './LoadBoundary'
 import { NAV_ITEMS } from './nav'
-import { ReloadButton } from './RouteError'
 
 // The body (search, "Nesta página" and shortcuts) brings the article catalog: it loads on first open only.
 const HelpDrawerBody = lazy(() => import('../features/help/HelpDrawerBody'))
@@ -43,7 +42,9 @@ export function HelpDrawer({ pageKey, onClose }: { pageKey: HelpPageKey | null; 
         fallback={(error) => (
           <div className="help-drawer-body">
             <p role="alert">{t(isChunkError(error) ? 'routeError.updatedText' : 'routeError.failedText')}</p>
-            <ReloadButton />
+            <button type="button" className="btn btn-primary" onClick={() => reloadAsking()}>
+              {t('routeError.reload')}
+            </button>
           </div>
         )}
       >

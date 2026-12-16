@@ -15,7 +15,7 @@ function useErrorCopy() {
     : { title: t('routeError.failedTitle'), text: t('routeError.failedText') }
 }
 
-export function ReloadButton() {
+function ReloadButton() {
   const { t } = useTranslation('shell')
   return (
     <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>

@@ -2,14 +2,14 @@
 // typed in a form with it. The app's own handler (`watchChunkReload`, as in `main.tsx`) is the real one here, and the
 // failing chunk does what Vite does: it fires `vite:preloadError`, then the `import()` rejects.
 import { QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { createMemoryRouter } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppShell } from './AppShell'
-import { watchChunkReload } from './chunkReload'
+import { reloadAsking, watchChunkReload } from './chunkReload'
 import { createQueryClient } from './queryClient'
 import { RootError } from './RouteError'
 import { useImportContext } from '../features/import/importContext'
@@ -200,29 +200,98 @@ describe('text typed in any field', () => {
     notReloaded()
   })
 
-  it('reloads again once the text is sent (the field is empty) or its field is gone', async () => {
+  it('reloads again once the form is submitted, or when its field or form is gone', async () => {
     const user = fields()
-    const composer = screen.getByRole('textbox', { name: 'Composer' })
+    const composer = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Composer' })
     await user.type(composer, 'hello')
     routeChunkFails()
     notReloaded()
+    // Sending: the form is submitted and the field emptied.
     await user.clear(composer)
+    fireEvent.submit(composer.form!)
     chunks.events = []
     routeChunkFails()
     expect(reloaded()).toBe(true)
 
     window.sessionStorage.clear()
     await user.type(composer, 'again')
-    composer.remove()
+    cleanup()
     chunks.events = []
     routeChunkFails()
     expect(reloaded()).toBe(true)
   })
 
-  it('an untouched field, a prefilled one and a checkbox do not hold the reload', async () => {
+  it('holds the reload for a form whose typed text became a chip and left the field empty', async () => {
+    const { TagInput } = await import('../features/organize/TagInput')
+    function Tags() {
+      const [tags, setTags] = useState<string[]>([])
+      return (
+        <form>
+          <TagInput id="tags" value={tags} onChange={setTags} listLabel="Tags" itemLabel="tag" />
+        </form>
+      )
+    }
+    render(<Tags />)
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox'), 'kickoff{Enter}')
+    expect(screen.getByRole('textbox')).toHaveValue('')
+    routeChunkFails()
+    notReloaded()
+  })
+
+  it('holds the reload for a select or a checkbox changed in a form, never for a lone one', async () => {
     const user = fields()
     await user.click(screen.getByRole('checkbox', { name: 'Agree' }))
     routeChunkFails()
+    notReloaded()
+    cleanup()
+    window.sessionStorage.clear()
+    chunks.events = []
+    render(<input aria-label="Alone" type="checkbox" />)
+    await user.click(screen.getByRole('checkbox', { name: 'Alone' }))
+    routeChunkFails()
     expect(reloaded()).toBe(true)
+  })
+
+  it('an untouched form and a prefilled field do not hold the reload', () => {
+    fields()
+    routeChunkFails()
+    expect(reloaded()).toBe(true)
+  })
+
+  it('holds no field once it leaves the page: not the reload, not the value', async () => {
+    render(<input aria-label="Password" type="password" />)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('Password'), 'secret')
+    cleanup()
+    routeChunkFails()
+    expect(reloaded()).toBe(true)
+  })
+})
+
+describe('the help drawer Reload button', () => {
+  it('asks with the browser prompt while text is typed, and not otherwise', async () => {
+    render(
+      <>
+        <textarea aria-label="Composer" />
+      </>,
+    )
+    const user = userEvent.setup()
+    // The page reload itself is not implemented in jsdom: the prompt is what is observed.
+    const reload = vi.fn()
+    const leave = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    reloadAsking(reload)
+    expect(leave()).toBe(false)
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    await user.type(screen.getByRole('textbox'), 'draft')
+    reloadAsking(reload)
+    expect(leave()).toBe(true)
+    // It asked once, for that reload only: closing the tab later asks nothing new.
+    expect(leave()).toBe(false)
   })
 })

@@ -35,24 +35,53 @@ export function guardChunkReload(blocks: () => boolean): () => void {
   }
 }
 
-// One rule for every field, instead of a guard per form: a text field the person typed in holds the reload for as long
-// as it is on the page and not empty. Sending clears it, and leaving the screen removes it.
+// One rule for every field, instead of a guard per form: whatever the person typed in or changed holds the reload while
+// it is on the page. A field inside a form stands for the form (a tag input turns its text into a chip and empties
+// the field, so the field alone would show nothing); the form is released when it is submitted. A field with no form
+// holds it only while not empty. Leaving the screen removes both. Nothing is held by reference: the page is searched.
 const NOT_TEXT = new Set(['checkbox', 'radio', 'file', 'range', 'color', 'button', 'submit', 'reset', 'image', 'hidden'])
-const typed = new Set<HTMLInputElement | HTMLTextAreaElement>()
+const touched = new WeakSet<Element>()
 
-function rememberTyped(event: Event): void {
+function ownerOf(event: Event): Element | null {
   const field = event.target
   if (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !NOT_TEXT.has(field.type))) {
-    typed.add(field)
+    return field.form ?? field
   }
+  // A select, a checkbox or a radio stands for its form only.
+  if (field instanceof HTMLSelectElement || field instanceof HTMLInputElement) return field.form
+  return null
+}
+
+function rememberTouched(event: Event): void {
+  const owner = ownerOf(event)
+  if (owner) touched.add(owner)
+}
+
+function forgetSubmitted(event: Event): void {
+  if (event.target instanceof HTMLFormElement) touched.delete(event.target)
 }
 
 function hasTypedText(): boolean {
-  for (const field of typed) {
-    if (!field.isConnected) typed.delete(field)
-    else if (field.value !== '') return true
+  for (const element of document.querySelectorAll('form, textarea, input')) {
+    if (!touched.has(element)) continue
+    if (element instanceof HTMLFormElement || (element as HTMLInputElement).value !== '') return true
   }
   return false
+}
+
+/**
+ * Reloads the page from a button the person pressed on a live page: with typed text still on it, the browser's own
+ * leave prompt asks first (only on this reload, so no screen starts asking on its own).
+ */
+export function reloadAsking(reload = () => window.location.reload()): void {
+  window.addEventListener(
+    'beforeunload',
+    (event) => {
+      if (hasTypedText()) event.preventDefault()
+    },
+    { once: true },
+  )
+  reload()
 }
 
 /** Whether a failed chunk message is the dynamic `import()` one of Chromium, Firefox or WebKit, or Vite's preload one. */
@@ -77,10 +106,13 @@ export function handlePreloadError(event: Event, now = Date.now(), reload = () =
 export function watchChunkReload(): () => void {
   const listener = (event: Event) => handlePreloadError(event)
   window.addEventListener('vite:preloadError', listener)
-  document.addEventListener('input', rememberTyped, true)
+  document.addEventListener('input', rememberTouched, true)
+  document.addEventListener('change', rememberTouched, true)
+  document.addEventListener('submit', forgetSubmitted, true)
   return () => {
     window.removeEventListener('vite:preloadError', listener)
-    document.removeEventListener('input', rememberTyped, true)
-    typed.clear()
+    document.removeEventListener('input', rememberTouched, true)
+    document.removeEventListener('change', rememberTouched, true)
+    document.removeEventListener('submit', forgetSubmitted, true)
   }
 }
