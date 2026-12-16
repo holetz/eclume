@@ -79,9 +79,23 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web, Agent: the text typed in the question box now belongs to its conversation. Opening another conversation from
+  the sidebar, a link or back and forward no longer shows it there or sends it there; going back shows it again. A
+  question that fails keeps its text, and its error, in the conversation it was asked in, also after opening another
+  one; the first question keeps its text with the conversation it creates and no longer pulls the person away from
+  the one they opened meanwhile (it goes to the created conversation only if the person is on the new-conversation
+  screen when it is created; leaving the Agent page meanwhile behaves as before, except that after opening another conversation and then leaving
+  the page, the page does not go to the created one, though the question or file still reaches it; and after
+  returning to the new screen and typing before the creation ends, the page goes to the created conversation with an
+  empty box, the new text staying in the new screen); "Try again" leaves the draft as it is. Files not yet sent stay with their own conversation, as before: they are
+  never shown or sent in another one and are still there on going back, and nothing is deleted when leaving. Attach
+  is now blocked while a question is being sent or a conversation created, as Send is, so it no longer opens a second
+  conversation then; attaching a file and then pressing Send still behaves as before. Proved with mocked requests in
+  the page's route. Limits: the text is kept only in the tab's memory (leaving the Agent screen, reloading or signing
+  out loses it), and an upload still running when the person leaves lands in its own conversation (#744).
 - Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
-  dialog open on the second one with the first one's details (#736). The Agent page still carries what
-  is typed from one conversation to another; that is left to its own spec.
+  dialog open on the second one with the first one's details (#736). The Agent page no longer carries
+  what is typed from one conversation to another (#744).
 - The summary draft kept in the tab is stored with the recording and the summary it was typed for.
   A draft with no such mark, left by a version before this fix, is no longer offered in the summary
   editor, which says so and opens on the current summary: an unsaved summary edit made before the
@@ -90,6 +104,10 @@ v1) has its own line and each entry cites it.
   arrives after the cancel no longer puts the row back on "Convertendo" or "Enviando", so the row can be removed, the
   leave warning stops, and the next file goes on; a new try of the same file no longer receives the old run's progress.
   Proved with a mocked engine; no real conversion was cancelled in a browser here (#739).
+- Web: the Reload button of the failed help drawer now asks before discarding typed text. The prompt promised in #729
+  did not appear in Chromium, because it was registered in the same click that reloads; it is now registered while the
+  error is shown and removed when it leaves, and asks only while text is typed. Proved in real Chromium (153 and 159)
+  by a browser test of the `web-browser` pillar; other browsers are not covered by that test (#741).
 - Going straight from one recording to another (for example from a notification) no longer
   carries an open edit over: the field form, the summary editor and the segment correction close,
   and the text typed on the first recording is never saved onto the second, including after
