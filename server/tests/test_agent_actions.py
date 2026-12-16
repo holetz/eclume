@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
 import redis
+import redis.asyncio as aioredis
 from arq import create_pool
 from arq.connections import RedisSettings
 from sqlalchemy import text
@@ -353,6 +355,49 @@ def test_action_whose_job_is_in_progress_is_never_failed(user: Api, services: Se
 
     running = user.get(f"{ACTIONS}/{action['id']}").json()
     assert (running["status"], running["error"]) == ("running", None)
+
+
+def test_in_progress_job_whose_key_expired_keeps_the_action_open(user: Api, services: Services):
+    # arq sets `arq:job:<id>` with a 24 h TTL at enqueue and never renews it; the in-progress key is what a
+    # running job keeps.
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _drop_job(services, action["id"])
+    _redis(services).set(f"arq:in-progress:agent_action:{action['id']}", b"1")
+
+    running = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (running["status"], running["error"]) == ("running", None)
+
+
+def test_a_hung_redis_fails_nothing_and_releases_the_connection(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _drop_job(services, action["id"])
+
+    async def hung() -> float:
+        async def silent(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await asyncio.sleep(60)  # accepts, never answers
+            writer.close()
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = aioredis.Redis(host="127.0.0.1", port=port)
+        started = asyncio.get_running_loop().time()
+
+        async def expire(conn: Any) -> None:  # noqa: ANN401
+            await agent_actions.expire_stale_actions(conn, client)  # type: ignore[arg-type]
+
+        try:
+            # The outer limit only turns a hang into a failure; the check must return well inside it.
+            await asyncio.wait_for(services.sql(expire), timeout=10)
+        finally:
+            await client.aclose()
+            server.close()
+        return asyncio.get_running_loop().time() - started
+
+    assert run(hung()) < 6
+    # Read from the table: a normal read with a healthy Redis would (rightly) fail this job-less action.
+    assert _sql(services, "SELECT status FROM agent_actions WHERE id = :id", id=action["id"])[0][0] == "running"
 
 
 def test_a_rescheduled_job_keeps_the_action_alive(user: Api, services: Services):

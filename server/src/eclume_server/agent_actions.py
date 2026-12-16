@@ -11,12 +11,13 @@ Contract in docs/standards/code/server-agentes.md §Agente.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from arq.constants import job_key_prefix
+from arq.constants import in_progress_key_prefix, job_key_prefix
 from redis.exceptions import RedisError
 from sqlalchemy import and_, func, insert, or_, select, tuple_, update
 
@@ -46,6 +47,9 @@ MAX_RETRIES = 120
 # this module) plus a margin. Past it, an open action is failed only if its job is gone from arq: a job
 # still queued (the queue is shared and can be long, or the worker down) or running keeps it open.
 STALE_AFTER = timedelta(minutes=100)
+# How long the stale check waits for Redis before it gives up and fails nothing; the read holds a database
+# connection meanwhile.
+REDIS_CHECK_TIMEOUT_S = 2.0
 STALE_CODE = "action_stale"
 STALE_MESSAGE = "A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações."
 NOT_STARTED_CODE = "action_not_started"
@@ -281,18 +285,27 @@ def _job_keys(action_id: UUID) -> list[str]:
     return [job_key_prefix + job_id for job_id in ids]
 
 
+def _in_progress_keys(action_id: UUID) -> list[str]:
+    """The keys a worker holds while it runs the first job or a reschedule of the action."""
+    ids = [f"agent_action:{action_id}", *(f"agent_action:{action_id}:{n}" for n in range(1, MAX_RETRIES + 1))]
+    return [in_progress_key_prefix + job_id for job_id in ids]
+
+
 async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
     """The owner's confirmed actions open past `STALE_AFTER` whose job is gone from arq become `failed`.
 
-    arq keeps a job's key while it is queued, deferred, waiting for a retry or running, and deletes it when
-    it finishes; a live job keeps its action open however long it waited. If Redis cannot be read nothing
-    is failed: the next read decides.
+    arq sets `arq:job:<id>` with a 24 h TTL at enqueue and never renews it, so a job queued, deferred or
+    waiting for a retry is alive while that key exists; a running job is alive while the worker holds
+    `arq:in-progress:<id>`, even after the job key expired. Either key keeps the action open however long it
+    waited. If Redis cannot be read, or does not answer within `REDIS_CHECK_TIMEOUT_S` (the limit is this
+    check's own; the shared pool has none), nothing is failed: the next read decides.
     """
     stmt = select(A.id, A.status).where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
     candidates = (await conn.execute(stmt)).all()
     for action_id, status in candidates:
         try:
-            alive = await redis.exists(*_job_keys(action_id))
+            async with asyncio.timeout(REDIS_CHECK_TIMEOUT_S):
+                alive = await redis.exists(*_job_keys(action_id), *_in_progress_keys(action_id))
         except (RedisError, OSError, TimeoutError):
             log.warning("action %s: Redis unreadable, not failing it as stale", action_id, exc_info=True)
             return
