@@ -1,6 +1,6 @@
 [project]
 name = "eclume-worker"
-version = "0.2.0"
+version = "0.3.0"
 description = "eclume GPU worker: ASR, alignment, diarization and speaker embeddings with WhisperX."
 readme = "README.md"
 requires-python = ">=3.12"
