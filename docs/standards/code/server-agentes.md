@@ -233,7 +233,9 @@ each one into its owner's type, with the same id. The types, the admin's default
   upload phase included, nothing is deleted: a commit may have landed with its reply lost, and a delivered reply keeps
   its files. Files that no `agent_files` row owns are queued by `storage_deletions.reconcile` once past `ORPHAN_AGE`
   (24 h); it runs weekly (Sunday 04:00) and the drain every minute, so the real delay is 24 h of age plus up to a
-  week for the next run.
+  week for the next run. `FOR NO KEY UPDATE` also queues, for the length of that short transaction, another writer
+  of the same conversation row (a rename, another reply of the conversation); it does not block the foreign-key
+  checks of the file and proposal rows.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
