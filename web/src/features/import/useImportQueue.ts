@@ -226,9 +226,14 @@ export function useImportQueue(): ImportQueue {
       entry.controller = controller
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item) return
+      // This run's own entry says it was canceled (`cancel` deletes it from the map, so a new try gets a fresh one):
+      // whatever an engine or the upload delivers late - progress, result or error - never touches the item again.
+      const report = (state: ItemState) => {
+        if (!entry.canceled) setState(id, state)
+      }
       try {
         // Busy from the start, while the engine loads: Remove is refused and Cancel aborts this run.
-        setState(id, entry.converted ? { kind: 'uploading', progress: null } : { kind: 'converting', ratio: 0 })
+        report(entry.converted ? { kind: 'uploading', progress: null } : { kind: 'converting', ratio: 0 })
         const [{ convertAudio, OUTPUT_FORMAT }, { runUpload, cancelUpload }] = await Promise.all([
           loadConvert(),
           loadUpload(),
@@ -238,10 +243,11 @@ export function useImportQueue(): ImportQueue {
         if (!entry.converted) {
           entry.converted = await convertAudio(item.file, {
             signal: controller.signal,
-            onProgress: ({ ratio }) => setState(id, { kind: 'converting', ratio }),
+            onProgress: ({ ratio }) => report({ kind: 'converting', ratio }),
           })
         }
-        setState(id, { kind: 'uploading', progress: null })
+        if (entry.canceled) return
+        report({ kind: 'uploading', progress: null })
         const audio = entry.converted
         const outcome = await runUpload(
           {
@@ -260,17 +266,18 @@ export function useImportQueue(): ImportQueue {
             onCreated: (uploadId) => {
               entry.uploadId = uploadId
             },
-            onProgress: (progress) => setState(id, { kind: 'uploading', progress }),
+            onProgress: (progress) => report({ kind: 'uploading', progress }),
           },
         )
+        if (entry.canceled) return
         runtime.current.delete(id)
-        setState(id, { kind: 'done', ...outcome })
+        report({ kind: 'done', ...outcome })
         void queryClient.invalidateQueries({ queryKey: ['recordings'] })
       } catch (error) {
         if (entry.canceled) return
         // Upload expired or aborted on the server: the next attempt starts another one.
         if (isEngineError(error, 'UploadError') && error.code === 'upload_gone') entry.uploadId = undefined
-        setState(id, { kind: 'error', message: describe(error), resumable: Boolean(entry.uploadId) })
+        report({ kind: 'error', message: describe(error), resumable: Boolean(entry.uploadId) })
       } finally {
         entry.controller = undefined
       }
