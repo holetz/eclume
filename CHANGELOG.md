@@ -132,6 +132,17 @@ v1) has its own line and each entry cites it.
 - Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
   dialog open on the second one with the first one's details (#736). The Agent page no longer carries
   what is typed from one conversation to another (#744).
+- Web, person and recording pages: a person's delete that ends after the person went to another person, or out of
+  that area, no longer takes them to the list (it still does when the deleted person's own page is on show, also after leaving
+  it, even through the list or another area, and coming back); a recording's delete that ends after leaving it and
+  coming back now goes back to the library (it already did not navigate from elsewhere). A save of a person's details, a recording's summary, a field value or
+  a transcript correction that fails after its form is gone (another record, coming back, another area, or a field
+  form closed with Cancel or Esc) now says, in
+  an alert in the shell, that the changes to it were not saved, without touching what is being edited on the other
+  record. A field saved again while its first save is in flight waits for it, so the last text saved stays. A success
+  stays silent, and nothing is shown or navigated after a sign-out or an account change. Other
+  typed saves of the recording page (speaker names, marker notes, collections, agenda type) and a reload are not covered. Proved
+  with mocked requests in the real pages (#746).
 - The summary draft kept in the tab is stored with the recording and the summary it was typed for.
   A draft with no such mark, left by a version before this fix, is no longer offered in the summary
   editor, which says so and opens on the current summary: an unsaved summary edit made before the

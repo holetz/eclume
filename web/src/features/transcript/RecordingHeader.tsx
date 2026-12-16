@@ -40,7 +40,7 @@ export function RecordingHeader({ recording, hasSummary, onDeleted }: RecordingH
   const { t } = useTranslation('transcript')
   const [confirming, setConfirming] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
-  const remove = useDeleteRecording(recording)
+  const remove = useDeleteRecording(recording, onDeleted)
 
   return (
     <header className={styles.header}>
@@ -69,7 +69,7 @@ export function RecordingHeader({ recording, hasSummary, onDeleted }: RecordingH
           confirmLabel={t('header.delete')}
           busy={remove.isPending}
           onCancel={() => setConfirming(false)}
-          onConfirm={() => remove.mutate(undefined, { onSuccess: onDeleted })}
+          onConfirm={() => remove.mutate()}
         >
           <p>{t('header.deleteText')}</p>
           {remove.isError && (

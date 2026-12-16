@@ -3,6 +3,7 @@
 // own session and lives under `['admin']`, outside this cleanup.
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import { endAccountEpoch } from '../api/client'
+import { clearLateNotices } from './lateNotice'
 
 const ACCOUNT_KEY = 'eclume-conta'
 const DRAFT_PREFIX = 'eclume-resumo-rascunho:'
@@ -14,6 +15,8 @@ const DRAFT_PREFIX = 'eclume-resumo-rascunho:'
 export function clearUserQueries(client: QueryClient, keep?: QueryKey): void {
   // What the requests in flight answer later belongs to the session that is ending here.
   endAccountEpoch()
+  // What a save that failed late has to say was about the account that is ending.
+  clearLateNotices()
   // A save that waits for the network (paused) would go out when it returns, as whoever the cookie is by then: the
   // mutation cache drops them with the rest of the account's data.
   client.getMutationCache().clear()
