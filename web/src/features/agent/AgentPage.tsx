@@ -180,6 +180,23 @@ export function AgentPage() {
   const [skill, setSkill] = useState('')
   const [text, setText] = useState('')
   const [uploadError, setUploadError] = useState<string | null>(null)
+  // What is typed belongs to the conversation it was typed in (#736). Going straight to another saved one (the
+  // sidebar, back, forward) keeps this page mounted, so it starts that one empty; the conversation the first question
+  // just created is the page's own doing and keeps what it holds.
+  const [shownId, setShownId] = useState(sessionId)
+  const [createdId, setCreatedId] = useState<string | null>(null)
+  if (sessionId !== shownId) {
+    setShownId(sessionId)
+    if (sessionId !== createdId) {
+      setText('')
+      setSkill('')
+      setUploadError(null)
+    }
+  }
+  const liveId = useRef(sessionId)
+  useEffect(() => {
+    liveId.current = sessionId
+  }, [sessionId])
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -198,6 +215,7 @@ export function AgentPage() {
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId
     const created = await create.mutateAsync('')
+    setCreatedId(created.id)
     navigate(`/agente/${created.id}`, { replace: true })
     return created.id
   }
@@ -210,7 +228,8 @@ export function AgentPage() {
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
       await ask.mutateAsync({ sessionId: id, message: question, attachments, skill: chosen })
-      setText('')
+      // The answer may come after the person went to another conversation, where the box holds something else.
+      if (liveId.current === id) setText('')
     } catch {
       // The error shows in the composer's alert.
     }
@@ -249,7 +268,8 @@ export function AgentPage() {
   }
 
   const title = sessionId ? detail?.title || t('untitled') : t('newConversation')
-  const askError = ask.error ?? create.error
+  // An error belongs to the conversation it happened in: not shown on another one.
+  const askError = (ask.variables?.sessionId === sessionId ? ask.error : null) ?? (sessionId ? null : create.error)
 
   return (
     <div className={styles.layout}>
