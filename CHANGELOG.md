@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
+  (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
+  connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
+  database connections (#712).
 - Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
   already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
   whose state could not be read still keeps them (#710).
