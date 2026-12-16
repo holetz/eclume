@@ -19,6 +19,9 @@ stays, until the worker's idle unload. `keep_asr_resident=False` goes back to th
 resident model (`pipeline.model`), with temperature fallback and the compression-ratio, log-prob
 and no-speech checks the batched pass never applies; the fragments of one sentence it returns are
 joined back into one segment (`sentence_merge`); alignment and diarization are unchanged.
+
+A segment over `MAX_ALIGN_S` is aligned on its own speech only (`align_spans`): the aligner's memory
+grows with the square of the duration, and a long silence inside a segment is enough to exhaust it.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from eclume_engines.align_spans import is_long, joined_speech
 from eclume_engines.base import (
     ALIGNMENT_FAILED,
     ASR_FAILED,
@@ -86,6 +90,7 @@ WARN_BATCH_REDUCED = "batch_size_reduced"
 WARN_FLOAT16_REJECTED = "compute_type_float16_rejected"
 WARN_ALIGN_UNAVAILABLE = "alignment_unavailable"
 WARN_HINT_REDECODED = "hint_hallucination_redecoded"
+WARN_ALIGN_PARTIAL = "alignment_partial"
 
 # Decode parameters of the sequential mode, explicit so a faster-whisper upgrade cannot change
 # them silently. The temperature fallback re-decodes a window whose output fails a check (a
@@ -507,13 +512,61 @@ class WhisperXLocalEngine:
             return result, None
         except Exception as exc:
             raise _stage_error(ALIGNMENT_FAILED, "alinhamento", exc) from exc
+        aligner = (align_model, metadata)
+        segments = result["segments"]
+        long = [segment for segment in segments if is_long(segment)]
         try:
-            aligned = whisperx.align(
-                result["segments"], align_model, metadata, audio, self.device, return_char_alignments=False
-            )
+            short = [segment for segment in segments if not is_long(segment)]
+            aligned = self._run_aligner(whisperx, aligner, short, audio)
+            for segment in long:
+                aligned += self._align_long(whisperx, aligner, audio, segment, warnings)
         except Exception as exc:
             raise _stage_error(ALIGNMENT_FAILED, "alinhamento", exc) from exc
-        return aligned, _align_model_name(options.language)
+        if long:
+            aligned.sort(key=lambda segment: segment["start"])
+        return {"segments": aligned}, _align_model_name(options.language)
+
+    def _run_aligner(
+        self,
+        whisperx: Any,  # noqa: ANN401
+        aligner: tuple[Any, dict[str, Any]],
+        segments: list[dict[str, Any]],
+        audio: Any,  # noqa: ANN401
+    ) -> list[dict[str, Any]]:
+        # The model comes as an argument: a closure over it would outlive `_clear_frames` and hold the VRAM.
+        model, metadata = aligner
+        return whisperx.align(segments, model, metadata, audio, self.device, return_char_alignments=False)["segments"]
+
+    def _align_long(
+        self,
+        whisperx: Any,  # noqa: ANN401
+        aligner: tuple[Any, dict[str, Any]],
+        audio: Any,  # noqa: ANN401
+        segment: dict[str, Any],
+        warnings: list[str],
+    ) -> list[dict[str, Any]]:
+        """Align a long segment on its speech alone; what cannot be aligned keeps its text and decoded times."""
+        offset = int(segment["start"] * SAMPLE_RATE)
+        samples = audio[offset : int(segment["end"] * SAMPLE_RATE)]
+        chunks = importlib.import_module("faster_whisper.vad").get_speech_timestamps(samples)
+        speech = joined_speech(chunks, offset, SAMPLE_RATE)
+        if speech.aligns:
+            joined = importlib.import_module("numpy").concatenate([samples[c["start"] : c["end"]] for c in chunks])
+            whole = {**segment, "start": 0.0, "end": speech.duration_s}
+            try:
+                return [speech.restore(piece) for piece in self._run_aligner(whisperx, aligner, [whole], joined)]
+            except Exception as exc:
+                # With the ASR resident there is still memory to free: `_stage` unloads it and repeats.
+                if not is_oom(exc) or "asr" in self._slots:
+                    raise
+        logger.warning(
+            "segment of %.0f s (%.0f s of speech) kept without word times",
+            segment["end"] - segment["start"],
+            speech.duration_s,
+        )
+        if WARN_ALIGN_PARTIAL not in warnings:
+            warnings.append(WARN_ALIGN_PARTIAL)
+        return [{**segment, "words": []}]
 
     def _diarize(  # noqa: PLR0913, PLR0917 — pipeline stage receives the job state explicitly
         self,

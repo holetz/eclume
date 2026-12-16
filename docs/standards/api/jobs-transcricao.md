@@ -556,6 +556,14 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   never `batch_size_reduced`); an OOM on the fallback fails with `out_of_memory`. Alignment,
   diarization and embeddings run on the result exactly as after batched. It costs about 23% more
   time per whole job (diarization included) on a noisy hour-long recording.
+- **Alignment bound.** The aligner's memory grows with the square of a segment's duration, and a
+  sequential segment that crosses a long silence spans far more audio than its speech. A segment
+  over 30 s is aligned in a call of its own, on its speech spans joined (Silero VAD, the decoder's
+  defaults), and the word and segment times are mapped back, each word by the span that holds its
+  middle. When there is no speech, when the joined speech passes 60 s, or on an OOM on that segment
+  with the ASR already unloaded, the segment keeps its text and decoded times without `words`, and
+  the job goes on with the warning `alignment_partial` (`align_spans`, holetz/eclume#753). An OOM on
+  the other segments follows the resident-ASR rule above and then fails with `out_of_memory`.
 - **Language.** The engine receives only the language of `language` (`pt-BR` → `pt`), and the raw
   stores the value received; with `language: null`, the engine detects and the raw stores the
   detected one.
@@ -603,7 +611,7 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
 | `realtime_factor` | `processing_ms / duration_ms` |
 | `peak_vram_mb` | VRAM peak above the baseline before the job (NVML), or `null` |
 | `align_model`, `diarization_model`, `embedding_model` | the models used; `null` when the step did not run |
-| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `hint_hallucination_redecoded`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`, `rendition_failed`) |
+| `warnings` | warnings (`diarization_skipped_no_token`, `diarization_skipped_no_access`, `fallback_medium` — also with another `fallback_model` —, `batch_size_reduced`, `compute_type_float16_rejected`, `alignment_unavailable`, `alignment_partial`, `hint_hallucination_redecoded`, `hf_token_undecryptable`, `preprocess_failed`, `rnnoise_model_missing`, `rendition_failed`) |
 | `vocabulary` | `{terms, sha256}` when the job received a `vocabulary`: how many terms went as hotwords and the SHA-256 (hex) of the terms joined by `\n` in the order received, UTF-8; `null` without one (holetz/eclume#473). Never the terms themselves |
 | `correction` | written by the **server**, not the worker, into the job row of the revision after `detect_agenda_type` settles the type (holetz/eclume#473): `{glossary_terms, people_terms, sha256, threshold, corrected, agenda_type_id}` — the counts of the correction vocabulary (the type's `glossary`, then the account's people names by `sort_name`, deduplicated case-insensitively), the SHA-256 of those terms joined by `\n` in that order, the score threshold, the spans rewritten and the type applied — or `{"error": "<exception class>"}` when the step failed. Absent on jobs whose chain did not reach the step |
 | `rendition` | the listening rendition (holetz/eclume#481): `{state: done, key, ms, duration_ms, lufs, true_peak_db, bitrate_kbps, turns, gained_turns, max_gain_db, split, highpass}` (`highpass` is `shared` or `added`), `{state: skipped, reason: preprocess_fallback}`, or `{state: failed, error}` with the warning `rendition_failed` |
