@@ -1,7 +1,7 @@
 // User fields and agenda types (Organizar), with the previews that test a draft
 // without saving anything. Few per user: one page covers the whole screen.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type Schemas } from '../../api/client'
+import { api, currentAccountEpoch, type Schemas } from '../../api/client'
 import { ApiError, unwrap } from '../../api/problem'
 import { i18n } from '../../i18n'
 
@@ -32,7 +32,7 @@ export function invalidFields(error: unknown): Record<string, string> {
   return byField
 }
 
-const FIELDS_KEY = ['fields'] as const
+export const FIELDS_KEY = ['fields'] as const
 // A single query, also used by the recording's summaries panel (switching the agenda type).
 const AGENDA_TYPES_KEY = ['agenda-types'] as const
 
@@ -67,12 +67,16 @@ export function useSetAutoFill() {
           items: previous.items.map((field) => (field.id === id ? { ...field, auto_fill: autoFill } : field)),
         })
       }
-      return { previous }
+      return { previous, epoch: currentAccountEpoch() }
     },
+    // Whatever the error is (a dropped connection is a `TypeError`), a session that ended since `onMutate` writes
+    // nothing: the cache is the next account's.
     onError: (_error, _vars, context) => {
-      if (context?.previous) queryClient.setQueryData(FIELDS_KEY, context.previous)
+      if (context?.epoch !== currentAccountEpoch()) return
+      if (context.previous) queryClient.setQueryData(FIELDS_KEY, context.previous)
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: FIELDS_KEY }),
+    onSettled: (_data, _error, _vars, context) =>
+      context?.epoch === currentAccountEpoch() ? queryClient.invalidateQueries({ queryKey: FIELDS_KEY }) : undefined,
   })
 }
 
