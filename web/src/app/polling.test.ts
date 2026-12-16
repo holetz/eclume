@@ -1,6 +1,7 @@
 import { focusManager, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/problem'
+import { createQueryClient } from './queryClient'
 import { pollDelay, pollWhile } from './polling'
 
 const REAL_NOW = Date.now()
@@ -115,7 +116,7 @@ describe('polling pace through the real query client', () => {
   /** Runs `queryFn` answers (a 503 or a busy recording) under an observer and counts the reads in the last minute. */
   async function lastMinute(key: string, script: (calls: number) => 'busy' | 'down', run: (observe: () => () => void, advance: (m: number) => Promise<void>) => Promise<void>) {
     vi.setSystemTime(REAL_NOW + 7_200_000)
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = createQueryClient({ retry: false })
     let calls = 0
     const at: number[] = []
     const observe = () => {
@@ -147,6 +148,18 @@ describe('polling pace through the real query client', () => {
       await advance(10)
       down = false
       await advance(2)
+    })
+    expect(reads).toBeGreaterThan(12)
+  })
+
+  it('leaving the page and coming back starts the wait over', async () => {
+    const reads = await lastMinute('left', () => 'down', async (observe, advance) => {
+      const leave = observe()
+      await advance(10)
+      leave()
+      await advance(5)
+      observe()
+      await advance(1)
     })
     expect(reads).toBeGreaterThan(12)
   })

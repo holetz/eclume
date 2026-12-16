@@ -30,6 +30,11 @@ export function refusalOf(query: { isError: boolean; error: unknown }): unknown 
 
 /** Per query: when its wait started, and whether the last read failed. */
 const waitingSince = new Map<string, { since: number; failed: boolean }>()
+
+/** The page was left (the query has no observer left): the next wait starts over. */
+export function forgetWait(queryHash: string) {
+  waitingSince.delete(queryHash)
+}
 let restartedAt = 0
 
 function restart() {

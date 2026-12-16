@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
 import { ApiError } from '../api/problem'
+import { forgetWait } from './polling'
 
 /** The refusal each recording, summary or transcript query last got, for as long as no read succeeded since. */
 const refusals = new WeakMap<Query, unknown>()
@@ -33,6 +34,9 @@ export function createQueryClient(options: { retry?: boolean } = {}) {
   const cache: QueryCache = new QueryCache({
     onError: (error, query) => keepRefusal(cache, error, query),
     onSuccess: (_data, query) => void refusals.delete(query),
+  })
+  cache.subscribe((event) => {
+    if (event.type === 'observerRemoved' && !event.query.getObserversCount()) forgetWait(event.query.queryHash)
   })
   return new QueryClient({
     queryCache: cache,
