@@ -85,6 +85,11 @@ v1) has its own line and each entry cites it.
   (up to 8 days). The worker sends a new `transcription_cancelled` message when it stops a cancelled job; an old
   worker or an old server in the middle of a deploy keeps working, and a recording that still exists never loses a
   file to it (#714).
+- Transcription: two narrow windows no longer leave the files of a deleted recording until the weekly reconciliation:
+  an upload that lands while its own cleanup runs is queued too, and a GPU worker that is stopped (a deploy with
+  `--interrupt-gpu`, a shutdown, the job timeout) or killed in the middle of an upload tells the server, at once or at its
+  next startup, so the files are queued for deletion. A recording that still exists loses nothing, and an old worker or
+  an old server in the middle of a deploy keeps working (#722).
 - Recording page through a server outage: after the recording, its transcript or its summary was refused (not found,
   no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
   re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down
