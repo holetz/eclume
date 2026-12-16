@@ -79,6 +79,14 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Web, Agent: the text typed in the question box now belongs to its conversation. Opening another conversation from
+  the sidebar, a link or back and forward no longer shows it there or sends it there; going back shows it again. A
+  question that fails keeps its text, and its error, in the conversation it was asked in, also after opening another
+  one; the first question keeps its text with the conversation it creates and no longer pulls the person away from
+  the one they opened meanwhile; "Try again" leaves the draft as it is. Files not yet sent are removed when leaving
+  their conversation, with a notice naming them. Proved with mocked requests in the page's route. Limits: the text is
+  kept only in the tab's memory (leaving the Agent screen, reloading or signing out loses it), and a file whose upload
+  is still running when the person leaves stays in its own conversation (#744).
 - Web: cancelling an import (conversion or upload, whichever engine) is final: progress, a result or an error that
   arrives after the cancel no longer puts the row back on "Convertendo" or "Enviando", so the row can be removed, the
   leave warning stops, and the next file goes on; a new try of the same file no longer receives the old run's progress.

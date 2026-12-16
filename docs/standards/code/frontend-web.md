@@ -226,6 +226,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   seeds its cache empty and swaps the route (`replace`). Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
   already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
+  typed text is kept per conversation in the page's memory (`drafts`, keyed by the session id, or the new-conversation
+  screen): a send clears only its own conversation's draft and only if it was not edited, a failure keeps the question
+  and its error in that conversation, "Tentar de novo" and the examples never touch a draft, and a creation started on
+  the new screen moves its text to the created conversation and swaps the route only if the person did not change it
+  meanwhile. Leaving a conversation removes its unsent files and shows a notice. The drafts do not survive leaving the
+  Agent screen or a reload, and an upload still running when the person leaves is not dropped (holetz/eclume#744). The
   generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
   origin, cookie session). `ConversationsPage` (`/agente/conversas`) lists all of them by page, with
   Rename (dialog) and Delete (confirmation).
