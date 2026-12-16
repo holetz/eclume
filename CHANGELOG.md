@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
+  already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
+  whose state could not be read still keeps them (#710).
 - Agent: a failed action's card now says why in the account's language for every failure code (too many open
   summaries, internal error, expired, never started and nothing changed) and gives a generic text for a code it does not know, instead of the server's
   raw message; the recording and summary screens keep the content already loaded through a server outage, and a first
