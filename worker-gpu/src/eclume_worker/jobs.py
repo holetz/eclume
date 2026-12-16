@@ -434,9 +434,25 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
 
 
 async def _cancelled(redis: Any, reporter: ProgressReporter) -> dict:  # noqa: ANN401 — ArqRedis
-    """No return to the server (the job is already `cancelled` in the database); the progress hash goes away."""
+    """Tell the server to clean up (the job is already `cancelled` in the database); the progress hash goes away.
+
+    The message goes after the last upload this job made: a recording deleted while the worker was
+    still writing has no row left to ingest or fail, so the server queues what the job left for deletion.
+    A server that does not know the message (the other side of a deploy) fails that one arq job and
+    changes nothing else; a recording that still exists is never touched by it.
+    """
     logger.info("recording %s (revision %s): cancelled at %s", reporter.recording_id, reporter.revision, reporter.stage)
     await redis.delete(progress_key(reporter.recording_id))
+    try:
+        await redis.enqueue_job(
+            "transcription_cancelled",
+            reporter.recording_id,
+            _job_id=return_job_id("transcription_cancelled", reporter.recording_id, reporter.revision),
+            _queue_name=DEFAULT_QUEUE,
+        )
+    except Exception:
+        # The cancellation stands; the weekly reconciliation is the backstop for what this leaves behind.
+        logger.exception("recording %s: the cancellation message was not sent", reporter.recording_id)
     return {"status": "cancelled"}
 
 

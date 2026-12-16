@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, text, update
 
 from eclume_server.db import tables as t
 from eclume_server.pagination import iso
@@ -286,6 +286,33 @@ async def _queue_late_rendition(
     await conn.execute(insert(t.storage_deletions).values(key=key))
 
 
+async def queue_gone_artifacts(conn: AsyncConnection, recording_id: UUID) -> None:
+    """The recording no longer exists: whatever the GPU worker wrote under its artifacts goes through the deletion queue.
+
+    The deletion trigger queued the prefix once, and the drain may have emptied it before the worker's
+    last upload; the message that ends the job (the ingestion, the failure or the cancellation) comes
+    after every upload, so what it queues at once is the last word. The queue retries a storage
+    failure, and a repeated message queues nothing while the prefix is already waiting.
+    """
+    prefix = artifacts_prefix(recording_id)
+    sd = t.storage_deletions
+    waiting = select(sd.c.id).where(sd.c.prefix == prefix, sd.c.key.is_(None), sd.c.s3_upload_id.is_(None))
+    await conn.execute(insert(sd).from_select(["prefix"], select(literal(prefix)).where(~waiting.exists())))
+
+
+async def cancelled(conn: AsyncConnection, recording_id: UUID) -> str:
+    """The GPU worker stopped a cancelled job: a recording that is gone loses what the worker left.
+
+    The database already holds the job's state (the cancellation wrote it), so a recording that still
+    exists is never touched: its revisions are in use, or are removed by their own paths.
+    """
+    exists = (await conn.execute(select(t.recordings.c.id).where(t.recordings.c.id == recording_id))).first()
+    if exists is not None:
+        return "cancelamento registrado; a gravação existe"
+    await queue_gone_artifacts(conn, recording_id)
+    return "gravação inexistente; arquivos na fila de exclusão"
+
+
 async def _swap_rendition(conn: AsyncConnection, recording: Row, new_key: str | None) -> str | None:
     """The `listening_audio_key` the revision stores; the one it replaces enters the deletion queue.
 
@@ -318,6 +345,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     """
     recording, job = await _lock_open_job(conn, recording_id, revision)
     if recording is None:
+        await queue_gone_artifacts(conn, recording_id)
         return Ingested("gravação inexistente", gone=True)
     if job is None:
         await _queue_late_rendition(conn, recording, revision, engine_info)
@@ -447,6 +475,8 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
     if job is None:
         if recording is not None:
             await _queue_late_rendition(conn, recording, revision)
+        else:
+            await queue_gone_artifacts(conn, recording_id)
         return Failed(_obsolete(revision))
     # The worker's clock may be ahead: the start never goes past the end.
     started = min(gpu_started({"started_at": started_at}, job["started_at"] or job["queued_at"]), now)

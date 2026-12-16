@@ -79,6 +79,12 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Transcription: when a recording or account is deleted while its transcription runs, a failure, a cancellation or a
+  late ingestion now queues whatever the GPU worker wrote (transcript, voice embeddings, listening copy) for deletion
+  at once, through the retried deletion queue, instead of leaving it in the bucket until the weekly reconciliation
+  (up to 8 days). The worker sends a new `transcription_cancelled` message when it stops a cancelled job; an old
+  worker or an old server in the middle of a deploy keeps working, and a recording that still exists never loses a
+  file to it (#714).
 - Recording page through a server outage: after the recording, its transcript or its summary was refused (not found,
   no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
   re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down

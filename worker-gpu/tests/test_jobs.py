@@ -368,6 +368,12 @@ def test_busy_from_the_start_to_the_end_of_the_job(
 
 
 CANCEL = f"eclume:cancel:{RECORDING}:3"
+# `transcription_cancelled` goes after the worker's last upload, so a recording deleted meanwhile loses what it left.
+CANCELLED_MESSAGE = (
+    "transcription_cancelled",
+    (RECORDING,),
+    {"_job_id": f"transcription_cancelled:{RECORDING}:3", "_queue_name": "eclume:default"},
+)
 
 
 def test_cancelled_before_starting_does_not_even_download(tmp_path: Path):
@@ -399,7 +405,7 @@ class SlowEngine(FakeEngine):
         return super().transcribe(audio_path, options, progress)
 
 
-def test_cancelled_mid_asr_stops_with_no_return(tmp_path: Path):
+def test_cancelled_mid_asr_stops_and_tells_the_server_only_to_clean_up(tmp_path: Path):
     ctx = make_ctx(tmp_path) | {"cancel_poll_s": 0.01}
     engines: list[SlowEngine] = []
 
@@ -409,13 +415,38 @@ def test_cancelled_mid_asr_stops_with_no_return(tmp_path: Path):
 
     ctx["engines"] = EngineRegistry(ctx["config"], factory=factory, hf_token=lambda: None)
     assert run_job(ctx) == {"status": "cancelled"}
-    # It stopped on an ASR batch, far from the end, with no return to the server, no hash and no working directory.
+    # It stopped on an ASR batch, far from the end, with no hash and no working directory; the only message
+    # is the cleanup one (the database already holds the cancelled job).
     assert engines[0].batches < 500
-    assert ctx["redis"].jobs == []
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
     assert f"eclume:progress:{RECORDING}" not in ctx["redis"].hashes
     assert ctx["store"].saved == {}
     assert not [entry for entry in (tmp_path / "work").iterdir() if entry.is_dir()]  # `.claim.lock` stays
     assert (ctx["engines"].busy, ctx["engines"].current_job) == (False, None)
+
+
+def test_cancelled_after_the_uploads_tells_the_server_so_the_files_are_cleaned_if_the_recording_is_gone(
+    tmp_path: Path, renderer: FakeRender
+):
+    # The cancellation lands while the listening copy renders: the transcript and the embeddings are already stored.
+    renderer.error = jobs.JobCancelledError()
+    ctx = make_ctx(tmp_path)
+    assert run_job(ctx) == {"status": "cancelled"}
+    assert len(ctx["store"].saved) == 2
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
+    assert f"eclume:progress:{RECORDING}" not in ctx["redis"].hashes
+
+
+def test_a_failure_to_send_the_cancellation_message_does_not_change_the_outcome(tmp_path: Path, renderer: FakeRender):
+    renderer.error = jobs.JobCancelledError()
+    ctx = make_ctx(tmp_path)
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        msg = "redis down"
+        raise ConnectionError(msg)
+
+    ctx["redis"].enqueue_job = broken
+    assert run_job(ctx) == {"status": "cancelled"}
 
 
 class TimeoutEngine(FakeEngine):
