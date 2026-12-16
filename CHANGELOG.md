@@ -82,6 +82,17 @@ v1) has its own line and each entry cites it.
 - Agent: a confirmed action whose job was lost (a failed enqueue or a worker that died for good) no longer stays
   "queued" or "running" forever; after 100 minutes it reads as failed, and the card says the change may have been partly
   applied. A late job never applies the change or overwrites that result (#686).
+- Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
+  restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
+  answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the
+  error (#685).
+- Audio retention: a listening copy the GPU worker uploads after the purge is now queued for deletion as soon as
+  its obsolete or failed ingestion arrives, instead of waiting up to a week for the storage reconciliation; and a
+  purge that waited for the recording's lock while a retranscription committed no longer deletes the audio that
+  retranscription needs (#680).
+- Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
+  window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
+  original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
 - Agenda types editor: inserting a title placeholder returns the cursor to the title as soon as the field updates, so
   text typed in the next field right after can no longer land in the title (#692).
 - Recording page: a speaker sample resumed with Retry after an audio failure stops at the sample's end again, instead

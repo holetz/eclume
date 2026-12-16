@@ -27,27 +27,32 @@ describe('polling pace', () => {
     expect(pollDelay(3000, 3_600_000)).toBe(30_000)
   })
 
-  it('counts the wait from the first read, stops on error and when the job ends', () => {
+  it('counts the wait from the first read, stops on a client error and when the job ends', () => {
     expect(interval(waiting())).toBe(3000)
     vi.advanceTimersByTime(150_000)
     expect(interval(waiting())).toBe(6000)
-    expect(interval(waiting('error'))).toBe(false)
+    expect(interval({ ...waiting('error'), state: { ...waiting('error').state, error: new ApiError(404, null) } })).toBe(false)
     // After the error, the wait restarts from the initial pace.
     expect(interval(waiting())).toBe(3000)
     expect(interval({ queryHash: '["job"]', state: { data: { busy: false }, status: 'success' } })).toBe(false)
   })
 
-  it('with resumeOnTransient, a network failure or a 5xx keeps polling and a 4xx stops', () => {
-    const resilient = pollWhile<{ busy: boolean }>((data) => data?.busy ?? false, 3000, { resumeOnTransient: true })
+  it('a network failure or a 5xx keeps polling and a 4xx stops', () => {
     const failed = (error: unknown) => ({
       queryHash: '["job"]',
       state: { data: { busy: true }, status: 'error', error },
     })
-    expect(resilient(failed(new TypeError('Failed to fetch')))).toBe(3000)
-    expect(resilient(failed(new ApiError(502, null)))).toBe(3000)
-    expect(resilient(failed(new ApiError(404, null)))).toBe(false)
-    // Without the option the contract is unchanged.
-    expect(interval(failed(new ApiError(502, null)))).toBe(false)
+    expect(interval(failed(new TypeError('Failed to fetch')))).toBe(3000)
+    expect(interval(failed(new ApiError(502, null)))).toBe(3000)
+    expect(interval(failed(new ApiError(404, null)))).toBe(false)
+    expect(interval(failed(new ApiError(401, null)))).toBe(false)
+  })
+
+  it('keeps the growing pace through a transient failure', () => {
+    const failed = { queryHash: '["job"]', state: { data: { busy: true }, status: 'error', error: new ApiError(503, null) } }
+    expect(interval(failed)).toBe(3000)
+    vi.advanceTimersByTime(400_000)
+    expect(interval(failed)).toBe(30_000)
   })
 
   it('returning to the tab restarts from the initial pace', () => {
