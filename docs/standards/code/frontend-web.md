@@ -155,7 +155,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   in the same tab reload again. It never reloads while something registered with `guardChunkReload`
   says so: the import queue while files are not sent (neither done nor canceled), and the
   `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
-  to its caller, whose own error (the item's retry, `RouteError`) tells the person. One rule covers every
+  to its caller, whose own error (the item's retry, `RouteError`) tells the person. The queue words a failed chunk apart from a
+  dropped connection ("reconnect if offline, reload the page and add the files again"), a string `cause` of the ffmpeg
+  worker included, and any failure of `ffmpeg.load()` (the core fetches its own wasm, so its failures carry no `import()`
+  wording; it is classed by where it happened, code `engine-load`; an abort wins), and does not promise that Retry loads it: the review of #724 reproduced in Chromium that a failed
+  import is not requested again, and what other browsers do is not verified. Nothing of the import is loaded at idle, so
+  an idle failure cannot reload an untouched page or leave the import unusable before anyone asked for it. One rule covers every
   field, with no guard per form: `watchChunkReload` also listens to `input` and `change` on the document and remembers
   what the person touched (`textarea`, and `input` but not checkbox, radio, file, range, color, hidden or the buttons);
   a field inside a form stands for the form, so a tag input that turns its text into a chip and empties the field still
@@ -167,7 +172,8 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   the error text with a Reload button that goes through `reloadAsking` (the browser's own leave prompt, once, while text
   is typed), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
   error with the reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Known
-  limits: a change made only by a button (the token presets), a lone select or checkbox outside a form, and text the
+  limits: a 404 of the ffmpeg worker script itself may leave the file on "converting" (the library's `load()` has no
+  `onerror`); a change made only by a button (the token presets), a lone select or checkbox outside a form, and text the
   app wrote into a field itself (a restored draft) are not seen, and the chunk of a lazy piece outside those two still
   reaches its screen's error. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.
