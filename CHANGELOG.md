@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Recording page through a server outage: after the recording, its transcript or its summary was refused (not found,
+  no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
+  re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down
+  to the same pace as a loaded one and says it is trying again, with the way back to the library (#713).
 - Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
   already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
   whose state could not be read still keeps them (#710).
