@@ -78,6 +78,10 @@ const shell: Catalog<typeof en> = {
     failedText: 'Recarregue a página; se o erro continuar, avise quem administra o eclume.',
     reload: 'Recarregar',
   },
+  accountChanged: {
+    label: 'Troca de conta',
+    text: 'A sessão desta aba passou para outra conta. O que a conta anterior tinha digitado e os arquivos que ela ainda não tinha enviado foram descartados.',
+  },
   leave: {
     title: 'Descartar alterações?',
     message: 'As alterações ainda não foram salvas.',

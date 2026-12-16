@@ -1,10 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { errorMessage } from '../api/problem'
 import { NoticePage } from '../features/auth/NoticePage'
-import { enterAccount } from './accountScope'
+import { enterAccount, switchAccount } from './accountScope'
 import { AppShell } from './AppShell'
 import styles from './RequireSession.module.css'
 import { ME_KEY, useLogout, useMe } from './session'
@@ -29,16 +29,34 @@ export function PageStatus({ children }: { children: ReactNode }) {
  * force not yet accepted, asks for acceptance before the shell.
  */
 export function RequireSession() {
-  const { t } = useTranslation()
+  const { t } = useTranslation(['common', 'shell'])
   const me = useMe()
   const location = useLocation()
   const logout = useLogout()
   const queryClient = useQueryClient()
   const userId = me.data?.user.id
+  // The account the mounted shell serves. A different one in `/me` (another tab signed in, a reconnect) unmounts the shell
+  // in the same commit that sees it: the old account's typed text and unsent imports go with it (the queue aborts its
+  // uploads, a save in flight loses its screen), and only after the cache, the epoch and the drafts are cleared does the
+  // shell mount again, for the new account. The same account's `/me` renewing changes nothing here.
+  const [scoped, setScoped] = useState<string | null>(null)
+  const [switched, setSwitched] = useState(false)
+  const last = useRef<string | null>(null)
 
   // The session that already came from the cookie (without going through login) also marks the tab's account.
   useEffect(() => {
-    if (userId) enterAccount(queryClient, userId, ME_KEY)
+    if (!userId) return
+    // Seen from memory, so it does not depend on `sessionStorage`.
+    const changed =
+      last.current !== null && last.current !== userId
+        ? (switchAccount(queryClient, userId, ME_KEY), true)
+        : enterAccount(queryClient, userId, ME_KEY)
+    last.current = userId
+    // The shell mounts again for this account only after the clear above has run.
+    queueMicrotask(() => {
+      if (changed) setSwitched(true)
+      setScoped(userId)
+    })
   }, [queryClient, userId])
 
   if (me.isPending) return <PageStatus>{t('loading')}</PageStatus>
@@ -61,14 +79,26 @@ export function RequireSession() {
   if (me.data.notice_required) {
     return <NoticePage onLogout={() => logout.mutate()} loggingOut={logout.isPending} />
   }
+  // Another account is being cleared: nothing of the shell shows meanwhile.
+  if (scoped !== userId) return <PageStatus>{t('loading')}</PageStatus>
   const { user } = me.data
   return (
-    <LeaveGuardHost>
-      <AppShell
-        user={{ name: user.name, email: user.email }}
-        onLogout={() => logout.mutate()}
-        loggingOut={logout.isPending}
-      />
-    </LeaveGuardHost>
+    <>
+      {switched && (
+        <p className={styles.switched} role="status" aria-label={t('shell:accountChanged.label')}>
+          <span>{t('shell:accountChanged.text')}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSwitched(false)}>
+            {t('close')}
+          </button>
+        </p>
+      )}
+      <LeaveGuardHost key={scoped}>
+        <AppShell
+          user={{ name: user.name, email: user.email }}
+          onLogout={() => logout.mutate()}
+          loggingOut={logout.isPending}
+        />
+      </LeaveGuardHost>
+    </>
   )
 }
