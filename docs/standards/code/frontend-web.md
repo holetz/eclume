@@ -61,6 +61,16 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   (except the session just read) and the `eclume-resumo-rascunho:*` drafts. A 401 with the session
   open removes the queries outside `['admin']` and clears `['me']`, without deleting drafts: the same
   account that comes back finds them again. `useLogout` uses the same removal.
+  Each of those removals also ends the **session epoch** (`endAccountEpoch`, `api/client.ts`): the client stamps every
+  non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
+  ended, checked when the headers arrive and when the call is rejected (a dropped connection), before any `onSuccess`
+  writes it to the cache or a late 401 reaches the login guard. Left open: a successful answer whose session ends while
+  its body is read still reaches its `onSuccess`. `onMutate`, `onError` and `onSettled` run on a refused answer: one that
+  writes to the cache must keep `currentAccountEpoch()` from `onMutate` and write nothing when it changed, whatever the
+  error (`useSetAutoFill`); `errorMessage` shows the generic message for `StaleSessionError`. A read of `['me']` refused
+  this way is made again. `app/accountEpoch.test.tsx` fails when another source file calls `fetch` directly or when a
+  new file writes to the cache from those callbacks without being reviewed. The admin panel is outside it. The recording
+  page is keyed by the recording, so a direct switch from one to another starts with nothing of the first open.
 
 ## Generated Markdown and CSP
 
@@ -353,7 +363,7 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   (`app/polling.ts`, `pollWhile(estáEsperando, inicial)`): the initial interval (2–3 s) in the
   first 2 min of waiting, then doubling every minute up to 30 s. A transient failure (network or 5xx, as in a server
   restart) never stops the wait: the pace goes on until a read succeeds, including a first load that failed with no data
-  yet, and the screen keeps reading as in progress, with the content already loaded kept (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one. It applies to recording, summary,
+  yet, and the screen keeps reading as in progress, with the content already loaded kept (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one, and so does the read that ends a failure streak of at least 90 s (`OUTAGE_MS`); one or two failed reads among successes keep the pace. It applies to recording, summary,
   recording chat, base chat, preview and link code. Three reads have their own
   rhythm (holetz/eclume#153), all with exponential backoff (`backoffDelay`, `app/polling.ts`):
   the **library** (period and list) keeps `pollDelay` (3 s at the start, up to 30 s), but with a
