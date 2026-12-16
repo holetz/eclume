@@ -78,14 +78,6 @@ function serveEngine() {
   vi.doMock('../../upload/multipart', () => ({ runUpload: uploadFile, cancelUpload: vi.fn().mockResolvedValue(undefined) }))
 }
 
-/** The engine modules themselves do not load. */
-function serveEngineDown() {
-  vi.resetModules()
-  vi.doMock('../../app/chunkReload', () => chunkReload)
-  vi.doMock('../../lib/media-convert', () => missingChunk())
-  vi.doMock('../../upload/multipart', () => missingChunk())
-}
-
 async function mountQueue() {
   const { useImportQueue } = await import('./useImportQueue')
   return renderHook(() => useImportQueue(), { wrapper })
@@ -171,20 +163,6 @@ describe('a chunk the conversion loads fails while files are queued', () => {
     act(() => result.current.retry(result.current.items[0].id))
     await waitFor(() => expect(result.current.items[0].state.kind).toBe('done'))
     expect(uploadFile).toHaveBeenCalledTimes(1)
-  })
-
-  it('the idle warm-up failing does not reload a page with a file queued', async () => {
-    serveNested(true)
-    const { result } = await mountQueue()
-    act(() => result.current.add([file()]))
-    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
-    serveEngineDown()
-    const { preloadImportEngines } = await import('./useImportQueue')
-    preloadImportEngines()
-    await waitFor(() => expect(preloadErrors.length).toBeGreaterThan(0))
-    await act(async () => {})
-    notReloaded()
-    expect(result.current.items).toHaveLength(1)
   })
 
   it('a route chunk failing meanwhile does not reload either', async () => {

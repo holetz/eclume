@@ -33,7 +33,12 @@ export async function convertWithFfmpeg({
   ffmpeg.on('progress', onProgress)
   signal?.addEventListener('abort', terminate, { once: true })
   try {
-    await ffmpeg.load({ coreURL, wasmURL })
+    // The core fetches its own wasm, so a failure here (a string such as `TypeError: Failed to fetch` or
+    // `RuntimeError: Aborted(...)`, never the `import()` wording) is a load failure by where it happened; the catch
+    // an abort wins. A hung worker script (a 404 of the worker) never settles `load()`: known limit.
+    await ffmpeg.load({ coreURL, wasmURL }).catch((cause: unknown) => {
+      throw new MediaConvertError(signal?.aborted ? 'aborted' : 'engine-load', undefined, { cause })
+    })
     await ffmpeg.createDir(INPUT_DIR)
     // WORKERFS reads the Blob on demand, without copying it into the wasm memory.
     await ffmpeg.mount(FFFSType.WORKERFS, { blobs: [{ name: 'arquivo', data: file }] }, INPUT_DIR)
