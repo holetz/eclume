@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next'
 import styles from './AppShell.module.css'
 import { Brand } from './Brand'
 import { ConnectionBanner } from './ConnectionBanner'
+import { Dialog } from './Dialog'
+import { LoadBoundary } from './LoadBoundary'
 import { useImportContext } from '../features/import/importContext'
 import { ImportProvider } from '../features/import/ImportProvider'
 import { useHasAnyRecording } from '../features/library/anyRecording'
@@ -83,6 +85,31 @@ function FeaturedLink({ item }: { item: FeaturedItem }) {
 }
 
 /**
+ * The same question as the lazy `ConfirmDialog`, for when that chunk did not load: leaving with an upload in progress
+ * still asks, and the failed load never decides for the person.
+ */
+function LogoutAsk({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+  const { t } = useTranslation(['shell', 'common'])
+  return (
+    <Dialog
+      title={t('account.logoutDuringUpload')}
+      onClose={onCancel}
+      message={<p>{t('account.uploadInterrupted')}</p>}
+      actions={
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onCancel}>
+            {t('common:cancel')}
+          </button>
+          <button type="button" className="btn btn-danger" onClick={onConfirm}>
+            {t('account.logout')}
+          </button>
+        </>
+      }
+    />
+  )
+}
+
+/**
  * The account in the header: name and e-mail, and the help, settings and log-out buttons. Help and
  * settings open menus with the items of the nav's `header` section; choosing an item navigates without
  * touching the sidebar. Logging out with a file converting or uploading asks for confirmation, because
@@ -96,6 +123,10 @@ function Account({ user, onLogout, loggingOut }: AppShellProps) {
   const { header } = navGroups()
   const { sending } = useImportContext()
   const [confirmLogout, setConfirmLogout] = useState(false)
+  const confirm = () => {
+    setConfirmLogout(false)
+    onLogout()
+  }
   const itemsOf = (group: NavGroupEntry['group']): MenuEntry[] =>
     (header.find((entry) => entry.group === group)?.items ?? []).flatMap((item, index, list) => {
       const entry: MenuEntry = {
@@ -142,19 +173,18 @@ function Account({ user, onLogout, loggingOut }: AppShellProps) {
         </button>
       </div>
       {confirmLogout && (
-        <Suspense fallback={null}>
-          <ConfirmDialog
-            title={t('account.logoutDuringUpload')}
-            confirmLabel={t('account.logout')}
-            onCancel={() => setConfirmLogout(false)}
-            onConfirm={() => {
-              setConfirmLogout(false)
-              onLogout()
-            }}
-          >
-            <p>{t('account.uploadInterrupted')}</p>
-          </ConfirmDialog>
-        </Suspense>
+        <LoadBoundary fallback={() => <LogoutAsk onCancel={() => setConfirmLogout(false)} onConfirm={confirm} />}>
+          <Suspense fallback={null}>
+            <ConfirmDialog
+              title={t('account.logoutDuringUpload')}
+              confirmLabel={t('account.logout')}
+              onCancel={() => setConfirmLogout(false)}
+              onConfirm={confirm}
+            >
+              <p>{t('account.uploadInterrupted')}</p>
+            </ConfirmDialog>
+          </Suspense>
+        </LoadBoundary>
       )}
     </div>
   )
