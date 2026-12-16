@@ -17,7 +17,7 @@ const resultLabel = (status: 'done' | 'skipped' | 'failed') => i18n.t(`agent:act
  * message is never shown: it is in one language and can be an exception class name.
  */
 const failureNote = (error: NonNullable<AgentAction['error']>) =>
-  i18n.t([`agent:action.error.${error.code}`, 'agent:action.error.unknown'])
+  i18n.t(`agent:action.error.${error.code}`, { defaultValue: i18n.t('agent:action.error.unknown') })
 
 function countsNote(action: AgentAction): string {
   const { done, skipped, failed, pending } = action.counts
