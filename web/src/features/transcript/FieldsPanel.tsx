@@ -328,16 +328,15 @@ export function FieldsPanel({ recording, onChangeType }: FieldsPanelProps) {
   const items = sortFields(fields.data?.items ?? [])
   // The text typed in each open field form lives here, not in the field's own component: a refused read of the fields
   // drops the list (a refusal takes its values with it), and a form already open must keep what was typed through the
-  // refusal, a later 5xx and the recovery. Only the open forms stay on screen; the values do not.
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const setDraft = (id: string, draft: string | null) =>
+  // refusal, a later 5xx and the recovery. Each open form keeps the field it edits beside its text, so what the panel
+  // holds while the read is refused is the open forms and nothing else, and a closed form leaves nothing behind.
+  const [drafts, setDrafts] = useState<Record<string, { text: string; item: FieldValue }>>({})
+  const setDraft = (item: FieldValue, draft: string | null) =>
     setDrafts((current) => {
-      const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== id))
-      return draft === null ? rest : { ...rest, [id]: draft }
+      const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== item.field.id))
+      return draft === null ? rest : { ...rest, [item.field.id]: { text: draft, item } }
     })
-  const [known, setKnown] = useState<{ at: number; items: FieldValue[] }>({ at: 0, items: [] })
-  if (fields.data && fields.dataUpdatedAt !== known.at) setKnown({ at: fields.dataUpdatedAt, items })
-  const shown = fields.data ? items : known.items.filter((item) => item.field.id in drafts)
+  const shown = fields.data ? items : sortFields(Object.values(drafts).map((draft) => draft.item))
   const anyAuto = items.some((item) => item.origin === 'auto')
   const metadata = Object.entries(recording.metadata ?? {}).filter(([, value]) => value)
 
@@ -365,8 +364,8 @@ export function FieldsPanel({ recording, onChangeType }: FieldsPanelProps) {
             key={item.field.id}
             item={item}
             recording={recording}
-            draft={drafts[item.field.id] ?? null}
-            onDraft={(draft) => setDraft(item.field.id, draft)}
+            draft={drafts[item.field.id]?.text ?? null}
+            onDraft={(draft) => setDraft(item, draft)}
           />
         ))}
         <Prop

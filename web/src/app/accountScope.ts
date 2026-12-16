@@ -14,29 +14,28 @@ const DRAFT_PREFIX = 'eclume-resumo-rascunho:'
 export function clearUserQueries(client: QueryClient, keep?: QueryKey): void {
   // What the requests in flight answer later belongs to the session that is ending here.
   endAccountEpoch()
+  // A save that waits for the network (paused) would go out when it returns, as whoever the cookie is by then: the
+  // mutation cache drops them with the rest of the account's data.
+  client.getMutationCache().clear()
   const kept = keep && JSON.stringify(keep)
   client.removeQueries({
     predicate: (query) => query.queryKey[0] !== 'admin' && JSON.stringify(query.queryKey) !== kept,
   })
 }
 
-/**
- * On sign-in (login, signup or the cookie session): if the account is not the last one that used this
- * tab, clears the user cache (except the session just read, in `sessionKey`) and the tab's drafts, and
- * remembers the new account. The same account coming back finds its drafts again.
- */
-export function enterAccount(client: QueryClient, userId: string, sessionKey: QueryKey): void {
-  let previous: string | null
-  try {
-    previous = window.sessionStorage.getItem(ACCOUNT_KEY)
-    // The tab's first account: no other account's data to clear (the guard marks the account before
-    // any draft is written).
-    if (previous === null) window.sessionStorage.setItem(ACCOUNT_KEY, userId)
-  } catch {
-    // Without storage there is no saved draft and no way to know the previous account.
-    return
-  }
-  if (previous === null || previous === userId) return
+// An account change that happened while no shell was mounted (the sign-in form, the sign-up, the reset) is told to the
+// shell that mounts next: it shows the notice once.
+let switchNotice = false
+
+/** Whether an account change is waiting to be told to the person; reading it clears it. */
+export function takeSwitchNotice(): boolean {
+  const pending = switchNotice
+  switchNotice = false
+  return pending
+}
+
+/** Clears what belonged to the previous account: the user cache (except `sessionKey`), the epoch and the tab's drafts. */
+export function switchAccount(client: QueryClient, userId: string, sessionKey: QueryKey): void {
   clearUserQueries(client, sessionKey)
   try {
     const storage = window.sessionStorage
@@ -46,4 +45,27 @@ export function enterAccount(client: QueryClient, userId: string, sessionKey: Qu
   } catch {
     // Best effort: the cache, which is what shows data on screen, has already been cleared.
   }
+}
+
+/**
+ * On sign-in (login, signup or the cookie session): if the account is not the last one that used this
+ * tab, clears the user cache (except the session just read, in `sessionKey`) and the tab's drafts, and
+ * remembers the new account. The same account coming back finds its drafts again. Returns whether the
+ * account changed.
+ */
+export function enterAccount(client: QueryClient, userId: string, sessionKey: QueryKey): boolean {
+  let previous: string | null
+  try {
+    previous = window.sessionStorage.getItem(ACCOUNT_KEY)
+    // The tab's first account: no other account's data to clear (the guard marks the account before
+    // any draft is written).
+    if (previous === null) window.sessionStorage.setItem(ACCOUNT_KEY, userId)
+  } catch {
+    // Without storage there is no saved draft and no way to know the previous account.
+    return false
+  }
+  if (previous === null || previous === userId) return false
+  switchAccount(client, userId, sessionKey)
+  switchNotice = true
+  return true
 }

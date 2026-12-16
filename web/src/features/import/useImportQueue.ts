@@ -157,9 +157,16 @@ export function useImportQueue(): ImportQueue {
   // A failed chunk never reloads the page while files are unsent, whichever chunk it was.
   useEffect(() => guardChunkReload(() => hasUnsent(itemsRef.current)), [])
 
+  // Counts the unmounts of this queue. A drain that began before one stops for good (the files left in the queue are
+  // never taken): the shell is mounted again for another account, and what this one had not sent must not go out as it.
+  // StrictMode's simulated unmount happens before any drain exists, so it costs nothing.
+  const generation = useRef(0)
   useEffect(() => {
     const map = runtime.current
-    return () => map.forEach((entry) => entry.controller?.abort())
+    return () => {
+      generation.current += 1
+      map.forEach((entry) => entry.controller?.abort())
+    }
   }, [])
 
   const add = useCallback(
@@ -246,7 +253,7 @@ export function useImportQueue(): ImportQueue {
             onProgress: ({ ratio }) => report({ kind: 'converting', ratio }),
           })
         }
-        if (entry.canceled) return
+        if (entry.canceled || controller.signal.aborted) return
         report({ kind: 'uploading', progress: null })
         const audio = entry.converted
         const outcome = await runUpload(
@@ -289,8 +296,10 @@ export function useImportQueue(): ImportQueue {
   const drain = useCallback(async () => {
     if (running.current) return
     running.current = true
+    const mine = generation.current
     try {
       for (;;) {
+        if (generation.current !== mine) break
         const next = itemsRef.current.find(
           (item) => item.state.kind === 'ready' && item.date.value && confirmed.current.has(item.id),
         )

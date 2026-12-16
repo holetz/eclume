@@ -79,6 +79,21 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- When another account signs in from a second tab and this tab reads the session again, the library,
+  the text being typed and the files waiting to be imported of the previous account no longer stay on
+  screen: the page starts over for the new account, which loads its own content, with a notice saying
+  that what the previous account had typed and not yet sent was discarded (also shown after a sign-in,
+  sign-up or password reset in the tab). The files still waiting in the import queue are never converted
+  or uploaded after the change, and a save of the previous account that is still waiting for the network
+  when the page sees the change is dropped (on a normal reconnect it can go out first, as the new account;
+  that window is left to its own spec, #748). A late error of the previous account's save is not shown to the new account. Limits: a
+  save the previous account's tab sends before it reads the session again carries the cookie of the
+  account that signed in (the tabs share it), and the address stays, so a search in the previous
+  account's URL runs as the new account. The same account renewing its session keeps the page, the
+  typing and the import queue (#742). A summary draft kept after sign-out is still given back only to
+  the same account.
+- After a refusal (403, 404 or 410) of the fields of a recording, the page keeps in memory only the
+  fields whose form is open, and nothing once the form closes (#742).
 - Web, Agent: the text typed in the question box now belongs to its conversation. Opening another conversation from
   the sidebar, a link or back and forward no longer shows it there or sends it there; going back shows it again. A
   question that fails keeps its text, and its error, in the conversation it was asked in, also after opening another

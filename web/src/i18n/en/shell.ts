@@ -75,6 +75,10 @@ const shell = {
     failedText: 'Reload the page; if the error persists, tell whoever administers eclume.',
     reload: 'Reload',
   },
+  accountChanged: {
+    label: 'Account changed',
+    text: 'The session of this tab changed to another account. What the previous account had typed and the files it had not sent yet were discarded.',
+  },
   leave: {
     title: 'Discard changes?',
     message: 'The changes have not been saved yet.',
