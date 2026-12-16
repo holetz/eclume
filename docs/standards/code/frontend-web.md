@@ -225,7 +225,9 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   come off with the ×. With no conversation in the route, the first question or the first attachment creates the conversation,
   seeds its cache empty and swaps the route (`replace`). What is typed, the skill and the errors are kept per conversation in the page's state, so going straight
   from one conversation to another never carries them over; a send clears or restores only its own conversation's
-  entry and never moves the page off a conversation the person opened meanwhile. Each answer polls its own message
+  entry and never moves the page off a conversation the person opened meanwhile. While the conversation is being created, Send and
+  Attach are both blocked, so one creation serves both orders; the request is aborted after 15 s
+  (`CREATE_TIMEOUT_MS`), the network error shows, and the text stays. Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
   already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
   generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same

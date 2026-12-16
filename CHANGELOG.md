@@ -86,7 +86,9 @@ v1) has its own line and each entry cites it.
   arrives after going to another conversation neither erases nor moves what is typed there, a first
   question still creating its conversation no longer pulls the page away from the one opened
   meanwhile, and retrying an answer leaves the draft in the box alone. What is typed is kept only
-  while the Agent page stays open (#736).
+  while the Agent page stays open. On the first question or attachment, Send and Attach wait for the
+  conversation to be created, so one conversation is made whatever the order; a creation that does not
+  answer is cut after 15 seconds with the network error, and the typed text stays (#736).
 - The summary draft kept in the tab is stored with the recording and the summary it was typed for.
   A draft with no such mark, left by a version before this fix, is no longer offered in the summary
   editor, which says so and opens on the current summary: an unsaved summary edit made before the
