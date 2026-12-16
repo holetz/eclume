@@ -39,7 +39,10 @@ if TYPE_CHECKING:
 
 POOL = session.API_POOL[0] + session.API_POOL[1]
 CALLS = POOL + 6  # more simultaneous calls than the API pool holds
-ANSWERS_IN_S = 1.5  # what `/me` may take while the others hang: they hold nothing
+# What `/me` may take while the others hang: they hold nothing, so it only queues behind other DB work (a loaded
+# machine, the admin list's queries) and never reads Redis. A full pool is far beyond it: the base keeps its
+# connections for as long as Redis stays silent (`/me` never answers) and the pool's own wait is 30 s.
+ANSWERS_IN_S = 5.0
 
 
 class _Silent:
