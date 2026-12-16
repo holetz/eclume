@@ -10,6 +10,7 @@ read. Contract in docs/standards/code/server-nucleo.md (`§Upload e áudio`) and
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -18,13 +19,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 
 from eclume_server.db import tables as t
 from eclume_server.problems import ApiProblemError, rate_limited
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from uuid import UUID
 
     from arq.connections import ArqRedis
@@ -32,8 +34,14 @@ if TYPE_CHECKING:
 
 FIELDS = ("storage_bytes", "file_bytes", "open_uploads", "gpu_minutes_24h", "agent_requests_24h")
 WINDOW_S = 24 * 3600
+_log = logging.getLogger(__name__)
 # Queued or running summaries per account: each one occupies the agent.
 MAX_OPEN_SUMMARIES = 3
+# How long a request waits for the quota counter in Redis (the shared pool has no limit of its own). The wait
+# never happens inside a database transaction: a hung Redis must not hold the API's connections.
+REDIS_TIMEOUT_S = 2.0
+# The refund of a take whose reply was lost, and the refund of a failed request: shorter, it only tidies up.
+REFUND_TIMEOUT_S = 1.0
 
 
 def quota_exceeded(quota: str, limit: int, used: int) -> ApiProblemError:
@@ -44,6 +52,11 @@ def quota_exceeded(quota: str, limit: int, used: int) -> ApiProblemError:
         f"The account's {quota} quota is {limit} and usage would reach {used}.",
         extra={"quota": quota, "limit": limit, "used": used},
     )
+
+
+def counter_unavailable() -> ApiProblemError:
+    """500 `internal_error` — the quota counter in Redis did not answer; the request is refused, never let through."""
+    return ApiProblemError(500, "internal_error", "The agent-request counter did not answer; try again.")
 
 
 def merge(default: dict[str, Any], override: dict[str, Any] | None) -> dict[str, int | None]:
@@ -105,22 +118,40 @@ def agent_key(owner_id: UUID | str) -> str:
     return f"eclume:quota:agent:{owner_id}"
 
 
+async def agent_requests_used_many(redis: ArqRedis, owner_ids: Sequence[UUID]) -> list[int]:
+    """Agent requests in the last 24 h of each account, trimming the oldest ones: one pipeline, one time limit.
+
+    500 `internal_error` if Redis does not answer within `REDIS_TIMEOUT_S`: the published schema requires the figure.
+    """
+    if not owner_ids:
+        return []
+    horizon = time.time() - WINDOW_S
+    try:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):
+            pipe = redis.pipeline(transaction=False)
+            for owner_id in owner_ids:
+                pipe.zremrangebyscore(agent_key(owner_id), "-inf", horizon)
+                pipe.zcard(agent_key(owner_id))
+            replies = await pipe.execute()
+    except (RedisError, OSError, TimeoutError) as exc:
+        _log.warning("agent-request counter unreadable", exc_info=True)
+        raise counter_unavailable() from exc
+    return [int(count) for count in replies[1::2]]
+
+
 async def agent_requests_used(redis: ArqRedis, owner_id: UUID) -> int:
     """Agent requests in the last 24 h, trimming the oldest ones."""
-    key = agent_key(owner_id)
-    await redis.zremrangebyscore(key, "-inf", time.time() - WINDOW_S)
-    return int(await redis.zcard(key))
+    return (await agent_requests_used_many(redis, [owner_id]))[0]
 
 
-async def usage(conn: AsyncConnection, redis: ArqRedis, owner_id: UUID) -> dict[str, Any]:
-    """Schema `Usage`: the account's usage and the effective quota."""
+async def usage_stored(conn: AsyncConnection, owner_id: UUID) -> dict[str, Any]:
+    """Schema `Usage` without `agent_requests_24h`, which lives in Redis: read it after the transaction ends."""
     storage, open_uploads = await storage_used(conn, owner_id)
     return {
         "usage": {
             "storage_bytes": storage,
             "open_uploads": open_uploads,
             "gpu_minutes_24h": await gpu_minutes_used(conn, owner_id),
-            "agent_requests_24h": await agent_requests_used(redis, owner_id),
         },
         "quotas": await effective(conn, owner_id),
     }
@@ -180,31 +211,38 @@ redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 0
 """
 
-_log = logging.getLogger(__name__)
-
 
 async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None) -> str:
     """Count one of the person's agent requests, atomically; return the token `refund_agent_request` refunds.
 
-    Over the 24 h quota, 403 `quota_exceeded`.
+    Over the 24 h quota, 403 `quota_exceeded`. A counter that does not answer within `REDIS_TIMEOUT_S` refuses the
+    request with 500 `internal_error`, never lets it through; the script may have run before the reply was lost,
+    so the token (born here) is refunded before the error leaves.
     """
     member = str(uuid4())
     script = redis.register_script(_TAKE)
-    refused = int(
-        await script(
-            keys=[agent_key(owner_id)],
-            args=[time.time(), WINDOW_S, -1 if limit is None else limit, member],
-        )
-    )
+    try:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):
+            refused = int(
+                await script(
+                    keys=[agent_key(owner_id)],
+                    args=[time.time(), WINDOW_S, -1 if limit is None else limit, member],
+                )
+            )
+    except (RedisError, OSError, TimeoutError) as exc:
+        _log.warning("agent quota of %s: the counter did not answer", owner_id, exc_info=True)
+        await refund_agent_request(redis, owner_id, member)
+        raise counter_unavailable() from exc
     if refused:
         raise quota_exceeded("agent_requests_24h", limit, refused)
     return member
 
 
 async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> None:
-    """Give back the quota of a request that did not go out; idempotent and never raises (does not mask the original error)."""
+    """Give back the quota of a request that did not go out; idempotent, bounded by `REFUND_TIMEOUT_S`, never raises."""
     try:
-        await redis.zrem(agent_key(owner_id), token)
+        async with asyncio.timeout(REFUND_TIMEOUT_S):
+            await redis.zrem(agent_key(owner_id), token)
     except Exception:  # noqa: BLE001 — the refund never masks the original error
         _log.exception("could not refund the agent quota of %s", owner_id)
 
