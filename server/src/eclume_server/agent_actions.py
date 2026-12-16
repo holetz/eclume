@@ -48,6 +48,7 @@ MAX_RETRIES = 120
 STALE_AFTER = timedelta(minutes=100)
 STALE_CODE = "action_stale"
 STALE_MESSAGE = "A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações."
+NOT_STARTED_CODE = "action_not_started"
 STALE_NOT_STARTED_MESSAGE = "A execução não começou: o trabalho saiu da fila sem ser executado. Nada foi alterado."
 OPEN = ("queued", "running")
 FINAL = ("done", "failed", "cancelled", "expired")
@@ -297,11 +298,15 @@ async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
             return
         if alive:
             continue
-        message = STALE_NOT_STARTED_MESSAGE if status == "queued" else STALE_MESSAGE
+        code, message = (
+            (NOT_STARTED_CODE, STALE_NOT_STARTED_MESSAGE) if status == "queued" else (STALE_CODE, STALE_MESSAGE)
+        )
+        # Conditional on the status read above: a job that started (or finished) while Redis was asked
+        # leaves the row untouched, so it is neither failed nor given the never-started code.
         await conn.execute(
             update(t.agent_actions)
-            .where(and_(A.id == action_id, A.status.in_(OPEN)))
-            .values(status="failed", error={"code": STALE_CODE, "message": message}, finished_at=func.now())
+            .where(and_(A.id == action_id, A.status == status))
+            .values(status="failed", error={"code": code, "message": message}, finished_at=func.now())
         )
 
 

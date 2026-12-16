@@ -323,7 +323,7 @@ def test_queued_action_whose_job_is_gone_says_it_never_started(user: Api, servic
     _drop_job(services, action["id"])
 
     failed = user.get(f"{ACTIONS}/{action['id']}").json()
-    assert (failed["status"], failed["error"]["code"]) == ("failed", "action_stale")
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "action_not_started")
     assert "aplicad" not in failed["error"]["message"]  # nothing ran: it does not claim part was applied
     assert "não começou" in failed["error"]["message"]
 
@@ -377,6 +377,28 @@ def test_nothing_is_failed_when_redis_cannot_be_read(user: Api, services: Servic
 
     run(services.sql(expire))
     assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "running"
+
+
+def test_a_job_that_starts_between_the_check_and_the_update_is_not_failed(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="queued", seconds=5 * 3600)
+
+    class Racing:
+        async def exists(self, *_keys: str) -> int:
+            # The worker picks the job up after the status was read and before the update.
+            await services.sql(
+                lambda conn: conn.execute(
+                    text("UPDATE agent_actions SET status = 'running' WHERE id = :id"), {"id": action["id"]}
+                )
+            )
+            return 0
+
+    async def expire(conn: Any) -> None:  # noqa: ANN401
+        await agent_actions.expire_stale_actions(conn, Racing())  # type: ignore[arg-type]
+
+    run(services.sql(expire))
+    now = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (now["status"], now["error"]) == ("running", None)
 
 
 def test_action_still_inside_the_limit_is_never_failed(user: Api, services: Services):

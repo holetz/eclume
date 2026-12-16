@@ -366,10 +366,11 @@ registry.
   `actions`) **only when its arq job is gone**: the read asks Redis whether any job key of the action
   exists (`agent_action:{id}` and each `:{n}` reschedule). A job still queued (the `eclume:agents` queue is
   shared and can be long, or the worker down), deferred or running keeps the action open however long it
-  waited, and applies it when its turn comes. With the job gone the error is `action_stale`: a message
-  saying part of the change may have been applied when the action had started (`running`), and one saying
-  it never started and nothing changed when it is still `queued`. If Redis cannot be read, nothing is
-  failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
+  waited, and applies it when its turn comes. With the job gone the action fails with `action_stale`
+  (a message saying part of the change may have been applied) when it had started (`running`), and with
+  `action_not_started` (nothing was changed) when it is still `queued`; the web picks its text by code. The
+  update is conditional on the status the read saw, so a job that starts meanwhile is never failed. If Redis
+  cannot be read, nothing is failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
   `queued`/`running` rows, a job in flight stops at its next target (the target's transaction rolls back)
   and never overwrites `failed`. A new request to the Agent is the way to redo it.
 - **The `agent_turn` job** (`agent_sessions.py`, `eclume:agents` queue, no retry, ceiling of 5

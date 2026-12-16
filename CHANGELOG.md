@@ -84,7 +84,7 @@ v1) has its own line and each entry cites it.
   applied. A late job never applies the change or overwrites that result (#686).
 - Agent: a confirmed action that is still waiting in the queue (a long queue or a worker outage) or running is no
   longer failed after 100 minutes: it fails only when its job is gone, and runs when its turn comes. An action that
-  never started says nothing was changed instead of claiming part was applied; if Redis cannot be read, nothing is
+  never started fails with its own code, `action_not_started`, saying nothing was changed instead of claiming part was applied; if Redis cannot be read, nothing is
   failed (#705).
 - Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
   restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
