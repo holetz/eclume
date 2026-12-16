@@ -213,7 +213,9 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   conversation and All conversations), the conversation and the composer with **Anexar** (Attach) (`.txt,.md,.csv,.pdf,.docx`,
   up to 5 per question and 10 MB each, checked before sending) and the attachments of the next question, which
   come off with the ×. With no conversation in the route, the first question or the first attachment creates the conversation,
-  seeds its cache empty and swaps the route (`replace`). Each answer polls its own message
+  seeds its cache empty and swaps the route (`replace`). What is typed, the skill and the errors are kept per conversation in the page's state, so going straight
+  from one conversation to another never carries them over; a send clears or restores only its own conversation's
+  entry and never moves the page off a conversation the person opened meanwhile. Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
   already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
   generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
@@ -645,8 +647,11 @@ moves down; below 56rem, the fields too):
   versão N" (the comparison of the draft with the new one) and "Salvar sobre a versão N". "Voltar à gerada"
   asks for confirmation. The draft survives a tab reload (`summaryDraft.ts`): it stays in
   `sessionStorage` in `eclume-resumo-rascunho:<recording_id>`, with the `base_version`, written ~500 ms
-  after the last keystroke; on reopening the editor, it comes back directly if the base is the opened version and with the
-  conflict notice if the base fell behind. Saving, discarding (through Cancel or the leave
+  after the last keystroke, and, in the key beside it (`…:origem`), the mark `{recording_id, summary_id}` of what it was typed for;
+  on reopening the editor, it comes back directly if the base is the opened version and with the
+  conflict notice if the base fell behind. A draft with no mark (left by a version before #736), with the mark of another
+  recording, or of another summary of the same version, is never offered: the editor opens on the current
+  summary, says so, and the stored draft is deleted. Saving, discarding (through Cancel or the leave
   guard) and going back to the generated one delete the stored draft. Leaving the recording with a draft asks
   "Descartar a edição?" (the leave guard). **Compare** is a client-side line diff (`summary-diff.ts`, LCS), with
   `<del>`/`<ins>` and the −/+ sign for whoever does not see color.
