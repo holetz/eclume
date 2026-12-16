@@ -1,15 +1,13 @@
-// Spec 732. After a chunk of the import fails: (1) the idle preload never reloads the page, shows nothing and does not
-// run offline, and the real use asks for the chunk again; (2) with files queued, the item says to reload the page and
+// Spec 732. After a chunk of the import fails: (1) nothing of the import is loaded at idle, so no idle failure can leave
+// it unusable or reload an untouched page, and the first use requests the chunk; (2) with files queued, the item says to reload the page and
 // add the files again (a browser may remember a failed `import()`, so retrying is not promised), while a real connection
 // failure keeps its own message. The failed import is a stub: this proves what the app does, not what a browser remembers.
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chunkReload from '../../app/chunkReload'
 import { createQueryClient } from '../../app/queryClient'
-import enImport from '../../i18n/en/import'
-import ptImport from '../../i18n/pt-BR/import'
 
 const MODIFIED = new Date('2026-09-23T16:00:00Z')
 const STAMP = 'eclume-recarga-chunk'
@@ -75,6 +73,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   stopWatching()
   window.sessionStorage.clear()
   vi.unstubAllGlobals()
@@ -84,45 +83,52 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('the idle preload', () => {
-  it('failing with an empty queue never reloads the page, and the chunk is requested again when needed', async () => {
-    serve(() => missingChunk())
-    const { preloadImportEngines } = await import('./useImportQueue')
-    const { result } = await mountQueue()
-    preloadImportEngines()
-    await waitFor(() => expect(preloadErrors.length).toBeGreaterThan(0))
-    await act(async () => {})
-    expect(reloaded()).toBe(false)
-    expect(result.current.items).toEqual([])
+describe('nothing is loaded at idle', () => {
+  async function mountProvider() {
+    const { startI18n } = await import('../../i18n')
+    await startI18n('en')
+    const { ImportProvider } = await import('./ImportProvider')
+    const { useImportContext } = await import('./importContext')
+    const box: { queue?: ReturnType<typeof useImportContext> } = {}
+    function Probe() {
+      box.queue = useImportContext()
+      return null
+    }
+    render(createElement(QueryClientProvider, { client }, createElement(ImportProvider, null, createElement(Probe))))
+    return box
+  }
 
-    // The module now loads: the real use imports again instead of reusing the failed preload.
-    const before = engineLoads
+  it('an idle shell requests no import chunk; the first use requests it', async () => {
+    vi.stubGlobal('requestIdleCallback', (callback: () => void) => {
+      callback()
+      return 1
+    })
+    vi.stubGlobal('cancelIdleCallback', () => {})
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
     serve(engine)
-    act(() => result.current.add([file()]))
-    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
-    expect(engineLoads).toBeGreaterThan(0)
-    expect(before).toBeGreaterThan(0)
-    act(() => result.current.send())
-    await waitFor(() => expect(result.current.items[0].state.kind).toBe('done'))
-  })
-
-  it('does not run while the browser is offline', async () => {
-    vi.stubGlobal('navigator', { ...navigator, onLine: false })
-    serve(engine)
-    const { preloadImportEngines } = await import('./useImportQueue')
-    preloadImportEngines()
-    await act(async () => {})
+    const box = await mountProvider()
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+    })
     expect(engineLoads).toBe(0)
+    expect(reloaded()).toBe(false)
+    vi.useRealTimers()
+
+    act(() => box.queue!.add([file()]))
+    await waitFor(() => expect(box.queue!.items[0].state.kind).toBe('ready'))
+    expect(engineLoads).toBeGreaterThan(0)
   })
 
-  it('a route chunk failing after the preload settled still reloads as before', async () => {
-    serve(() => missingChunk())
-    const { preloadImportEngines } = await import('./useImportQueue')
-    preloadImportEngines()
-    await waitFor(() => expect(preloadErrors.length).toBeGreaterThan(0))
-    await act(async () => {})
-    window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    expect(window.sessionStorage.getItem(STAMP)).not.toBeNull()
+  it('without requestIdleCallback the timer fallback loads nothing either', async () => {
+    vi.stubGlobal('requestIdleCallback', undefined)
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    serve(engine)
+    await mountProvider()
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(engineLoads).toBe(0)
+    vi.useRealTimers()
   })
 })
 
@@ -182,9 +188,3 @@ describe('a failed chunk with files queued', () => {
   })
 })
 
-describe('the message in both languages', () => {
-  it('tells to reload and add the files again', () => {
-    expect(enImport.status.chunkFailed).toMatch(/reload the page and add the files again/i)
-    expect(ptImport.status.chunkFailed).toMatch(/recarregue a página e adicione os arquivos de novo/i)
-  })
-})

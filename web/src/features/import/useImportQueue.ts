@@ -109,23 +109,12 @@ function describe(error: unknown): string {
 
 // The conversion and the upload load on demand. A chunk that fails to load (here or inside the conversion, which loads
 // WebCodecs, ffmpeg and Mediabunny itself) rejects to the queue, which keeps the files and shows the item's retryable
-// error (`describe` says to reload and add the files again); the page is not reloaded over them (`guardChunkReload`
-// in `useImportQueue`). Whether a retry then succeeds depends on the browser: one may cache a failed module fetch for
-// the page's lifetime (not verified here), so the message does not promise it; reloading, which the leave warning
-// confirms while files are unsent, is the person's choice.
+// error (`describe` says to reconnect, reload and add the files again); the page is not reloaded over them
+// (`guardChunkReload` in `useImportQueue`). Nothing is requested at idle: a failed `import()` may be remembered by the
+// browser for the page's lifetime (not verified here), so only a use the person asked for can hit it, and the message
+// does not promise a retry; reloading, which the leave warning confirms while files are unsent, is the person's choice.
 const loadConvert = () => import('../../lib/media-convert')
 const loadUpload = () => import('../../upload/multipart')
-
-/**
- * Loads the conversion and the upload code ahead of use at idle; a failure is ignored (the use imports again), shows
- * nothing and never reloads the page: a reload guard stands until both imports settle (Vite fires `vite:preloadError`
- * before the rejection), because nobody asked for these chunks yet. It does not run while the browser is offline.
- */
-export function preloadImportEngines(): void {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-  const release = guardChunkReload(() => true)
-  void Promise.allSettled([loadConvert(), loadUpload()]).then(release)
-}
 
 /** Files still to send: neither finished nor canceled. A reload or leaving the page would drop them. */
 export function hasUnsent(items: ImportItem[]): boolean {
