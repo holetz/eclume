@@ -28,7 +28,8 @@ export function refusalOf(query: { isError: boolean; error: unknown }): unknown 
   return query.isError && !isTransient(query.error) ? query.error : null
 }
 
-const waitingSince = new Map<string, number>()
+/** Per query: when its wait started, and whether the last read failed. */
+const waitingSince = new Map<string, { since: number; failed: boolean }>()
 let restartedAt = 0
 
 function restart() {
@@ -69,8 +70,11 @@ export function pollWhile<T>(
       return false
     }
     const now = Date.now()
-    const since = Math.max(waitingSince.get(query.queryHash) ?? now, restartedAt)
-    waitingSince.set(query.queryHash, since)
+    const wait = waitingSince.get(query.queryHash)
+    // A read that succeeds once an outage is over starts the wait over: the pace the outage grew does not outlive it.
+    const over = wait?.failed === true && status === 'success'
+    const since = Math.max(wait === undefined || over ? now : wait.since, restartedAt)
+    waitingSince.set(query.queryHash, { since, failed: status === 'error' || (wait?.failed === true && !over) })
     return pollDelay(initialMs, now - since)
   }
 }

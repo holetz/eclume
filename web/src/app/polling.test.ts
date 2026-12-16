@@ -111,4 +111,43 @@ describe('polling pace through the real query client', () => {
     expect(loaded).toBeLessThan(120)
     expect(Math.abs(first - loaded)).toBeLessThanOrEqual(3)
   })
+
+  /** Runs `queryFn` answers (a 503 or a busy recording) under an observer and counts the reads in the last minute. */
+  async function lastMinute(key: string, script: (calls: number) => 'busy' | 'down', run: (observe: () => () => void, advance: (m: number) => Promise<void>) => Promise<void>) {
+    vi.setSystemTime(REAL_NOW + 7_200_000)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let calls = 0
+    const at: number[] = []
+    const observe = () => {
+      const observer = new QueryObserver(client, {
+        queryKey: [key],
+        queryFn: async () => {
+          calls += 1
+          at.push(Date.now())
+          if (script(calls) === 'down') throw new ApiError(503, null)
+          return { busy: true }
+        },
+        refetchInterval: pollWhile<{ busy: boolean }>((data) => data?.busy ?? false, 3000),
+      })
+      return observer.subscribe(() => {})
+    }
+    await run(observe, (minutes) => vi.advanceTimersByTimeAsync(minutes * 60_000))
+    const end = Date.now()
+    client.clear()
+    return at.filter((time) => time > end - 60_000).length
+  }
+
+  it('a read that succeeds after an outage restarts the pace of a busy recording', async () => {
+    // Busy, then 10 min of 503 (the pace grows to 30 s), then busy again: read every 3 s, not every 30 s.
+    let down = false
+    const reads = await lastMinute('recovered', () => (down ? 'down' : 'busy'), async (observe, advance) => {
+      observe()
+      await advance(0.1)
+      down = true
+      await advance(10)
+      down = false
+      await advance(2)
+    })
+    expect(reads).toBeGreaterThan(12)
+  })
 })
