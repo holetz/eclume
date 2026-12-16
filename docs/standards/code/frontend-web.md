@@ -166,9 +166,9 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   says so: the import queue while files are not sent (neither done nor canceled), and the
   `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
   to its caller, whose own error (the item's retry, `RouteError`) tells the person. The queue words a failed chunk apart from a
-  dropped connection ("reconnect if offline, reload the page and add the files again"), a string `cause` of the ffmpeg
+  dropped connection ("reconnect and try again; if that fails, reload the page and add the files again"), a string `cause` of the ffmpeg
   worker included, and any failure of `ffmpeg.load()` (the core fetches its own wasm, so its failures carry no `import()`
-  wording; it is classed by where it happened, code `engine-load`; an abort wins), and does not promise that Retry loads it: the review of #724 reproduced in Chromium that a failed
+  wording; it is classed by where it happened, code `engine-load`; an abort wins), and only suggests that Retry may load it (it is not promised): the review of #724 reproduced in Chromium that a failed
   import is not requested again, and what other browsers do is not verified. Nothing of the import is loaded at idle, so
   an idle failure cannot reload an untouched page or leave the import unusable before anyone asked for it. One rule covers every
   field, with no guard per form: `watchChunkReload` also listens to `input` and `change` on the document and remembers
@@ -509,7 +509,7 @@ The home screen (`/`, `src/features/library/`) is a calendar (frame "Library · 
   does not send `title`.
 - **The queue lives in the shell** (`ImportProvider` wrapping the `ShellFrame` of `AppShell`, `useImportQueue`, `importContext.ts`):
   closing the modal or navigating does not lose the upload. The files are converted and uploaded **one at a
-  time**; cancelling aborts and deletes the upload; "Tentar de novo" resumes through `uploadId` or reconverts.
+  time**; cancelling aborts and deletes the upload, and nothing that arrives late from that run (progress, result or error) changes the item; "Tentar de novo" resumes through `uploadId` or reconverts.
   Only the files **confirmed by Send** (the ones ready at that moment, also when Send is clicked during a running
   import) or the one retried are converted and uploaded; a file added later, or left ready when another is
   retried, waits for Send, so its date and language are reviewed before they lock.
