@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
+import { onAccountMismatch, setPageAccount } from '../api/client'
 import { errorMessage } from '../api/problem'
 import { NoticePage } from '../features/auth/NoticePage'
 import { enterAccount, switchAccount, takeSwitchNotice } from './accountScope'
@@ -43,9 +44,18 @@ export function RequireSession() {
   const [switched, setSwitched] = useState(false)
   const last = useRef<string | null>(null)
 
+  // The server refused a request for another account than this page's: the session is now that other account's, so
+  // `/me` is read again and the change above runs. The refused request is not sent again.
+  useEffect(
+    () => onAccountMismatch(() => void queryClient.refetchQueries({ queryKey: ME_KEY }, { cancelRefetch: false })),
+    [queryClient],
+  )
+
   // The session that already came from the cookie (without going through login) also marks the tab's account.
   useEffect(() => {
     if (!userId) return
+    // From here on, every request says which account this page is for.
+    setPageAccount(userId)
     // Seen from memory, so it does not depend on `sessionStorage`.
     const changed =
       last.current !== null && last.current !== userId
