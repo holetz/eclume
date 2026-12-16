@@ -8,6 +8,8 @@ import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chunkReload from '../../app/chunkReload'
 import { createQueryClient } from '../../app/queryClient'
+import enImport from '../../i18n/en/import'
+import ptImport from '../../i18n/pt-BR/import'
 
 const MODIFIED = new Date('2026-09-23T16:00:00Z')
 const STAMP = 'eclume-recarga-chunk'
@@ -58,6 +60,7 @@ async function mountQueue() {
   const { useImportQueue } = await import('./useImportQueue')
   return renderHook(() => useImportQueue(), { wrapper })
 }
+const t = async (key: string) => ((await import('../../i18n')).i18n.t as (key: string) => string)(key)
 
 const file = () => new File(['a'], 'kickoff.m4a', { lastModified: MODIFIED.getTime() })
 const reloaded = () => preloadErrors.some((event) => event.defaultPrevented) || window.sessionStorage.getItem(STAMP) !== null
@@ -123,3 +126,65 @@ describe('the idle preload', () => {
   })
 })
 
+describe('a failed chunk with files queued', () => {
+  it.each(BROWSER_WORDING)('a nested chunk failing at conversion says to reload and add the files again (%s), and drops nothing', async (wording) => {
+    serve(() => ({ ...engine(), convertAudio: vi.fn().mockRejectedValue(new Error(wording)) }))
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
+    expect(state.kind === 'error' && state.message).toMatch(/reload the page and add the files again/i)
+    expect(result.current.items).toHaveLength(1)
+  })
+
+  it('the engine module itself failing to load says it too, and keeps the file', async () => {
+    serve(() => missingChunk())
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
+    expect(result.current.items).toHaveLength(1)
+    expect(reloaded()).toBe(false)
+  })
+
+  it('a chunk failure wrapped by the conversion (as `cause`) is the same message', async () => {
+    serve(() => ({
+      ...engine(),
+      convertAudio: vi.fn().mockRejectedValue(
+        Object.assign(new Error('Conversion failed.'), { name: 'MediaConvertError', code: 'failed', cause: new Error(BROWSER_WORDING[2]) }),
+      ),
+    }))
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
+  })
+
+  it('a real connection failure keeps the connection message', async () => {
+    serve(engine)
+    uploadFile.mockRejectedValue(new TypeError('Failed to fetch'))
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('errors:network'))
+  })
+})
+
+describe('the message in both languages', () => {
+  it('tells to reload and add the files again', () => {
+    expect(enImport.status.chunkFailed).toMatch(/reload the page and add the files again/i)
+    expect(ptImport.status.chunkFailed).toMatch(/recarregue a página e adicione os arquivos de novo/i)
+  })
+})

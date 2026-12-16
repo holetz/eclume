@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../api/problem'
 import { guardChunkReload } from '../../app/chunkReload'
+import { i18n } from '../../i18n'
 import type { MediaProbe } from '../../lib/media-convert'
 import type { UploadProgress } from '../../upload/multipart'
 
@@ -86,7 +87,22 @@ function isEngineError(error: unknown, name: 'MediaConvertError' | 'UploadError'
   return error instanceof Error && error.name === name
 }
 
+// What the browsers say when a dynamically imported module does not load: Chromium ("Failed to fetch dynamically
+// imported module"), Firefox ("error loading dynamically imported module") and Safari ("Importing a module script
+// failed"). The conversion wraps the failure of its own chunks (`cause`), so the chain is walked.
+const CHUNK_FAILURE = /dynamically imported module|importing a module script failed/i
+
+function isChunkFailure(error: unknown): boolean {
+  for (let current = error, depth = 0; current instanceof Error && depth < 5; current = current.cause, depth++) {
+    if (CHUNK_FAILURE.test(current.message)) return true
+  }
+  return false
+}
+
 function describe(error: unknown): string {
+  // Not the connection message: a chunk that is missing (an old tab after a deploy) is not a dropped network, and a
+  // browser may remember the failed import, so a retry is not promised; the files wait for the person's choice.
+  if (isChunkFailure(error)) return i18n.t('import:status.chunkFailed')
   if (isEngineError(error, 'MediaConvertError') || isEngineError(error, 'UploadError')) return error.message
   return errorMessage(error)
 }

@@ -31,6 +31,7 @@ const importCatalog: Catalog<typeof en> = {
     open: 'Abrir',
     error: '{{state}}: {{message}}',
     canceled: 'Cancelado',
+    chunkFailed: 'O código do envio não carregou. Recarregue a página e adicione os arquivos de novo; os da fila se perdem ao recarregar.',
   },
   row: {
     start: 'Início da gravação de {{name}}',
