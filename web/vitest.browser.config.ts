@@ -2,7 +2,7 @@
 // motores headless, rodados no host de build por `remote-run` ou pelo pilar `web-browser` do gate.
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
-import { leaveDialogsSeen, watchLeaveDialogs } from './vitest.browser.commands.ts'
+import { reloadFailedHelpDrawer } from './vitest.browser.commands.ts'
 
 export default defineConfig({
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
@@ -13,7 +13,7 @@ export default defineConfig({
       enabled: true,
       headless: true,
       provider: playwright(),
-      commands: { watchLeaveDialogs, leaveDialogsSeen },
+      commands: { reloadFailedHelpDrawer },
       // O Chromium pelo Google Chrome (canal `chrome`, com os decoders proprietários); Firefox e
       // WebKit pelos navegadores do Playwright. O que um motor não decodifica é pulado com o motivo.
       // O `deploy/pillars.sh web-browser` roda um motor de cada vez (`--project`): a medida de commit

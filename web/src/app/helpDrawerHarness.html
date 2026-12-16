@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- The help drawer alone in its own top-level page, for the real-browser test of its Reload button
+     (HelpDrawer.reload.browser.test.tsx). Served by the browser test's dev server only. -->
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>help drawer harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- The dev server of the browser test rewrites dynamic imports to go through its runner, absent here. -->
+    <script>
+      globalThis.__vitest_browser_runner__ = { wrapDynamicImport: (load) => load() }
+    </script>
+    <script type="module" src="./helpDrawerHarness.tsx"></script>
+  </body>
+</html>
