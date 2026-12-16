@@ -85,6 +85,14 @@ v1) has its own line and each entry cites it.
   (up to 8 days). The worker sends a new `transcription_cancelled` message when it stops a cancelled job; an old
   worker or an old server in the middle of a deploy keeps working, and a recording that still exists never loses a
   file to it (#714).
+- Transcription: two narrow windows no longer leave the files of a deleted recording until the weekly reconciliation:
+  an upload that lands while its own cleanup runs is queued too, and a GPU worker cancelled by the job timeout while
+  it uploads tells the server only after the upload thread ended. A worker killed mid-job (`deploy.sh --interrupt-gpu`
+  kills a job longer than the stop timeout) is now noted in Redis, and the next live worker, about a minute after it
+  starts, tells the server for it; the startup sweep of work directories does the same on a persistent volume. A
+  recording that still exists loses nothing, and an old worker or server in the middle of a deploy keeps working. Still
+  left to the weekly reconciliation: a worker that never comes back, a Redis that lost the note, and an upload that
+  outlasts the 300 s wait (#722).
 - Recording page through a server outage: after the recording, its transcript or its summary was refused (not found,
   no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
   re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down

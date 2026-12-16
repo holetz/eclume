@@ -34,6 +34,15 @@ _LEGACY_NAME = re.compile(
 )
 
 
+_RECORDING_PREFIX = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-")
+
+
+def recording_of(entry: Path) -> str | None:
+    """The recording a job directory (`<recording uuid>-<suffix>`) belongs to; a dictation's has none."""
+    found = _RECORDING_PREFIX.match(entry.name)
+    return found.group(1) if found else None
+
+
 def _is_ours(entry: Path) -> bool:
     """The worker created it: the marker is inside, or the name is one its own `mkdtemp` produced."""
     return (entry / MARKER).is_file() or bool(_LEGACY_NAME.match(entry.name))
