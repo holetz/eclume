@@ -80,10 +80,13 @@ v1) has its own line and each entry cites it.
 ### Fixed
 
 - Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
-  dialog open on the second one with the first one's details, and opening another saved Agent
-  conversation starts with an empty question box instead of sending the text typed in the first;
-  the answer to a question sent from one conversation no longer erases what was typed in another
-  meanwhile (#736).
+  dialog open on the second one with the first one's details. In the Agent, the question being typed,
+  the chosen skill and the errors belong to the conversation they were typed in: opening another saved
+  conversation shows its own, nothing typed in one is sent to another, an answer or a failure that
+  arrives after going to another conversation neither erases nor moves what is typed there, a first
+  question still creating its conversation no longer pulls the page away from the one opened
+  meanwhile, and retrying an answer leaves the draft in the box alone. What is typed is kept only
+  while the Agent page stays open (#736).
 - The summary draft kept in the tab is stored with the recording and the summary it was typed for.
   A draft with no such mark, left by a version before this fix, is no longer offered in the summary
   editor, which says so and opens on the current summary: an unsaved summary edit made before the
