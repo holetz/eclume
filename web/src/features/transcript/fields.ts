@@ -1,9 +1,11 @@
 // The recording's fields (title, tags and the user's fields) with the origin of each value, and the
 // mutations to edit and to accept the automatic filling.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { RefObject } from 'react'
 import { api, type Schemas } from '../../api/client'
 import { unwrap } from '../../api/problem'
-import { fieldsKey, recordingKey } from './queries'
+import { useLateFailure } from '../../app/lateWrites'
+import { fieldsKey, recordingKey, recordingTitle } from './queries'
 
 export type FieldValue = Schemas['RecordingFieldValue']
 
@@ -33,7 +35,11 @@ export function useRecordingFields(recordingId: string) {
   })
 }
 
-export function useFieldMutations(recordingId: string) {
+/**
+ * `form` is the field whose form saves here: its saves go out one at a time, in the order they were made, so that an
+ * earlier one still in flight when the form was closed and reopened never lands over the last (#746).
+ */
+export function useFieldMutations(recordingId: string, form?: { fieldId: string; opening: RefObject<number> }) {
   const queryClient = useQueryClient()
   const path = { recording_id: recordingId }
   const store = (values: Schemas['RecordingFieldValues'], touchedBuiltin: boolean) => {
@@ -45,7 +51,10 @@ export function useFieldMutations(recordingId: string) {
     }
   }
 
+  const late = useLateFailure(() => recordingTitle(queryClient, { recordingId }), form?.opening)
   const put = useMutation({
+    ...late,
+    scope: form && { id: `recording-field:${recordingId}:${form.fieldId}` },
     mutationFn: ({ field, value }: { field: Schemas['Field']; value: Schemas['FieldValuePut']['value'] }) =>
       unwrap(
         api.PUT('/api/v1/recordings/{recording_id}/fields/{field_id}', {

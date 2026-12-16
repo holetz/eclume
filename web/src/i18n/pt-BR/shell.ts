@@ -55,6 +55,11 @@ const shell: Catalog<typeof en> = {
   connection: {
     offline: 'Sem conexão com o servidor. O que está na tela pode estar desatualizado; tentando de novo…',
   },
+  late: {
+    notSaved: 'As alterações em {{name}} não foram salvas.',
+    dismiss: 'Dispensar',
+    recording: 'esta gravação',
+  },
   copy: {
     failed: 'Não foi possível copiar. Selecione o texto e copie.',
   },

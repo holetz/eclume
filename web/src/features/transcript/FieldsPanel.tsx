@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api, type Schemas } from '../../api/client'
@@ -78,9 +78,18 @@ interface FieldPropProps {
 function FieldProp({ item, recording, draft, onDraft: setDraft }: FieldPropProps) {
   const recordingId = recording.id
   const { t } = useTranslation(['transcript', 'common'])
-  const { put, accept } = useFieldMutations(recordingId)
-  const inputId = useId()
+  // Counts the closings of this field's form: a save made before one has no form left to show its error (#746).
+  const opening = useRef(0)
   const { field } = item
+  const { put, accept } = useFieldMutations(recordingId, { fieldId: field.id, opening })
+  const inputId = useId()
+
+  /** Closes the form; what its save answers later is told by the shell, and a reopened form starts clean. */
+  function close() {
+    opening.current += 1
+    put.reset()
+    setDraft(null)
+  }
 
   function save(event: FormEvent) {
     event.preventDefault()
@@ -118,7 +127,7 @@ function FieldProp({ item, recording, draft, onDraft: setDraft }: FieldPropProps
               autoFocus
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Escape') setDraft(null)
+                if (event.key === 'Escape') close()
               }}
             />
           )}
@@ -126,7 +135,7 @@ function FieldProp({ item, recording, draft, onDraft: setDraft }: FieldPropProps
             <button type="submit" className="btn btn-primary btn-sm" disabled={put.isPending}>
               {t('common:save')}
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDraft(null)}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={close}>
               {t('common:cancel')}
             </button>
           </span>
