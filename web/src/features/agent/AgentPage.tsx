@@ -31,6 +31,18 @@ import { ActionCard } from './ActionCard'
 import styles from './AgentPage.module.css'
 import { useSkills } from './skills'
 
+const NEW = 'new'
+
+/** What belongs to one conversation on the page. */
+interface Entry {
+  text: string
+  skill: string
+  error: unknown
+  uploadError: string | null
+  sending: boolean
+}
+const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false }
+
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
 
 function queriesNote(message: AgentMessage): string {
@@ -177,26 +189,23 @@ export function AgentPage() {
   const remove = useRemoveFile()
   const skills = useSkills()
   const enabledSkills = (skills.data?.items ?? []).filter((skill) => skill.enabled)
-  const [skill, setSkill] = useState('')
-  const [text, setText] = useState('')
-  const [uploadError, setUploadError] = useState<string | null>(null)
-  // What is typed belongs to the conversation it was typed in (#736). Going straight to another saved one (the
-  // sidebar, back, forward) keeps this page mounted, so it starts that one empty; the conversation the first question
-  // just created is the page's own doing and keeps what it holds.
-  const [shownId, setShownId] = useState(sessionId)
-  const [createdId, setCreatedId] = useState<string | null>(null)
-  if (sessionId !== shownId) {
-    setShownId(sessionId)
-    if (sessionId !== createdId) {
-      setText('')
-      setSkill('')
-      setUploadError(null)
-    }
-  }
-  const liveId = useRef(sessionId)
+  // What is typed, the skill, the errors and whether a send is going belong to the conversation they are about
+  // (#736): going straight to another saved one (the sidebar, back, forward) keeps this page mounted, and what is
+  // typed in one must not be in the other, nor be erased or moved by a send that ends there. The new conversation's
+  // entry moves to the id it creates.
+  const [entries, setEntries] = useState<Record<string, Entry>>({})
+  const key = sessionId ?? NEW
+  const entry = entries[key] ?? EMPTY_ENTRY
+  const { text, skill } = entry
+  const patch = (at: string, change: Partial<Entry> | ((current: Entry) => Partial<Entry>)) =>
+    setEntries((all) => {
+      const current = all[at] ?? EMPTY_ENTRY
+      return { ...all, [at]: { ...current, ...(typeof change === 'function' ? change(current) : change) } }
+    })
+  const liveKey = useRef(key)
   useEffect(() => {
-    liveId.current = sessionId
-  }, [sessionId])
+    liveKey.current = key
+  }, [key])
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -204,7 +213,7 @@ export function AgentPage() {
   const detail = session.data
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
-  const busy = ask.isPending || create.isPending
+  const busy = entry.sending
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -212,53 +221,63 @@ export function AgentPage() {
     if (log) log.scrollTop = log.scrollHeight
   }, [messages.length])
 
-  async function ensureSession(): Promise<string> {
-    if (sessionId) return sessionId
+  /** The conversation a send or an upload goes to: the open one, or a new one that takes over the new entry. */
+  async function ensureSession(origin: string): Promise<string> {
+    if (origin !== NEW) return origin
     const created = await create.mutateAsync('')
-    setCreatedId(created.id)
-    navigate(`/agente/${created.id}`, { replace: true })
+    setEntries((all) => ({ ...all, [created.id]: all[NEW] ?? EMPTY_ENTRY, [NEW]: EMPTY_ENTRY }))
+    // Only if the person is still on the new conversation: never away from one they opened meanwhile.
+    if (liveKey.current === NEW) navigate(`/agente/${created.id}`, { replace: true })
     return created.id
   }
 
-  async function submit(message: string, attachments: string[] = pending.map((file) => file.id)) {
+  async function submit(message: string, attachments: string[] = pending.map((file) => file.id), fromBox = false) {
     const question = message.trim()
-    if (!question || busy) return
+    if (!question || entry.sending) return
+    const origin = key
+    let target = origin
+    patch(origin, { sending: true, error: null })
     try {
-      const id = await ensureSession()
+      target = await ensureSession(origin)
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
-      await ask.mutateAsync({ sessionId: id, message: question, attachments, skill: chosen })
-      // The answer may come after the person went to another conversation, where the box holds something else.
-      if (liveId.current === id) setText('')
-    } catch {
-      // The error shows in the composer's alert.
+      await ask.mutateAsync({ sessionId: target, message: question, attachments, skill: chosen })
+      // Only the box the question came from is cleared, and only if it still holds it: a retry or an example leaves
+      // what is being typed alone.
+      if (fromBox) patch(target, (current) => (current.text.trim() === question ? { text: '' } : {}))
+    } catch (error) {
+      patch(target, { error })
+    } finally {
+      patch(target, { sending: false })
     }
   }
 
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
-    setUploadError(null)
+    const origin = key
+    patch(origin, { uploadError: null })
     if (pending.length + chosen.length > MAX_ATTACHMENTS) {
-      setUploadError(t('page.maxAttachments', { max: MAX_ATTACHMENTS }))
+      patch(origin, { uploadError: t('page.maxAttachments', { max: MAX_ATTACHMENTS }) })
       return
     }
     const tooBig = chosen.find((file) => file.size > MAX_FILE_BYTES)
     if (tooBig) {
-      setUploadError(t('page.tooBig', { name: tooBig.name }))
+      patch(origin, { uploadError: t('page.tooBig', { name: tooBig.name }) })
       return
     }
+    let target = origin
     try {
-      const id = await ensureSession()
-      for (const file of chosen) await attach.mutateAsync({ sessionId: id, file })
+      target = await ensureSession(origin)
+      for (const file of chosen) await attach.mutateAsync({ sessionId: target, file })
     } catch (error) {
-      setUploadError(errorMessage(error))
+      patch(target, { uploadError: errorMessage(error) })
     }
   }
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
-    void submit(text)
+    void submit(text, undefined, true)
   }
 
   // "Tentar de novo" repeats the question that came before the answer, without resending attachments.
@@ -268,8 +287,6 @@ export function AgentPage() {
   }
 
   const title = sessionId ? detail?.title || t('untitled') : t('newConversation')
-  // An error belongs to the conversation it happened in: not shown on another one.
-  const askError = (ask.variables?.sessionId === sessionId ? ask.error : null) ?? (sessionId ? null : create.error)
 
   return (
     <div className={styles.layout}>
@@ -323,11 +340,11 @@ export function AgentPage() {
                 placeholder={t('page.placeholder')}
                 maxLength={MAX_QUESTION}
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => patch(key, { text: event.target.value })}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
-                    void submit(text)
+                    void submit(text, undefined, true)
                   }
                 }}
               />
@@ -338,9 +355,9 @@ export function AgentPage() {
                   ))}
                 </ul>
               )}
-              {(askError || uploadError) && (
+              {(entry.error || entry.uploadError) && (
                 <p className="alert alert-error" role="alert">
-                  {uploadError ?? errorMessage(askError)}
+                  {entry.uploadError ?? errorMessage(entry.error)}
                 </p>
               )}
               <div className="composer-row">
@@ -350,7 +367,7 @@ export function AgentPage() {
                     className={`input ${styles.skillPicker}`}
                     aria-label={t('page.skill')}
                     value={skill}
-                    onChange={(event) => setSkill(event.target.value)}
+                    onChange={(event) => patch(key, { skill: event.target.value })}
                   >
                     <option value="">{t('page.noSkill')}</option>
                     {enabledSkills.map((item) => (
