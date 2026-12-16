@@ -324,9 +324,10 @@ v1) has its own line and each entry cites it.
   installation still on the shipped batched + automatic pair moves to it; batched stays available
   at Admin › Transcription (contract 2.38.1, #493).
 - Web: the import's conversion and upload code now load on demand instead of with the first screen, taking the initial
-  JavaScript from 181,996 to 174,487 bytes gzip; a chunk that fails to load (an old tab after a deploy, a dropped
-  connection) no longer reloads the page under an import: the files already in the queue stay with the usual retry,
-  and Remove and Cancel during the load stop the send (#724).
+  JavaScript from 181,996 to 174,442 bytes gzip. A chunk that fails to load (an old tab after a deploy, a dropped
+  connection) no longer reloads the page on its own while files are waiting to be sent or a form has unsaved text:
+  the files stay with the usual retry, the page shows its error with the reload button, and leaving the page asks
+  while any file is not yet sent. Remove and Cancel during the load stop the send (#724).
 
 ### Deprecated
 
