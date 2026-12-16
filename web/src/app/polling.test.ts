@@ -1,7 +1,9 @@
-import { focusManager } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/problem'
 import { pollDelay, pollWhile } from './polling'
+
+const REAL_NOW = Date.now()
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -74,5 +76,39 @@ describe('polling pace', () => {
     focusManager.setFocused(false)
     focusManager.setFocused(true)
     expect(interval(waiting())).toBe(3000)
+  })
+})
+
+// The real query client: each read of a query with no data puts it back to `pending`, which a fixed `error` state
+// never shows (#713).
+describe('polling pace through the real query client', () => {
+  /** The reads a failing 503 query makes in `minutes`, with or without data loaded first. */
+  async function reads(minutes: number, loaded: boolean) {
+    // The helper keeps the last focus restart, which the earlier tests leave at real time: start the clock after it.
+    vi.setSystemTime(REAL_NOW + 3_600_000)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let calls = 0
+    const observer = new QueryObserver(client, {
+      queryKey: [loaded ? 'loaded' : 'first'],
+      queryFn: async () => {
+        calls += 1
+        if (loaded && calls === 1) return { busy: true }
+        throw new ApiError(503, null)
+      },
+      refetchInterval: pollWhile<{ busy: boolean }>((data) => data?.busy ?? false, 3000),
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(minutes * 60_000)
+    unsubscribe()
+    client.clear()
+    return calls
+  }
+
+  it('a first load that keeps failing with a 503 slows down to the pace of a loaded one', async () => {
+    const loaded = await reads(20, true)
+    const first = await reads(20, false)
+    // From 400 reads (3 s for 20 min) down to the same few dozen.
+    expect(loaded).toBeLessThan(120)
+    expect(Math.abs(first - loaded)).toBeLessThanOrEqual(3)
   })
 })

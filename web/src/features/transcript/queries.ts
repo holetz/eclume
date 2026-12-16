@@ -103,6 +103,8 @@ export function useTranscript(id: string | null) {
     queryFn: () =>
       unwrap(api.GET('/api/v1/transcripts/{transcript_id}', { params: { path: { transcript_id: id! } } })),
     enabled: id !== null,
+    // Nothing to wait for, but a first load that failed (network, 5xx) reads again by itself at the polling pace.
+    refetchInterval: pollWhile<Transcript>(() => false, POLL_MS),
   })
 }
 
