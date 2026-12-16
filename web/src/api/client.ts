@@ -73,8 +73,10 @@ const accountMiddleware: Middleware = {
       .clone()
       .json()
       .catch(() => null)
-    if ((body as { code?: string } | null)?.code === 'account_mismatch') for (const listener of mismatchListeners) listener()
-    return response
+    if ((body as { code?: string } | null)?.code !== 'account_mismatch') return response
+    for (const listener of mismatchListeners) listener()
+    // Not an error of the page: the account is changing, and the answer of a session that is ending is never shown.
+    throw new StaleSessionError()
   },
 }
 

@@ -3,7 +3,7 @@
 // content loads, and the refused request is not sent again (#748).
 import { act, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { api } from '../api/client'
+import { api, StaleSessionError } from '../api/client'
 import { fixtures } from '../test/fixtures'
 import { mockFetch, problem } from '../test/http'
 import { preloadRoute, renderApp } from '../test/render'
@@ -55,13 +55,11 @@ describe('a request of a page whose account is no longer the session\'s', () => 
 
     // Another tab signs in as B: the cookie is B's, this page still holds A.
     state.session = 'b'
-    const refused = await act(() =>
-      api.PATCH('/api/v1/recordings/{recording_id}', {
+    const refused = api.PATCH('/api/v1/recordings/{recording_id}', {
         params: { path: { recording_id: fixtures.recordingTranscribed().id } },
         body: { title: 'texto da conta A' },
-      }),
-    )
-    expect(refused.response.status).toBe(403)
+      })
+    await expect(refused).rejects.toBeInstanceOf(StaleSessionError)
 
     expect(await screen.findAllByText(B_TITLE)).not.toHaveLength(0)
     expect(screen.queryByText(A_TITLE)).not.toBeInTheDocument()

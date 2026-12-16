@@ -102,7 +102,7 @@ describe('X-Account-Id', () => {
 
 describe('a refusal for another account', () => {
   it('reaches the listeners once, is not sent again, and leaves other 403s alone', async () => {
-    const { createApiClient, onAccountMismatch, setPageAccount } = await load()
+    const { createApiClient, onAccountMismatch, setPageAccount, StaleSessionError } = await load()
     const http = mockFetch({
       'PATCH /api/v1/recordings/:id': () => problem('account_mismatch', 403),
       'GET /api/v1/tags': () => problem('forbidden', 403),
@@ -111,14 +111,13 @@ describe('a refusal for another account', () => {
     onAccountMismatch(listener)
     setPageAccount(A)
     const api = createApiClient('http://localhost')
-    const result = await api.PATCH('/api/v1/recordings/{recording_id}', {
-      params: { path: { recording_id: 'r1' } },
-      body: { title: 'x' },
-    })
-    expect(result.response.status).toBe(403)
+    // The answer is the one of a session that is ending, never an error of the page.
+    await expect(
+      api.PATCH('/api/v1/recordings/{recording_id}', { params: { path: { recording_id: 'r1' } }, body: { title: 'x' } }),
+    ).rejects.toBeInstanceOf(StaleSessionError)
     expect(listener).toHaveBeenCalledTimes(1)
     expect(http.requests('PATCH /api/v1/recordings/:id')).toHaveLength(1)
-    await api.GET('/api/v1/tags')
+    expect((await api.GET('/api/v1/tags')).response.status).toBe(403)
     expect(listener).toHaveBeenCalledTimes(1)
   })
 })
