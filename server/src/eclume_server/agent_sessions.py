@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, delete, func, insert, select, tuple_, update
+from sqlalchemy import and_, delete, func, insert, null, or_, select, tuple_, update
 
 from eclume_server.agent_actions import Planner, actions_by_message, save_proposals
 from eclume_server.agent_files import (
@@ -617,43 +617,82 @@ async def _answer(
     provider = await chat_provider(ctx)
     result = await run_agent(provider, context, SessionEnv(engine, owner_id, session_id))
     rendered = [await asyncio.to_thread(render_output, item.name, item.format, item.content) for item in result.files]
-    async with user_tx(engine, owner_id) as conn:
-        # Locks the answer: an abandon that comes meanwhile waits for this commit and then finds it done.
-        live = await conn.execute(
-            select(M.id).where(and_(M.id == answer["id"], M.status == "running")).with_for_update()
-        )
-        if live.first() is None:
-            raise _Abandoned
-        for item in rendered:
-            file_id = uuid4()
+    # The files go to the bucket first, with no transaction open: no lock and no connection is held while the
+    # network works. A reply that is then refused (below) removes them again.
+    files = [(uuid4(), item) for item in rendered]
+    uploaded: list[str] = []
+    try:
+        for file_id, item in files:
             key = file_key(owner_id, session_id, file_id)
-            await conn.execute(
-                insert(t.agent_files).values(
-                    id=file_id,
-                    owner_id=owner_id,
-                    session_id=session_id,
-                    message_id=answer["id"],
-                    direction="output",
-                    name=item.name,
-                    media_type=item.media_type,
-                    size_bytes=len(item.data),
-                    storage_key=key,
-                )
-            )
             await storage.put_object(key, item.data, item.media_type)
-        await save_proposals(conn, owner_id, session_id, answer["id"], result.proposals)
-        await conn.execute(
-            update(t.agent_messages)
-            .where(M.id == answer["id"])
-            .values(
-                status="done",
-                content=result.message,
-                sources=[{"recording_id": str(rid), "title": title} for rid, title in result.sources],
-                queries=len(result.calls),
-                model=result.completion.model if result.completion else None,
+            uploaded.append(key)
+        async with user_tx(engine, owner_id) as conn:
+            await _deliver(conn, owner_id, answer, files, result)
+    except BaseException:
+        # A reply refused or lost: its files have no row. Removed now; `storage_deletions.reconcile` is the
+        # backstop (it queues what lies under `users/` with no row for more than `ORPHAN_AGE`).
+        await _discard(storage, uploaded)
+        raise
+
+
+async def _discard(storage: Storage, keys: list[str]) -> None:
+    if not keys:
+        return
+    try:
+        await storage.delete_keys(keys)
+    except Exception:
+        log.warning("agent: could not remove %d file(s) of a reply that was not delivered", len(keys), exc_info=True)
+
+
+async def _deliver(conn: AsyncConnection, owner_id: UUID, answer: Row, files: list[Any], result: Any) -> None:  # noqa: ANN401
+    """Writes the finished answer in one short transaction, and refuses it if the request was refunded.
+
+    The conversation is locked first (`FOR KEY SHARE`, the order of its deletion, which locks it before its
+    messages), so deleting it meanwhile waits or finds it gone, never deadlocks. The answer is then written by a
+    single conditional update: it matches a running answer, or one that a poll marked `agent_expired` (the work
+    finished, the user was charged: it is delivered), and never one failed by `abandon_answer` (its enqueue failed
+    and the quota was refunded), which `_Abandoned` drops.
+    """
+    message_id, session_id = answer["id"], answer["session_id"]
+    alive = await conn.execute(select(S.id).where(S.id == session_id).with_for_update(key_share=True))
+    if alive.first() is None:
+        raise _Abandoned  # the conversation was deleted meanwhile
+    delivered = await conn.execute(
+        update(t.agent_messages)
+        .where(
+            and_(
+                M.id == message_id,
+                or_(M.status == "running", and_(M.status == "failed", M.error["code"].astext == AGENT_EXPIRED)),
             )
         )
-        await conn.execute(update(t.agent_sessions).where(S.id == session_id).values(updated_at=func.now()))
+        .values(
+            status="done",
+            error=null(),
+            content=result.message,
+            sources=[{"recording_id": str(rid), "title": title} for rid, title in result.sources],
+            queries=len(result.calls),
+            model=result.completion.model if result.completion else None,
+        )
+        .returning(M.id)
+    )
+    if delivered.first() is None:
+        raise _Abandoned
+    for file_id, item in files:
+        await conn.execute(
+            insert(t.agent_files).values(
+                id=file_id,
+                owner_id=owner_id,
+                session_id=session_id,
+                message_id=message_id,
+                direction="output",
+                name=item.name,
+                media_type=item.media_type,
+                size_bytes=len(item.data),
+                storage_key=file_key(owner_id, session_id, file_id),
+            )
+        )
+    await save_proposals(conn, owner_id, session_id, message_id, result.proposals)
+    await conn.execute(update(t.agent_sessions).where(S.id == session_id).values(updated_at=func.now()))
 
 
 async def run_agent_turn_job(

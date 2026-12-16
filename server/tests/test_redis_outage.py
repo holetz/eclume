@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -949,3 +950,172 @@ def test_an_agent_job_that_started_before_the_mark_drops_its_result(
     assert run(job()) == "resposta abandonada"
     assert _answers(services, session_id, "failed") == 1
     assert _answers(services, session_id, "done") == 0
+
+
+class _FakeBucket:
+    """The bucket of the reply's files: `put_object` can be held, and it records what was put and removed."""
+
+    def __init__(self, *, hold: bool = False) -> None:
+        self.hold = hold
+        self.put: list[str] = []
+        self.deleted: list[str] = []
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        if not hold:
+            self.release.set()
+
+    async def put_object(self, key: str, _body: bytes, _content_type: str) -> None:
+        self.put.append(key)
+        self.entered.set()
+        await self.release.wait()
+
+    async def delete_keys(self, keys: list[str]) -> None:
+        self.deleted.extend(keys)
+
+
+def _agent_reply(
+    account: _Account, monkeypatch: pytest.MonkeyPatch, *, files: int = 0, before: Callable[[], Any] | None = None
+) -> tuple[str, str]:
+    """An open answer (its job not run), with the agent and its provider replaced; returns the session and answer ids."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.agents.agent_tools import ProducedFile  # noqa: PLC0415
+
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    answer = account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "Olá"}).json()["answer"]
+
+    async def provider(_ctx: Any) -> None:  # noqa: ANN401
+        return None
+
+    async def run_agent(*_args: Any) -> Any:  # noqa: ANN401
+        if before is not None:
+            await before()
+        produced = [ProducedFile(f"nota{n}.md", "md", "conteúdo") for n in range(files)]
+        return SimpleNamespace(files=produced, proposals=[], message="pronto", calls=[], completion=None, sources=[])
+
+    monkeypatch.setattr(agent_sessions, "chat_provider", provider)
+    monkeypatch.setattr(agent_sessions, "run_agent", run_agent)
+    return session_id, answer["id"]
+
+
+def test_a_reply_does_not_hold_a_lock_or_a_connection_while_its_files_upload(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The upload may take minutes: with it in flight, the answer is free (an abandon goes through) and no connection is held."""
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    owner = UUID(str(account.user_id))
+
+    async def scenario() -> tuple[int, str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        bucket = _FakeBucket(hold=True)
+        ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+        task = asyncio.ensure_future(agent_sessions.run_agent_turn_job(ctx, answer_id))
+        try:
+            await asyncio.wait_for(bucket.entered.wait(), 10)
+            held = engine.pool.checkedout()
+            await asyncio.wait_for(agent_sessions.abandon_answer(engine, owner, UUID(answer_id)), 2)
+        finally:
+            bucket.release.set()
+        try:
+            return held, str(await task), bucket
+        finally:
+            await engine.dispose()
+
+    held, outcome, bucket = run(scenario())
+    assert held == 0, "a connection was held while the files uploaded"
+    assert outcome == "resposta abandonada"
+    assert bucket.deleted == bucket.put != [], "the files of a refused reply were left in the bucket"
+    assert _answers(services, session_id, "failed") == 1
+
+
+def test_a_finished_answer_that_a_poll_marked_expired_is_still_delivered(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The work finished and the user was charged: the reply is delivered, unlike one failed because its enqueue failed."""
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    engine_box: list[Any] = []
+
+    async def poll_expires() -> None:  # the 15 min poll: marks the open reply failed while the job still runs
+        monkeypatch.setattr(agent_sessions, "STALE_AFTER", timedelta(0))
+        async with user_tx(engine_box[0], owner) as conn:
+            await agent_sessions.expire_stale(conn)
+
+    session_id, answer_id = _agent_reply(account, monkeypatch, before=poll_expires)
+
+    async def scenario() -> str:
+        engine = make_engine(services.settings.database_url)
+        engine_box.append(engine)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": _FakeBucket()}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    assert run(scenario()) == "done"
+    assert _answers(services, session_id, "done") == 1
+    query = "SELECT count(*) FROM agent_messages WHERE id = :m AND content = 'pronto' AND error IS NULL"
+    assert _count(services, query, m=answer_id) == 1
+
+
+def test_deleting_the_conversation_while_its_reply_is_written_does_not_deadlock(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The delete arrives between the reply's first write and its file row, the interleaving that deadlocked."""
+    import threading  # noqa: PLC0415
+
+    from sqlalchemy import event  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    errors: list[BaseException] = []
+
+    def delete_conversation() -> None:
+        async def go() -> None:
+            engine = make_engine(services.settings.database_url)
+            try:
+                async with user_tx(engine, owner) as conn:
+                    await agent_sessions.delete_session(conn, UUID(session_id))
+            finally:
+                await engine.dispose()
+
+        try:
+            asyncio.run(go())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    deleter = threading.Thread(target=delete_conversation)
+    fired: list[bool] = []
+
+    def before_execute(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:  # noqa: ANN401
+        if "INSERT INTO agent_files" in statement and not fired:
+            fired.append(True)
+            deleter.start()
+            time.sleep(1.5)  # the delete takes the conversation and reaches for the answer, which the reply holds
+
+    async def scenario() -> str:
+        engine = make_engine(services.settings.database_url)
+        event.listen(engine.sync_engine, "before_cursor_execute", before_execute)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": _FakeBucket()}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    outcome = run(scenario())
+    deleter.join(30)
+    assert errors == [], f"the delete failed: {errors}"
+    assert outcome == "done", outcome
+    assert _count(services, "SELECT count(*) FROM agent_sessions WHERE id = :s", s=session_id) == 0
