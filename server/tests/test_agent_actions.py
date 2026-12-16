@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
+import redis
+from arq import create_pool
+from arq.connections import RedisSettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -260,32 +263,125 @@ def _age(services: Services, action_id: str, *, status: str, seconds: float) -> 
     )
 
 
-@pytest.mark.parametrize("status", ["queued", "running"])
-def test_action_open_past_the_limit_fails_and_a_late_job_changes_nothing(user: Api, services: Services, status: str):
+def _job_key(action_id: str) -> str:
+    return f"arq:job:agent_action:{action_id}"
+
+
+def _redis(services: Services) -> redis.Redis:
+    return redis.Redis.from_url(services.settings.redis_url)
+
+
+def _drop_job(services: Services, action_id: str) -> None:
+    """As if the job were gone from arq (expired, flushed, never enqueued)."""
+    client = _redis(services)
+    client.delete(_job_key(action_id), f"arq:in-progress:agent_action:{action_id}")
+    client.zrem(agent_actions.AGENT_QUEUE, f"agent_action:{action_id}")
+
+
+def _confirmed(user: Api, services: Services) -> tuple[dict[str, Any], dict[str, Any]]:
     recording = transcribed(user, services.settings, tags=["cliente-aurora"])
     action = _propose_tags(user, services)["action"]
     assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
-    # The job died or was never enqueued: nobody will ever finish the action.
-    _age(services, action["id"], status=status, seconds=3 * 3600)
+    assert _redis(services).exists(_job_key(action["id"])) == 1  # the real job is waiting in the queue
+    return recording, action
+
+
+def _tags(user: Api, recording: dict[str, Any]) -> list[str]:
+    return user.get(f"/api/v1/recordings/{recording['id']}").json()["tags"]
+
+
+def test_action_whose_job_is_gone_fails_with_the_reason_and_a_late_job_changes_nothing(user: Api, services: Services):
+    recording, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=3 * 3600)
+    _drop_job(services, action["id"])
 
     failed = user.get(f"{ACTIONS}/{action['id']}").json()
     assert failed["status"] == "failed"
     assert failed["error"]["code"] == "action_stale"
-    assert "aplicad" in failed["error"]["message"]  # says that part of the change may have been applied
+    assert "aplicad" in failed["error"]["message"]  # it started: part of the change may have been applied
     assert failed["finished_at"] is not None
     [listed] = user.get(ACTIONS).json()["items"]
     assert (listed["id"], listed["status"]) == (action["id"], "failed")
 
     # A job that shows up late does not apply the change afterwards.
+    async def late() -> None:
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        try:
+            await agent_actions.enqueue_action(pool, UUID(action["id"]))
+        finally:
+            await pool.aclose()
+
+    run(late())
     run_cpu(services.settings, FakeAgents())
     assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"
-    assert "auditoria" not in user.get(f"/api/v1/recordings/{recording['id']}").json()["tags"]
+    assert "auditoria" not in _tags(user, recording)
+
+
+def test_queued_action_whose_job_is_gone_says_it_never_started(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="queued", seconds=3 * 3600)
+    _drop_job(services, action["id"])
+
+    failed = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "action_stale")
+    assert "aplicad" not in failed["error"]["message"]  # nothing ran: it does not claim part was applied
+    assert "não começou" in failed["error"]["message"]
+
+
+def test_action_whose_job_is_still_queued_is_never_failed_and_is_applied_when_its_turn_comes(
+    user: Api, services: Services
+):
+    recording, action = _confirmed(user, services)
+    # Behind a long queue (or a worker outage) for far longer than the limit.
+    _age(services, action["id"], status="queued", seconds=5 * 3600)
+
+    waiting = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (waiting["status"], waiting["error"]) == ("queued", None)
+    assert user.get(ACTIONS).json()["items"][0]["status"] == "queued"
+    assert "auditoria" not in _tags(user, recording)
+
+    run_cpu(services.settings, FakeAgents())
+    done = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (done["status"], done["counts"]["done"]) == ("done", 1)
+    assert "auditoria" in _tags(user, recording)
+
+
+def test_action_whose_job_is_in_progress_is_never_failed(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _redis(services).set(f"arq:in-progress:agent_action:{action['id']}", b"1")  # a worker holds the job
+
+    running = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (running["status"], running["error"]) == ("running", None)
+
+
+def test_a_rescheduled_job_keeps_the_action_alive(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _drop_job(services, action["id"])
+    _redis(services).set(_job_key(f"{action['id']}:7"), b"1")  # the 7th reschedule is waiting
+
+    assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "running"
+
+
+def test_nothing_is_failed_when_redis_cannot_be_read(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+
+    class Broken:
+        async def exists(self, *_keys: str) -> int:
+            raise redis.exceptions.ConnectionError
+
+    async def expire(conn: Any) -> None:  # noqa: ANN401
+        await agent_actions.expire_stale_actions(conn, Broken())  # type: ignore[arg-type]
+
+    run(services.sql(expire))
+    assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "running"
 
 
 def test_action_still_inside_the_limit_is_never_failed(user: Api, services: Services):
-    transcribed(user, services.settings, tags=["cliente-aurora"])
-    action = _propose_tags(user, services)["action"]
-    assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
+    _, action = _confirmed(user, services)
+    _drop_job(services, action["id"])  # even with no job: inside the limit nothing is decided
     _age(services, action["id"], status="running", seconds=85 * 60)
     still = user.get(f"{ACTIONS}/{action['id']}").json()
     assert (still["status"], still["error"]) == ("running", None)
@@ -304,6 +400,7 @@ def test_a_job_in_flight_cannot_overwrite_a_failed_action(user: Api, services: S
     assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
     owner = _sql(services, "SELECT owner_id FROM agent_actions WHERE id = :id", id=action["id"])[0][0]
     _age(services, action["id"], status="running", seconds=3 * 3600)
+    _drop_job(services, action["id"])
     assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"
 
     async def late(conn: Any) -> None:  # noqa: ANN401
