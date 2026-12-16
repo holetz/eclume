@@ -1,4 +1,5 @@
 import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
+import { StaleSessionError } from '../api/client'
 import { ApiError } from '../api/problem'
 import { forgetWait } from './polling'
 
@@ -46,7 +47,8 @@ export function createQueryClient(options: { retry?: boolean } = {}) {
         retry:
           options.retry === false
             ? false
-            : (count, error) => !(error instanceof ApiError && error.status < 500) && count < 2,
+            : (count, error) =>
+                !(error instanceof ApiError && error.status < 500) && !(error instanceof StaleSessionError) && count < 2,
         refetchOnWindowFocus: false,
         staleTime: 10_000,
       },

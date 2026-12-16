@@ -41,6 +41,40 @@ const csrfMiddleware: Middleware = {
   },
 }
 
+/** The user session a request belongs to: bumped each time the user cache is cleared (401, sign-out, account switch). */
+let accountEpoch = 0
+const requestEpochs = new WeakMap<Request, number>()
+
+/** The session the requests in flight belong to has ended: what they answer later is no longer wanted. */
+export function endAccountEpoch(): void {
+  accountEpoch += 1
+}
+
+/** The answer of a request made under a session that has ended since (another account, sign-out or expiry). */
+export class StaleSessionError extends Error {
+  constructor() {
+    super('The session this request belonged to has ended')
+    this.name = 'StaleSessionError'
+  }
+}
+
+/**
+ * Stamps each user request with the session epoch and refuses its response when the epoch has moved on, before any
+ * `onSuccess` writes it to the cache and before a 401 can send the next account to the login. The admin panel has its
+ * own session and is left out.
+ */
+const accountEpochMiddleware: Middleware = {
+  onRequest({ request }) {
+    if (!isAdminUrl(request.url)) requestEpochs.set(request, accountEpoch)
+    return request
+  },
+  onResponse({ request, response }) {
+    const epoch = requestEpochs.get(request)
+    if (epoch !== undefined && epoch !== accountEpoch) throw new StaleSessionError()
+    return response
+  },
+}
+
 const unauthorizedListeners = new Set<() => void>()
 const adminUnauthorizedListeners = new Set<() => void>()
 
@@ -82,7 +116,7 @@ export function createApiClient(baseUrl: string = ORIGIN) {
     // Resolves fetch on every call, so the tests can replace it.
     fetch: (request) => globalThis.fetch(request),
   })
-  client.use(csrfMiddleware, unauthorizedMiddleware)
+  client.use(csrfMiddleware, unauthorizedMiddleware, accountEpochMiddleware)
   return client
 }
 

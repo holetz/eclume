@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { api, type Schemas } from '../api/client'
+import { api, StaleSessionError, type Schemas } from '../api/client'
 import { ApiError, type Problem } from '../api/problem'
 import { clearUserQueries, enterAccount } from './accountScope'
 
@@ -10,7 +10,13 @@ export const ME_KEY = ['me'] as const
 
 /** The session user, or `null` without a session (401). */
 async function fetchMe(): Promise<Me | null> {
-  const { data, error, response } = await api.GET('/api/v1/me')
+  // A read that began under a session that ended since (another account signing in) is made again under the current one.
+  const result = await api.GET('/api/v1/me').catch((error: unknown) => {
+    if (error instanceof StaleSessionError) return null
+    throw error
+  })
+  if (result === null) return fetchMe()
+  const { data, error, response } = result
   if (response.status === 401) return null
   if (!data) throw new ApiError(response.status, (error as Problem | undefined) ?? null)
   return data
