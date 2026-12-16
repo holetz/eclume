@@ -1,4 +1,5 @@
 import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
+import { StaleSessionError } from '../api/client'
 import { ApiError } from '../api/problem'
 import { forgetWait } from './polling'
 
@@ -9,7 +10,7 @@ const refusals = new WeakMap<Query<unknown, unknown>, unknown>()
  * A recording that is gone (403, 404, 410) takes its content with it. React Query keeps `data` under an error and
  * replaces the error with the next one, so a later 5xx, or reopening the page during an outage, would bring back
  * what the refusal took away. The query drops its data and keeps the refusal until a read succeeds; a recording
- * drops its summary, fields, markers, chat and transcript too. Restored later, the next read fills it again.
+ * drops its summary, fields, markers, chat and transcript too. A form already open on the screen keeps its own typed text (`FieldsPanel`); the values do not stay. Restored later, the next read fills it again.
  */
 function keepRefusal(cache: QueryCache, error: unknown, query: Query<unknown, unknown>) {
   const [root, id, sub] = query.queryKey
@@ -43,7 +44,8 @@ export function createQueryClient(options: { retry?: boolean } = {}) {
         retry:
           options.retry === false
             ? false
-            : (count, error) => !(error instanceof ApiError && error.status < 500) && count < 2,
+            : (count, error) =>
+                !(error instanceof ApiError && error.status < 500) && !(error instanceof StaleSessionError) && count < 2,
         refetchOnWindowFocus: false,
         staleTime: 10_000,
       },

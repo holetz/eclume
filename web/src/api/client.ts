@@ -41,6 +41,55 @@ const csrfMiddleware: Middleware = {
   },
 }
 
+/** The user session a request belongs to: bumped each time the user cache is cleared (401, sign-out, account switch). */
+let accountEpoch = 0
+const requestEpochs = new WeakMap<Request, number>()
+
+/** The session the requests in flight belong to has ended: what they answer later is no longer wanted. */
+/** The session epoch now: a callback that outlives its request compares it with the one it kept. */
+export function currentAccountEpoch(): number {
+  return accountEpoch
+}
+
+export function endAccountEpoch(): void {
+  accountEpoch += 1
+}
+
+/** The answer of a request made under a session that has ended since (another account, sign-out or expiry). */
+export class StaleSessionError extends Error {
+  constructor() {
+    super('The session this request belonged to has ended')
+    this.name = 'StaleSessionError'
+  }
+}
+
+/** Stamps each user request with the session epoch. The admin panel has its own session and is left out. */
+const accountEpochMiddleware: Middleware = {
+  onRequest({ request }) {
+    if (!isAdminUrl(request.url)) requestEpochs.set(request, accountEpoch)
+    return request
+  },
+}
+
+/**
+ * The network call, with the epoch checked on the answer: when the headers are in, and when the call is rejected (a
+ * dropped connection reaches `onError` as a `TypeError`, which says nothing of the session). The check precedes every
+ * middleware, a 401 listener included. Left open: a successful answer whose session ends while its body is read
+ * (openapi-fetch reads it after the middlewares) still reaches its `onSuccess`.
+ */
+async function fetchInEpoch(request: Request): Promise<Response> {
+  const epoch = requestEpochs.get(request)
+  const stale = () => epoch !== undefined && epoch !== accountEpoch
+  let response: Response
+  try {
+    response = await globalThis.fetch(request)
+  } catch (error) {
+    throw stale() ? new StaleSessionError() : error
+  }
+  if (stale()) throw new StaleSessionError()
+  return response
+}
+
 const unauthorizedListeners = new Set<() => void>()
 const adminUnauthorizedListeners = new Set<() => void>()
 
@@ -80,9 +129,9 @@ export function createApiClient(baseUrl: string = ORIGIN) {
     baseUrl,
     credentials: 'same-origin',
     // Resolves fetch on every call, so the tests can replace it.
-    fetch: (request) => globalThis.fetch(request),
+    fetch: fetchInEpoch,
   })
-  client.use(csrfMiddleware, unauthorizedMiddleware)
+  client.use(csrfMiddleware, unauthorizedMiddleware, accountEpochMiddleware)
   return client
 }
 

@@ -104,6 +104,18 @@ v1) has its own line and each entry cites it.
 - Recording page: a recording refused during an outage no longer brings its content back when the page is reopened, and
   one recording's refusal never shows on another; the cache drops the recording, its summary and its transcript on a
   refusal, and the slow polling pace restarts after the outage ends or the page is left (#720).
+- Web: the late answer of a previous session mostly no longer reaches the next one. The API client refuses the response
+  of a request made under a session that ended since (sign-out, expiry, account deletion or another account signing in on
+  the same tab) when its headers arrive or when the call fails (a dropped connection), before a save writes it to the
+  cache or a 401 sends the next account to the login; the person sees the generic error for a refused answer. The
+  fields' "Automático" toggle, which undoes an optimistic change on an error, writes nothing once the session changed,
+  whatever the error. Not covered: a successful answer whose session ends while its body is being read, the admin panel
+  (own session), and a call that does not go through the API client. A field form already open keeps what was typed when the read of the fields is
+  refused (not found, no permission, gone), through a later 5xx and the recovery; the refused values themselves still
+  leave the screen and do not come back, as before. A refusal of the recording itself still replaces the page, and the
+  open edit is not kept there. The slow polling pace no longer restarts after one or two failed reads: it restarts only
+  after a failure streak of at least 90 s (and still when the page is left or the network returns), so an outage shorter
+  than 90 s keeps the slow pace once it is over (#725).
 - Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
   connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's

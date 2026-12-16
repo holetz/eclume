@@ -2,12 +2,18 @@
 // the summary drafts kept in `sessionStorage` (`eclume-resumo-rascunho:<id>`). The admin panel has its
 // own session and lives under `['admin']`, outside this cleanup.
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
+import { endAccountEpoch } from '../api/client'
 
 const ACCOUNT_KEY = 'eclume-conta'
 const DRAFT_PREFIX = 'eclume-resumo-rascunho:'
 
-/** Removes the user queries from the cache (everything outside `['admin']`), except the one in `keep`. */
+/**
+ * Removes the user queries from the cache (everything outside `['admin']`), except the one in `keep`, and ends the
+ * session epoch: a response still in flight is refused by the client (`StaleSessionError`).
+ */
 export function clearUserQueries(client: QueryClient, keep?: QueryKey): void {
+  // What the requests in flight answer later belongs to the session that is ending here.
+  endAccountEpoch()
   const kept = keep && JSON.stringify(keep)
   client.removeQueries({
     predicate: (query) => query.queryKey[0] !== 'admin' && JSON.stringify(query.queryKey) !== kept,
