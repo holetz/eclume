@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorMessage } from '../../api/problem'
+import { useShownRecord } from '../../app/lateWrites'
 import { refusalOf } from '../../app/polling'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
@@ -37,10 +38,12 @@ function useBackTo(): string {
  */
 export function RecordingPage() {
   const { id = '' } = useParams()
-  return <RecordingPageOf key={id} />
+  // The page that stays mounted from one recording to the next knows which one is on show when a delete ends (#746).
+  const shown = useShownRecord(id)
+  return <RecordingPageOf key={id} shown={shown} />
 }
 
-function RecordingPageOf() {
+function RecordingPageOf({ shown }: { shown: (record: string) => boolean }) {
   useHelpTopic('gravacao')
   const { t } = useTranslation('transcript')
   const { id = '' } = useParams()
@@ -116,7 +119,9 @@ function RecordingPageOf() {
         <RecordingHeader
           recording={data}
           hasSummary={Boolean(summary.data?.current)}
-          onDeleted={() => navigate(backTo, { state: { notice: t('page.deleted') } })}
+          onDeleted={(deleted) => {
+            if (shown(deleted)) navigate(backTo, { state: { notice: t('page.deleted') } })
+          }}
         />
         <Pipeline recording={data} />
 

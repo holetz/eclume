@@ -3,7 +3,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type Schemas } from '../../api/client'
 import { unwrap } from '../../api/problem'
-import { fieldsKey, recordingKey } from './queries'
+import { useLateFailure } from '../../app/lateWrites'
+import { fieldsKey, recordingKey, recordingTitle } from './queries'
 
 export type FieldValue = Schemas['RecordingFieldValue']
 
@@ -45,7 +46,9 @@ export function useFieldMutations(recordingId: string) {
     }
   }
 
+  const late = useLateFailure(() => recordingTitle(queryClient, { recordingId }))
   const put = useMutation({
+    ...late,
     mutationFn: ({ field, value }: { field: Schemas['Field']; value: Schemas['FieldValuePut']['value'] }) =>
       unwrap(
         api.PUT('/api/v1/recordings/{recording_id}/fields/{field_id}', {

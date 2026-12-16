@@ -3,7 +3,8 @@ import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { errorMessage, unwrap } from '../../api/problem'
-import { updateTranscriptCache } from './queries'
+import { useLateFailure } from '../../app/lateWrites'
+import { recordingTitle, updateTranscriptCache } from './queries'
 import type { Segment } from './segments'
 import styles from './TranscriptView.module.css'
 
@@ -27,7 +28,9 @@ export function SegmentEditor({ transcriptId, segment, label, onClose, onDirtyCh
     onDirtyChange(dirty)
     return () => onDirtyChange(false)
   }, [dirty, onDirtyChange])
+  const late = useLateFailure(() => recordingTitle(queryClient, { transcriptId }))
   const save = useMutation({
+    ...late,
     mutationFn: () =>
       unwrap(
         api.PATCH('/api/v1/transcripts/{transcript_id}/segments/{segment_id}', {
