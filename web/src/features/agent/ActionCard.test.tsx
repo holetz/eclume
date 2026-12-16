@@ -78,4 +78,15 @@ describe('ActionCard: a failed action', () => {
     expect(within(card).getByRole('alert')).toHaveTextContent(text)
     expect(within(card).getByRole('alert')).not.toHaveTextContent('texto cru do servidor')
   })
+
+  it.each([
+    ['pt-BR', 'Ação proposta', 'A ação não chegou a começar e nada foi alterado. Pergunte ao Agente de novo.'],
+    ['en', 'Proposed action', 'The action never started and nothing was changed. Ask the Agent again.'],
+  ] as const)('action_not_started says nothing was changed, in %s', async (locale, name, text) => {
+    showFailed({ code: 'action_not_started', message: 'texto cru do servidor' }, locale)
+    const alert = within(await screen.findByRole('region', { name })).getByRole('alert')
+    expect(alert).toHaveTextContent(text)
+    expect(alert).not.toHaveTextContent(/parte das mudanças|part of the change/)
+    expect(alert).not.toHaveTextContent('texto cru do servidor')
+  })
 })

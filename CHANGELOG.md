@@ -80,7 +80,7 @@ v1) has its own line and each entry cites it.
 ### Fixed
 
 - Agent: a failed action's card now says why in the account's language for every failure code (too many open
-  summaries, internal error, expired) and gives a generic text for a code it does not know, instead of the server's
+  summaries, internal error, expired, never started and nothing changed) and gives a generic text for a code it does not know, instead of the server's
   raw message; the recording and summary screens keep the content already loaded through a server outage, and a first
   load that fails with a 5xx recovers by itself at the growing pace (#706).
 - Agent: a confirmed action whose job was lost (a failed enqueue or a worker that died for good) no longer stays
