@@ -5,7 +5,7 @@
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { commands, page, userEvent } from 'vitest/browser'
 import { startI18n } from '../i18n'
 import { watchChunkReload } from './chunkReload'
 import { HelpDrawer } from './HelpDrawer'
@@ -16,6 +16,13 @@ vi.mock('../features/help/HelpDrawerBody', () => {
 })
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    watchLeaveDialogs: () => Promise<void>
+    leaveDialogsSeen: () => Promise<string[]>
+  }
+}
 
 describe('help drawer Reload in the browser', () => {
   it('keeps the page and the typed text when the leave prompt is refused', async () => {
@@ -34,6 +41,7 @@ describe('help drawer Reload in the browser', () => {
     await expect.element(reload).toBeVisible()
 
     const composer = page.getByRole('textbox', { name: 'Composer' })
+    await commands.watchLeaveDialogs()
     await userEvent.fill(composer, 'draft that must survive')
     // A mark that only the page that is still alive can read back after the click.
     const survived = Symbol.for('eclume-help-reload-survived')
@@ -43,6 +51,7 @@ describe('help drawer Reload in the browser', () => {
     // Long enough for a reload that nothing stopped to have happened.
     await wait(1500)
 
+    expect(await commands.leaveDialogsSeen(), 'the browser asked before leaving').toEqual(['beforeunload'])
     expect((window as unknown as Record<symbol, boolean>)[survived], 'the page was reloaded without asking').toBe(true)
     expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('draft that must survive')
     stopWatching()
