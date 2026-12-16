@@ -639,6 +639,91 @@ def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(client: Te
     assert used == 0, "the refund was cancelled with the request and the take stayed charged"
 
 
+class _SlowZrem:
+    """A Redis whose refund (`zrem`) takes `delay` seconds to arrive; it counts the refunds that were sent."""
+
+    def __init__(self, real: ArqRedis, delay: float) -> None:
+        self.real = real
+        self.delay = delay
+        self.sent = 0
+
+    async def zrem(self, *args: Any) -> int:  # noqa: ANN401
+        self.sent += 1
+        await asyncio.sleep(self.delay)
+        return int(await self.real.zrem(*args))
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+async def _settle_late_refunds() -> None:
+    await asyncio.gather(*list(getattr(quotas, "_late_refunds", ())))
+
+
+def test_a_refund_slower_than_its_limit_answers_in_time_and_finishes_in_the_background(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.3)
+    owner = uuid4()
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+    slow = _SlowZrem(real, 1.0)
+
+    async def work() -> tuple[float, int, int, int]:
+        token = await take_agent_request(real, owner, None)
+        started = time.monotonic()
+        await refund_agent_request(slow, owner, token)  # type: ignore[arg-type]
+        answered = time.monotonic() - started
+        held = len(quotas._late_refunds)  # noqa: SLF001
+        before = await agent_requests_used(real, owner)
+        await _settle_late_refunds()
+        return answered, held, before, await agent_requests_used(real, owner)
+
+    answered, held, before, after = client.portal.call(work)  # type: ignore[attr-defined]
+    assert answered < 0.8, "the refund held the request past its limit"
+    assert held == 1, "the background refund is not held by a reference"
+    assert (before, after) == (1, 0), "the late refund never reached Redis"
+    assert slow.sent == 1, "the refund must be sent once"
+    assert not quotas._late_refunds  # noqa: SLF001
+
+
+def test_a_late_refund_is_ended_cleanly_at_shutdown(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.1)
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+    slow = _SlowZrem(real, 60)
+
+    async def work() -> tuple[int, float, int]:
+        await refund_agent_request(slow, uuid4(), "token")  # type: ignore[arg-type]
+        held = len(quotas._late_refunds)  # noqa: SLF001
+        started = time.monotonic()
+        await quotas.cancel_late_refunds()
+        return held, time.monotonic() - started, len(quotas._late_refunds)  # noqa: SLF001
+
+    held, took, left = client.portal.call(work)  # type: ignore[attr-defined]
+    assert (held, left) == (1, 0)
+    assert took < 1
+
+
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_request_refunded_by_a_slow_redis_gets_its_charge_back_in_the_background(
+    client: TestClient,
+    transcribed_account: _Account,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+):
+    """Redis answers in more than the refund limit: the response stays bounded and the refund still lands."""
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.3)
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    slow = _SlowZrem(ctx.queue.pool, 1.0)
+    monkeypatch.setattr(ctx.queue, "pool", slow)
+    started = time.monotonic()
+    cancelled, _ = _cancel_at(client, path, transcribed_account, "none", "enqueue-fails", monkeypatch)
+    assert not cancelled
+    assert time.monotonic() - started < 2.5
+    client.portal.call(_settle_late_refunds)  # type: ignore[attr-defined]
+    assert _charged(transcribed_account.api) == 0, "the refund that outlived its limit never reached Redis"
+    assert slow.sent == 1
+
+
 @pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
 @pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
 def test_an_enqueue_that_hangs_ends_in_bounded_time_marks_the_request_failed_and_refunds_it(  # noqa: PLR0913, PLR0917

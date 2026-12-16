@@ -20,6 +20,7 @@ from eclume_server.limits import BodyLimitMiddleware
 from eclume_server.mcp_server.app import mount_mcp
 from eclume_server.problems import install_handlers
 from eclume_server.queue import Queue
+from eclume_server.quotas import cancel_late_refunds
 from eclume_server.routes import include_routes
 from eclume_server.storage import Storage
 
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async with mcp.session_manager.run():
                 yield
         finally:
+            await cancel_late_refunds()
             await queue.close()
             await engine.dispose()
 

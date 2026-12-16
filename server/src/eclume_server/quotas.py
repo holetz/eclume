@@ -42,6 +42,9 @@ MAX_OPEN_SUMMARIES = 3
 REDIS_TIMEOUT_S = 2.0
 # The refund of a take whose reply was lost, and the refund of a failed request: shorter, it only tidies up.
 REFUND_TIMEOUT_S = 1.0
+# How long a refund that did not finish within `REFUND_TIMEOUT_S` keeps trying in the background.
+LATE_REFUND_TIMEOUT_S = 30.0
+_late_refunds: set[asyncio.Future[None]] = set()
 
 
 def quota_exceeded(quota: str, limit: int, used: int) -> ApiProblemError:
@@ -242,13 +245,39 @@ async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None)
     return member
 
 
-async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> None:
-    """Give back the quota of a request that did not go out; idempotent, bounded by `REFUND_TIMEOUT_S`, never raises."""
+async def _zrem_late(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """The refund itself: one `zrem`, bounded by `LATE_REFUND_TIMEOUT_S`; it logs its failure and never raises."""
     try:
-        async with asyncio.timeout(REFUND_TIMEOUT_S):
+        async with asyncio.timeout(LATE_REFUND_TIMEOUT_S):
             await redis.zrem(agent_key(owner_id), token)
+    except asyncio.CancelledError:
+        _log.warning("the agent quota refund of %s was cut short (shutdown)", owner_id)
+        raise
     except Exception:  # noqa: BLE001 — the refund never masks the original error
         _log.exception("could not refund the agent quota of %s", owner_id)
+
+
+async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """Give back the quota of a request that did not go out; idempotent, never raises, waits at most `REFUND_TIMEOUT_S`.
+
+    A refund that has not reached Redis by then goes on in the background (a held task that owns no database
+    connection, ended by `cancel_late_refunds`) for up to `LATE_REFUND_TIMEOUT_S`: the caller's answer stays
+    bounded, and a slow Redis still gets the one `zrem`.
+    """
+    task = asyncio.ensure_future(_zrem_late(redis, owner_id, token))
+    _late_refunds.add(task)
+    task.add_done_callback(_late_refunds.discard)
+    await asyncio.wait({task}, timeout=REFUND_TIMEOUT_S)  # the wait never cancels the task
+    if not task.done():
+        _log.warning("the agent quota refund of %s goes on in the background", owner_id)
+
+
+async def cancel_late_refunds() -> None:
+    """End the refunds still going on in the background (shutdown), and wait for them to end."""
+    pending = list(_late_refunds)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _finish_through_cancellation(task: asyncio.Future[Any]) -> asyncio.CancelledError | None:

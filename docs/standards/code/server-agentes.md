@@ -215,7 +215,9 @@ each one into its owner's type, with the same id. The types, the admin's default
   request that stays charged always has its job on the queue; if the enqueue fails or times out, the saved
   request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
   that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
-  refund is re-raised after it.
+  refund is re-raised after it. A refund that has not reached Redis within `REFUND_TIMEOUT_S` goes on in the
+  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`), so a slow Redis
+  does not keep a charge while the answer stays bounded; the app's shutdown ends those tasks (`cancel_late_refunds`).
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
