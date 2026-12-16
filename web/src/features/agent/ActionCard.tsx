@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { errorMessage } from '../../api/problem'
+import { isTransient } from '../../app/polling'
 import { isRunning, useAgentAction, useDecideAction, type AgentAction } from './agent'
 import styles from './AgentPage.module.css'
 import { i18n } from '../../i18n'
@@ -10,6 +11,10 @@ const SHOWN = 10
 const statusLabel = (status: AgentAction['status']) => i18n.t(`agent:action.status.${status}`)
 
 const resultLabel = (status: 'done' | 'skipped' | 'failed') => i18n.t(`agent:action.result.${status}`)
+
+/** Why a failed action failed: the text of the code the server gives, else the server's own message. */
+const failureNote = (error: NonNullable<AgentAction['error']>) =>
+  i18n.t(`agent:action.error.${error.code}`, { defaultValue: error.message })
 
 function countsNote(action: AgentAction): string {
   const { done, skipped, failed, pending } = action.counts
@@ -39,6 +44,11 @@ export function ActionCard({ action }: { action: AgentAction }) {
         {statusLabel(current.status)}
         {finished && ` · ${countsNote(current)}`}
       </p>
+      {current.status === 'failed' && current.error && (
+        <p className="alert alert-error" role="alert">
+          {failureNote(current.error)}
+        </p>
+      )}
       <ul className={styles.actionTargets} aria-label={t('action.targets')}>
         {targets.slice(0, SHOWN).map((target) => (
           <li key={target.recording_id}>
@@ -75,7 +85,7 @@ export function ActionCard({ action }: { action: AgentAction }) {
         </div>
       )}
       {isRunning(current) && <span className={styles.working}>{t('action.running')}</span>}
-      {(decide.isError || query.isError) && (
+      {(decide.isError || (query.isError && !isTransient(query.error))) && (
         <p className="alert alert-error" role="alert">
           {errorMessage(decide.error ?? query.error)}
         </p>

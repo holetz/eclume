@@ -75,6 +75,9 @@ const agent: Catalog<typeof en> = {
       skipped: 'sem mudança',
       failed: 'falhou',
     },
+    error: {
+      action_stale: 'A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações.',
+    },
     counts: {
       done: '{{n}} feita(s)',
       skipped: '{{n}} sem mudança',

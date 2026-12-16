@@ -81,6 +81,44 @@ describe('usePreview', () => {
     expect(result.current.preview?.error?.code).toBe('no_provider')
   })
 
+  it('keeps polling through a 5xx or a network failure and reads as running meanwhile', async () => {
+    const done = fixtures.previewFieldRule()
+    let polls = 0
+    const http = mockFetch({
+      'POST /api/v1/fields/preview': () => ({ ...done, status: 'queued', items: [] }),
+      'GET /api/v1/previews/:id': () => {
+        polls++
+        if (polls === 1) return problem('internal_error', 502)
+        if (polls === 2) throw new TypeError('Failed to fetch')
+        return polls === 3 ? { ...done, status: 'running', items: [] } : done
+      },
+    })
+    const { result } = renderHook(() => usePreview(startFieldPreview), { wrapper })
+    act(() => result.current.run(FIELD_DRAFT))
+    await advance(0)
+    await advance(PREVIEW_POLL_MS)
+    expect(http.requests('GET /api/v1/previews/:id')).toHaveLength(1)
+    expect(result.current.state).toBe('queued')
+    await advance(PREVIEW_POLL_MS)
+    expect(result.current.state).toBe('queued')
+    await advance(PREVIEW_POLL_MS * 2)
+    expect(result.current.state).toBe('done')
+    expect(result.current.error).toBeNull()
+  })
+
+  it('stops on a poll 4xx other than 404 and reads as failed', async () => {
+    const http = mockFetch({
+      'POST /api/v1/fields/preview': () => ({ ...fixtures.previewFieldRule(), status: 'queued', items: [] }),
+      'GET /api/v1/previews/:id': () => problem('forbidden', 403),
+    })
+    const { result } = renderHook(() => usePreview(startFieldPreview), { wrapper })
+    act(() => result.current.run(FIELD_DRAFT))
+    await advance(0)
+    await advance(PREVIEW_POLL_MS * 4)
+    expect(result.current.state).toBe('failed')
+    expect(http.requests('GET /api/v1/previews/:id')).toHaveLength(1)
+  })
+
   it('treats the poll 404 as an expired preview', async () => {
     mockFetch({
       'POST /api/v1/fields/preview': () => ({ ...fixtures.previewFieldRule(), status: 'queued', items: [] }),

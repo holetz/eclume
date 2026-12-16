@@ -16,7 +16,7 @@ interface PolledQuery<T> {
 }
 
 /** A failure a later read can outlive: a network failure or a 5xx, never a 4xx. */
-function isTransient(error: unknown): boolean {
+export function isTransient(error: unknown): boolean {
   return !(error instanceof ApiError && error.status < 500)
 }
 
@@ -38,18 +38,17 @@ export function pollDelay(initialMs: number, elapsed: number): number {
 
 /**
  * The `refetchInterval` of a query waiting on a job: re-reads while `isWaiting(data)` holds,
- * at the `pollDelay` pace, and stops with the query in `error`.
+ * at the `pollDelay` pace through a transient error, and stops on a client error (4xx).
  */
 export function pollWhile<T>(
   isWaiting: (data: T | undefined) => boolean,
   initialMs: number,
-  options: { resumeOnTransient?: boolean } = {},
 ) {
   return (query: PolledQuery<T>): number | false => {
     const { status, error } = query.state
-    // With `resumeOnTransient`, only a client error (4xx) stops the wait: a network failure or a 5xx
-    // (a server restart) keeps the pace until a read succeeds.
-    const stopsOnError = status === 'error' && !(options.resumeOnTransient && isTransient(error))
+    // Only a client error (4xx) stops the wait: a network failure or a 5xx (a server restart) keeps
+    // the pace until a read succeeds.
+    const stopsOnError = status === 'error' && !isTransient(error)
     if (stopsOnError || !isWaiting(query.state.data)) {
       waitingSince.delete(query.queryHash)
       return false

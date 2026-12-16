@@ -92,6 +92,19 @@ describe('the leave guards of the recording page', () => {
     expect(within(editor).getByRole('textbox')).toHaveValue(`${fixtures.summaryState().current!.content_md} mais`)
   })
 
+  it('both changed: the dialog says both texts are lost; with one changed it keeps its own text', async () => {
+    mockTranscriptApi()
+    renderApp(`/gravacoes/${RECORDING}`)
+    const editor = await openSummaryEditor()
+    const { field } = await openSegmentEditor()
+    await userEvent.type(field, ' extra')
+    await userEvent.type(within(editor).getByRole('textbox'), ' mais')
+    await leave()
+    const dialog = await screen.findByRole('dialog', { name: 'Descartar todas as alterações?' })
+    expect(within(dialog).getByText(/correção da fala e a edição do resumo/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: SEGMENT_DIALOG })).not.toBeInTheDocument()
+  })
+
   it('an unsaved summary asks even when the transcript loads after its editing started', async () => {
     const gate = deferred<void>()
     mockTranscriptApi({
