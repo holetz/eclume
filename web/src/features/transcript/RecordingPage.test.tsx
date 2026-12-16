@@ -311,6 +311,45 @@ describe('recording page', () => {
     expect(screen.queryByRole('button', { name: 'Cancelar transcrição' })).not.toBeInTheDocument()
   })
 
+  it('keeps the recording on screen through a 5xx and recovers by itself, and a first load that fails with a 5xx recovers too', async () => {
+    const processing = fixtures.recordingQueued()
+    processing.status = 'processing'
+    processing.job = { ...processing.job!, state: 'running', stage: 'asr', progress: 0.4 }
+    let reads = 0
+    const http = mockFetch({
+      'GET /api/v1/me': () => fixtures.me(),
+      'GET /api/v1/recordings/:id': () => {
+        reads += 1
+        // 1st read fails (first load), 2nd works, 3rd fails (content already loaded), then it recovers.
+        if (reads === 1 || reads === 3) return problem('unavailable', 503)
+        return processing
+      },
+    })
+    renderApp(`/gravacoes/${processing.id}`)
+    // The first load failed: nothing is shown as an error, and it reads again by itself.
+    await vi.waitFor(() => expect(http.requests('GET /api/v1/recordings/:id').length).toBeGreaterThanOrEqual(2), {
+      timeout: 6000,
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    const stop = await screen.findByRole('button', { name: 'Cancelar transcrição' })
+    expect(stop).toBeInTheDocument()
+    // The 3rd read fails with the content loaded: it stays.
+    await vi.waitFor(() => expect(http.requests('GET /api/v1/recordings/:id').length).toBeGreaterThanOrEqual(3), {
+      timeout: 6000,
+    })
+    expect(screen.getByRole('button', { name: 'Cancelar transcrição' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  }, 20_000)
+
+  it('a 4xx on the recording still shows its error', async () => {
+    mockFetch({
+      'GET /api/v1/me': () => fixtures.me(),
+      'GET /api/v1/recordings/:id': () => problem('not_found', 404),
+    })
+    renderApp('/gravacoes/01928f3a-1c00-7a00-8000-000000000402')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Não encontrado. Pode ter sido excluído.')
+  })
+
   it('a recording still processing shows the job in place of the transcript', async () => {
     const page = fixtures.recordingPage()
     mockFetch({

@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agent: a failed action's card now says why in the account's language for every failure code (too many open
+  summaries, internal error, expired, never started and nothing changed) and gives a generic text for a code it does not know, instead of the server's
+  raw message; the recording and summary screens keep the content already loaded through a server outage, and a first
+  load that fails with a 5xx recovers by itself at the growing pace (#706).
 - GPU worker startup sweep: one unreadable directory in a shared `ECLUME_WORK_DIR` no longer stops the sweep of the
   job directories after it, and `<uuid>-original` and `<uuid>-metadata` are no longer taken for job directories and
   removed (#700).

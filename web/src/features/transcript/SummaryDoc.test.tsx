@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { fixtures } from '../../test/fixtures'
-import { empty, json } from '../../test/http'
+import { empty, json, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 import { mockTranscriptApi, RECORDING_ID as RECORDING } from '../../test/transcriptApi'
 
@@ -18,6 +18,44 @@ const ONE_ON_ONE = '01928f3a-1c00-7a00-8000-000000000902'
 async function summarySection() {
   return screen.findByRole('region', { name: 'Resumo' })
 }
+
+describe('summary document through an outage', () => {
+  it('keeps the loaded summary through a 5xx and recovers a first load that fails with a 5xx', async () => {
+    let reads = 0
+    const state = () => {
+      const base = fixtures.summaryState()
+      return { ...base, pending: fixtures.summaryQueued() }
+    }
+    const http = mockTranscriptApi({
+      'GET /api/v1/recordings/:id/summary': () => {
+        reads += 1
+        // 1st: first load fails. 2nd: loads (pending, so it keeps polling). 3rd: fails with the content loaded.
+        if (reads === 1 || reads === 3) return problem('unavailable', 503)
+        return state()
+      },
+    })
+    renderApp(`/gravacoes/${RECORDING}`)
+    await vi.waitFor(() => expect(http.requests('GET /api/v1/recordings/:id/summary').length).toBeGreaterThanOrEqual(2), {
+      timeout: 6000,
+    })
+    const section = await summarySection()
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument()
+    expect(await within(section).findByText(/Três turmas de 12 gestores cada/)).toBeInTheDocument()
+    await vi.waitFor(() => expect(http.requests('GET /api/v1/recordings/:id/summary').length).toBeGreaterThanOrEqual(3), {
+      timeout: 6000,
+    })
+    expect(within(section).getByText(/Três turmas de 12 gestores cada/)).toBeInTheDocument()
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument()
+  }, 20_000)
+
+  it('a 4xx on the summary still shows its error', async () => {
+    mockTranscriptApi({
+      'GET /api/v1/recordings/:id/summary': () => problem('forbidden', 403),
+    })
+    renderApp(`/gravacoes/${RECORDING}`)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Você não tem permissão para esta ação.')
+  })
+})
 
 describe('summary document', () => {
   it('shows the agenda type, the origin and the version, and the Markdown of the current version', async () => {
