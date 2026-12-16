@@ -323,6 +323,9 @@ v1) has its own line and each entry cites it.
   loops and dropped quiet speech of batched decoding, at about 23% more time per whole job. An
   installation still on the shipped batched + automatic pair moves to it; batched stays available
   at Admin › Transcription (contract 2.38.1, #493).
+- Web: the import's conversion and upload code now load on demand instead of with the first screen, taking the initial
+  JavaScript from 181,996 to 174,353 bytes gzip; a chunk that fails to load (an old tab after a deploy, a dropped
+  connection) leaves the files already in the import queue in place with the usual retry (#724).
 
 ### Deprecated
 
