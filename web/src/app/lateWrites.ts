@@ -1,25 +1,28 @@
 // A save or a delete answers after the screen that asked for it may be gone: the person went to another record, back
 // to the same one, or out of the area. What the answer does is decided by the page on show when it ends, never by the
 // page that asked, and never after the session it belonged to has ended (#746).
-import { useCallback, useEffect, useRef } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 import { currentAccountEpoch, StaleSessionError } from '../api/client'
 import { i18n } from '../i18n'
 import { postLateNotice } from './lateNotice'
 
+let routeOnShow: string | null = null
+
 /**
- * Whether a record's own page is on show. Called by the page, which stays mounted from one record to the next on its
- * route, and answers false once the page is left altogether. The answer is read when the request ends.
+ * Called by the shell: keeps the path on show, for a request that ends after the page that asked is gone (left, left
+ * and come back, left for good). Null once the shell itself is gone.
  */
-export function useShownRecord(id: string): (record: string) => boolean {
-  const shown = useRef<string | null>(null)
+export function useRouteOnShow(pathname: string): void {
   useEffect(() => {
-    shown.current = id
+    routeOnShow = pathname
     return () => {
-      shown.current = null
+      routeOnShow = null
     }
-  }, [id])
-  return useCallback((record) => shown.current === record, [])
+  }, [pathname])
 }
+
+/** Whether `path` is the route on show now: the page that asked decides with this, never by its own instance. */
+export const isOnShow = (path: string): boolean => routeOnShow === path
 
 /** The session epoch when the request started: the context a late answer is compared with. */
 export const startedInEpoch = () => currentAccountEpoch()
@@ -35,7 +38,7 @@ export const sameSession = (epoch: number | undefined) => epoch === currentAccou
  * screen; once it is gone, the shell tells it, naming what was not saved. A failure after the session ended, or the
  * client's own refusal of such an answer, says nothing.
  */
-export function useLateFailure(name: string | (() => string)) {
+export function useLateFailure(name: string | (() => string), opening?: RefObject<number>) {
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -44,9 +47,12 @@ export function useLateFailure(name: string | (() => string)) {
     }
   }, [])
   return {
-    ...inSession,
-    onError: (error: unknown, _variables: unknown, epoch: number | undefined) => {
-      if (alive.current || !sameSession(epoch) || error instanceof StaleSessionError) return
+    // `opening` counts the times a form that outlives its saves (a field's) was closed: a save made in an earlier
+    // opening has no form left to show its error.
+    onMutate: () => ({ epoch: startedInEpoch(), opening: opening?.current }),
+    onError: (error: unknown, _variables: unknown, started: { epoch: number; opening: number | undefined } | undefined) => {
+      const formOpen = alive.current && started?.opening === opening?.current
+      if (formOpen || !sameSession(started?.epoch) || error instanceof StaleSessionError) return
       postLateNotice(i18n.t('shell:late.notSaved', { name: typeof name === 'function' ? name() : name }))
     },
   }

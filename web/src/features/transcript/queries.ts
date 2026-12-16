@@ -83,7 +83,6 @@ export function useCancelTranscription(id: string) {
   })
 }
 
-/** Deletes the recording: removes from the cache everything that belongs to it and re-reads the library. */
 /**
  * The title of a recording for a notice about its unsaved changes, from what the cache still holds, by the recording or
  * by its transcript; a generic name when the cache no longer has it.
@@ -100,6 +99,7 @@ export function recordingTitle(client: QueryClient, of: { recordingId: string } 
 }
 
 /**
+ * Deletes the recording: removes from the cache everything that belongs to it and re-reads the library.
  * `onDeleted` runs when the deletion ends under the session it started in, wherever the person is by then: the page
  * that asked decides, with what is on show then, whether to take them away (#746).
  */

@@ -1,6 +1,7 @@
 // The recording's fields (title, tags and the user's fields) with the origin of each value, and the
 // mutations to edit and to accept the automatic filling.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { RefObject } from 'react'
 import { api, type Schemas } from '../../api/client'
 import { unwrap } from '../../api/problem'
 import { useLateFailure } from '../../app/lateWrites'
@@ -34,7 +35,7 @@ export function useRecordingFields(recordingId: string) {
   })
 }
 
-export function useFieldMutations(recordingId: string) {
+export function useFieldMutations(recordingId: string, opening?: RefObject<number>) {
   const queryClient = useQueryClient()
   const path = { recording_id: recordingId }
   const store = (values: Schemas['RecordingFieldValues'], touchedBuiltin: boolean) => {
@@ -46,7 +47,7 @@ export function useFieldMutations(recordingId: string) {
     }
   }
 
-  const late = useLateFailure(() => recordingTitle(queryClient, { recordingId }))
+  const late = useLateFailure(() => recordingTitle(queryClient, { recordingId }), opening)
   const put = useMutation({
     ...late,
     mutationFn: ({ field, value }: { field: Schemas['Field']; value: Schemas['FieldValuePut']['value'] }) =>

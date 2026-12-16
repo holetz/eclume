@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import { errorMessage, unwrap } from '../../api/problem'
 import { Dialog } from '../../app/Dialog'
 import { useHelpTopic } from '../../app/help'
-import { inSession, sameSession, useLateFailure, useShownRecord } from '../../app/lateWrites'
+import { inSession, isOnShow, sameSession, useLateFailure } from '../../app/lateWrites'
 import { PageHead } from '../../app/PageHead'
 import { usePageTitle } from '../../app/usePageTitle'
 
@@ -26,8 +26,6 @@ export function PersonPage() {
   const { id = '' } = useParams()
   const person = usePerson(id)
   usePageTitle(person.data?.name ?? t('person.title'))
-  // A delete that ends after the person left this one decides by the page on show then (#746).
-  const shown = useShownRecord(id)
 
   return (
     <section className={styles.page}>
@@ -42,12 +40,12 @@ export function PersonPage() {
       )}
       {/* Keyed by the person: going straight from one to another (back, forward, a link) keeps this page mounted, and
           the edit dialog open on the first must not follow to the second, where Save would write its details (#736). */}
-      {person.isSuccess && <PersonDetail key={person.data.id} person={person.data} shown={shown} />}
+      {person.isSuccess && <PersonDetail key={person.data.id} person={person.data} />}
     </section>
   )
 }
 
-function PersonDetail({ person, shown }: { person: Person; shown: (record: string) => boolean }) {
+function PersonDetail({ person }: { person: Person }) {
   const { t } = useTranslation('people')
   const [dialog, setDialog] = useState<'editar' | 'excluir' | null>(null)
   const voiceprint = useVoiceprint(person.id)
@@ -69,7 +67,7 @@ function PersonDetail({ person, shown }: { person: Person; shown: (record: strin
       {dialog === 'editar' && (
         <EditDialog person={person} onClose={() => setDialog(null)} onDelete={() => setDialog('excluir')} />
       )}
-      {dialog === 'excluir' && <DeleteDialog person={person} shown={shown} onClose={() => setDialog(null)} />}
+      {dialog === 'excluir' && <DeleteDialog person={person} onClose={() => setDialog(null)} />}
     </>
   )
 }
@@ -216,15 +214,7 @@ function EditDialog({ person, onClose, onDelete }: { person: Person; onClose: ()
   )
 }
 
-function DeleteDialog({
-  person,
-  shown,
-  onClose,
-}: {
-  person: Person
-  shown: (record: string) => boolean
-  onClose: () => void
-}) {
+function DeleteDialog({ person, onClose }: { person: Person; onClose: () => void }) {
   const { t } = useTranslation('people')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -236,7 +226,7 @@ function DeleteDialog({
       queryClient.invalidateQueries({ queryKey: PEOPLE_KEY })
       // The person goes to the list only from this person's own page: not from another one they went to meanwhile,
       // nor from somewhere else, nor under another session.
-      if (sameSession(epoch) && shown(person.id)) navigate('/pessoas', { replace: true })
+      if (sameSession(epoch) && isOnShow(`/pessoas/${person.id}`)) navigate('/pessoas', { replace: true })
     },
   })
   return (
