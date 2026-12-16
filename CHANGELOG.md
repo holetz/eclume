@@ -342,8 +342,9 @@ v1) has its own line and each entry cites it.
   full-page error, which unmounts the queue (#724).
 - Web: a chunk of the import that fails to load with files queued now says so ("if you are offline, reconnect first;
   then reload the page and add the files again; the queued files are lost on reload") instead of blaming the connection,
-  and this also covers a failed ffmpeg core or wasm download, which used to say "A conversão falhou." in Portuguese in
-  the English interface. Retry is no longer promised to load the chunk: whether a browser remembers a failed load, as
+  and this also covers a failed ffmpeg core or wasm download (any failure while the ffmpeg engine loads), which used to
+  say "A conversão falhou." in Portuguese in the English interface. Known limit: if the ffmpeg worker script itself
+  returns 404, the library may never answer and the file stays on "converting". Retry is no longer promised to load the chunk: whether a browser remembers a failed load, as
   the review of #724 reproduced in Chromium, was not verified here. The import code is no longer requested when the app
   is idle, so a failure of it cannot reload an untouched page or leave the import unusable before anyone used it; it
   loads on first use (#732).
