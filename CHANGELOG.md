@@ -92,7 +92,7 @@ v1) has its own line and each entry cites it.
   tool and the dictation rewrite), every wait on the quota counter is bounded (a counter that does not answer refuses
   the request with `internal_error`, never lets it through, and the quota is refunded), `GET /me/usage` and the admin
   user pages read the request count after the transaction, and the Agent's stale-action check has one time limit for the
-  whole read however many actions are stale, and a request cancelled while the quota is being charged or saved gets its charge back unless it was already saved (#719).
+  whole read however many actions are stale, and a request cancelled while the quota is being charged or saved gets its charge back unless it was already saved and queued (a saved request is always queued, or marked failed and refunded if the queue fails) (#719).
 - Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
   already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
   whose state could not be read still keeps them (#710).
