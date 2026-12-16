@@ -5,6 +5,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { clearLateNotices } from '../../app/lateNotice'
+import { fixtures } from '../../test/fixtures'
 import { problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 import { mockTranscriptApi, RECORDING_ID as FIRST } from '../../test/transcriptApi'
@@ -77,5 +78,45 @@ describe('a field save that fails after its form was closed', () => {
     open()
     await within(section).findByRole('alert')
     expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+})
+
+describe('a field saved again while its first save is in flight', () => {
+  it.each(['succeeds', 'fails'])('the second save goes out only after the first %s, so the last one typed stays', async (first) => {
+    let answerFirst!: () => void
+    const firstAnswered = new Promise<void>((resolve) => (answerFirst = resolve))
+    const sent: unknown[] = []
+    mockTranscriptApi({
+      'PUT /api/v1/recordings/:id/fields/:field': async (request) => {
+        const { value } = (await request.json()) as { value: string }
+        sent.push(value)
+        if (sent.length === 1) {
+          await firstAnswered
+          if (first === 'fails') return problem('internal_error', 500)
+        }
+        const values = fixtures.recordingFieldValues()
+        return { ...values, items: values.items.map((item) => (item.field.builtin === 'title' ? { ...item, value } : item)) }
+      },
+    })
+    renderApp(`/gravacoes/${FIRST}`)
+    const user = userEvent.setup()
+    const section = await screen.findByRole('region', { name: 'Campos' })
+    const save = async (text: string) => {
+      await user.click(within(await within(section).findByRole('group', { name: 'Título' })).getByRole('button', { name: 'Editar Título' }))
+      const input = within(section).getByRole('textbox', { name: 'Título' })
+      await user.clear(input)
+      await user.type(input, text)
+      await user.click(within(section).getByRole('button', { name: 'Salvar' }))
+    }
+    await save('Primeiro')
+    await waitFor(() => expect(sent).toEqual(['Primeiro']))
+    await user.click(within(section).getByRole('button', { name: 'Cancelar' }))
+    await save('Segundo')
+    await settle()
+    expect(sent).toEqual(['Primeiro'])
+    answerFirst()
+    await waitFor(() => expect(sent).toEqual(['Primeiro', 'Segundo']))
+    await waitFor(() => expect(within(section).getByRole('group', { name: 'Título' })).toHaveTextContent('Segundo'))
+    expect(within(section).queryByRole('textbox', { name: 'Título' })).not.toBeInTheDocument()
   })
 })

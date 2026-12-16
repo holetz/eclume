@@ -733,12 +733,14 @@ moves down; below 56rem, the fields too):
   `Dialog`, three `.stat` (recordings, speaking time, voice samples) and the tabs Recordings, Segments and Voice samples, with the chosen one in `?aba=`.
   **A save or delete that ends after its screen is gone** (`app/lateWrites.ts`, #746): a delete of a person or a recording
   goes to the list only if that record's own route is on show when it ends (`isOnShow`, fed by the shell's `LateNotices`
-  from the location, so it holds after the page was unmounted and returned to); a save of a person's details, a recording's summary, a field value or a
+  from the location, so it holds after the page was unmounted and returned to), compared with the id of the route the
+  delete started in, never the one in the API's answer; a save of a person's details, a recording's summary, a field value or a
   segment correction whose form is gone when it fails (a field's form also counts its closings by Cancel or Esc) posts an alert in the shell (`LateNotices`, store in
   `app/lateNotice.ts`, cleared by `clearUserQueries`) naming what was not saved, while a form on screen keeps showing
   its own error and a success says nothing; both compare the session epoch the request started in, so nothing shows
   or navigates after a sign-out or an account change. The other saves of the recording page (speakers, markers,
-  collections, agenda type) do not post it.
+  collections, agenda type) do not post it. The saves of one field go out one at a time, in order (mutation `scope`
+  per recording and field), so an earlier one never lands over the last.
 - **Voice** ([identificacao-por-voz.md](identificacao-por-voz.md)): the Voice samples tab lists the
   samples and has "Esquecer a voz", with confirmation; there is no per-person consent, which the acceptance
   of the notice at sign-up replaces. The admin turns identification on and adjusts the threshold in Locutores

@@ -32,7 +32,7 @@ function recordingKicker(
 interface RecordingHeaderProps {
   recording: Recording
   hasSummary: boolean
-  onDeleted: (recordingId: string) => void
+  onDeleted: () => void
 }
 
 /** Date, time, duration and language in the kicker, the title and the Transcrever de novo em…, Exportar and Excluir actions (frame "Recording"). */

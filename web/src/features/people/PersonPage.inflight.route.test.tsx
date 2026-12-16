@@ -16,9 +16,11 @@ afterEach(() => {
 })
 
 const FIRST = fixtures.person().id
+// The id in the address, when the answer carries another one (the contract mock answers any id with its example).
+const OTHER_ROUTE = '01928f3a-1c00-7a00-8000-0000000007ff'
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)))
 
-async function pendingDelete() {
+async function pendingDelete(route = FIRST) {
   let open!: () => void
   const opened = new Promise<void>((resolve) => (open = resolve))
   const http = mockFetch({
@@ -35,7 +37,7 @@ async function pendingDelete() {
       return empty()
     },
   })
-  const view = renderApp(`/pessoas/${FIRST}`)
+  const view = renderApp(`/pessoas/${route}`)
   await userEvent.click(await screen.findByRole('button', { name: 'Editar' }))
   await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Excluir pessoa' }))
   await userEvent.click(within(screen.getByRole('dialog', { name: 'Excluir Rafael Lima?' })).getByRole('button', { name: 'Excluir pessoa' }))
@@ -65,5 +67,19 @@ describe('a person delete that ends after the page was unmounted and A came back
     open()
     await settle()
     expect(router.state.location.pathname).toBe('/tags')
+  })
+
+  it('the answer carries another id than the route: the route decides, so it goes to the list', async () => {
+    const { open, router } = await pendingDelete(OTHER_ROUTE)
+    open()
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pessoas'))
+  })
+
+  it('the answer carries another id than the route: the page of the id in the answer is not the one that asked', async () => {
+    const { go, open, router } = await pendingDelete(OTHER_ROUTE)
+    await go(`/pessoas/${FIRST}`)
+    open()
+    await settle()
+    expect(router.state.location.pathname).toBe(`/pessoas/${FIRST}`)
   })
 })

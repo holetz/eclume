@@ -80,9 +80,9 @@ function FieldProp({ item, recording, draft, onDraft: setDraft }: FieldPropProps
   const { t } = useTranslation(['transcript', 'common'])
   // Counts the closings of this field's form: a save made before one has no form left to show its error (#746).
   const opening = useRef(0)
-  const { put, accept } = useFieldMutations(recordingId, opening)
-  const inputId = useId()
   const { field } = item
+  const { put, accept } = useFieldMutations(recordingId, { fieldId: field.id, opening })
+  const inputId = useId()
 
   /** Closes the form; what its save answers later is told by the shell, and a reopened form starts clean. */
   function close() {

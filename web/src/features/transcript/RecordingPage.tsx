@@ -117,8 +117,9 @@ function RecordingPageOf() {
         <RecordingHeader
           recording={data}
           hasSummary={Boolean(summary.data?.current)}
-          onDeleted={(deleted) => {
-            if (isOnShow(`/gravacoes/${deleted}`)) navigate(backTo, { state: { notice: t('page.deleted') } })
+          onDeleted={() => {
+            // The id of the route this page is keyed by, never the one in the answer.
+            if (isOnShow(`/gravacoes/${id}`)) navigate(backTo, { state: { notice: t('page.deleted') } })
           }}
         />
         <Pipeline recording={data} />

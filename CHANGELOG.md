@@ -118,7 +118,8 @@ v1) has its own line and each entry cites it.
   a transcript correction that fails after its form is gone (another record, coming back, another area, or a field
   form closed with Cancel or Esc) now says, in
   an alert in the shell, that the changes to it were not saved, without touching what is being edited on the other
-  record. A success stays silent, and nothing is shown or navigated after a sign-out or an account change. Other
+  record. A field saved again while its first save is in flight waits for it, so the last text saved stays. A success
+  stays silent, and nothing is shown or navigated after a sign-out or an account change. Other
   typed saves of the recording page (speaker names, marker notes, collections, agenda type) and a reload are not covered. Proved
   with mocked requests in the real pages (#746).
 - The summary draft kept in the tab is stored with the recording and the summary it was typed for.

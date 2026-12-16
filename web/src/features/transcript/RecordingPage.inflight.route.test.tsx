@@ -16,9 +16,11 @@ afterEach(() => {
   clearLateNotices()
 })
 
+// The id in the address, when the answer carries another one (the contract mock answers any id with its example).
+const OTHER_ROUTE = '01928f3a-1c00-7a00-8000-0000000004a1'
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)))
 
-async function pendingDelete() {
+async function pendingDelete(route = FIRST) {
   let open!: () => void
   const opened = new Promise<void>((resolve) => (open = resolve))
   const http = mockTranscriptApi({
@@ -30,7 +32,7 @@ async function pendingDelete() {
       return empty()
     },
   })
-  const view = renderApp(`/gravacoes/${FIRST}`)
+  const view = renderApp(`/gravacoes/${route}`)
   await userEvent.click(await screen.findByRole('button', { name: 'Excluir' }))
   await userEvent.click(within(screen.getByRole('dialog', { name: 'Excluir a gravação?' })).getByRole('button', { name: 'Excluir' }))
   await waitFor(() => expect(http.requests('DELETE /api/v1/recordings/:id')).toHaveLength(1))
@@ -59,5 +61,20 @@ describe('a recording delete that ends after the page was unmounted and A came b
     open()
     await settle()
     expect(router.state.location.pathname).toBe('/tags')
+  })
+
+  it('the answer carries another id than the route: the route decides, so it goes back with the notice', async () => {
+    const { open, router } = await pendingDelete(OTHER_ROUTE)
+    open()
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'))
+    expect(await screen.findByText('Gravação excluída.')).toBeInTheDocument()
+  })
+
+  it('the answer carries another id than the route: the page of the id in the answer is not the one that asked', async () => {
+    const { go, open, router } = await pendingDelete(OTHER_ROUTE)
+    await go(`/gravacoes/${FIRST}`)
+    open()
+    await settle()
+    expect(router.state.location.pathname).toBe(`/gravacoes/${FIRST}`)
   })
 })

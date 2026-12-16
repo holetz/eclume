@@ -30,6 +30,9 @@ export const startedInEpoch = () => currentAccountEpoch()
 /** Spread into the options of a mutation: its callbacks receive the session it started in as their context. */
 export const inSession = { onMutate: startedInEpoch }
 
+/** The same, keeping also the route the request started in, to be compared later with the one on show. */
+export const inSessionAt = (path: string) => ({ onMutate: () => ({ epoch: startedInEpoch(), path }) })
+
 /** Whether the session the request belonged to is still the one in use. */
 export const sameSession = (epoch: number | undefined) => epoch === currentAccountEpoch()
 

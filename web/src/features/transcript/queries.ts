@@ -105,7 +105,7 @@ export function recordingTitle(client: QueryClient, of: { recordingId: string } 
  */
 export function useDeleteRecording(
   recording: Pick<Schemas['Recording'], 'id' | 'transcript_id'>,
-  onDeleted?: (recordingId: string) => void,
+  onDeleted?: () => void,
 ) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -118,7 +118,7 @@ export function useDeleteRecording(
       queryClient.removeQueries({ queryKey: recordingKey(recording.id) })
       if (recording.transcript_id) queryClient.removeQueries({ queryKey: transcriptKey(recording.transcript_id) })
       void queryClient.invalidateQueries({ queryKey: ['recordings'] })
-      if (sameSession(epoch)) onDeleted?.(recording.id)
+      if (sameSession(epoch)) onDeleted?.()
     },
   })
 }
