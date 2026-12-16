@@ -189,6 +189,17 @@ each one into its owner's type, with the same id. The types, the admin's default
   an action that can fail (enqueue, commit, `hset`, `abandon_reply`) refunds the token on the
   failure branch (`quotas.refunding`, `refund_agent_request`): a request that did not go out consumes no quota. The
   refund is idempotent and never raises, so as not to mask the original error.
+- **Redis is never awaited inside a database transaction (holetz/eclume#719):** a request that charges the quota
+  validates and reads the effective limit (`agent_limit`) in a short transaction, charges with no connection held,
+  and saves in a second short transaction that reads the transcript and the open summaries again; the charge comes
+  first, so nothing is saved without it, and `refunding` gives it back if the save or the enqueue fails. A Redis
+  that stops answering would otherwise let ten requests take the API pool (5+5) and every other route fail after
+  30 s. `take_agent_request` and `agent_requests_used` wait at most `REDIS_TIMEOUT_S` (2 s) and a counter that
+  does not answer refuses the request with 500 `internal_error`, never lets it through; the script may have run
+  before the reply was lost, so the token is refunded (`REFUND_TIMEOUT_S`, 1 s) before the error leaves.
+  `GET /me/usage` and the admin user pages read the database figures in the transaction and the request count
+  after it (`usage_stored`, `agent_requests_used_many`: one pipeline, one limit). The agent worker's
+  `regenerate_summary` keeps its charge in its own transaction, on its own pool.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
@@ -366,14 +377,15 @@ registry.
   `actions`) **only when its arq job is gone**: the read asks Redis whether any job key
   (`arq:job:…`, which arq sets with a 24 h TTL and never renews) or in-progress key (`arq:in-progress:…`,
   held while a worker runs it) of the action exists (`agent_action:{id}` and each `:{n}` reschedule), and
-  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answer; after a timeout the same client is not asked
+  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answers, one limit for the whole check of the read
+  however many actions are stale (holetz/eclume#719); after a timeout the same client is not asked
   again for 10 s (`REDIS_COOLDOWN_S`), so reads queued for a database connection do not each wait the limit. A job still queued (the `eclume:agents` queue is
   shared and can be long, or the worker down), deferred or running keeps the action open however long it
   waited, and applies it when its turn comes. With the job gone the action fails with `action_stale`
   (a message saying part of the change may have been applied) when it had started (`running`), and with
   `action_not_started` (nothing was changed) when it is still `queued`; the web picks its text by code. The
   update is conditional on the status the read saw, so a job that starts meanwhile is never failed. If Redis
-  cannot be read or does not answer in time, nothing is failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
+  cannot be read or does not answer in time, the actions it did not confirm gone stay open (the next read decides). The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
   `queued`/`running` rows, a job in flight stops at its next target (the target's transaction rolls back)
   and never overwrites `failed`. A new request to the Agent is the way to redo it.
 - **The `agent_turn` job** (`agent_sessions.py`, `eclume:agents` queue, no retry, ceiling of 5
