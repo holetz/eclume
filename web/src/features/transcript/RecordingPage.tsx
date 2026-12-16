@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorMessage } from '../../api/problem'
-import { isTransient } from '../../app/polling'
+import { useRefusal } from '../../app/polling'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
 import { ChatPanel } from './ChatPanel'
@@ -40,6 +40,9 @@ export function RecordingPage() {
   const startMs = parseStart(params.get('t'))
   const recording = useRecording(id)
   const transcript = useTranscript(recording.data?.transcript_id ?? null)
+  // A 4xx stays on screen until a read succeeds: a later 5xx never brings back what it took away.
+  const refusal = useRefusal(recording)
+  const transcriptRefusal = useRefusal(transcript)
   // With `?t=` (coming from search), the transcript opens already at the segment.
   const [transcriptOpen, setTranscriptOpen] = useState(startMs !== null)
   const [speakersOpen, setSpeakersOpen] = useState(false)
@@ -72,21 +75,30 @@ export function RecordingPage() {
     </Link>
   )
 
-  // A transient failure (network or 5xx) keeps the screen as it is: the content loaded, else the loading
-  // status; the read goes on by itself. Only a client error (4xx) replaces it with the error.
-  if (recording.isError && !isTransient(recording.error)) {
+  // A transient failure (network or 5xx) keeps the screen as it is: the content loaded, else the status; the read
+  // goes on by itself. Only a client error (4xx) replaces it with the error, and it stays until a read succeeds.
+  if (refusal !== null) {
     return (
       <div className={styles.content}>
         {back}
         <p className="alert alert-error" role="alert">
-          {errorMessage(recording.error)}
+          {errorMessage(refusal)}
         </p>
       </div>
     )
   }
 
   const data = recording.data
-  if (data === undefined) return <p role="status">{t('page.loading')}</p>
+  if (data === undefined) {
+    // A first load that failed says so and keeps the way back, while it goes on reading.
+    if (recording.errorUpdateCount === 0) return <p role="status">{t('page.loading')}</p>
+    return (
+      <div className={styles.content}>
+        {back}
+        <p role="status">{t('page.loadFailed')}</p>
+      </div>
+    )
+  }
   return (
     <div className={`bleed ${styles.layout}`}>
       <div className={styles.content}>
@@ -125,11 +137,15 @@ export function RecordingPage() {
                 ? t('page.noTranscriptFailed')
                 : t('page.transcriptPending')}
             </p>
-          ) : transcript.isPending ? (
-            <p role="status">{t('page.loadingTranscript')}</p>
-          ) : transcript.isError ? (
+          ) : transcriptRefusal !== null ? (
             <p className="alert alert-error" role="alert">
-              {errorMessage(transcript.error)}
+              {errorMessage(transcriptRefusal)}
+            </p>
+          ) : transcript.data === undefined ? (
+            // Under a transient failure the loaded transcript stays (an open correction with it); only a first load
+            // that failed says so.
+            <p role="status">
+              {transcript.errorUpdateCount === 0 ? t('page.loadingTranscript') : t('page.loadTranscriptFailed')}
             </p>
           ) : (
             <>

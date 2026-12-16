@@ -7,7 +7,7 @@ import { safeMarkdown } from '../../app/markdown'
 import { i18n } from '../../i18n'
 import type { Schemas } from '../../api/client'
 import { errorMessage } from '../../api/problem'
-import { isTransient } from '../../app/polling'
+import { useRefusal } from '../../app/polling'
 import { ConfirmDialog } from '../../app/ConfirmDialog'
 import { Dialog } from '../../app/Dialog'
 import { useAgendaTypes } from '../organize/queries'
@@ -137,6 +137,7 @@ interface SummaryDocProps {
 /** The summary document with the `.doc-bar` (agenda type, origin and version, and the actions) and the generation states. */
 export function SummaryDoc({ recording, transcriptRevision, onChangeType }: SummaryDocProps) {
   const state = useSummaryState(recording.id, recording.transcript_id !== null)
+  const refusal = useRefusal(state)
   const { remove, generate } = useSummaryMutations(recording)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [confirmingRegenerate, setConfirmingRegenerate] = useState(false)
@@ -146,16 +147,19 @@ export function SummaryDoc({ recording, transcriptRevision, onChangeType }: Summ
   const { t } = useTranslation(['transcript', 'common'])
 
   if (recording.transcript_id === null) return null
-  // A transient failure keeps what is on screen (the summary loaded, else the loading status); a 4xx shows the error.
-  if (state.isError && !isTransient(state.error)) {
+  // A transient failure keeps what is on screen (the summary loaded, else the status); a 4xx shows the error, and
+  // it stays until a read succeeds.
+  if (refusal !== null) {
     return (
       <p className="alert alert-error" role="alert">
-        {errorMessage(state.error)}
+        {errorMessage(refusal)}
       </p>
     )
   }
 
-  if (state.data === undefined) return <p role="status">{t('summary.loading')}</p>
+  if (state.data === undefined) {
+    return <p role="status">{state.errorUpdateCount === 0 ? t('summary.loading') : t('summary.loadFailed')}</p>
+  }
   const { current, pending } = state.data
   const typeName = pending?.agenda_type?.name ?? recording.agenda_type?.name ?? null
   const summaryStep = recording.pipeline.find((step) => step.step === 'summary')
