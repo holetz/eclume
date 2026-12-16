@@ -196,9 +196,9 @@ export function AgentPage() {
   const key = sessionId ?? NEW
   const text = drafts[key] ?? ''
   const setDraft = (at: string, value: string) => setDrafts((current) => ({ ...current, [at]: value }))
-  // The conversation on show (undefined on the new screen), or null once the page is left: a creation that ends
-  // moves the person only if they are on the new screen.
-  const onShow = useRef<string | null | undefined>(sessionId)
+  // The conversation on show (undefined on the new screen): a creation that ends moves the person only if they are
+  // on the new screen.
+  const onShow = useRef<string | undefined>(sessionId)
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -209,9 +209,6 @@ export function AgentPage() {
   useEffect(() => {
     onShow.current = sessionId
     setUploadError(null)
-    return () => {
-      onShow.current = null
-    }
   }, [sessionId])
 
   async function ensureSession(): Promise<string> {

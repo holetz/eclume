@@ -423,7 +423,7 @@ describe('Agent drafts', () => {
     expect((await box()).value).toBe('texto antes do arquivo')
   })
 
-  it('leaving the Agent page during the creation: the question is still sent to the created conversation and the page stays where the person went', async () => {
+  it('leaving the Agent page during the creation and returning to the new screen before it ends: the page goes to the created conversation', async () => {
     const held = gate()
     const http = mockAgent({
       'POST /api/v1/agent/sessions': async () => {
@@ -439,13 +439,13 @@ describe('Agent drafts', () => {
       await router.navigate('/agente/conversas')
     })
     await screen.findByRole('heading', { level: 1 })
-    expect(screen.queryByRole('textbox', { name: 'Pergunta' })).not.toBeInTheDocument()
-    held.open()
-    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(50)
+      await router.navigate('/agente')
     })
-    expect(router.state.location.pathname).toBe('/agente/conversas')
+    await box()
+    held.open()
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${CREATED}`))
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
   })
 
   it('an answer arriving while the person types leaves the typed text', async () => {
