@@ -360,6 +360,13 @@ registry.
   `quota_exceeded`) and respects the 3 open summaries: on the 429, the job reschedules itself in 30 s
   (`agent_action:{id}:{n}`, up to 120 times) and continues from where it stopped. The open summaries are
   enqueued after each target's commit.
+- **An action whose job dies:** a confirmed action still `queued` or `running` 100 minutes after
+  `decided_at` (`STALE_AFTER`: the 120 × 30 s reschedule chain, the 3 arq tries of 10 minutes, and a
+  margin) becomes `failed` on read (`GET /agent/actions`, `GET /agent/actions/{id}` and the reply's
+  `actions`), with `error.code` `action_stale` and a message saying part of the change may have been
+  applied; the web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
+  `queued`/`running` rows, a job in flight stops at its next target (the target's transaction rolls back)
+  and never overwrites `failed`. A new request to the Agent is the way to redo it.
 - **The `agent_turn` job** (`agent_sessions.py`, `eclume:agents` queue, no retry, ceiling of 5
   minutes): enqueued after the question's commit, with the credential's `transcripts` and write
   scopes; it reads the question's skill and the enabled ones, the proposals go to `agent_actions` in the

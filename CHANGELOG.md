@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Agent: a confirmed action whose job was lost (a failed enqueue or a worker that died for good) no longer stays
+  "queued" or "running" forever; after 100 minutes it reads as failed, and the card says the change may have been partly
+  applied. A late job never applies the change or overwrites that result (#686).
 - Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
   restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
   answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the

@@ -72,6 +72,9 @@ const agent = {
       skipped: 'no change',
       failed: 'failed',
     },
+    error: {
+      action_stale: 'The action did not finish in time; part of the change may have been applied. Check the recordings.',
+    },
     counts: {
       done: '{{n}} done',
       skipped: '{{n}} with no change',
