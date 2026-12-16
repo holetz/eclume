@@ -325,9 +325,13 @@ v1) has its own line and each entry cites it.
   at Admin › Transcription (contract 2.38.1, #493).
 - Web: the import's conversion and upload code now load on demand instead of with the first screen, taking the initial
   JavaScript from 181,996 to 174,442 bytes gzip. A chunk that fails to load (an old tab after a deploy, a dropped
-  connection) no longer reloads the page on its own while files are waiting to be sent or a form has unsaved text:
-  the files stay with the usual retry, the page shows its error with the reload button, and leaving the page asks
-  while any file is not yet sent. Remove and Cancel during the load stop the send (#724).
+  connection) no longer reloads the page on its own while files are waiting to be sent, or while a form that uses the
+  leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
+  failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
+  while any file is not yet sent. Remove and Cancel during the load stop the send. Known limits, both already in the
+  previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
+  still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
+  full-page error, which unmounts the queue (#724).
 
 ### Deprecated
 
