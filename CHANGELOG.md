@@ -79,6 +79,15 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
+  dialog open on the second one with the first one's details, and opening another saved Agent
+  conversation starts with an empty question box instead of sending the text typed in the first;
+  the answer to a question sent from one conversation no longer erases what was typed in another
+  meanwhile (#736).
+- The summary draft kept in the tab is stored with the recording and the summary it was typed for.
+  A draft with no such mark, left by a version before this fix, is no longer offered in the summary
+  editor, which says so and opens on the current summary: an unsaved summary edit made before the
+  update in a tab still open is not restored (#736).
 - Going straight from one recording to another (for example from a notification) no longer
   carries an open edit over: the field form, the summary editor and the segment correction close,
   and the text typed on the first recording is never saved onto the second, including after
