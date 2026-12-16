@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
+  already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
+  whose state could not be read still keeps them (#710).
 - GPU worker startup sweep: one unreadable directory in a shared `ECLUME_WORK_DIR` no longer stops the sweep of the
   job directories after it, and `<uuid>-original` and `<uuid>-metadata` are no longer taken for job directories and
   removed (#700).
