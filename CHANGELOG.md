@@ -79,6 +79,13 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
+  dialog open on the second one with the first one's details (#736). The Agent page still carries what
+  is typed from one conversation to another; that is left to its own spec.
+- The summary draft kept in the tab is stored with the recording and the summary it was typed for.
+  A draft with no such mark, left by a version before this fix, is no longer offered in the summary
+  editor, which says so and opens on the current summary: an unsaved summary edit made before the
+  update in a tab still open is not restored (#736).
 - Web: cancelling an import (conversion or upload, whichever engine) is final: progress, a result or an error that
   arrives after the cancel no longer puts the row back on "Convertendo" or "Enviando", so the row can be removed, the
   leave warning stops, and the next file goes on; a new try of the same file no longer receives the old run's progress.

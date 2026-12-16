@@ -247,6 +247,7 @@ const transcript = {
     kicker: 'Editing',
     kept: 'The generated version is kept',
     revert: 'Back to the generated one',
+    unmatched: 'A draft kept before the update could not be tied to this summary, so it was not used.',
     conflict: 'The summary changed while you were editing (now at version {{version}}).',
     closeCompare: 'Close the comparison',
     seeVersion: 'See version {{version}}',

@@ -655,8 +655,11 @@ moves down; below 56rem, the fields too):
   versão N" (the comparison of the draft with the new one) and "Salvar sobre a versão N". "Voltar à gerada"
   asks for confirmation. The draft survives a tab reload (`summaryDraft.ts`): it stays in
   `sessionStorage` in `eclume-resumo-rascunho:<recording_id>`, with the `base_version`, written ~500 ms
-  after the last keystroke; on reopening the editor, it comes back directly if the base is the opened version and with the
-  conflict notice if the base fell behind. Saving, discarding (through Cancel or the leave
+  after the last keystroke, and, in the key beside it (`…:origem`), the mark `{recording_id, summary_id}` of what it was typed for;
+  on reopening the editor, it comes back directly if the base is the opened version and with the
+  conflict notice if the base fell behind. A draft with no mark (left by a version before #736), with the mark of another
+  recording, or of another summary of the same version, is never offered: the editor opens on the current
+  summary, says so, and the stored draft is deleted. Saving, discarding (through Cancel or the leave
   guard) and going back to the generated one delete the stored draft. Leaving the recording with a draft asks
   "Descartar a edição?" (the leave guard). **Compare** is a client-side line diff (`summary-diff.ts`, LCS), with
   `<del>`/`<ins>` and the −/+ sign for whoever does not see color.

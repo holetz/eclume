@@ -526,6 +526,11 @@ describe('summary editing', () => {
       `eclume-resumo-rascunho:${RECORDING}`,
       JSON.stringify({ base_version: 1, content_md: '# Rascunho antigo' }),
     )
+    // The mark a draft carries since #736: the recording and the summary (here, version 1) it was typed for.
+    window.sessionStorage.setItem(
+      `eclume-resumo-rascunho:${RECORDING}:origem`,
+      JSON.stringify({ recording_id: RECORDING, summary_id: fixtures.summaryState().generated!.id }),
+    )
     mockTranscriptApi()
     renderApp(`/gravacoes/${RECORDING}`)
     const editor = await openEditor()
