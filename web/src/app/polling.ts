@@ -3,7 +3,6 @@
 // while the read is in error. Returning to the tab or the network coming back restarts from the
 // initial pace; the refetch on focus and `refetchOnReconnect` resume the query that stopped on error.
 import { focusManager, onlineManager } from '@tanstack/react-query'
-import { useState } from 'react'
 import { ApiError } from '../api/problem'
 
 export const GROW_AFTER_MS = 2 * 60_000
@@ -16,46 +15,17 @@ interface PolledQuery<T> {
   state: { data: T | undefined; status: string; error?: unknown }
 }
 
-/** What `useRefusal` reads from the query result (the same names as React Query's). */
-interface RefusalQuery {
-  isError: boolean
-  error: unknown
-  dataUpdatedAt: number
-  errorUpdateCount: number
-}
-
-/** The 4xx a read got, and how far the query had got when it did. */
-interface Refusal {
-  error: unknown
-  dataUpdatedAt: number
-  errorUpdateCount: number
-}
-
 /** A failure a later read can outlive: a network failure or a 5xx, never a 4xx. */
 export function isTransient(error: unknown): boolean {
   return !(error instanceof ApiError && error.status < 500)
 }
 
 /**
- * The 4xx error (not found, forbidden...) a query last got, for as long as no read has succeeded since; `null`
- * otherwise. React Query keeps the old data under an error and replaces the error with the next one, so a 5xx after a
- * 404 would bring back the content the 404 took away: the screen shows this error instead of the content.
- * A query removed from the cache (another account in the same tab) starts over: its counters are lower.
+ * The 4xx error (not found, forbidden...) the query is in, else `null`. The query cache keeps it through a later
+ * transient failure and drops the data it took away (`queryClient.ts`), so the screen reads it from the query itself.
  */
-export function useRefusal(query: RefusalQuery): unknown {
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
-  if (query.isError && !isTransient(query.error)) {
-    if (refusal?.error !== query.error) {
-      setRefusal({ error: query.error, dataUpdatedAt: query.dataUpdatedAt, errorUpdateCount: query.errorUpdateCount })
-    }
-    return query.error
-  }
-  if (refusal === null) return null
-  if (query.dataUpdatedAt <= refusal.dataUpdatedAt && query.errorUpdateCount >= refusal.errorUpdateCount) {
-    return refusal.error
-  }
-  setRefusal(null)
-  return null
+export function refusalOf(query: { isError: boolean; error: unknown }): unknown {
+  return query.isError && !isTransient(query.error) ? query.error : null
 }
 
 const waitingSince = new Map<string, number>()

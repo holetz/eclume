@@ -9,7 +9,7 @@ import { preloadRoute, renderApp } from '../../test/render'
 import { mockTranscriptApi, openTranscript, RECORDING_ID as RECORDING } from '../../test/transcriptApi'
 import { recordingKey, summaryKey, transcriptKey } from './queries'
 
-beforeAll(() => preloadRoute('/gravacoes/x'))
+beforeAll(() => preloadRoute('/gravacoes/x', '/pessoas'))
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -144,4 +144,97 @@ describe('a first load that keeps failing', () => {
     // While it reads again, the notice does not flicker back to the plain loading status.
     expect(screen.getByText(/Não foi possível carregar a gravação/)).toBeInTheDocument()
   }, 20_000)
+})
+
+// The refusal belongs to the query, not to the page that was showing it (#720): it survives leaving and coming back,
+// and a recording's 404 never shows on another.
+describe('a refusal belongs to its recording', () => {
+  const OTHER = '01928f3a-1c00-7a00-8000-000000000402'
+  const SUMMARY_TEXT = /Três turmas de 12 gestores cada/
+
+  it('reopening the page during an outage shows the refusal and nothing of the old content', async () => {
+    const transcriptId = fixtures.recordingTranscribed().transcript_id!
+    mockTranscriptApi({
+      'GET /api/v1/recordings/:id': sequence(
+        () => fixtures.recordingTranscribed(),
+        () => problem('not_found', 404),
+        () => problem('unavailable', 503),
+      ),
+    })
+    const { client, router } = renderApp(`/gravacoes/${RECORDING}`)
+    const section = await screen.findByRole('region', { name: 'Resumo' })
+    expect(await within(section).findByText(SUMMARY_TEXT)).toBeInTheDocument()
+    await screen.findByRole('heading', { level: 1, name: TITLE })
+    await reread(client, recordingKey(RECORDING))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    // The content of the recording, its summary and its transcript is gone from the cache, not only from the screen.
+    expect(client.getQueryData(recordingKey(RECORDING))).toBeUndefined()
+    expect(client.getQueryData(summaryKey(RECORDING))).toBeUndefined()
+    expect(client.getQueryData(transcriptKey(transcriptId))).toBeUndefined()
+
+    await act(async () => {
+      await router.navigate('/pessoas')
+    })
+    await act(async () => {
+      await router.navigate(`/gravacoes/${RECORDING}`)
+    })
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: TITLE })).not.toBeInTheDocument()
+    expect(screen.queryByText(SUMMARY_TEXT)).not.toBeInTheDocument()
+    expect(client.getQueryData(summaryKey(RECORDING))).toBeUndefined()
+  })
+
+  it('the 404 of one recording never shows on another', async () => {
+    const answers: Record<string, () => unknown> = {}
+    const recordings = {
+      [RECORDING]: sequence(
+        () => ({ ...fixtures.recordingTranscribed(), title: 'Gravação B' }),
+        () => problem('unavailable', 503),
+      ),
+      [OTHER]: sequence(
+        () => ({ ...fixtures.recordingTranscribed(), id: OTHER, title: 'Gravação A' }),
+        () => problem('not_found', 404),
+      ),
+    }
+    mockTranscriptApi({
+      'GET /api/v1/recordings/:id': (_request, params) => (answers[params.id] ??= recordings[params.id as keyof typeof recordings])(),
+    })
+    const { client, router } = renderApp(`/gravacoes/${RECORDING}`)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gravação B' })).toBeInTheDocument()
+    await reread(client, recordingKey(RECORDING))
+    expect(screen.getByRole('heading', { level: 1, name: 'Gravação B' })).toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate(`/gravacoes/${OTHER}`)
+    })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gravação A' })).toBeInTheDocument()
+    await reread(client, recordingKey(OTHER))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+    await act(async () => {
+      await router.navigate(`/gravacoes/${RECORDING}`)
+    })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gravação B' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('a recording restored later shows its new content', async () => {
+    mockTranscriptApi({
+      'GET /api/v1/recordings/:id': sequence(
+        () => fixtures.recordingTranscribed(),
+        () => problem('not_found', 404),
+        () => problem('unavailable', 503),
+        () => ({ ...fixtures.recordingTranscribed(), title: 'Gravação restaurada' }),
+      ),
+    })
+    const { client } = renderApp(`/gravacoes/${RECORDING}`)
+    await screen.findByRole('heading', { level: 1, name: TITLE })
+    await reread(client, recordingKey(RECORDING))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    await reread(client, recordingKey(RECORDING))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    await reread(client, recordingKey(RECORDING))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gravação restaurada' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
 })
