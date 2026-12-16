@@ -67,18 +67,16 @@ function hasTypedText(): boolean {
 }
 
 /**
- * Reloads the page from a button the person pressed on a live page: with typed text still on it, the browser's own
- * leave prompt asks first (only on this reload, so no screen starts asking on its own).
+ * Makes the browser's own leave prompt ask while text typed on the page exists. Call it when the failed-load message
+ * is shown and call the returned removal when it leaves: Chromium ignores a `beforeunload` listener added in the same
+ * click that reloads, so the listener has to be on the page before the button is pressed. No other screen asks.
  */
-export function reloadAsking(reload = () => window.location.reload()): void {
-  window.addEventListener(
-    'beforeunload',
-    (event) => {
-      if (hasTypedText()) event.preventDefault()
-    },
-    { once: true },
-  )
-  reload()
+export function askBeforeLeavingWhileTyped(): () => void {
+  const listener = (event: BeforeUnloadEvent) => {
+    if (hasTypedText()) event.preventDefault()
+  }
+  window.addEventListener('beforeunload', listener)
+  return () => window.removeEventListener('beforeunload', listener)
 }
 
 /** Whether a failed chunk message is the dynamic `import()` one of Chromium, Firefox or WebKit, or Vite's preload one. */

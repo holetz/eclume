@@ -90,6 +90,10 @@ v1) has its own line and each entry cites it.
   arrives after the cancel no longer puts the row back on "Convertendo" or "Enviando", so the row can be removed, the
   leave warning stops, and the next file goes on; a new try of the same file no longer receives the old run's progress.
   Proved with a mocked engine; no real conversion was cancelled in a browser here (#739).
+- Web: the Reload button of the failed help drawer now asks before discarding typed text. The prompt promised in #729
+  did not appear in Chromium, because it was registered in the same click that reloads; it is now registered while the
+  error is shown and removed when it leaves, and asks only while text is typed. Proved in real Chromium (153 and 159)
+  by a browser test of the `web-browser` pillar; other browsers are not covered by that test (#741).
 - Going straight from one recording to another (for example from a notification) no longer
   carries an open edit over: the field form, the summary editor and the segment correction close,
   and the text typed on the first recording is never saved onto the second, including after

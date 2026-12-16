@@ -3,12 +3,23 @@ import { X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useRef } from 'react'
 import { Link } from 'react-router'
 import type { HelpPageKey } from '../features/help/pages'
-import { isChunkError, reloadAsking } from './chunkReload'
+import { askBeforeLeavingWhileTyped, isChunkError } from './chunkReload'
 import { LoadBoundary } from './LoadBoundary'
 import { NAV_ITEMS } from './nav'
 
 // The body (search, "Nesta página" and shortcuts) brings the article catalog: it loads on first open only.
 const HelpDrawerBody = lazy(() => import('../features/help/HelpDrawerBody'))
+
+/** Reload of the failed body: the leave prompt is on the page while this is shown, so the click can ask. */
+function ReloadButton() {
+  const { t } = useTranslation('shell')
+  useEffect(() => askBeforeLeavingWhileTyped(), [])
+  return (
+    <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+      {t('routeError.reload')}
+    </button>
+  )
+}
 
 const HELP_CENTER = NAV_ITEMS.find((item) => item.to === '/ajuda')
 
@@ -42,9 +53,7 @@ export function HelpDrawer({ pageKey, onClose }: { pageKey: HelpPageKey | null; 
         fallback={(error) => (
           <div className="help-drawer-body">
             <p role="alert">{t(isChunkError(error) ? 'routeError.updatedText' : 'routeError.failedText')}</p>
-            <button type="button" className="btn btn-primary" onClick={() => reloadAsking()}>
-              {t('routeError.reload')}
-            </button>
+            <ReloadButton />
           </div>
         )}
       >

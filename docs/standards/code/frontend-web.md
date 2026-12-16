@@ -179,8 +179,9 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   form is held while not empty. Nothing is kept by reference (the page is searched), so a field or form
   that left the page holds nothing. The two shell chunks (`HelpDrawerBody`, `ConfirmDialog`) sit in a `LoadBoundary`
   (`app/LoadBoundary.tsx`) that keeps the failure in its place, so the shell and the import queue stay: the drawer shows
-  the error text with a Reload button that goes through `reloadAsking` (the browser's own leave prompt, once, while text
-  is typed), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
+  the error text with a Reload button, and the browser's own leave prompt (`askBeforeLeavingWhileTyped`) is on the page
+  only while that error is shown and asks only while text is typed (Chromium ignores a listener added in the click that
+  reloads, so it is registered on mount and removed on unmount; proved in real Chromium by `HelpDrawer.reload.browser.test.tsx`), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
   error with the reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Known
   limits: a 404 of the ffmpeg worker script itself may leave the file on "converting" (the library's `load()` has no
   `onerror`); a change made only by a button (the token presets), a lone select or checkbox outside a form, and text the
