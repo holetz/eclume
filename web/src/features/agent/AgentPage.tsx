@@ -11,7 +11,6 @@ import { i18n } from '../../i18n'
 import { PageHead } from '../../app/PageHead'
 import {
   ACCEPTED_FILES,
-  CREATE_TIMEOUT_MS,
   fileUrl,
   isActive,
   MAX_ATTACHMENTS,
@@ -31,24 +30,6 @@ import {
 import { ActionCard } from './ActionCard'
 import styles from './AgentPage.module.css'
 import { useSkills } from './skills'
-
-const NEW = 'new'
-
-/** What belongs to one conversation on the page. */
-interface Entry {
-  text: string
-  skill: string
-  error: unknown
-  uploadError: string | null
-  sending: boolean
-  /** The new conversation is being created: Send and attach wait for it, so one creation serves both. */
-  creating: boolean
-  /** Files picked and not yet on the server: they stay here, in memory, when the creation or the upload fails. */
-  held: File[]
-  /** Held files are being uploaded: Send waits, so none goes twice. */
-  uploading: boolean
-}
-const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false, creating: false, held: [], uploading: false }
 
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
 
@@ -87,27 +68,6 @@ function FileChip({ file, onRemove, busy }: { file: AgentFile; onRemove?: () => 
           <X aria-hidden="true" size={14} />
         </button>
       )}
-    </li>
-  )
-}
-
-/** A file picked and not yet on the server (its upload or the conversation's creation failed, or is going). */
-function HeldChip({ file, onRemove, busy }: { file: File; onRemove: () => void; busy: boolean }) {
-  const { t } = useTranslation('agent')
-  return (
-    <li className={styles.file}>
-      <FileText aria-hidden="true" size={14} />
-      <span>{file.name}</span>
-      <span className="text-muted">{sizeLabel(file.size)}</span>
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm"
-        aria-label={t('file.remove', { name: file.name })}
-        disabled={busy}
-        onClick={onRemove}
-      >
-        <X aria-hidden="true" size={14} />
-      </button>
     </li>
   )
 }
@@ -217,23 +177,9 @@ export function AgentPage() {
   const remove = useRemoveFile()
   const skills = useSkills()
   const enabledSkills = (skills.data?.items ?? []).filter((skill) => skill.enabled)
-  // What is typed, the skill, the errors and whether a send is going belong to the conversation they are about
-  // (#736): going straight to another saved one (the sidebar, back, forward) keeps this page mounted, and what is
-  // typed in one must not be in the other, nor be erased or moved by a send that ends there. The new conversation's
-  // entry moves to the id it creates.
-  const [entries, setEntries] = useState<Record<string, Entry>>({})
-  const key = sessionId ?? NEW
-  const entry = entries[key] ?? EMPTY_ENTRY
-  const { text, skill } = entry
-  const patch = (at: string, change: Partial<Entry> | ((current: Entry) => Partial<Entry>)) =>
-    setEntries((all) => {
-      const current = all[at] ?? EMPTY_ENTRY
-      return { ...all, [at]: { ...current, ...(typeof change === 'function' ? change(current) : change) } }
-    })
-  const liveKey = useRef(key)
-  useEffect(() => {
-    liveKey.current = key
-  }, [key])
+  const [skill, setSkill] = useState('')
+  const [text, setText] = useState('')
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -241,7 +187,7 @@ export function AgentPage() {
   const detail = session.data
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
-  const busy = entry.sending || entry.creating || entry.uploading
+  const busy = ask.isPending || create.isPending
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -249,110 +195,51 @@ export function AgentPage() {
     if (log) log.scrollTop = log.scrollHeight
   }, [messages.length])
 
-  /** The conversation a send or an upload goes to: the open one, or a new one that takes over the new entry. */
-  async function ensureSession(origin: string): Promise<string> {
-    if (origin !== NEW) return origin
-    patch(NEW, { creating: true })
-    // A creation that does not answer is cut: the block ends, the error shows, and nothing arrives late.
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => controller.abort(), CREATE_TIMEOUT_MS)
-    let created
-    try {
-      created = await create.mutateAsync({ signal: controller.signal })
-    } catch (error) {
-      patch(NEW, { creating: false })
-      throw controller.signal.aborted ? new TypeError('The creation did not answer') : error
-    } finally {
-      window.clearTimeout(timer)
-    }
-    setEntries((all) => ({ ...all, [created.id]: { ...(all[NEW] ?? EMPTY_ENTRY), creating: false }, [NEW]: EMPTY_ENTRY }))
-    // Only if the person is still on the new conversation: never away from one they opened meanwhile.
-    if (liveKey.current === NEW) navigate(`/agente/${created.id}`, { replace: true })
+  async function ensureSession(): Promise<string> {
+    if (sessionId) return sessionId
+    const created = await create.mutateAsync('')
+    navigate(`/agente/${created.id}`, { replace: true })
     return created.id
   }
 
-  /** Puts the held files on the conversation (creating it first when new); each one that arrives leaves the list. */
-  async function uploadHeld(origin: string, files: File[]): Promise<{ target: string; ids: string[] }> {
-    let target = origin
-    const ids: string[] = []
-    patch(origin, { uploading: true })
-    try {
-      target = await ensureSession(origin)
-      for (const file of files) {
-        ids.push((await attach.mutateAsync({ sessionId: target, file })).id)
-        patch(target, (current) => ({ held: current.held.filter((held) => held !== file) }))
-      }
-      return { target, ids }
-    } catch (error) {
-      patch(target, { uploadError: errorMessage(error) })
-      throw error
-    } finally {
-      patch(target, { uploading: false })
-    }
-  }
-
-  async function submit(message: string, attachments: string[] = pending.map((file) => file.id), fromBox = false) {
+  async function submit(message: string, attachments: string[] = pending.map((file) => file.id)) {
     const question = message.trim()
     if (!question || busy) return
-    const origin = key
-    let target = origin
-    let uploadFailed = false
-    patch(origin, { sending: true, error: null, uploadError: null })
     try {
-      let ids = attachments
-      // The question does not go without the files picked for it: if one does not arrive, the question stays.
-      if (entry.held.length > 0) {
-        try {
-          const uploaded = await uploadHeld(origin, entry.held)
-          target = uploaded.target
-          ids = [...attachments, ...uploaded.ids]
-        } catch (error) {
-          uploadFailed = true
-          throw error
-        }
-      } else {
-        target = await ensureSession(origin)
-      }
+      const id = await ensureSession()
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
-      await ask.mutateAsync({ sessionId: target, message: question, attachments: ids, skill: chosen })
-      // Only the box the question came from is cleared, and only if it still holds it: a retry or an example leaves
-      // what is being typed alone.
-      if (fromBox) patch(target, (current) => (current.text.trim() === question ? { text: '' } : {}))
-    } catch (error) {
-      if (!uploadFailed) patch(target, { error })
-    } finally {
-      patch(target, { sending: false })
+      await ask.mutateAsync({ sessionId: id, message: question, attachments, skill: chosen })
+      setText('')
+    } catch {
+      // The error shows in the composer's alert.
     }
   }
 
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (busy) return
-    const origin = key
-    patch(origin, { uploadError: null })
-    if (pending.length + entry.held.length + chosen.length > MAX_ATTACHMENTS) {
-      patch(origin, { uploadError: t('page.maxAttachments', { max: MAX_ATTACHMENTS }) })
+    setUploadError(null)
+    if (pending.length + chosen.length > MAX_ATTACHMENTS) {
+      setUploadError(t('page.maxAttachments', { max: MAX_ATTACHMENTS }))
       return
     }
     const tooBig = chosen.find((file) => file.size > MAX_FILE_BYTES)
     if (tooBig) {
-      patch(origin, { uploadError: t('page.tooBig', { name: tooBig.name }) })
+      setUploadError(t('page.tooBig', { name: tooBig.name }))
       return
     }
-    const files = [...entry.held, ...chosen]
-    patch(origin, { held: files })
     try {
-      await uploadHeld(origin, files)
-    } catch {
-      // The error shows in the composer's alert, and the files stay in the list.
+      const id = await ensureSession()
+      for (const file of chosen) await attach.mutateAsync({ sessionId: id, file })
+    } catch (error) {
+      setUploadError(errorMessage(error))
     }
   }
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
-    void submit(text, undefined, true)
+    void submit(text)
   }
 
   // "Tentar de novo" repeats the question that came before the answer, without resending attachments.
@@ -362,6 +249,7 @@ export function AgentPage() {
   }
 
   const title = sessionId ? detail?.title || t('untitled') : t('newConversation')
+  const askError = ask.error ?? create.error
 
   return (
     <div className={styles.layout}>
@@ -415,32 +303,24 @@ export function AgentPage() {
                 placeholder={t('page.placeholder')}
                 maxLength={MAX_QUESTION}
                 value={text}
-                onChange={(event) => patch(key, { text: event.target.value })}
+                onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
-                    void submit(text, undefined, true)
+                    void submit(text)
                   }
                 }}
               />
-              {(pending.length > 0 || entry.held.length > 0) && (
+              {pending.length > 0 && (
                 <ul className={styles.files} aria-label={t('page.nextAttachments')}>
                   {pending.map((file) => (
                     <FileChip key={file.id} file={file} busy={remove.isPending} onRemove={() => remove.mutate(file)} />
                   ))}
-                  {entry.held.map((file, index) => (
-                    <HeldChip
-                      key={`${file.name}-${index}`}
-                      file={file}
-                      busy={entry.uploading}
-                      onRemove={() => patch(key, (current) => ({ held: current.held.filter((held) => held !== file) }))}
-                    />
-                  ))}
                 </ul>
               )}
-              {(entry.error || entry.uploadError) && (
+              {(askError || uploadError) && (
                 <p className="alert alert-error" role="alert">
-                  {entry.uploadError ?? errorMessage(entry.error)}
+                  {uploadError ?? errorMessage(askError)}
                 </p>
               )}
               <div className="composer-row">
@@ -450,7 +330,7 @@ export function AgentPage() {
                     className={`input ${styles.skillPicker}`}
                     aria-label={t('page.skill')}
                     value={skill}
-                    onChange={(event) => patch(key, { skill: event.target.value })}
+                    onChange={(event) => setSkill(event.target.value)}
                   >
                     <option value="">{t('page.noSkill')}</option>
                     {enabledSkills.map((item) => (
@@ -472,7 +352,7 @@ export function AgentPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={attach.isPending || busy || pending.length >= MAX_ATTACHMENTS}
+                  disabled={attach.isPending || pending.length >= MAX_ATTACHMENTS}
                   onClick={() => fileRef.current?.click()}
                 >
                   <Paperclip aria-hidden="true" size={14} /> {attach.isPending ? t('page.attaching') : t('page.attach')}
