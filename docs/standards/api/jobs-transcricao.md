@@ -87,12 +87,16 @@ running in the thread and frees the `max_jobs=1` slot with the GPU still busy.
   `transcription_cancelled:{recording_id}:{revision}`): the database already holds the job's state, so the
   server only cleans, queueing the recording's artifacts prefix in `storage_deletions` when the recording
   no longer exists and touching nothing of one that does. A failure to send it is logged and changes nothing.
+  The same message goes when the coroutine itself is stopped (`deploy.sh --interrupt-gpu`, a shutdown or the
+  job timeout: the stop is re-raised after it), and, for a worker killed without sending anything, from the next
+  startup: the sweep that removes the working directories the dead process left sends one message per recording
+  named by a removed directory (no `_job_id`: the revision is unknown, and the server never reads it).
   An old worker ignores the key and simply does not cancel (and sends no message); an old server fails that
   one unknown arq job and changes nothing else.
 - **A deleted recording during the job.** The deletion trigger queues the artifacts prefix once and the drain may
   empty it before the worker's last upload, so every message that ends the job (`ingest_transcript`,
   `transcription_failed`, `transcription_cancelled`) finds the row gone and queues the prefix again, in its own
-  transaction (one waiting row per prefix), so a storage failure is retried by the drain. A recording that
+  transaction (always a new row: the one the drain holds still looks waiting until its batch commits, and a duplicate is harmless), so a storage failure is retried by the drain. A recording that
   still exists never loses an artifact to a failure or a cancellation.
 
 ## `transcribe` — the server enqueues
