@@ -16,6 +16,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from arq.constants import job_key_prefix
+from redis.exceptions import RedisError
 from sqlalchemy import and_, func, insert, or_, select, tuple_, update
 
 from eclume_server.agents.agent_tools import ACTION_SCOPES, ProposedAction
@@ -39,12 +41,15 @@ if TYPE_CHECKING:
 PROPOSAL_TTL = timedelta(hours=24)
 RETRY_DEFER_S = 30
 MAX_RETRIES = 120
-# The longest a live action can stay open, counted from the confirmation: the reschedule chain
-# (`MAX_RETRIES` x `RETRY_DEFER_S` = 60 min) plus the arq tries (3 x the job timeout of 10 min, in
-# `worker.py`, which imports this module) plus a margin. Past it, nobody is going to finish the action.
+# The floor of the stale rule, counted from the confirmation: the reschedule chain (`MAX_RETRIES` x
+# `RETRY_DEFER_S` = 60 min) plus the arq tries (3 x the job timeout of 10 min, in `worker.py`, which imports
+# this module) plus a margin. Past it, an open action is failed only if its job is gone from arq: a job
+# still queued (the queue is shared and can be long, or the worker down) or running keeps it open.
 STALE_AFTER = timedelta(minutes=100)
 STALE_CODE = "action_stale"
 STALE_MESSAGE = "A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações."
+NOT_STARTED_CODE = "action_not_started"
+STALE_NOT_STARTED_MESSAGE = "A execução não começou: o trabalho saiu da fila sem ser executado. Nada foi alterado."
 OPEN = ("queued", "running")
 FINAL = ("done", "failed", "cancelled", "expired")
 log = logging.getLogger(__name__)
@@ -240,11 +245,13 @@ async def save_proposals(
         )
 
 
-async def actions_by_message(conn: AsyncConnection, message_ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
+async def actions_by_message(
+    conn: AsyncConnection, redis: ArqRedis, message_ids: list[UUID]
+) -> dict[UUID, list[dict[str, Any]]]:
     """The proposals of each reply, in order."""
     if not message_ids:
         return {}
-    await _expire(conn)
+    await _expire(conn, redis)
     rows = (
         (await conn.execute(select(t.agent_actions).where(A.message_id.in_(message_ids)).order_by(A.created_at, A.id)))
         .mappings()
@@ -268,22 +275,49 @@ async def expire_proposals(conn: AsyncConnection) -> None:
     )
 
 
-async def expire_stale_actions(conn: AsyncConnection) -> None:
-    """The owner's confirmed actions open for longer than `STALE_AFTER` (the job died or vanished) become `failed`."""
-    await conn.execute(
-        update(t.agent_actions)
-        .where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
-        .values(status="failed", error={"code": STALE_CODE, "message": STALE_MESSAGE}, finished_at=func.now())
-    )
+def _job_keys(action_id: UUID) -> list[str]:
+    """The arq job keys an action can be waiting under: the first job and each reschedule."""
+    ids = [f"agent_action:{action_id}", *(f"agent_action:{action_id}:{n}" for n in range(1, MAX_RETRIES + 1))]
+    return [job_key_prefix + job_id for job_id in ids]
 
 
-async def _expire(conn: AsyncConnection) -> None:
+async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
+    """The owner's confirmed actions open past `STALE_AFTER` whose job is gone from arq become `failed`.
+
+    arq keeps a job's key while it is queued, deferred, waiting for a retry or running, and deletes it when
+    it finishes; a live job keeps its action open however long it waited. If Redis cannot be read nothing
+    is failed: the next read decides.
+    """
+    stmt = select(A.id, A.status).where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
+    candidates = (await conn.execute(stmt)).all()
+    for action_id, status in candidates:
+        try:
+            alive = await redis.exists(*_job_keys(action_id))
+        except (RedisError, OSError, TimeoutError):
+            log.warning("action %s: Redis unreadable, not failing it as stale", action_id, exc_info=True)
+            return
+        if alive:
+            continue
+        code, message = (
+            (NOT_STARTED_CODE, STALE_NOT_STARTED_MESSAGE) if status == "queued" else (STALE_CODE, STALE_MESSAGE)
+        )
+        # Conditional on the status read above: a job that started (or finished) while Redis was asked
+        # leaves the row untouched, so it is neither failed nor given the never-started code.
+        await conn.execute(
+            update(t.agent_actions)
+            .where(and_(A.id == action_id, A.status == status))
+            .values(status="failed", error={"code": code, "message": message}, finished_at=func.now())
+        )
+
+
+async def _expire(conn: AsyncConnection, redis: ArqRedis | None) -> None:
     await expire_proposals(conn)
-    await expire_stale_actions(conn)
+    if redis is not None:
+        await expire_stale_actions(conn, redis)
 
 
-async def _action(conn: AsyncConnection, action_id: UUID, *, lock: bool = False) -> Row:
-    await _expire(conn)
+async def _action(conn: AsyncConnection, action_id: UUID, *, lock: bool = False, redis: ArqRedis | None = None) -> Row:
+    await _expire(conn, redis)
     stmt = select(t.agent_actions).where(A.id == action_id)
     if lock:
         stmt = stmt.with_for_update()
@@ -293,14 +327,14 @@ async def _action(conn: AsyncConnection, action_id: UUID, *, lock: bool = False)
     return row
 
 
-async def read_action(conn: AsyncConnection, action_id: UUID) -> dict[str, Any]:
+async def read_action(conn: AsyncConnection, redis: ArqRedis, action_id: UUID) -> dict[str, Any]:
     """An action of the account."""
-    return action_json(await _action(conn, action_id))
+    return action_json(await _action(conn, action_id, redis=redis))
 
 
-async def list_actions(conn: AsyncConnection, cursor: str | None, limit: int) -> dict[str, Any]:
+async def list_actions(conn: AsyncConnection, redis: ArqRedis, cursor: str | None, limit: int) -> dict[str, Any]:
     """The audit log: the account's actions, from the most recent backwards."""
-    await _expire(conn)
+    await _expire(conn, redis)
     stmt = select(t.agent_actions).order_by(A.created_at.desc(), A.id.desc()).limit(limit + 1)
     if cursor:
         stmt = stmt.where(tuple_(A.created_at, A.id) < decode_cursor(cursor))
