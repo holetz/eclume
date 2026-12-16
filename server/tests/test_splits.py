@@ -20,7 +20,7 @@ from eclume_server.audio_cut import AudioCutError
 from eclume_server.db.session import make_engine
 from eclume_server.splits import run_split
 from eclume_server.storage import Storage, audio_key
-from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
 from eclume_server_testing.fakes import fake_cut, run_cpu
 from eclume_server_testing.harness import run
 
@@ -584,3 +584,43 @@ def test_an_unreadable_state_after_a_lost_commit_reply_deletes_nothing(
     _run_split_once(services, split["id"])
     parts = _sql(services, "SELECT part_ids FROM recording_splits WHERE id = :id", id=split["id"])[0][0]
     assert all(_exists(services, audio_key(account.user_id, part)) for part in parts)
+
+
+class _DeletesTheAccount(Storage):
+    """After the last part uploads, the account is deleted: the split row goes with it (ON DELETE CASCADE)."""
+
+    def __init__(self, settings: Settings, api: Api) -> None:
+        super().__init__(settings)
+        self.api = api
+        self.uploaded: list[str] = []
+
+    async def upload_from(self, path: Path, key: str, content_type: str) -> None:
+        await super().upload_from(path, key, content_type)
+        self.uploaded.append(key)
+        if len(self.uploaded) == 2:
+            deleted = await asyncio.to_thread(self.api.post, "/api/v1/me/delete", json={"password": PASSWORD})
+            assert deleted.status_code == 204, deleted.text
+
+
+def test_an_account_deleted_mid_split_leaves_no_part_in_the_bucket(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    """The split row is gone (not unreadable): nothing can own the parts, so the failure deletes them at once."""
+    api = as_user(make_user())
+    recording = _settled(services, api)
+    split = _split(api, recording["id"]).json()
+
+    async def go() -> list[str]:
+        engine = make_engine(services.settings.database_url)
+        storage = _DeletesTheAccount(services.settings, api)
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        try:
+            assert await run_split(engine, storage, pool, split["id"], fake_cut) == "recording_gone"
+            return storage.uploaded
+        finally:
+            await pool.aclose()
+            await engine.dispose()
+
+    uploaded = run(go())
+    assert len(uploaded) == 2
+    assert not any(_exists(services, key) for key in uploaded)

@@ -273,7 +273,10 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
 
 
 async def _abandon(engine: AsyncEngine, storage: Storage, split_id: str, keys: list[str]) -> None:
-    """Fail a cancelled split still `running` and delete its parts; a split the commit already closed keeps them."""
+    """Fail a cancelled split still `running` and delete its parts; a split the commit already closed keeps them.
+
+    A split whose row is gone (the account was deleted) has no owner left: its parts are deleted too.
+    """
     s = t.recording_splits.c
     async with system_tx(engine) as conn:
         failed = (
@@ -289,7 +292,10 @@ async def _abandon(engine: AsyncEngine, storage: Storage, split_id: str, keys: l
                 .returning(s.id)
             )
         ).first()
-    if failed is not None:
+        state = None
+        if failed is None:
+            state = (await conn.execute(select(s.state).where(s.id == split_id))).scalar_one_or_none()
+    if failed is not None or state is None:
         await storage.delete_keys(keys)
 
 
@@ -310,7 +316,8 @@ async def _settle_failure(engine: AsyncEngine, split_id: str, code: str, message
         ).first()
         if failed is not None:
             return True
-        state = (await conn.execute(select(s.state).where(s.id == split_id))).scalar_one()
+        state = (await conn.execute(select(s.state).where(s.id == split_id))).scalar_one_or_none()
+    # No row: the account was deleted (the split cascades with it), so nothing can own the parts.
     return state != "done"
 
 
