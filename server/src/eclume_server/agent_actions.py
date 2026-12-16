@@ -49,8 +49,8 @@ MAX_RETRIES = 120
 # this module) plus a margin. Past it, an open action is failed only if its job is gone from arq: a job
 # still queued (the queue is shared and can be long, or the worker down) or running keeps it open.
 STALE_AFTER = timedelta(minutes=100)
-# How long the stale check waits for Redis before it gives up and fails nothing; the read holds a database
-# connection meanwhile.
+# How long the whole stale check (every stale action of the read, not each one) waits for Redis before it
+# gives up and fails nothing; the read holds a database connection meanwhile.
 REDIS_CHECK_TIMEOUT_S = 2.0
 # After a check times out, the same Redis client is not asked again for this long: reads queued for a database
 # connection behind the ones that timed out would otherwise each wait the limit in turn.
@@ -303,24 +303,26 @@ async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
     arq sets `arq:job:<id>` with a 24 h TTL at enqueue and never renews it, so a job queued, deferred or
     waiting for a retry is alive while that key exists; a running job is alive while the worker holds
     `arq:in-progress:<id>`, even after the job key expired. Either key keeps the action open however long it
-    waited. If Redis cannot be read, or does not answer within `REDIS_CHECK_TIMEOUT_S` (the limit is this
-    check's own; the shared pool has none), nothing is failed: the next read decides.
+    waited. One limit, `REDIS_CHECK_TIMEOUT_S`, covers the whole check of a read however many actions are
+    stale (the shared pool has none): if Redis cannot be read or does not answer in time, the actions it did
+    not confirm gone stay open and the next read decides.
     """
     stmt = select(A.id, A.status).where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
     candidates = (await conn.execute(stmt)).all()
-    if candidates and _unresponsive_until.get(redis, 0.0) > time.monotonic():
-        return  # it did not answer a moment ago: decide on a later read
-    for action_id, status in candidates:
-        try:
-            async with asyncio.timeout(REDIS_CHECK_TIMEOUT_S):
-                alive = await redis.exists(*_job_keys(action_id), *_in_progress_keys(action_id))
-        except (RedisError, OSError, TimeoutError) as exc:
-            if isinstance(exc, TimeoutError):
-                _unresponsive_until[redis] = time.monotonic() + REDIS_COOLDOWN_S
-            log.warning("action %s: Redis unreadable, not failing it as stale", action_id, exc_info=True)
-            return
-        if alive:
-            continue
+    if not candidates or _unresponsive_until.get(redis, 0.0) > time.monotonic():
+        return  # nothing stale, or it did not answer a moment ago: decide on a later read
+    gone: list[tuple[Any, str]] = []
+    try:
+        async with asyncio.timeout(REDIS_CHECK_TIMEOUT_S):
+            for action_id, status in candidates:
+                if not await redis.exists(*_job_keys(action_id), *_in_progress_keys(action_id)):
+                    gone.append((action_id, status))
+    except (RedisError, OSError, TimeoutError) as exc:
+        if isinstance(exc, TimeoutError):
+            _unresponsive_until[redis] = time.monotonic() + REDIS_COOLDOWN_S
+        log.warning("stale actions: Redis unreadable, failing none that it did not confirm", exc_info=True)
+    # Only the actions Redis confirmed gone: an unanswered one stays open and the next read decides.
+    for action_id, status in gone:
         code, message = (
             (NOT_STARTED_CODE, STALE_NOT_STARTED_MESSAGE) if status == "queued" else (STALE_CODE, STALE_MESSAGE)
         )

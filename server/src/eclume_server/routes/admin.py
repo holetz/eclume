@@ -22,13 +22,15 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.problems import conflict, invalid_field, not_found
-from eclume_server.quotas import usage
+from eclume_server.quotas import agent_requests_used_many, usage_stored
 from eclume_server.recordings import open_jobs_of
 from eclume_server.serialize import Row, user_json
 from eclume_server.server_info import server_info
 from eclume_server.settings_admin import QuotasPatch
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncConnection
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
@@ -52,14 +54,26 @@ class UserPatch(BaseModel):
     quotas: QuotasPatch | None = None
 
 
-async def admin_user_json(conn: AsyncConnection, ctx: AppContext, row: Row) -> dict[str, Any]:
-    """Schema `AdminUser`: with the account's usage and the quota override."""
-    return {
-        **user_json(row),
-        "recording_count": row["recording_count"],
-        "quotas": row["quotas"],
-        "usage": (await usage(conn, ctx.queue.pool, row["id"]))["usage"],
-    }
+async def stored_usage(conn: AsyncConnection, rows: Sequence[Row]) -> list[dict[str, Any]]:
+    """The usage figures of each account that the database holds (the transaction's half)."""
+    return [(await usage_stored(conn, row["id"]))["usage"] for row in rows]
+
+
+async def admin_users_json(ctx: AppContext, rows: Sequence[Row], stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Schema `AdminUser` of each account, with the usage and the quota override.
+
+    Called after the transaction: one Redis round trip, under one limit, for every account's request count.
+    """
+    requests = await agent_requests_used_many(ctx.queue.pool, [row["id"] for row in rows])
+    return [
+        {
+            **user_json(row),
+            "recording_count": row["recording_count"],
+            "quotas": row["quotas"],
+            "usage": {**figures, "agent_requests_24h": count},
+        }
+        for row, figures, count in zip(rows, stored, requests, strict=True)
+    ]
 
 
 def _users() -> Any:  # noqa: ANN401 — an SQLAlchemy Select
@@ -74,7 +88,8 @@ async def list_users(ctx: Ctx, cursor: Cursor = None, limit: Limit = 50) -> dict
         query = query.where(tuple_(t.users.c.created_at, t.users.c.id) < decode_cursor(cursor))
     async with system_tx(ctx.engine) as conn:
         rows = (await conn.execute(query)).mappings().all()
-        items = [await admin_user_json(conn, ctx, row) for row in rows[:limit]]
+        stored = await stored_usage(conn, rows[:limit])
+    items = await admin_users_json(ctx, rows[:limit], stored)
     return page(items, list(rows), limit, "created_at")
 
 
@@ -107,7 +122,8 @@ async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx) -> dict[str, Any
                 .values(revoked_at=datetime.now(UTC))
             )
         row = (await conn.execute(_users().where(t.users.c.id == user_id))).mappings().one()
-        return await admin_user_json(conn, ctx, row)
+        stored = await stored_usage(conn, [row])
+    return (await admin_users_json(ctx, [row], stored))[0]
 
 
 @router.post("/users/{user_id}/password-reset", status_code=201)

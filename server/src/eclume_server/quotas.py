@@ -10,6 +10,7 @@ read. Contract in docs/standards/code/server-nucleo.md (`§Upload e áudio`) and
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -18,13 +19,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 
 from eclume_server.db import tables as t
 from eclume_server.problems import ApiProblemError, rate_limited
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
     from uuid import UUID
 
     from arq.connections import ArqRedis
@@ -32,8 +34,17 @@ if TYPE_CHECKING:
 
 FIELDS = ("storage_bytes", "file_bytes", "open_uploads", "gpu_minutes_24h", "agent_requests_24h")
 WINDOW_S = 24 * 3600
+_log = logging.getLogger(__name__)
 # Queued or running summaries per account: each one occupies the agent.
 MAX_OPEN_SUMMARIES = 3
+# How long a request waits for the quota counter in Redis (the shared pool has no limit of its own). The wait
+# never happens inside a database transaction: a hung Redis must not hold the API's connections.
+REDIS_TIMEOUT_S = 2.0
+# The refund of a take whose reply was lost, and the refund of a failed request: shorter, it only tidies up.
+REFUND_TIMEOUT_S = 1.0
+# How long a refund that did not finish within `REFUND_TIMEOUT_S` keeps trying in the background.
+LATE_REFUND_TIMEOUT_S = 30.0
+_late_refunds: set[asyncio.Future[None]] = set()
 
 
 def quota_exceeded(quota: str, limit: int, used: int) -> ApiProblemError:
@@ -44,6 +55,11 @@ def quota_exceeded(quota: str, limit: int, used: int) -> ApiProblemError:
         f"The account's {quota} quota is {limit} and usage would reach {used}.",
         extra={"quota": quota, "limit": limit, "used": used},
     )
+
+
+def counter_unavailable() -> ApiProblemError:
+    """500 `internal_error` — the quota counter in Redis did not answer; the request is refused, never let through."""
+    return ApiProblemError(500, "internal_error", "The agent-request counter did not answer; try again.")
 
 
 def merge(default: dict[str, Any], override: dict[str, Any] | None) -> dict[str, int | None]:
@@ -105,22 +121,40 @@ def agent_key(owner_id: UUID | str) -> str:
     return f"eclume:quota:agent:{owner_id}"
 
 
+async def agent_requests_used_many(redis: ArqRedis, owner_ids: Sequence[UUID]) -> list[int]:
+    """Agent requests in the last 24 h of each account, trimming the oldest ones: one pipeline, one time limit.
+
+    500 `internal_error` if Redis does not answer within `REDIS_TIMEOUT_S`: the published schema requires the figure.
+    """
+    if not owner_ids:
+        return []
+    horizon = time.time() - WINDOW_S
+    try:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):
+            pipe = redis.pipeline(transaction=False)
+            for owner_id in owner_ids:
+                pipe.zremrangebyscore(agent_key(owner_id), "-inf", horizon)
+                pipe.zcard(agent_key(owner_id))
+            replies = await pipe.execute()
+    except (RedisError, OSError, TimeoutError) as exc:
+        _log.warning("agent-request counter unreadable", exc_info=True)
+        raise counter_unavailable() from exc
+    return [int(count) for count in replies[1::2]]
+
+
 async def agent_requests_used(redis: ArqRedis, owner_id: UUID) -> int:
     """Agent requests in the last 24 h, trimming the oldest ones."""
-    key = agent_key(owner_id)
-    await redis.zremrangebyscore(key, "-inf", time.time() - WINDOW_S)
-    return int(await redis.zcard(key))
+    return (await agent_requests_used_many(redis, [owner_id]))[0]
 
 
-async def usage(conn: AsyncConnection, redis: ArqRedis, owner_id: UUID) -> dict[str, Any]:
-    """Schema `Usage`: the account's usage and the effective quota."""
+async def usage_stored(conn: AsyncConnection, owner_id: UUID) -> dict[str, Any]:
+    """Schema `Usage` without `agent_requests_24h`, which lives in Redis: read it after the transaction ends."""
     storage, open_uploads = await storage_used(conn, owner_id)
     return {
         "usage": {
             "storage_bytes": storage,
             "open_uploads": open_uploads,
             "gpu_minutes_24h": await gpu_minutes_used(conn, owner_id),
-            "agent_requests_24h": await agent_requests_used(redis, owner_id),
         },
         "quotas": await effective(conn, owner_id),
     }
@@ -180,56 +214,192 @@ redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 0
 """
 
-_log = logging.getLogger(__name__)
-
 
 async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None) -> str:
     """Count one of the person's agent requests, atomically; return the token `refund_agent_request` refunds.
 
-    Over the 24 h quota, 403 `quota_exceeded`.
+    Over the 24 h quota, 403 `quota_exceeded`. A counter that does not answer within `REDIS_TIMEOUT_S` refuses the
+    request with 500 `internal_error`, never lets it through; the script may have run before the reply was lost,
+    so the token (born here) is refunded before the error leaves.
     """
     member = str(uuid4())
     script = redis.register_script(_TAKE)
-    refused = int(
-        await script(
-            keys=[agent_key(owner_id)],
-            args=[time.time(), WINDOW_S, -1 if limit is None else limit, member],
-        )
-    )
+    try:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):
+            refused = int(
+                await script(
+                    keys=[agent_key(owner_id)],
+                    args=[time.time(), WINDOW_S, -1 if limit is None else limit, member],
+                )
+            )
+    except (RedisError, OSError, TimeoutError) as exc:
+        _log.warning("agent quota of %s: the counter did not answer", owner_id, exc_info=True)
+        await refund_through_cancellation(redis, owner_id, member)  # a cancel during it wins
+        raise counter_unavailable() from exc
+    except asyncio.CancelledError:
+        # Cancelled with the reply on its way: the script may have run, and the caller never sees the token.
+        await refund_through_cancellation(redis, owner_id, member)
+        raise
     if refused:
         raise quota_exceeded("agent_requests_24h", limit, refused)
     return member
 
 
-async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> None:
-    """Give back the quota of a request that did not go out; idempotent and never raises (does not mask the original error)."""
+async def _zrem_late(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """The refund itself: one `zrem`, bounded by `LATE_REFUND_TIMEOUT_S`; it logs its failure and never raises."""
     try:
-        await redis.zrem(agent_key(owner_id), token)
+        async with asyncio.timeout(LATE_REFUND_TIMEOUT_S):
+            await redis.zrem(agent_key(owner_id), token)
+    except asyncio.CancelledError:
+        _log.warning("the agent quota refund of %s was cut short (shutdown)", owner_id)
+        raise
     except Exception:  # noqa: BLE001 — the refund never masks the original error
         _log.exception("could not refund the agent quota of %s", owner_id)
+
+
+async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """Give back the quota of a request that did not go out; idempotent, never raises, waits at most `REFUND_TIMEOUT_S`.
+
+    A refund that has not reached Redis by then goes on in the background (a held task that owns no database
+    connection, ended by `cancel_late_refunds`) for up to `LATE_REFUND_TIMEOUT_S`: the caller's answer stays
+    bounded, and a slow Redis still gets the one `zrem`.
+    """
+    task = asyncio.ensure_future(_zrem_late(redis, owner_id, token))
+    _late_refunds.add(task)
+    task.add_done_callback(_late_refunds.discard)
+    await asyncio.wait({task}, timeout=REFUND_TIMEOUT_S)  # the wait never cancels the task
+    if not task.done():
+        _log.warning("the agent quota refund of %s goes on in the background", owner_id)
+
+
+async def cancel_late_refunds() -> None:
+    """End the refunds still going on in the background (shutdown), and wait for them to end."""
+    pending = list(_late_refunds)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def _finish_through_cancellation(task: asyncio.Future[Any]) -> asyncio.CancelledError | None:
+    """Wait for `task` to end even if the caller is cancelled meanwhile; return the first cancellation, if any.
+
+    A cancel scope of anyio cancels again at every checkpoint, so the wait goes on in a loop (it ends with the
+    task, which the refund bounds and the save ends by itself) rather than once through `asyncio.shield`. The task
+    is never cancelled by this wait.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def refund_through_cancellation(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """`refund_agent_request` that a cancellation of the caller does not cut short: still bounded, never raises.
+
+    A cancellation that arrived meanwhile is re-raised once the refund is done, so it is never lost.
+    """
+    cancelled = await _finish_through_cancellation(asyncio.ensure_future(refund_agent_request(redis, owner_id, token)))
+    if cancelled is not None:
+        raise cancelled
 
 
 class AgentCharge:
     """The token of the quota spent inside `refunding`; empty until the charge happens."""
 
     token: str | None = None
+    # The request is stored: a cancellation from now on (the enqueue, the response) keeps the charge, because the
+    # work may already be on the queue. Set by `committing`; any other error still refunds.
+    saved: bool = False
+
+
+async def committing[T](
+    charge: AgentCharge,
+    save: Callable[[], Awaitable[T]],
+    enqueue: Callable[[T], Awaitable[None]],
+    abandon: Callable[[T], Awaitable[None]] | None = None,
+) -> T:
+    """Save a charged request and enqueue its job, both to their end even if the caller is cancelled meanwhile.
+
+    A cancellation in the middle of a commit leaves nobody knowing whether the row exists; here the answer is
+    always known before the cancellation is re-raised. A save that committed marks the charge `saved` (kept, even
+    when the cancellation then leaves `refunding`); one that failed leaves it to be refunded. The save holds its
+    own connection and has released it by the time any refund runs.
+
+    A save that committed goes straight on to `enqueuing` (no await point between them where a cancellation could
+    be lost), so a charged row is never left `queued` with no job; the cancellation is re-raised after it.
+    """
+    task = asyncio.ensure_future(save())
+    cancelled = await _finish_through_cancellation(task)
+    if task.cancelled() or task.exception() is not None:
+        if cancelled is not None:
+            raise cancelled  # the caller's own cancellation, so its scope recognises it
+        return task.result()  # the save's own error
+    charge.saved = True
+    result = task.result()
+    try:
+        await enqueuing(charge, lambda: enqueue(result), (lambda: abandon(result)) if abandon else None)
+    except asyncio.CancelledError:
+        raise
+    except BaseException:
+        if cancelled is not None:
+            raise cancelled from None  # a cancellation that came first wins over the enqueue's error
+        raise
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
+async def enqueuing(
+    charge: AgentCharge, enqueue: Callable[[], Awaitable[None]], abandon: Callable[[], Awaitable[None]] | None = None
+) -> None:
+    """Enqueue the job of a request that was saved, to its end even if the caller is cancelled while it runs.
+
+    Cancelled after the save and before the job is on the queue, the request would be charged with no job; so the
+    enqueue finishes first, but for at most `REDIS_TIMEOUT_S` (a timeout is a failed enqueue; a job that still lands
+    afterwards is skipped by the worker, which only runs a request that is open). If it fails, `abandon` marks the saved request failed (once, also through a
+    cancellation), the charge stops being `saved` so `refunding` gives it back once, and the error (or the
+    cancellation, if one arrived) goes on. One that succeeded keeps its charge.
+    """
+
+    async def bounded() -> None:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):  # the shared pool has no limit; a hung Redis must not pin it
+            await enqueue()
+
+    task = asyncio.ensure_future(bounded())
+    cancelled = await _finish_through_cancellation(task)
+    if not task.cancelled() and task.exception() is None:
+        if cancelled is not None:
+            raise cancelled
+        return
+    charge.saved = False
+    if abandon is not None:
+        mark = asyncio.ensure_future(abandon())
+        again = await _finish_through_cancellation(mark)
+        cancelled = cancelled or again
+        if not mark.cancelled() and mark.exception() is not None:
+            _log.error("could not mark an unqueued request as failed", exc_info=mark.exception())
+    if cancelled is not None:
+        raise cancelled
+    task.result()  # the enqueue's own error
 
 
 @asynccontextmanager
 async def refunding(redis: ArqRedis, owner_id: UUID) -> AsyncIterator[AgentCharge]:
-    """Refund the charged quota (`charge.token`) if the block fails afterwards; re-raise the error."""
+    """Refund the charged quota (`charge.token`) if the block fails afterwards; re-raise the error.
+
+    The refund survives a cancellation of the caller (one attempt, bounded by `REFUND_TIMEOUT_S`, then the
+    cancellation goes on). A cancellation after the request was saved (`charge.saved`) refunds nothing.
+    """
     charge = AgentCharge()
     try:
         yield charge
-    except BaseException:
-        if charge.token is not None:
-            await refund_agent_request(redis, owner_id, charge.token)
+    except BaseException as exc:
+        if charge.token is not None and not (charge.saved and isinstance(exc, asyncio.CancelledError)):
+            await refund_through_cancellation(redis, owner_id, charge.token)
         raise
-
-
-async def charge_agent(conn: AsyncConnection, redis: ArqRedis, owner_id: UUID) -> str:
-    """`take_agent_request` with the account's effective quota; return the token."""
-    return await take_agent_request(redis, owner_id, await agent_limit(conn, owner_id))
 
 
 async def check_open_summaries(conn: AsyncConnection, owner_id: UUID) -> None:

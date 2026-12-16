@@ -24,7 +24,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.problems import ApiProblemError, unsupported_media_type
 from eclume_server.queue import transcribe_options
-from eclume_server.quotas import charge_agent, effective, gpu_minutes_used, quota_exceeded, refunding
+from eclume_server.quotas import agent_limit, effective, gpu_minutes_used, quota_exceeded, refunding, take_agent_request
 from eclume_server.recordings import account_language, account_vocabulary
 from eclume_server.summaries import load_provider, provider_config, provider_factory, provider_for
 
@@ -191,11 +191,12 @@ async def transcribe(ctx: AppContext, options: dict[str, Any], audio: bytes) -> 
 async def rewrite(ctx: AppContext, owner_id: UUID, instruction: str, text: str) -> str:
     """Rewrite `text` by the instruction, counting one agent request (refunded when it fails)."""
     redis = ctx.queue.pool
+    async with user_tx(ctx.engine, owner_id) as conn:
+        if await provider_for(conn, PURPOSE) is None:
+            raise _rewrite_unavailable()
+        quota = await agent_limit(conn, owner_id)
     async with refunding(redis, owner_id) as charge:
-        async with user_tx(ctx.engine, owner_id) as conn:
-            if await provider_for(conn, PURPOSE) is None:
-                raise _rewrite_unavailable()
-            charge.token = await charge_agent(conn, redis, owner_id)
+        charge.token = await take_agent_request(redis, owner_id, quota)  # never inside the transaction
         wait = ctx.settings.dictation_rewrite_timeout_s
         header = {"instruction": instruction, "timeout_s": max(wait - REPLY_MARGIN_S, wait / 2)}
         try:

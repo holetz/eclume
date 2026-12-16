@@ -1,0 +1,1289 @@
+"""A Redis that stops answering: the quota never holds the API's database pool (holetz/eclume#719).
+
+The silent Redis is a bound socket nobody accepts from: the kernel completes the handshake and nothing ever
+answers, which is what a hung server looks like to the client. It replaces the queue's pool of the session app
+for the test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
+
+import pytest
+from arq.connections import ArqRedis, RedisSettings, create_pool
+from sqlalchemy import text
+
+from eclume_server import quotas
+from eclume_server.auth import Principal
+from eclume_server.db import session
+from eclume_server.dictation import rewrite
+from eclume_server.problems import ApiProblemError, not_found
+from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
+from eclume_server_testing.api import override_quotas
+from eclume_server_testing.fakes import transcribed
+from eclume_server_testing.harness import run
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from fastapi.testclient import TestClient
+
+    from eclume_server_testing.api import Account, Api
+    from eclume_server_testing.harness import Services
+
+POOL = session.API_POOL[0] + session.API_POOL[1]
+CALLS = POOL + 6  # more simultaneous calls than the API pool holds
+# What `/me` may take while the others hang: they hold nothing, so it only queues behind other DB work (a loaded
+# machine, the admin list's queries) and never reads Redis. A full pool is far beyond it: the base keeps its
+# connections for as long as Redis stays silent (`/me` never answers) and the pool's own wait is 30 s.
+ANSWERS_IN_S = 5.0
+REDIS_BOUND_S = quotas.REDIS_TIMEOUT_S  # what a request may wait for a Redis that does not answer
+
+
+class _Silent:
+    """A TCP port that completes the handshake and never answers."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(512)
+        self.port = self.sock.getsockname()[1]
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+@contextmanager
+def hung_redis(client: TestClient) -> Iterator[ArqRedis]:
+    """The session app talks to a Redis that never answers, until the block ends (log in first: login uses Redis)."""
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    silent = _Silent()
+    hung = ArqRedis(host="127.0.0.1", port=silent.port)
+    real = ctx.queue.pool
+    ctx.queue.pool = hung
+    try:
+        yield hung
+    finally:
+        ctx.queue.pool = real
+        # Closing the clients ends the requests still waiting on the base, so the suite never hangs on them.
+        client.portal.call(hung.aclose)  # type: ignore[attr-defined]
+        silent.close()
+
+
+def _checked_out(client: TestClient) -> int:
+    return client.app.state.ctx.engine.pool.checkedout()  # type: ignore[attr-defined,no-any-return]
+
+
+def _run_hung(client: TestClient, bystander: Api, request: Callable[[], Any]) -> list[Any]:
+    """`CALLS` simultaneous `request()`s against the silent Redis; `/me` and the list must still answer at once.
+
+    Returns the responses of the hung requests, every one of which must end on its own.
+    """
+    threads = ThreadPoolExecutor(CALLS + 4)
+    try:
+        hung = [threads.submit(request) for _ in range(CALLS)]
+        time.sleep(0.5)  # let them reach Redis
+        started = time.monotonic()
+        probes = [threads.submit(bystander.get, "/api/v1/me"), threads.submit(bystander.get, "/api/v1/recordings")]
+        _, pending = wait(probes, timeout=ANSWERS_IN_S + 3)
+        assert not pending, "/me and the list are stuck behind the hung calls (the pool is full)"
+        assert time.monotonic() - started < ANSWERS_IN_S
+        assert [f.result().status_code for f in probes] == [200, 200]
+        done, pending = wait(hung, timeout=8)
+        assert not pending, f"{len(pending)} calls still hung after 8 s"
+        results = [f.result() for f in done]
+    finally:
+        threads.shutdown(wait=False)  # a failing run must reach the fixture that closes the silent Redis
+    assert _checked_out(client) == 0
+    return results
+
+
+def _is_counter_error(response: Any) -> bool:  # noqa: ANN401
+    return response.status_code == 500 and response.json()["code"] == "internal_error"
+
+
+def test_usage_of_an_account_ends_in_bounded_time_and_holds_no_connection(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    api = as_user(make_user())
+    with hung_redis(client):
+        results = _run_hung(client, api, lambda: api.get("/api/v1/me/usage"))
+    assert all(_is_counter_error(r) for r in results), [r.status_code for r in results]
+
+
+def test_the_admin_user_list_ends_in_bounded_time_and_holds_no_connection(
+    client: TestClient, admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    bystander = as_user(make_user())
+    with hung_redis(client):
+        results = _run_hung(client, bystander, lambda: admin.get("/api/v1/admin/users"))
+    assert all(_is_counter_error(r) for r in results), [r.status_code for r in results]
+
+
+def test_the_admin_user_list_still_reports_the_usage_with_redis_up(
+    admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    account = make_user()
+    assert as_user(account).get("/api/v1/me/usage").status_code == 200
+    items = admin.get("/api/v1/admin/users").json()["items"]
+    mine = next(item for item in items if item["id"] == str(account.user_id))
+    assert mine["usage"] == {"storage_bytes": 0, "open_uploads": 0, "gpu_minutes_24h": 0, "agent_requests_24h": 0}
+
+
+# --- the take and the refund against a Redis that stops answering ---------------------------------
+
+
+class _LostReply:
+    """A Redis whose script runs for real and whose reply never arrives (a connection that dropped after the send)."""
+
+    def __init__(self, real: ArqRedis) -> None:
+        self.real = real
+
+    def register_script(self, body: str) -> Any:  # noqa: ANN401
+        script = self.real.register_script(body)
+
+        async def call(**kwargs: Any) -> int:  # noqa: ANN401
+            await script(**kwargs)
+            await asyncio.sleep(60)
+            return 0
+
+        return call
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+def _redis_run(services: Services, work: Callable[[ArqRedis], Any]) -> Any:  # noqa: ANN401
+    async def go() -> Any:  # noqa: ANN401
+        redis = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        try:
+            return await work(redis)
+        finally:
+            await redis.aclose()
+
+    return asyncio.run(go())
+
+
+def test_a_take_whose_reply_is_lost_is_refused_and_not_left_charged(
+    services: Services, make_user: Callable[..., Account]
+):
+    owner = make_user().user_id
+
+    async def work(redis: ArqRedis) -> tuple[float, str, int]:
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(take_agent_request(_LostReply(redis), owner, None), timeout=10)  # type: ignore[arg-type]
+        except ApiProblemError as exc:
+            return time.monotonic() - started, exc.code, await agent_requests_used(redis, owner)
+        raise AssertionError("the request went through with no answer from the counter")
+
+    took, code, used = _redis_run(services, work)
+    assert code == "internal_error"
+    assert took < 5
+    assert used == 0, "the take ran in Redis and the refusal left it charged"
+
+
+def test_take_and_refund_against_a_silent_redis_end_in_bounded_time(client: TestClient):
+    owner = uuid4()
+
+    async def work(redis: ArqRedis) -> tuple[float, float]:
+        started = time.monotonic()
+        with pytest.raises(ApiProblemError) as refused:
+            await take_agent_request(redis, owner, 5)  # type: ignore[arg-type]
+        assert (refused.value.status_code, refused.value.code) == (500, "internal_error")
+        taken = time.monotonic() - started
+        started = time.monotonic()
+        await refund_agent_request(redis, owner, "token")  # type: ignore[arg-type]  # never raises
+        return taken, time.monotonic() - started
+
+    with hung_redis(client) as redis:
+        # The outer limit only turns a hang into a failure; both calls must end well inside it.
+        taken, refunded = client.portal.call(asyncio.wait_for, work(redis), 20)  # type: ignore[attr-defined]
+    assert taken < 5
+    assert refunded < 3
+
+
+# --- the paths that charge the agent quota --------------------------------------------------------
+
+CLAUDE = {"name": "Claude (servidor)", "kind": "claude-cli", "model": "sonnet"}
+ALL = ("recordings:read", "transcripts:read", "summaries:read", "summaries:write", "recordings:write")
+
+
+@dataclass
+class _Account:
+    user_id: UUID
+    api: Api
+    token: str
+    recording_id: str
+    transcript_id: str
+
+
+@pytest.fixture
+def transcribed_account(
+    admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+) -> Iterator[_Account]:
+    """A user with a transcribed recording on a platform that has a summary provider.
+
+    The chat is deleted at the end: many of these tests leave a reply open on purpose, and the sweep of stalled
+    replies, which other tests count, covers every account of the session database.
+    """
+    assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
+    user = make_user()
+    api = as_user(user)
+    recording = transcribed(api, services.settings)
+
+    async def transcript_of(conn: Any) -> str:  # noqa: ANN401
+        query = text("SELECT id FROM transcripts WHERE recording_id = :r")
+        return str((await conn.execute(query, {"r": recording["id"]})).scalar_one())
+
+    token = api.pat(*ALL).token
+    yield _Account(user.user_id, api, token, recording["id"], run(services.sql(transcript_of)))
+
+    async def delete_chat(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(text("DELETE FROM summary_chat_messages WHERE recording_id = :r"), {"r": recording["id"]})
+
+    run(services.sql(delete_chat))
+
+
+def _count(services: Services, query: str, **params: str) -> int:
+    async def scalar(conn: Any) -> int:  # noqa: ANN401
+        return int((await conn.execute(text(query), params)).scalar_one())
+
+    return int(run(services.sql(scalar)))
+
+
+def _summaries(services: Services, account: _Account) -> int:
+    return _count(services, "SELECT count(*) FROM summaries WHERE transcript_id = :t", t=account.transcript_id)
+
+
+def _chat_messages(services: Services, account: _Account) -> int:
+    return _count(
+        services, "SELECT count(*) FROM summary_chat_messages WHERE recording_id = :r", r=account.recording_id
+    )
+
+
+def _charged(api: Api) -> int:
+    return int(api.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"])
+
+
+def _mcp(client: TestClient, account: _Account, **arguments: Any) -> dict[str, Any]:  # noqa: ANN401
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "request_summary", "arguments": {"recording_id": account.recording_id, **arguments}},
+    }
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {account.token}"}
+    client.cookies.clear()
+    response = client.post("/mcp", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]  # type: ignore[no-any-return]
+
+
+def test_summary_post_against_a_hung_redis_holds_no_connection_saves_nothing_and_charges_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services
+):
+    account = transcribed_account
+    before = _summaries(services, account)
+    url = f"/api/v1/transcripts/{account.transcript_id}/summaries"
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: account.api.post(url, json={}))
+    assert all(_is_counter_error(r) for r in results), [(r.status_code, r.text[:80]) for r in results]
+    assert _summaries(services, account) == before, "a summary was saved without its charge"
+    assert _charged(account.api) == 0
+
+
+def test_summary_chat_post_against_a_hung_redis_holds_no_connection_saves_nothing_and_charges_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services
+):
+    account = transcribed_account
+    before = _chat_messages(services, account)
+    url = f"/api/v1/recordings/{account.recording_id}/summary/chat"
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: account.api.post(url, json={"message": "Mais curto."}))
+    assert all(_is_counter_error(r) for r in results), [(r.status_code, r.text[:80]) for r in results]
+    assert _chat_messages(services, account) == before, "a request was saved without its charge"
+    assert _charged(account.api) == 0
+
+
+@pytest.mark.parametrize("arguments", [{}, {"instruction": "Mais curto."}], ids=["generate", "chat"])
+def test_the_mcp_summary_tool_against_a_hung_redis_holds_no_connection_and_saves_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services, arguments: dict[str, str]
+):
+    account = transcribed_account
+    before = (_summaries(services, account), _chat_messages(services, account))
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: _mcp(client, account, **arguments))
+    assert all(r["isError"] is True for r in results), results[:2]
+    assert (_summaries(services, account), _chat_messages(services, account)) == before
+    assert _charged(account.api) == 0
+
+
+def test_the_dictation_rewrite_against_a_hung_redis_holds_no_connection_and_charges_nothing(
+    client: TestClient, admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    # The route's own rate limiter also awaits Redis (before any transaction, holding no connection), so the
+    # rewrite is called as the route does, past that dependency.
+    assert admin.post("/api/v1/admin/agent-providers", json={**CLAUDE, "used_for": ["dictation"]}).status_code == 201
+    account = make_user()
+    api = as_user(account)
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+
+    async def probe() -> None:
+        async with session.system_tx(ctx.engine) as conn:
+            await conn.execute(text("SELECT 1"))
+
+    async def go() -> list[BaseException | None]:
+        calls = [asyncio.ensure_future(rewrite(ctx, account.user_id, "Mais formal.", "oi")) for _ in range(CALLS)]
+        try:
+            await asyncio.sleep(0.5)  # let them reach Redis
+            await asyncio.wait_for(probe(), timeout=ANSWERS_IN_S)  # the pool still serves others
+            _, pending = await asyncio.wait(calls, timeout=8)
+            assert not pending, f"{len(pending)} rewrites still hung after 8 s"
+            return [call.exception() for call in calls]
+        finally:
+            for call in calls:
+                call.cancel()
+
+    with hung_redis(client):
+        errors = client.portal.call(go)  # type: ignore[attr-defined]
+    assert all(isinstance(e, ApiProblemError) and e.code == "internal_error" for e in errors), errors[:2]
+    assert _checked_out(client) == 0
+    assert _charged(api) == 0
+
+
+# --- the quota stays right with Redis up ----------------------------------------------------------
+
+
+def test_one_summary_request_is_charged_once_and_saved_once(transcribed_account: _Account, services: Services):
+    account = transcribed_account
+    before = _summaries(services, account)
+    response = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert response.status_code == 202, response.text
+    assert _summaries(services, account) == before + 1
+    assert _charged(account.api) == 1
+
+
+def test_a_summary_over_the_quota_is_refused_unsaved_and_not_charged(transcribed_account: _Account, services: Services):
+    account = transcribed_account
+    override_quotas(services, account.api, {"agent_requests_24h": 0})
+    before = _summaries(services, account)
+    refused = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert (refused.status_code, refused.json()["quota"]) == (403, "agent_requests_24h")
+    assert _summaries(services, account) == before
+    assert _charged(account.api) == 0
+
+
+def test_a_summary_that_cannot_be_saved_after_the_charge_gets_the_charge_back(
+    transcribed_account: _Account, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    account = transcribed_account
+    before = _summaries(services, account)
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        raise not_found("the transcript went away")
+
+    monkeypatch.setattr("eclume_server.routes.summaries.create_summary", broken)
+    failed = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert failed.status_code == 404
+    assert _summaries(services, account) == before
+    assert _charged(account.api) == 0, "charged without being saved"
+
+
+def test_a_refused_chat_request_is_not_charged_and_the_accepted_one_once(transcribed_account: _Account):
+    account = transcribed_account
+    url = f"/api/v1/recordings/{account.recording_id}/summary/chat"
+    assert account.api.post(url, json={"message": "Mais curto."}).status_code == 202
+    assert _charged(account.api) == 1
+    busy = account.api.post(url, json={"message": "De novo."})
+    assert (busy.status_code, busy.json()["code"]) == (409, "chat_busy")
+    assert _charged(account.api) == 1
+
+
+def test_the_mcp_tool_charges_each_request_once(client: TestClient, transcribed_account: _Account):
+    account = transcribed_account
+    assert _mcp(client, account)["isError"] is False
+    assert _charged(account.api) == 1
+    assert _mcp(client, account, instruction="Mais curto.")["isError"] is False
+    assert _charged(account.api) == 2
+
+
+# --- a cancellation never leaves the quota wrong ---------------------------------------------------
+#
+# The request is cancelled (the client gave up, an MCP `notifications/cancelled`, a cancel scope around the call)
+# at each point where the quota is charged: while the take is in flight, while the save runs, and after the save
+# committed. A request that was not saved gets its charge back; one that was saved keeps it (its work may be on
+# the queue). The cancellation always goes on.
+
+
+@dataclass(frozen=True)
+class _Path:
+    name: str
+    module: str  # where the save's function is looked up
+    save: str  # the function the save calls inside its transaction
+    enqueue: str  # the `Queue` method that follows the save
+    rows: Callable[[Services, _Account], int]
+    per_request: int = 1  # rows one request saves
+    open_states: str = ""  # SQL listing the status of what the request leaves behind
+
+
+PATHS = [
+    _Path(
+        "http-summary",
+        "eclume_server.routes.summaries",
+        "create_summary",
+        "enqueue_summarize",
+        _summaries,
+        open_states="SELECT status FROM summaries WHERE transcript_id = :t",
+    ),
+    _Path(
+        "http-chat",
+        "eclume_server.routes.summary_chat",
+        "open_request",
+        "enqueue_summary_chat",
+        _chat_messages,
+        2,
+        open_states="SELECT status FROM summary_chat_messages WHERE recording_id = :r AND role = 'assistant'",
+    ),
+    _Path(
+        "mcp-chat",
+        "eclume_server.mcp_server.tools",
+        "open_request",
+        "enqueue_summary_chat",
+        _chat_messages,
+        2,
+        open_states="SELECT status FROM summary_chat_messages WHERE recording_id = :r AND role = 'assistant'",
+    ),
+    _Path(
+        "mcp-generate",
+        "eclume_server.mcp_server.tools",
+        "create_regeneration",
+        "enqueue_summarize",
+        _summaries,
+        open_states="SELECT status FROM summaries WHERE transcript_id = :t",
+    ),
+]
+
+
+def _request_of(path: _Path, ctx: Any, account: _Account) -> Callable[[], Any]:  # noqa: ANN401
+    from eclume_server.mcp_server import tools  # noqa: PLC0415
+    from eclume_server.routes import summaries, summary_chat  # noqa: PLC0415
+
+    principal = Principal(account.user_id, "pat", ALL)
+    if path.name == "http-summary":
+        return lambda: summaries.create_transcript_summary(
+            UUID(account.transcript_id), summaries.SummaryCreate(), principal, ctx
+        )
+    if path.name == "http-chat":
+        body = summary_chat.SummaryChatRequest(message="Mais curto.")
+        return lambda: summary_chat.send_summary_chat(UUID(account.recording_id), body, principal, ctx)
+    request = "Mais curto." if path.name == "mcp-chat" else ""
+    return lambda: tools._request_summary(  # noqa: SLF001
+        ctx, principal, account.recording_id, UUID(account.recording_id), request
+    )
+
+
+async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool:
+    """Run `request()` and cancel it `after` seconds in (`how`: asyncio task cancel or anyio scope); True if cancelled."""
+    import anyio  # noqa: PLC0415
+
+    if how == "none":  # not cancelled at all: the request ends by itself, with its own error
+        try:
+            await asyncio.wait_for(request(), timeout=10)
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+    if how == "asyncio":
+        task = asyncio.ensure_future(request())
+        await asyncio.sleep(after)
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=10)
+        except asyncio.CancelledError:
+            return True
+        return False
+    with anyio.CancelScope() as scope:
+        asyncio.get_running_loop().call_later(after, scope.cancel)
+        await asyncio.wait_for(request(), timeout=10)
+    return scope.cancelled_caught
+
+
+def _cancel_at(  # noqa: C901, PLR0913, PLR0917
+    client: TestClient, path: _Path, account: _Account, how: str, point: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[bool, list[str]]:
+    """Cancel (or not) the request at `point`; whether it ended cancelled, and the jobs that landed on the queue."""
+    import importlib  # noqa: PLC0415
+
+    landed: list[str] = []
+    monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)  # the limit of the enqueue, short for the tests
+
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    real = ctx.queue.pool
+    after = 0.15
+    if point == "take":
+        # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
+        monkeypatch.setattr(ctx.queue, "pool", _LostReply(real))
+        after = 0.3
+    if point in {"save", "failed-save"}:
+        module = importlib.import_module(path.module)
+        original = getattr(module, path.save)
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
+            if point == "failed-save":
+                raise not_found("the transcript went away")
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(module, path.save, slow)
+    if point not in {"take", "failed-save"}:
+        # "enqueue" / "enqueue-fails" / "enqueue-hangs": the row is committed; the job lands (after 0.4 s) or the
+        # enqueue fails. "save": the enqueue is the real one, only watched for the job that lands.
+        original_enqueue = getattr(ctx.queue, path.enqueue)
+
+        async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            if point == "enqueue-hangs":
+                await asyncio.sleep(12)  # Redis accepted the connection and does not answer (past every bound here)
+            if point == "enqueue-lost-reply":
+                await original_enqueue(*args, **kwargs)  # the job is on the queue, but its reply never comes back
+                landed.append(path.enqueue)
+                await asyncio.sleep(12)
+            if point != "save":
+                await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
+            if point == "enqueue-fails":
+                raise ConnectionError("the queue went away")
+            await original_enqueue(*args, **kwargs)
+            landed.append(path.enqueue)
+
+        monkeypatch.setattr(ctx.queue, path.enqueue, enqueue)
+    cancelled = client.portal.call(_cancelled, _request_of(path, ctx, account), how, after)  # type: ignore[attr-defined]
+    return bool(cancelled), landed
+
+
+@pytest.mark.parametrize("how", ["asyncio", "anyio"])
+@pytest.mark.parametrize("point", ["take", "failed-save", "save", "enqueue", "enqueue-fails"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+    point: str,
+    how: str,
+):
+    account = transcribed_account
+    before = path.rows(services, account)
+    cancelled, landed = _cancel_at(client, path, account, how, point, monkeypatch)
+    assert cancelled, "the cancellation was swallowed"
+    assert path.rows(services, account) == before + (path.per_request if point.startswith(("save", "enqueue")) else 0)
+    # A saved request with its job on the queue stays charged; one with no job, or not saved, is refunded.
+    assert _charged(account.api) == (1 if point in {"save", "enqueue"} else 0)
+    assert landed == ([path.enqueue] if point in {"save", "enqueue"} else []), "a charged row was left with no job"
+    if point == "enqueue-fails":
+        assert _states(services, account, path) - {"done"} == {"failed"}, "a request with no job was left open"
+    elif point in {"save", "enqueue"}:
+        assert "failed" not in _states(services, account, path)
+    assert _checked_out(client) == 0
+
+
+def _states(services: Services, account: _Account, path: _Path) -> set[str]:
+    async def rows(conn: Any) -> set[str]:  # noqa: ANN401
+        result = await conn.execute(text(path.open_states), {"t": account.transcript_id, "r": account.recording_id})
+        return {row[0] for row in result}
+
+    return set(run(services.sql(rows)))
+
+
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_an_enqueue_that_fails_marks_the_request_failed_and_refunds_it_once(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+):
+    account = transcribed_account
+    cancelled, landed = _cancel_at(client, path, account, "none", "enqueue-fails", monkeypatch)
+    assert (cancelled, landed) == (False, [])
+    assert _states(services, account, path) - {"done"} == {"failed"}
+    assert _charged(account.api) == 0, "a request with no job stays charged (or was refunded twice)"
+
+
+class _FailsThenRefundsSlowly:
+    """The take's script runs and then the connection breaks; the refund (`zrem`) that follows takes 0.5 s."""
+
+    def __init__(self, real: ArqRedis) -> None:
+        self.real = real
+
+    def register_script(self, body: str) -> Any:  # noqa: ANN401
+        script = self.real.register_script(body)
+
+        async def call(**kwargs: Any) -> int:  # noqa: ANN401
+            await script(**kwargs)
+            raise ConnectionError("the reply was lost")
+
+        return call
+
+    async def zrem(self, *args: Any) -> int:  # noqa: ANN401
+        await asyncio.sleep(0.5)
+        return int(await self.real.zrem(*args))
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("how", ["asyncio", "anyio"])
+def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(client: TestClient, how: str):
+    owner = uuid4()
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+
+    async def work() -> tuple[bool, int]:
+        cancelled = await _cancelled(lambda: take_agent_request(_FailsThenRefundsSlowly(real), owner, None), how, 0.2)
+        return cancelled, await agent_requests_used(real, owner)
+
+    cancelled, used = client.portal.call(work)  # type: ignore[attr-defined]
+    assert cancelled, "the cancellation was swallowed by the counter error"
+    assert used == 0, "the refund was cancelled with the request and the take stayed charged"
+
+
+class _SlowZrem:
+    """A Redis whose refund (`zrem`) takes `delay` seconds to arrive; it counts the refunds that were sent."""
+
+    def __init__(self, real: ArqRedis, delay: float) -> None:
+        self.real = real
+        self.delay = delay
+        self.sent = 0
+
+    async def zrem(self, *args: Any) -> int:  # noqa: ANN401
+        self.sent += 1
+        await asyncio.sleep(self.delay)
+        return int(await self.real.zrem(*args))
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+async def _settle_late_refunds() -> None:
+    await asyncio.gather(*list(getattr(quotas, "_late_refunds", ())))
+
+
+def test_a_refund_slower_than_its_limit_answers_in_time_and_finishes_in_the_background(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.3)
+    owner = uuid4()
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+    slow = _SlowZrem(real, 1.0)
+
+    async def work() -> tuple[float, int, int, int]:
+        token = await take_agent_request(real, owner, None)
+        started = time.monotonic()
+        await refund_agent_request(slow, owner, token)  # type: ignore[arg-type]
+        answered = time.monotonic() - started
+        held = len(quotas._late_refunds)  # noqa: SLF001
+        before = await agent_requests_used(real, owner)
+        await _settle_late_refunds()
+        return answered, held, before, await agent_requests_used(real, owner)
+
+    answered, held, before, after = client.portal.call(work)  # type: ignore[attr-defined]
+    assert answered < 0.8, "the refund held the request past its limit"
+    assert held == 1, "the background refund is not held by a reference"
+    assert (before, after) == (1, 0), "the late refund never reached Redis"
+    assert slow.sent == 1, "the refund must be sent once"
+    assert not quotas._late_refunds  # noqa: SLF001
+
+
+def test_a_late_refund_is_ended_cleanly_at_shutdown(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.1)
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+    slow = _SlowZrem(real, 60)
+
+    async def work() -> tuple[int, float, int]:
+        await refund_agent_request(slow, uuid4(), "token")  # type: ignore[arg-type]
+        held = len(quotas._late_refunds)  # noqa: SLF001
+        started = time.monotonic()
+        await quotas.cancel_late_refunds()
+        return held, time.monotonic() - started, len(quotas._late_refunds)  # noqa: SLF001
+
+    held, took, left = client.portal.call(work)  # type: ignore[attr-defined]
+    assert (held, left) == (1, 0)
+    assert took < 1
+
+
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_request_refunded_by_a_slow_redis_gets_its_charge_back_in_the_background(
+    client: TestClient,
+    transcribed_account: _Account,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+):
+    """Redis answers in more than the refund limit: the response stays bounded and the refund still lands."""
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.3)
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    slow = _SlowZrem(ctx.queue.pool, 1.0)
+    monkeypatch.setattr(ctx.queue, "pool", slow)
+    started = time.monotonic()
+    cancelled, _ = _cancel_at(client, path, transcribed_account, "none", "enqueue-fails", monkeypatch)
+    assert not cancelled
+    assert time.monotonic() - started < 2.5
+    client.portal.call(_settle_late_refunds)  # type: ignore[attr-defined]
+    assert _charged(transcribed_account.api) == 0, "the refund that outlived its limit never reached Redis"
+    assert slow.sent == 1
+
+
+@pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_an_enqueue_that_hangs_ends_in_bounded_time_marks_the_request_failed_and_refunds_it(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+    how: str,
+):
+    account = transcribed_account
+    before = path.rows(services, account)
+    started = time.monotonic()
+    cancelled, landed = _cancel_at(client, path, account, how, "enqueue-hangs", monkeypatch)
+    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that never answers"
+    assert cancelled is (how != "none"), "a cancellation must go on; an uncancelled request ends with its own error"
+    assert landed == []
+    assert path.rows(services, account) == before + path.per_request
+    assert _states(services, account, path) - {"done"} == {"failed"}
+    assert _charged(account.api) == 0
+    assert _checked_out(client) == 0
+
+
+@pytest.mark.parametrize("point", ["enqueue-hangs", "enqueue-lost-reply"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_job_that_reaches_redis_after_the_request_was_failed_is_skipped_by_the_worker(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+    point: str,
+):
+    """The enqueue timed out (the job never arrived, or arrived and its reply was lost); the real worker skips it."""
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+    from eclume_server.summaries import run_summary  # noqa: PLC0415
+    from eclume_server.summary_chat import run_summary_chat  # noqa: PLC0415
+
+    account = transcribed_account
+    _, landed = _cancel_at(client, path, account, "none", point, monkeypatch)
+    assert landed == ([path.enqueue] if point == "enqueue-lost-reply" else [])
+    summaries = path.enqueue == "enqueue_summarize"
+    query = (
+        "SELECT id FROM summaries WHERE transcript_id = :k AND status = 'failed'"
+        if summaries
+        else "SELECT id FROM summary_chat_messages WHERE recording_id = :k AND role = 'assistant'"
+    )
+
+    async def failed_id(conn: Any) -> str:  # noqa: ANN401
+        key = account.transcript_id if summaries else account.recording_id
+        return str((await conn.execute(text(query), {"k": key})).scalars().first())
+
+    async def late_job(message_id: str) -> str:
+        engine = make_engine(services.settings.database_url)
+        try:
+            job = run_summary if summaries else run_summary_chat
+            return str(await job({"engine": engine, "settings": services.settings}, UUID(message_id)))
+        finally:
+            await engine.dispose()
+
+    assert _states(services, account, path) - {"done"} == {"failed"}
+    outcome = run(late_job(run(services.sql(failed_id))))
+    assert " já failed" in outcome, outcome
+    assert _states(services, account, path) - {"done"} == {"failed"}, "the late job ran for a failed request"
+    assert _charged(account.api) == 0
+
+
+def test_the_server_stops_promptly_while_an_enqueue_hangs(
+    services: Services, admin: Api, make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    """Shutdown waits for the requests in flight: one pinned on a Redis that never answers must end in `REDIS_TIMEOUT_S`."""
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    from eclume_server.app import create_app  # noqa: PLC0415
+    from eclume_server_testing.api import login  # noqa: PLC0415
+
+    assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
+    user = make_user()
+    threads = ThreadPoolExecutor(1)
+    with TestClient(create_app(services.settings), base_url="https://testserver") as own:
+        api = login(own, user.email)
+        recording = transcribed(api, services.settings)
+        ctx = own.app.state.ctx  # type: ignore[attr-defined]
+
+        async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+            await asyncio.sleep(30)  # a Redis that accepted the job and never answers (past every bound here)
+
+        monkeypatch.setattr(ctx.queue, "enqueue_summary_chat", hang)
+        pinned = threads.submit(api.post, f"/api/v1/recordings/{recording['id']}/summary/chat", json={"message": "x"})
+        time.sleep(0.7)  # the request is saved and waiting on its enqueue
+        assert not pinned.done()
+        stopping = time.monotonic()
+    stopped_in = time.monotonic() - stopping
+    threads.shutdown()
+    print(f"\nSHUTDOWN with a hung enqueue took {stopped_in:.1f}s")  # noqa: T201
+    assert stopped_in < REDIS_BOUND_S + 3, f"the shutdown waited {stopped_in:.1f}s for a pinned request"
+
+
+def _answers(services: Services, session_id: str, status: str) -> int:
+    query = "SELECT count(*) FROM agent_messages WHERE session_id = :s AND role = 'assistant' AND status = :st"
+    return _count(services, query, s=session_id, st=status)
+
+
+@pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
+@pytest.mark.parametrize("point", ["fails", "hangs", "lost-reply", "late"])
+def test_a_failed_agent_enqueue_fails_the_answer_refunds_once_frees_the_conversation_and_the_late_job_is_skipped(  # noqa: PLR0913, PLR0915, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    point: str,
+    how: str,
+):
+    """`post_message`: the enqueue errors, hangs, or lands with its reply lost or 2.5 s late, cancelled or not."""
+    from eclume_server.agent_sessions import run_agent_turn_job  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+    from eclume_server.routes import agent as agent_route  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
+    real_enqueue = agent_route.enqueue_turn
+    landed: list[str] = []
+    tasks: list[asyncio.Future[None]] = []
+
+    async def land(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        await real_enqueue(*args, **kwargs)
+        landed.append(str(args[1]))
+
+    async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if point == "fails":
+            await asyncio.sleep(0.3)
+            raise ConnectionError("the queue went away")
+        if point == "lost-reply":
+            await land(*args, **kwargs)
+        if point == "late":  # the job is in flight and reaches Redis 2.5 s later, long after the timeout
+
+            async def later() -> None:
+                await asyncio.sleep(2.5)
+                await land(*args, **kwargs)
+
+            tasks.append(asyncio.ensure_future(later()))
+        await asyncio.sleep(12)  # past every bound here
+
+    monkeypatch.setattr(agent_route, "enqueue_turn", enqueue)
+    principal = Principal(account.user_id, "pat", ALL)
+    body = agent_route.AgentMessageCreate(message="O que foi combinado?")
+    started = time.monotonic()
+    cancelled = client.portal.call(  # type: ignore[attr-defined]
+        _cancelled, lambda: agent_route.post_message(UUID(session_id), body, principal, ctx), how, 0.15
+    )
+    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that does not answer"
+    assert cancelled is (how != "none")
+    assert (_answers(services, session_id, "failed"), _answers(services, session_id, "queued")) == (1, 0)
+    assert _charged(account.api) == 0, "the failed request stays charged (or was refunded twice)"
+    assert _checked_out(client) == 0
+
+    async def finish_late() -> None:
+        await asyncio.gather(*tasks)
+
+    client.portal.call(finish_late)  # type: ignore[attr-defined]
+    assert len(landed) == (1 if point in {"lost-reply", "late"} else 0)
+    # The conversation is free: a new question is accepted (this time the real enqueue).
+    monkeypatch.setattr(agent_route, "enqueue_turn", real_enqueue)
+    assert (
+        account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "De novo."}).status_code
+        == 202
+    )
+    # The job that landed late finds the answer failed and does nothing.
+    if landed:
+
+        async def late_job() -> str:
+            engine = make_engine(services.settings.database_url)
+            try:
+                return str(await run_agent_turn_job({"engine": engine, "settings": services.settings}, landed[0]))
+            finally:
+                await engine.dispose()
+
+        assert run(late_job()) == "resposta fora da fila"
+        assert _answers(services, session_id, "failed") == 1
+
+
+def test_an_agent_job_that_started_before_the_mark_drops_its_result(
+    client: TestClient, transcribed_account: _Account, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    """Accepted: it still runs, the answer is already failed, so the result is dropped (the user was refunded)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    answer = account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "Olá"}).json()["answer"]
+
+    async def provider(_ctx: Any) -> None:  # noqa: ANN401
+        return None
+
+    async def run_agent(*_args: Any) -> Any:  # noqa: ANN401
+        # The job is running when the enqueue of the request is given up: the mark comes in the middle.
+        await agent_sessions.abandon_answer(engine, UUID(str(account.user_id)), UUID(answer["id"]))
+        return SimpleNamespace(files=[], proposals=[], message="tarde demais", calls=[], completion=None, sources=[])
+
+    monkeypatch.setattr(agent_sessions, "chat_provider", provider)
+    monkeypatch.setattr(agent_sessions, "run_agent", run_agent)
+
+    async def job() -> str:
+        nonlocal engine
+        engine = make_engine(services.settings.database_url)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": client.app.state.ctx.storage}  # type: ignore[attr-defined]
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer["id"]))
+        finally:
+            await engine.dispose()
+
+    engine: Any = None
+    assert run(job()) == "resposta abandonada"
+    assert _answers(services, session_id, "failed") == 1
+    assert _answers(services, session_id, "done") == 0
+
+
+class _FakeBucket:
+    """The bucket of the reply's files: `put_object` can be held, and it records what was put and removed."""
+
+    def __init__(self, *, hold: bool = False) -> None:
+        self.hold = hold
+        self.put: list[str] = []
+        self.deleted: list[str] = []
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        if not hold:
+            self.release.set()
+
+    async def put_object(self, key: str, _body: bytes, _content_type: str) -> None:
+        self.put.append(key)
+        self.entered.set()
+        await self.release.wait()
+
+    async def delete_keys(self, keys: list[str]) -> None:
+        self.deleted.extend(keys)
+
+
+def _agent_reply(
+    account: _Account, monkeypatch: pytest.MonkeyPatch, *, files: int = 0, before: Callable[[], Any] | None = None
+) -> tuple[str, str]:
+    """An open answer (its job not run), with the agent and its provider replaced; returns the session and answer ids."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.agents.agent_tools import ProducedFile  # noqa: PLC0415
+
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    answer = account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "Olá"}).json()["answer"]
+
+    async def provider(_ctx: Any) -> None:  # noqa: ANN401
+        return None
+
+    async def run_agent(*_args: Any) -> Any:  # noqa: ANN401
+        if before is not None:
+            await before()
+        produced = [ProducedFile(f"nota{n}.md", "md", "conteúdo") for n in range(files)]
+        return SimpleNamespace(files=produced, proposals=[], message="pronto", calls=[], completion=None, sources=[])
+
+    monkeypatch.setattr(agent_sessions, "chat_provider", provider)
+    monkeypatch.setattr(agent_sessions, "run_agent", run_agent)
+    return session_id, answer["id"]
+
+
+def test_a_reply_does_not_hold_a_lock_or_a_connection_while_its_files_upload(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The upload may take minutes: with it in flight, the answer is free (an abandon goes through) and no connection is held."""
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    owner = UUID(str(account.user_id))
+
+    async def scenario() -> tuple[int, str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        bucket = _FakeBucket(hold=True)
+        ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+        task = asyncio.ensure_future(agent_sessions.run_agent_turn_job(ctx, answer_id))
+        try:
+            await asyncio.wait_for(bucket.entered.wait(), 10)
+            held = engine.pool.checkedout()
+            await asyncio.wait_for(agent_sessions.abandon_answer(engine, owner, UUID(answer_id)), 2)
+        finally:
+            bucket.release.set()
+        try:
+            return held, str(await task), bucket
+        finally:
+            await engine.dispose()
+
+    held, outcome, bucket = run(scenario())
+    assert held == 0, "a connection was held while the files uploaded"
+    assert outcome == "resposta abandonada"
+    assert bucket.deleted == bucket.put != [], "the files of a refused reply were left in the bucket"
+    assert _answers(services, session_id, "failed") == 1
+
+
+def test_a_finished_answer_that_a_poll_marked_expired_is_still_delivered(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The work finished and the user was charged: the reply is delivered, unlike one failed because its enqueue failed."""
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    engine_box: list[Any] = []
+
+    async def poll_expires() -> None:  # the 15 min poll: marks the open reply failed while the job still runs
+        monkeypatch.setattr(agent_sessions, "STALE_AFTER", timedelta(0))
+        async with user_tx(engine_box[0], owner) as conn:
+            await agent_sessions.expire_stale(conn)
+
+    session_id, answer_id = _agent_reply(account, monkeypatch, before=poll_expires)
+
+    async def scenario() -> str:
+        engine = make_engine(services.settings.database_url)
+        engine_box.append(engine)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": _FakeBucket()}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    assert run(scenario()) == "done"
+    assert _answers(services, session_id, "done") == 1
+    query = "SELECT count(*) FROM agent_messages WHERE id = :m AND content = 'pronto' AND error IS NULL"
+    assert _count(services, query, m=answer_id) == 1
+
+
+def test_deleting_the_conversation_while_its_reply_is_written_does_not_deadlock(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    """The delete arrives between the reply's first write and its file row, the interleaving that deadlocked."""
+    import threading  # noqa: PLC0415
+
+    from sqlalchemy import event  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    errors: list[BaseException] = []
+
+    def delete_conversation() -> None:
+        async def go() -> None:
+            engine = make_engine(services.settings.database_url)
+            try:
+                async with user_tx(engine, owner) as conn:
+                    await agent_sessions.delete_session(conn, UUID(session_id))
+            finally:
+                await engine.dispose()
+
+        try:
+            asyncio.run(go())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    deleter = threading.Thread(target=delete_conversation)
+    fired: list[bool] = []
+
+    def before_execute(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:  # noqa: ANN401
+        if "INSERT INTO agent_files" in statement and not fired:
+            fired.append(True)
+            deleter.start()
+            time.sleep(1.5)  # the delete takes the conversation and reaches for the answer, which the reply holds
+
+    async def scenario() -> str:
+        engine = make_engine(services.settings.database_url)
+        event.listen(engine.sync_engine, "before_cursor_execute", before_execute)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": _FakeBucket()}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    outcome = run(scenario())
+    deleter.join(30)
+    assert errors == [], f"the delete failed: {errors}"
+    assert outcome == "done", outcome
+    assert _count(services, "SELECT count(*) FROM agent_sessions WHERE id = :s", s=session_id) == 0
+
+
+def _lost_commit_reply(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """The reply's transaction commits, then `error` is raised as if the commit's answer never came back."""
+    from contextlib import asynccontextmanager  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+
+    real_tx, real_deliver = agent_sessions.user_tx, agent_sessions._deliver  # noqa: SLF001
+    delivering: list[bool] = []
+
+    async def deliver(*args: Any) -> None:  # noqa: ANN401
+        delivering.append(True)
+        await real_deliver(*args)
+
+    @asynccontextmanager
+    async def tx(engine: Any, owner: UUID) -> Any:  # noqa: ANN401
+        async with real_tx(engine, owner) as conn:
+            yield conn
+        if delivering:
+            delivering.clear()
+            raise error
+
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+    monkeypatch.setattr(agent_sessions, "user_tx", tx)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), asyncio.CancelledError(), ConnectionError("reset")], ids=type)
+def test_a_delivered_reply_keeps_its_files_when_its_commit_lands_and_the_reply_is_lost(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch, error: BaseException
+):
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    _lost_commit_reply(monkeypatch, error)
+
+    async def scenario() -> tuple[str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        bucket = _FakeBucket()
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+            try:
+                return str(await agent_sessions.run_agent_turn_job(ctx, answer_id)), bucket
+            except asyncio.CancelledError:
+                return "cancelled", bucket
+        finally:
+            await engine.dispose()
+
+    _, bucket = run(scenario())
+    assert _answers(services, session_id, "done") == 1, "the commit landed, the reply is delivered"
+    assert len(bucket.put) == 1
+    assert bucket.deleted == [], "a delivered reply lost its files"
+    owned = _count(
+        services,
+        "SELECT count(*) FROM agent_files WHERE message_id = :m AND storage_key = :k",
+        m=answer_id,
+        k=bucket.put[0],
+    )
+    assert owned == 1
+
+
+def test_files_left_by_a_failure_before_the_commit_are_queued_by_the_reconciliation_once_and_only_when_unowned(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+    from eclume_server.storage import Storage  # noqa: PLC0415
+    from eclume_server.storage_deletions import reconcile  # noqa: PLC0415
+
+    account = transcribed_account
+    storage = Storage(services.settings)
+    failed_session, failed_answer = _agent_reply(account, monkeypatch, files=1)
+    real_deliver = agent_sessions._deliver  # noqa: SLF001
+    calls: list[bool] = []
+
+    async def deliver(*args: Any) -> None:  # noqa: ANN401
+        calls.append(True)
+        if len(calls) == 1:
+            raise ConnectionError("the connection dropped before the commit")
+        await real_deliver(*args)
+
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+
+    async def job(answer_id: str) -> str:
+        engine = make_engine(services.settings.database_url)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": storage}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    assert run(job(failed_answer)).startswith("falhou")
+    kept_session, kept_answer = _agent_reply(account, monkeypatch, files=1)
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+    assert run(job(kept_answer)) == "done"
+
+    def keys(session_id: str) -> set[str]:
+        return set(run(storage.list_keys(f"users/{account.user_id}/agent/{session_id}/")))
+
+    [left] = keys(failed_session)  # failed before the commit: the file stays in the bucket, no row owns it
+    [owned] = keys(kept_session)
+    assert _count(services, "SELECT count(*) FROM agent_files WHERE storage_key = :k", k=left) == 0
+    assert _count(services, "SELECT count(*) FROM agent_files WHERE storage_key = :k", k=owned) == 1
+
+    def reconciled(now: datetime) -> None:
+        async def go() -> int:
+            engine = make_engine(services.settings.database_url)
+            try:
+                return await reconcile(engine, storage, now=now)
+            finally:
+                await engine.dispose()
+
+        run(go())
+
+    queued = "SELECT count(*) FROM storage_deletions WHERE key = :k"
+    reconciled(datetime.now(UTC))
+    assert _count(services, queued, k=left) == 0, "queued before ORPHAN_AGE"
+    later = datetime.now(UTC) + timedelta(days=2)
+    reconciled(later)
+    reconciled(later)
+    assert _count(services, queued, k=left) == 1, "the orphan is queued once"
+    assert _count(services, queued, k=owned) == 0, "a file a row owns was queued"
+
+
+def test_a_reply_for_a_deleted_conversation_removes_its_files_at_once(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    engine_box: list[Any] = []
+    box: dict[str, str] = {}
+
+    async def delete_conversation() -> None:  # the conversation goes while the agent works
+        async with user_tx(engine_box[0], owner) as conn:
+            await agent_sessions.delete_session(conn, UUID(box["session"]))
+
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1, before=delete_conversation)
+    box["session"] = session_id
+
+    async def scenario() -> tuple[str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        engine_box.append(engine)
+        bucket = _FakeBucket()
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id)), bucket
+        finally:
+            await engine.dispose()
+
+    outcome, bucket = run(scenario())
+    assert outcome == "resposta abandonada"
+    assert bucket.deleted == bucket.put != [], "the files of a refused reply were left"

@@ -189,6 +189,53 @@ each one into its owner's type, with the same id. The types, the admin's default
   an action that can fail (enqueue, commit, `hset`, `abandon_reply`) refunds the token on the
   failure branch (`quotas.refunding`, `refund_agent_request`): a request that did not go out consumes no quota. The
   refund is idempotent and never raises, so as not to mask the original error.
+- **Redis is never awaited inside a database transaction (holetz/eclume#719):** a request that charges the quota
+  validates and reads the effective limit (`agent_limit`) in a short transaction, charges with no connection held,
+  and saves in a second short transaction that reads the transcript and the open summaries again; the charge comes
+  first, so nothing is saved without it, and `refunding` gives it back if the save or the enqueue fails. A Redis
+  that stops answering would otherwise let ten requests take the API pool (5+5) and every other route fail after
+  30 s. `take_agent_request` and `agent_requests_used` wait at most `REDIS_TIMEOUT_S` (2 s) and a counter that
+  does not answer refuses the request with 500 `internal_error`, never lets it through; the script may have run
+  before the reply was lost, so the token is refunded (`REFUND_TIMEOUT_S`, 1 s) before the error leaves.
+  `GET /me/usage` and the admin user pages read the database figures in the transaction and the request count
+  after it (`usage_stored`, `agent_requests_used_many`: one pipeline, one limit). The agent worker's
+  `regenerate_summary` keeps its charge in its own transaction, on its own pool.
+- **A cancellation never leaves the quota wrong (holetz/eclume#719):** the request may be cancelled (the client
+  gave up, an MCP `notifications/cancelled`, an anyio cancel scope) while the take is in flight, while the save
+  runs or after it committed. `take_agent_request` and `refunding` refund through the cancellation
+  (`refund_through_cancellation`: one attempt bounded by `REFUND_TIMEOUT_S`, never cancelled by the scope that
+  cancels the caller, no database connection held) and then re-raise it. The save of a charged request runs through
+  `quotas.committing`, which lets it end under a cancellation so the answer is always known: a save that committed
+  marks the charge `saved` and a cancellation after it (the enqueue, the response) refunds nothing, because the work
+  may already be on the queue; a save that failed is refunded. An ordinary error after the save still refunds.
+  `committing` takes the enqueue (and what undoes it) too and runs it right after a committed save, with no await
+  point between them, so a cancellation during the save cannot leave a charged row queued with no job: the
+  cancellation is re-raised after the enqueue. The enqueue runs through `quotas.enqueuing` the same way: it finishes even if the client
+  disconnects, for at most `REDIS_TIMEOUT_S` (a Redis that hangs after the charge does not pin the request), so a
+  request that stays charged always has its job on the queue; if the enqueue fails or times out, the saved
+  request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
+  that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
+  refund is re-raised after it. A refund that has not reached Redis within `REFUND_TIMEOUT_S` goes on in the
+  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`), so a slow Redis
+  does not keep a charge while the answer stays bounded; the app's shutdown ends those tasks (`cancel_late_refunds`).
+  The Agent's `post_message` uses the same path: a failed or timed-out enqueue marks the answer failed
+  (`abandon_answer`, only while it is open, which frees the conversation) and refunds once; the job of a failed
+  answer is skipped by the worker (`resposta fora da fila`).
+  Accepted limits: a job that starts just before the mark still runs, finds its answer failed when it comes to write
+  and drops its result (the user was refunded); a background refund still pending when the app shuts down is lost.
+  The job writes its reply with no lock and no connection held while the files upload: the files go to the bucket
+  first, then one short transaction locks the conversation (`FOR NO KEY UPDATE`, which conflicts with the `FOR UPDATE` of its deletion, and that
+  deletion locks it before its messages, so deleting it meanwhile waits or finds it gone and never deadlocks) and writes the answer with one conditional
+  update. That update matches a running answer, or one a poll marked `agent_expired` (the work finished and the user
+  was charged, so it is delivered and its error cleared), and never one failed by `abandon_answer` (its error code is
+  `internal_error`, not `agent_expired`: stored, not timing). The files are removed at once only when the reply is known to be refused (the conversation is gone, or
+  the conditional update matched no row: nothing was committed). On any other error, timeout or cancellation, the
+  upload phase included, nothing is deleted: a commit may have landed with its reply lost, and a delivered reply keeps
+  its files. Files that no `agent_files` row owns are queued by `storage_deletions.reconcile` once past `ORPHAN_AGE`
+  (24 h); it runs weekly (Sunday 04:00) and the drain every minute, so the real delay is 24 h of age plus up to a
+  week for the next run. `FOR NO KEY UPDATE` also queues, for the length of that short transaction, another writer
+  of the same conversation row (a rename, another reply of the conversation); it does not block the foreign-key
+  checks of the file and proposal rows.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
@@ -366,14 +413,15 @@ registry.
   `actions`) **only when its arq job is gone**: the read asks Redis whether any job key
   (`arq:job:…`, which arq sets with a 24 h TTL and never renews) or in-progress key (`arq:in-progress:…`,
   held while a worker runs it) of the action exists (`agent_action:{id}` and each `:{n}` reschedule), and
-  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answer; after a timeout the same client is not asked
+  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answers, one limit for the whole check of the read
+  however many actions are stale (holetz/eclume#719); after a timeout the same client is not asked
   again for 10 s (`REDIS_COOLDOWN_S`), so reads queued for a database connection do not each wait the limit. A job still queued (the `eclume:agents` queue is
   shared and can be long, or the worker down), deferred or running keeps the action open however long it
   waited, and applies it when its turn comes. With the job gone the action fails with `action_stale`
   (a message saying part of the change may have been applied) when it had started (`running`), and with
   `action_not_started` (nothing was changed) when it is still `queued`; the web picks its text by code. The
   update is conditional on the status the read saw, so a job that starts meanwhile is never failed. If Redis
-  cannot be read or does not answer in time, nothing is failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
+  cannot be read or does not answer in time, the actions it did not confirm gone stay open (the next read decides). The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
   `queued`/`running` rows, a job in flight stops at its next target (the target's transaction rolls back)
   and never overwrites `failed`. A new request to the Agent is the way to redo it.
 - **The `agent_turn` job** (`agent_sessions.py`, `eclume:agents` queue, no retry, ceiling of 5

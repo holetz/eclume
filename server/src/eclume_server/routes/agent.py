@@ -25,6 +25,7 @@ from eclume_server.agent_files import MAX_INPUT_BYTES, MAX_INPUTS_PER_MESSAGE
 from eclume_server.agent_sessions import (
     MAX_MESSAGE,
     MAX_TITLE,
+    abandon_answer,
     add_input_file,
     create_session,
     delete_input_file,
@@ -43,7 +44,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit
 from eclume_server.problems import payload_too_large
-from eclume_server.quotas import agent_limit, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -153,12 +154,20 @@ async def post_message(session_id: UUID, body: AgentMessageCreate, principal: Re
         quota = await agent_limit(conn, principal.user_id)
     async with refunding(ctx.queue.pool, principal.user_id) as charge:
         charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
-        async with user_tx(ctx.engine, principal.user_id) as conn:
-            turn = await send_message(
-                conn, principal.user_id, session_id, body.message, body.attachments, skill=body.skill
-            )
-        await enqueue_turn(
-            ctx.queue.pool, turn.answer_id, transcripts=_transcripts(principal), scopes=_write_scopes(principal)
+
+        async def save() -> Any:  # noqa: ANN401 — the turn `send_message` returns
+            async with user_tx(ctx.engine, principal.user_id) as conn:
+                return await send_message(
+                    conn, principal.user_id, session_id, body.message, body.attachments, skill=body.skill
+                )
+
+        turn = await committing(
+            charge,
+            save,
+            lambda saved: enqueue_turn(
+                ctx.queue.pool, saved.answer_id, transcripts=_transcripts(principal), scopes=_write_scopes(principal)
+            ),
+            lambda saved: abandon_answer(ctx.engine, principal.user_id, saved.answer_id),
         )
     return {"question": turn.question, "answer": turn.answer}
 

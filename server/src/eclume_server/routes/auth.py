@@ -36,7 +36,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.health import readiness
 from eclume_server.locale import parse_accept_language
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, unauthorized
-from eclume_server.quotas import usage
+from eclume_server.quotas import agent_requests_used, usage_stored
 from eclume_server.ratelimit import (
     attempts,
     check_login,
@@ -338,7 +338,10 @@ async def accept_notice(
 async def my_usage(principal: Annotated[Principal, Depends(requires())], ctx: Ctx) -> dict[str, Any]:
     """Account usage and the effective quota (schema `Usage`)."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        return await usage(conn, ctx.queue.pool, principal.user_id)
+        stored = await usage_stored(conn, principal.user_id)
+    # After the transaction: Redis is never awaited while a database connection is held.
+    stored["usage"]["agent_requests_24h"] = await agent_requests_used(ctx.queue.pool, principal.user_id)
+    return stored
 
 
 @router.get("/me")

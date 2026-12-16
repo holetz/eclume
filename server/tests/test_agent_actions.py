@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
 
 import pytest
@@ -533,3 +533,131 @@ def test_a_job_in_flight_cannot_overwrite_a_failed_action(user: Api, services: S
 
     run(finish())
     assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"
+
+
+class _SlowRedis:
+    """A RESP server that answers `EXISTS` after `delay` s with `alive` (1 or 0), or never when `hung`."""
+
+    def __init__(self) -> None:
+        self.delay = 0.0
+        self.alive = 1
+        self.hung = False
+        self.asked = 0
+        self.port = 0
+        self._server: asyncio.Server | None = None
+
+    async def __aenter__(self) -> Self:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        assert self._server is not None
+        self._server.close()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while header := await reader.readline():
+                words = []
+                for _ in range(int(header[1:])):
+                    length = int((await reader.readline())[1:])
+                    words.append((await reader.readexactly(length + 2))[:-2])
+                if words[0].upper() == b"EXISTS":
+                    self.asked += 1
+                    await asyncio.sleep(3600 if self.hung else self.delay)
+                    writer.write(b":%d\r\n" % self.alive)
+                else:
+                    writer.write(b"+OK\r\n")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            writer.close()
+
+
+def _stale(user: Api, services: Services, extra: int) -> list[str]:
+    """One confirmed action aged past the limit with its job gone, plus `extra` copies of its row."""
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _drop_job(services, action["id"])
+    columns = [
+        name
+        for (name,) in _sql(
+            services,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'agent_actions'"
+            " AND column_name <> 'id' AND is_generated = 'NEVER'",
+        )
+    ]
+    listed = ", ".join(columns)
+    ids = [str(action["id"])]
+    for _ in range(extra):
+        copy = _sql(
+            services,
+            f"INSERT INTO agent_actions (id, {listed}) SELECT gen_random_uuid(), {listed} FROM agent_actions"  # noqa: S608
+            " WHERE id = :id RETURNING id",
+            id=action["id"],
+        )
+        ids.append(str(copy[0][0]))
+    return ids
+
+
+def _statuses(services: Services, ids: list[str]) -> set[str]:
+    rows = _sql(services, "SELECT status FROM agent_actions WHERE id = ANY(CAST(:ids AS uuid[]))", ids=ids)
+    return {row[0] for row in rows}
+
+
+def test_one_limit_covers_the_whole_check_however_many_actions_are_stale(user: Api, services: Services):
+    ids = _stale(user, services, extra=4)
+    assert len(ids) >= 5
+
+    async def check() -> float:
+        async with _SlowRedis() as slow:
+            slow.delay = 1.5  # each reply is inside the 2 s limit; together they are not
+            client = aioredis.Redis(host="127.0.0.1", port=slow.port)
+            clock = asyncio.get_running_loop().time
+            started = clock()
+
+            async def expire(conn: Any) -> None:  # noqa: ANN401
+                await agent_actions.expire_stale_actions(conn, client)  # type: ignore[arg-type]
+
+            try:
+                await asyncio.wait_for(services.sql(expire), timeout=15)
+            finally:
+                await client.aclose()
+            return clock() - started
+
+    took = run(check())
+    assert took < 3.5, f"the check took {took:.1f} s: the limit is per action, not per read"
+    assert _statuses(services, ids) == {"running"}
+
+
+def test_the_check_runs_again_after_the_pause(user: Api, services: Services, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(agent_actions, "REDIS_COOLDOWN_S", 0.5)
+    [action_id] = _stale(user, services, extra=0)
+
+    async def check() -> tuple[int, int, int]:
+        async with _SlowRedis() as slow:
+            client = aioredis.Redis(host="127.0.0.1", port=slow.port)
+
+            async def expire(conn: Any) -> None:  # noqa: ANN401
+                await agent_actions.expire_stale_actions(conn, client)  # type: ignore[arg-type]
+
+            try:
+                slow.hung, slow.alive = True, 0
+                await services.sql(expire)  # times out: nothing failed, the pause starts
+                asked_first = slow.asked
+                slow.hung = False
+                await services.sql(expire)  # inside the pause: Redis is not asked
+                asked_paused = slow.asked
+                await asyncio.sleep(0.6)
+                await services.sql(expire)  # after the pause: asked again, the job is gone
+                return asked_first, asked_paused, slow.asked
+            finally:
+                await client.aclose()
+
+    first, paused, after = run(check())
+    # Other tests leave stale actions behind, so Redis is asked once per candidate: count only the pauses.
+    assert first == 1  # the hung reply ended the check at its first question
+    assert paused == first  # inside the pause Redis is not asked
+    assert after > paused  # the check ran again after it
+    assert _statuses(services, [action_id]) == {"failed"}

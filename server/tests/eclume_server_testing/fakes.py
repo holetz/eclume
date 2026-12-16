@@ -213,6 +213,7 @@ def run_gpu(
             on_startup=_gpu_startup,
             ctx=ctx,
             max_jobs=1,
+            poll_delay=0.05,  # arq's 0.5 s would be waited in full by every transcribed recording of the suite
         )
     )
     return calls
