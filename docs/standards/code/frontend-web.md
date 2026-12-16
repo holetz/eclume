@@ -61,6 +61,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   (except the session just read) and the `eclume-resumo-rascunho:*` drafts. A 401 with the session
   open removes the queries outside `['admin']` and clears `['me']`, without deleting drafts: the same
   account that comes back finds them again. `useLogout` uses the same removal.
+  Each of those removals also ends the **session epoch** (`endAccountEpoch`, `api/client.ts`): the client stamps every
+  non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
+  ended, before any mutation's `onSuccess` writes it to the cache or a late 401 reaches the login guard. That is why a
+  new mutation needs no account check of its own, as long as it reaches the API through `api`
+  (`app/accountEpoch.test.tsx` fails on any other `fetch` for a mutation). A read of `['me']` refused this way is made
+  again. The admin panel is outside it.
 
 ## Generated Markdown and CSP
 
@@ -333,7 +339,7 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   (`app/polling.ts`, `pollWhile(estáEsperando, inicial)`): the initial interval (2–3 s) in the
   first 2 min of waiting, then doubling every minute up to 30 s. A transient failure (network or 5xx, as in a server
   restart) never stops the wait: the pace goes on until a read succeeds, including a first load that failed with no data
-  yet, and the screen keeps reading as in progress, with the content already loaded kept (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one. It applies to recording, summary,
+  yet, and the screen keeps reading as in progress, with the content already loaded kept (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one, and so does the read that ends a failure streak of at least 90 s (`OUTAGE_MS`); one or two failed reads among successes keep the pace. It applies to recording, summary,
   recording chat, base chat, preview and link code. Three reads have their own
   rhythm (holetz/eclume#153), all with exponential backoff (`backoffDelay`, `app/polling.ts`):
   the **library** (period and list) keeps `pollDelay` (3 s at the start, up to 30 s), but with a
