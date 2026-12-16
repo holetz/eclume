@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { errorMessage } from '../api/problem'
 import { NoticePage } from '../features/auth/NoticePage'
-import { enterAccount, switchAccount } from './accountScope'
+import { enterAccount, switchAccount, takeSwitchNotice } from './accountScope'
 import { AppShell } from './AppShell'
 import styles from './RequireSession.module.css'
 import { ME_KEY, useLogout, useMe } from './session'
@@ -51,10 +51,12 @@ export function RequireSession() {
       last.current !== null && last.current !== userId
         ? (switchAccount(queryClient, userId, ME_KEY), true)
         : enterAccount(queryClient, userId, ME_KEY)
+    // A change made on the sign-in, sign-up or reset page, before this shell existed, is told here too.
+    const told = takeSwitchNotice() || changed
     last.current = userId
     // The shell mounts again for this account only after the clear above has run.
     queueMicrotask(() => {
-      if (changed) setSwitched(true)
+      if (told) setSwitched(true)
       setScoped(userId)
     })
   }, [queryClient, userId])

@@ -14,10 +14,24 @@ const DRAFT_PREFIX = 'eclume-resumo-rascunho:'
 export function clearUserQueries(client: QueryClient, keep?: QueryKey): void {
   // What the requests in flight answer later belongs to the session that is ending here.
   endAccountEpoch()
+  // A save that waits for the network (paused) would go out when it returns, as whoever the cookie is by then: the
+  // mutation cache drops them with the rest of the account's data.
+  client.getMutationCache().clear()
   const kept = keep && JSON.stringify(keep)
   client.removeQueries({
     predicate: (query) => query.queryKey[0] !== 'admin' && JSON.stringify(query.queryKey) !== kept,
   })
+}
+
+// An account change that happened while no shell was mounted (the sign-in form, the sign-up, the reset) is told to the
+// shell that mounts next: it shows the notice once.
+let switchNotice = false
+
+/** Whether an account change is waiting to be told to the person; reading it clears it. */
+export function takeSwitchNotice(): boolean {
+  const pending = switchNotice
+  switchNotice = false
+  return pending
 }
 
 /** Clears what belonged to the previous account: the user cache (except `sessionKey`), the epoch and the tab's drafts. */
@@ -52,5 +66,6 @@ export function enterAccount(client: QueryClient, userId: string, sessionKey: Qu
   }
   if (previous === null || previous === userId) return false
   switchAccount(client, userId, sessionKey)
+  switchNotice = true
   return true
 }
