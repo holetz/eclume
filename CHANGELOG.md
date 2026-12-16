@@ -79,6 +79,7 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Splitting a recording: when the connection drops after the swap commit and its reply is lost, the worker no longer deletes the audio of the two parts (the only remaining copy of the meeting). It reads the split's stored state first: `done` keeps the parts, an unreadable state leaves them for the storage reconciliation, and a failure before the commit still deletes them and keeps the original (#698).
 - Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
   window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
   original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
