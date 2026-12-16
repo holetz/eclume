@@ -23,14 +23,14 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.fields import builtin_fields, field_json, get_field, recording_values, set_value, validate_value
 from eclume_server.markers import list_markers, marker_json
-from eclume_server.operations import regenerate_summary
+from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_position, encode_position
 from eclume_server.problems import ApiProblemError
-from eclume_server.quotas import charge_agent, refunding
+from eclume_server.quotas import agent_limit, refunding, take_agent_request
 from eclume_server.recordings import Library, delete_recording_of, get_visible, list_library, render
 from eclume_server.search import SearchFilters, search
 from eclume_server.summaries import edit_current, recording_transcript, summary_json, summary_state
-from eclume_server.summary_chat import open_request
+from eclume_server.summary_chat import ensure_not_busy, open_request
 from eclume_server.transcripts import load_speakers, load_transcript, speaker_json, transcript_text_window
 
 if TYPE_CHECKING:
@@ -327,6 +327,36 @@ def _read_tools(server: MCPServer) -> None:
         return summary_view(recording_id, state)
 
 
+async def _request_summary(
+    app: AppContext, principal: Principal, recording_id: str, rid: UUID, request: str
+) -> dict[str, Any]:
+    """Ask for a summary (`request` empty) or an adjustment chat; the quota is charged between two short transactions.
+
+    Never inside one: a Redis that stops answering must not hold the API's database connections. The charge
+    comes first, so nothing is saved without it, and `refunding` gives it back if the save or the enqueue fails.
+    """
+    async with user_tx(app.engine, principal.user_id) as conn:
+        if request:
+            await ensure_not_busy(conn, await recording_transcript(conn, rid))
+            plan, quota = None, await agent_limit(conn, principal.user_id)
+        else:
+            # The same operation the Agent uses to regenerate summaries in bulk.
+            plan = await prepare_regeneration(conn, principal.user_id, rid)
+            quota = plan.quota
+    async with refunding(app.queue.pool, principal.user_id) as charge:
+        charge.token = await take_agent_request(app.queue.pool, principal.user_id, quota)
+        async with user_tx(app.engine, principal.user_id) as conn:
+            if plan is None:
+                _, reply = await open_request(conn, await recording_transcript(conn, rid), request, principal.user_id)
+            else:
+                summary_id = await create_regeneration(conn, principal.user_id, rid, plan)
+        if plan is None:
+            await app.queue.enqueue_summary_chat(reply["id"])
+            return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}
+        await app.queue.enqueue_summarize(summary_id)
+        return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
+
+
 def _write_tools(server: MCPServer) -> None:
     @server.tool(
         annotations=WRITE,
@@ -367,23 +397,9 @@ def _write_tools(server: MCPServer) -> None:
         principal = need(ctx, "summaries:read", "summaries:write")
         app = app_of(ctx)
         rid = uuid_of(recording_id)
+        request = (instruction or "").strip()
         with as_tool_error():
-            async with refunding(app.queue.pool, principal.user_id) as charge:
-                async with user_tx(app.engine, principal.user_id) as conn:
-                    transcript = await recording_transcript(conn, rid)
-                    if instruction and instruction.strip():
-                        _, reply = await open_request(conn, transcript, instruction.strip(), principal.user_id)
-                        charge.token = await charge_agent(conn, app.queue.pool, principal.user_id)
-                    else:
-                        # The same operation the Agent uses to regenerate summaries in bulk.
-                        summary_id, charge.token = await regenerate_summary(
-                            conn, app.queue.pool, principal.user_id, rid
-                        )
-                if instruction and instruction.strip():
-                    await app.queue.enqueue_summary_chat(reply["id"])
-                    return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}
-                await app.queue.enqueue_summarize(summary_id)
-                return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
+            return await _request_summary(app, principal, recording_id, rid, request)
 
     @server.tool(
         annotations=IDEMPOTENT,

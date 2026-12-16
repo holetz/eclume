@@ -100,8 +100,8 @@ def chat_message_json(row: Row) -> dict[str, Any]:
 # --- the request (API, under the owner's RLS) ----------------------------------------------------
 
 
-async def open_request(conn: AsyncConnection, transcript: Row, message: str, user_id: UUID) -> tuple[Row, Row]:
-    """Writes the request and the open reply; with a request already open, 409 `chat_busy`."""
+async def ensure_not_busy(conn: AsyncConnection, transcript: Row) -> None:
+    """With a request already open on the recording, 409 `chat_busy`."""
     m = t.summary_chat_messages.c
     busy = await conn.execute(
         select(m.id).where(
@@ -110,6 +110,11 @@ async def open_request(conn: AsyncConnection, transcript: Row, message: str, use
     )
     if busy.first() is not None:
         raise conflict("An adjustment request is already in progress on this recording.", code=CHAT_BUSY)
+
+
+async def open_request(conn: AsyncConnection, transcript: Row, message: str, user_id: UUID) -> tuple[Row, Row]:
+    """Writes the request and the open reply; with a request already open, 409 `chat_busy`."""
+    await ensure_not_busy(conn, transcript)
     current = await current_version(conn, transcript["id"])
     # `clock_timestamp()`: the request and the reply are born in the same transaction and need an order.
     base = {

@@ -12,15 +12,21 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
 from arq.connections import ArqRedis, RedisSettings, create_pool
+from sqlalchemy import text
 
 from eclume_server.db import session
-from eclume_server.problems import ApiProblemError
+from eclume_server.dictation import rewrite
+from eclume_server.problems import ApiProblemError, not_found
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
+from eclume_server_testing.api import override_quotas
+from eclume_server_testing.fakes import transcribed
+from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -196,3 +202,197 @@ def test_take_and_refund_against_a_silent_redis_end_in_bounded_time(client: Test
         taken, refunded = client.portal.call(asyncio.wait_for, work(redis), 20)  # type: ignore[attr-defined]
     assert taken < 5
     assert refunded < 3
+
+
+# --- the paths that charge the agent quota --------------------------------------------------------
+
+CLAUDE = {"name": "Claude (servidor)", "kind": "claude-cli", "model": "sonnet"}
+ALL = ("recordings:read", "transcripts:read", "summaries:read", "summaries:write", "recordings:write")
+
+
+@dataclass
+class _Account:
+    api: Api
+    token: str
+    recording_id: str
+    transcript_id: str
+
+
+@pytest.fixture
+def transcribed_account(
+    admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+) -> _Account:
+    """A user with a transcribed recording on a platform that has a summary provider."""
+    assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
+    api = as_user(make_user())
+    recording = transcribed(api, services.settings)
+
+    async def transcript_of(conn: Any) -> str:  # noqa: ANN401
+        query = text("SELECT id FROM transcripts WHERE recording_id = :r")
+        return str((await conn.execute(query, {"r": recording["id"]})).scalar_one())
+
+    token = api.pat(*ALL).token
+    return _Account(api, token, recording["id"], run(services.sql(transcript_of)))
+
+
+def _count(services: Services, query: str, **params: str) -> int:
+    async def scalar(conn: Any) -> int:  # noqa: ANN401
+        return int((await conn.execute(text(query), params)).scalar_one())
+
+    return int(run(services.sql(scalar)))
+
+
+def _summaries(services: Services, account: _Account) -> int:
+    return _count(services, "SELECT count(*) FROM summaries WHERE transcript_id = :t", t=account.transcript_id)
+
+
+def _chat_messages(services: Services, account: _Account) -> int:
+    return _count(
+        services, "SELECT count(*) FROM summary_chat_messages WHERE recording_id = :r", r=account.recording_id
+    )
+
+
+def _charged(api: Api) -> int:
+    return int(api.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"])
+
+
+def _mcp(client: TestClient, account: _Account, **arguments: Any) -> dict[str, Any]:  # noqa: ANN401
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "request_summary", "arguments": {"recording_id": account.recording_id, **arguments}},
+    }
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {account.token}"}
+    client.cookies.clear()
+    response = client.post("/mcp", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]  # type: ignore[no-any-return]
+
+
+def test_summary_post_against_a_hung_redis_holds_no_connection_saves_nothing_and_charges_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services
+):
+    account = transcribed_account
+    before = _summaries(services, account)
+    url = f"/api/v1/transcripts/{account.transcript_id}/summaries"
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: account.api.post(url, json={}))
+    assert all(_is_counter_error(r) for r in results), [(r.status_code, r.text[:80]) for r in results]
+    assert _summaries(services, account) == before, "a summary was saved without its charge"
+    assert _charged(account.api) == 0
+
+
+def test_summary_chat_post_against_a_hung_redis_holds_no_connection_saves_nothing_and_charges_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services
+):
+    account = transcribed_account
+    before = _chat_messages(services, account)
+    url = f"/api/v1/recordings/{account.recording_id}/summary/chat"
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: account.api.post(url, json={"message": "Mais curto."}))
+    assert all(_is_counter_error(r) for r in results), [(r.status_code, r.text[:80]) for r in results]
+    assert _chat_messages(services, account) == before, "a request was saved without its charge"
+    assert _charged(account.api) == 0
+
+
+@pytest.mark.parametrize("arguments", [{}, {"instruction": "Mais curto."}], ids=["generate", "chat"])
+def test_the_mcp_summary_tool_against_a_hung_redis_holds_no_connection_and_saves_nothing(
+    client: TestClient, transcribed_account: _Account, services: Services, arguments: dict[str, str]
+):
+    account = transcribed_account
+    before = (_summaries(services, account), _chat_messages(services, account))
+    with hung_redis(client):
+        results = _run_hung(client, account.api, lambda: _mcp(client, account, **arguments))
+    assert all(r["isError"] is True for r in results), results[:2]
+    assert (_summaries(services, account), _chat_messages(services, account)) == before
+    assert _charged(account.api) == 0
+
+
+def test_the_dictation_rewrite_against_a_hung_redis_holds_no_connection_and_charges_nothing(
+    client: TestClient, admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    # The route's own rate limiter also awaits Redis (before any transaction, holding no connection), so the
+    # rewrite is called as the route does, past that dependency.
+    assert admin.post("/api/v1/admin/agent-providers", json={**CLAUDE, "used_for": ["dictation"]}).status_code == 201
+    account = make_user()
+    api = as_user(account)
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+
+    async def probe() -> None:
+        async with session.system_tx(ctx.engine) as conn:
+            await conn.execute(text("SELECT 1"))
+
+    async def go() -> list[BaseException | None]:
+        calls = [asyncio.ensure_future(rewrite(ctx, account.user_id, "Mais formal.", "oi")) for _ in range(CALLS)]
+        try:
+            await asyncio.sleep(0.5)  # let them reach Redis
+            await asyncio.wait_for(probe(), timeout=ANSWERS_IN_S)  # the pool still serves others
+            _, pending = await asyncio.wait(calls, timeout=8)
+            assert not pending, f"{len(pending)} rewrites still hung after 8 s"
+            return [call.exception() for call in calls]
+        finally:
+            for call in calls:
+                call.cancel()
+
+    with hung_redis(client):
+        errors = client.portal.call(go)  # type: ignore[attr-defined]
+    assert all(isinstance(e, ApiProblemError) and e.code == "internal_error" for e in errors), errors[:2]
+    assert _checked_out(client) == 0
+    assert _charged(api) == 0
+
+
+# --- the quota stays right with Redis up ----------------------------------------------------------
+
+
+def test_one_summary_request_is_charged_once_and_saved_once(transcribed_account: _Account, services: Services):
+    account = transcribed_account
+    before = _summaries(services, account)
+    response = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert response.status_code == 202, response.text
+    assert _summaries(services, account) == before + 1
+    assert _charged(account.api) == 1
+
+
+def test_a_summary_over_the_quota_is_refused_unsaved_and_not_charged(transcribed_account: _Account, services: Services):
+    account = transcribed_account
+    override_quotas(services, account.api, {"agent_requests_24h": 0})
+    before = _summaries(services, account)
+    refused = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert (refused.status_code, refused.json()["quota"]) == (403, "agent_requests_24h")
+    assert _summaries(services, account) == before
+    assert _charged(account.api) == 0
+
+
+def test_a_summary_that_cannot_be_saved_after_the_charge_gets_the_charge_back(
+    transcribed_account: _Account, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    account = transcribed_account
+    before = _summaries(services, account)
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        raise not_found("the transcript went away")
+
+    monkeypatch.setattr("eclume_server.routes.summaries.create_summary", broken)
+    failed = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+    assert failed.status_code == 404
+    assert _summaries(services, account) == before
+    assert _charged(account.api) == 0, "charged without being saved"
+
+
+def test_a_refused_chat_request_is_not_charged_and_the_accepted_one_once(transcribed_account: _Account):
+    account = transcribed_account
+    url = f"/api/v1/recordings/{account.recording_id}/summary/chat"
+    assert account.api.post(url, json={"message": "Mais curto."}).status_code == 202
+    assert _charged(account.api) == 1
+    busy = account.api.post(url, json={"message": "De novo."})
+    assert (busy.status_code, busy.json()["code"]) == (409, "chat_busy")
+    assert _charged(account.api) == 1
+
+
+def test_the_mcp_tool_charges_each_request_once(client: TestClient, transcribed_account: _Account):
+    account = transcribed_account
+    assert _mcp(client, account)["isError"] is False
+    assert _charged(account.api) == 1
+    assert _mcp(client, account, instruction="Mais curto.")["isError"] is False
+    assert _charged(account.api) == 2
