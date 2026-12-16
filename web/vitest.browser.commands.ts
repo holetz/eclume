@@ -68,7 +68,7 @@ export const reloadFailedHelpDrawer: BrowserCommand<[], HelpReloadResult> = asyn
       void dialog.dismiss()
     })
     await page.goto(`${origin}/src/app/helpDrawerHarness.html`)
-    const composer = page.getByRole('textbox', { name: 'Composer' })
+    const composer = page.locator('textarea')
     await composer.click()
     await page.keyboard.type('draft that must survive')
     await page.evaluate('window.eclumeSurvived = true')

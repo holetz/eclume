@@ -9,7 +9,7 @@ import { createMemoryRouter } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppShell } from './AppShell'
-import { reloadAsking, watchChunkReload } from './chunkReload'
+import { askBeforeLeavingWhileTyped, watchChunkReload } from './chunkReload'
 import { createQueryClient } from './queryClient'
 import { RootError } from './RouteError'
 import { useImportContext } from '../features/import/importContext'
@@ -265,28 +265,23 @@ describe('text typed in any field', () => {
 })
 
 describe('the help drawer Reload button', () => {
-  it('asks with the browser prompt while text is typed, and not otherwise', async () => {
-    render(
-      <>
-        <textarea aria-label="Composer" />
-      </>,
-    )
+  it('asks with the browser prompt only while its listener is on the page and text is typed', async () => {
+    render(<textarea aria-label="Composer" />)
     const user = userEvent.setup()
-    // The page reload itself is not implemented in jsdom: the prompt is what is observed.
-    const reload = vi.fn()
     const leave = () => {
       const event = new Event('beforeunload', { cancelable: true })
       window.dispatchEvent(event)
       return event.defaultPrevented
     }
-    reloadAsking(reload)
+    // Registered when the error is shown, before any click.
+    const stop = askBeforeLeavingWhileTyped()
     expect(leave()).toBe(false)
-    expect(reload).toHaveBeenCalledTimes(1)
 
     await user.type(screen.getByRole('textbox'), 'draft')
-    reloadAsking(reload)
     expect(leave()).toBe(true)
-    // It asked once, for that reload only: closing the tab later asks nothing new.
+
+    // Removed when the error leaves: closing the tab afterwards asks nothing new.
+    stop()
     expect(leave()).toBe(false)
   })
 })

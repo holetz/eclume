@@ -10,7 +10,7 @@ watchChunkReload()
 void startI18n('pt-BR').then(() => {
   createRoot(document.getElementById('root')!).render(
     <MemoryRouter>
-      <textarea aria-label="Composer" />
+      <textarea />
       <HelpDrawer pageKey={null} onClose={() => {}} />
     </MemoryRouter>,
   )
