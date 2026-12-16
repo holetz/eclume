@@ -87,6 +87,12 @@ v1) has its own line and each entry cites it.
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
   connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
   database connections (#712).
+- A Redis that stops answering no longer lets a few requests take the API's whole database pool: the agent quota is
+  charged between two short transactions instead of inside one (summaries, summary chat, the MCP `request_summary`
+  tool and the dictation rewrite), every wait on the quota counter is bounded (a counter that does not answer refuses
+  the request with `internal_error`, never lets it through, and the quota is refunded), `GET /me/usage` and the admin
+  user pages read the request count after the transaction, and the Agent's stale-action check has one time limit for the
+  whole read however many actions are stale (#719).
 - Splitting a recording: when the account is deleted while a split is running and the split then fails, the parts it
   already uploaded are deleted at once instead of staying in the bucket until the weekly reconciliation; a split
   whose state could not be read still keeps them (#710).
