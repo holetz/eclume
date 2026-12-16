@@ -65,7 +65,7 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
   ended, before any mutation's `onSuccess` writes it to the cache or a late 401 reaches the login guard. That is why a
   new mutation needs no account check of its own, as long as it reaches the API through `api`
-  (`app/accountEpoch.test.tsx` fails on any other `fetch` for a mutation). A read of `['me']` refused this way is made
+  (`app/accountEpoch.test.tsx` fails when another source file calls `fetch` directly). A read of `['me']` refused this way is made
   again. The admin panel is outside it.
 
 ## Generated Markdown and CSP
