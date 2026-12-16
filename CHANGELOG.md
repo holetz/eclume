@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Recording page and agenda types: the leave dialog now says that every unsaved text (the segment correction and the
+  summary edit) will be lost when more than one is pending, instead of naming only the first; inserting a title
+  placeholder over itself no longer scrambles where the next typed characters land (#699).
 - Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
   window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
   original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
