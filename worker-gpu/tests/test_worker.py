@@ -114,6 +114,26 @@ def test_idle_recycle_is_on_and_turns_off_through_the_environment():
     assert WorkerConfig.from_env({"ECLUME_RECYCLE_ON_IDLE": "0"}).recycle_on_idle is False
 
 
+class _Redis:
+    def __init__(self) -> None:
+        self.jobs: list[tuple[str, tuple, str | None]] = []
+
+    async def enqueue_job(self, name: str, *args: object, _queue_name: str | None = None, **_kwargs: object) -> None:
+        self.jobs.append((name, args, _queue_name))
+
+
+def _patch_startup(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
+    async def forever(*_args: object, **_kwargs: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "CONFIG", WorkerConfig(work_dir=work))
+    monkeypatch.setattr(worker.ArtifactStore, "from_config", staticmethod(lambda _config: object()))
+    monkeypatch.setattr(worker, "EngineRegistry", lambda _config: object())
+    monkeypatch.setattr(worker, "idle_unloader", forever)
+    monkeypatch.setattr(worker, "heartbeat_loop", forever)
+    monkeypatch.setattr(worker, "serve_dictations", forever)
+
+
 def test_startup_sweeps_the_job_directories_a_dead_process_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     work = tmp_path / "work"
     leftover = work / "01928f3a-1c00-7a00-8000-000000000401-abc123xy"
@@ -131,7 +151,8 @@ def test_startup_sweeps_the_job_directories_a_dead_process_left(tmp_path: Path, 
     monkeypatch.setattr(worker, "idle_unloader", forever)
     monkeypatch.setattr(worker, "heartbeat_loop", forever)
     monkeypatch.setattr(worker, "serve_dictations", forever)
-    ctx: dict = {"redis": object()}
+    redis = _Redis()
+    ctx: dict = {"redis": redis}
 
     async def run() -> None:
         await worker.startup(ctx)
@@ -141,6 +162,51 @@ def test_startup_sweeps_the_job_directories_a_dead_process_left(tmp_path: Path, 
     asyncio.run(run())
     assert not leftover.exists()
     assert bystander.read_text() == "not a job directory"
+    # A killed job sent no message: the server learns of it now and queues what it uploaded if the recording is gone.
+    assert redis.jobs == [("transcription_cancelled", ("01928f3a-1c00-7a00-8000-000000000401",), "eclume:default")]
+
+
+def test_startup_tells_the_server_once_per_recording_and_never_for_a_dictation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    rid = "01928f3a-1c00-7a00-8000-000000000402"
+    for name in (f"{rid}-aaaaaaaa", f"{rid}-bbbbbbbb", "eclume-dictation-cccccccc"):
+        (work / name).mkdir(parents=True)
+    redis = _Redis()
+    ctx: dict = {"redis": redis}
+    _patch_startup(monkeypatch, work)
+
+    async def run() -> None:
+        await worker.startup(ctx)
+        for name in ("idle_task", "heartbeat_task", "dictation_task"):
+            ctx[name].cancel()
+
+    asyncio.run(run())
+    assert redis.jobs == [("transcription_cancelled", (rid,), "eclume:default")]
+
+
+def test_startup_goes_on_when_the_message_for_a_dead_job_cannot_be_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    (work / "01928f3a-1c00-7a00-8000-000000000403-aaaaaaaa").mkdir(parents=True)
+    redis = _Redis()
+
+    async def broken(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("redis down")
+
+    redis.enqueue_job = broken
+    ctx: dict = {"redis": redis}
+    _patch_startup(monkeypatch, work)
+
+    async def run() -> None:
+        await worker.startup(ctx)
+        for name in ("idle_task", "heartbeat_task", "dictation_task"):
+            ctx[name].cancel()
+
+    asyncio.run(run())
+    assert "engines" in ctx
 
 
 def test_startup_goes_on_when_the_sweep_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

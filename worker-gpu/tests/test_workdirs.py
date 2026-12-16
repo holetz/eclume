@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from eclume_worker.workdirs import claim_workdir, sweep_orphans
+from eclume_worker.workdirs import claim_workdir, recording_of, sweep_orphans
 
 
 def test_a_claimed_directory_survives_the_sweep_and_goes_when_released(tmp_path: Path):
@@ -109,3 +109,10 @@ def test_the_sweep_keeps_names_that_only_look_like_a_job_directory(tmp_path: Pat
         path.mkdir()
     assert sweep_orphans(tmp_path) == []
     assert all(path.is_dir() for path in kept)
+
+
+def test_the_recording_of_a_job_directory_is_the_uuid_in_its_name(tmp_path: Path):
+    rid = "01928f3a-1c00-7a00-8000-000000000401"
+    assert recording_of(tmp_path / f"{rid}-abc123xy") == rid
+    assert recording_of(tmp_path / "eclume-dictation-abc123xy") is None
+    assert recording_of(tmp_path / "original") is None
