@@ -83,9 +83,20 @@ v1) has its own line and each entry cites it.
   summaries, internal error, expired, never started and nothing changed) and gives a generic text for a code it does not know, instead of the server's
   raw message; the recording and summary screens keep the content already loaded through a server outage, and a first
   load that fails with a 5xx recovers by itself at the growing pace (#706).
+- GPU worker startup sweep: one unreadable directory in a shared `ECLUME_WORK_DIR` no longer stops the sweep of the
+  job directories after it, and `<uuid>-original` and `<uuid>-metadata` are no longer taken for job directories and
+  removed (#700).
+- Recording page and agenda types: the leave dialog now says that every unsaved text (the segment correction and the
+  summary edit) will be lost when more than one is pending, instead of naming only the first; inserting a title
+  placeholder over itself no longer scrambles where the next typed characters land (#699).
+- Splitting a recording: when the connection drops after the swap commit and its reply is lost, the worker no longer deletes the audio of the two parts (the only remaining copy of the meeting). It reads the split's stored state first: `done` keeps the parts, an unreadable state leaves them for the storage reconciliation, and a failure before the commit still deletes them and keeps the original (#698).
 - Agent: a confirmed action whose job was lost (a failed enqueue or a worker that died for good) no longer stays
   "queued" or "running" forever; after 100 minutes it reads as failed, and the card says the change may have been partly
   applied. A late job never applies the change or overwrites that result (#686).
+- Agent: a confirmed action that is still waiting in the queue (a long queue or a worker outage) or running is no
+  longer failed after 100 minutes: it fails only when its job is gone, and runs when its turn comes. An action that
+  never started fails with its own code, `action_not_started`, saying nothing was changed instead of claiming part was applied; if Redis cannot be read, nothing is
+  failed (#705).
 - Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
   restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
   answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the

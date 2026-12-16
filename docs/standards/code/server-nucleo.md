@@ -493,7 +493,10 @@ meetings recorded back to back or a recording left running; contract in
   `asyncio.CancelledError` (not an `Exception`), which `run_split` catches to fail the split with
   `storage_failed` and delete the parts, shielded from a second cancellation, before re-raising it.
   Only a split still `running` is failed, so a cancellation that lands after the swap commit never
-  deletes the parts of a split already `done`. A worker killed outright runs no handler; the
+  deletes the parts of a split already `done`. The same holds for any other failure: `run_split`
+  fails the split only while it is `running`, reads the stored state when the commit's outcome is
+  unknown (a lost reply) and deletes nothing if the split is `done` or the state cannot be read;
+  the parts then stay for the storage reconciliation. A worker killed outright runs no handler; the
   30-minute stale rule of the request is the backstop: it applies to any request, at the same
   point or another, so a stale open split is failed and replaced by a new, enqueued one, while a
   fresh one at the same point is returned unchanged (200, never enqueued a second time, so it

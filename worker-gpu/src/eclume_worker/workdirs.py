@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 CLAIM_LOCK = ".claim.lock"
 MARKER = ".eclume-workdir"
 # Directories made before the marker: `<recording uuid>-<mkdtemp suffix>` and `eclume-dictation-<suffix>`.
+# `original` and `metadata` are 8 characters too: other data a shared `work_dir` holds, never a suffix.
 _LEGACY_NAME = re.compile(
-    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-|eclume-dictation-)[A-Za-z0-9_]{8}$"
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-|eclume-dictation-)(?!original$|metadata$)[a-z0-9_]{8}$"
 )
 
 
@@ -88,11 +89,12 @@ def sweep_orphans(root: Path) -> list[Path]:
     removed: list[Path] = []
     with _claim_lock(root):
         for entry in sorted(root.iterdir()):
-            if entry.is_symlink() or not entry.is_dir() or not _is_ours(entry):
-                continue
             try:
+                if entry.is_symlink() or not entry.is_dir() or not _is_ours(entry):
+                    continue
                 fd = os.open(entry, os.O_RDONLY | os.O_DIRECTORY)
-            except OSError:
+            except OSError as error:
+                logger.warning("skipped %s in the work directory sweep: %s", entry.name, error)
                 continue
             try:
                 try:
