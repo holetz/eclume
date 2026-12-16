@@ -17,7 +17,7 @@ const TITLE = 'Alinhamento do programa de lideranças'
 const FIX_SECOND = 'Corrigir a fala de Locutor 2 em 00:00:12'
 
 /** The answers of one read, in order; the last one repeats. */
-function sequence<T>(...answers: Array<() => T>) {
+function sequence(...answers: Array<() => unknown>) {
   let reads = 0
   return () => answers[Math.min(reads++, answers.length - 1)]()
 }
