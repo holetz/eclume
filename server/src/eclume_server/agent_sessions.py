@@ -618,7 +618,7 @@ async def _answer(
     result = await run_agent(provider, context, SessionEnv(engine, owner_id, session_id))
     rendered = [await asyncio.to_thread(render_output, item.name, item.format, item.content) for item in result.files]
     # The files go to the bucket first, with no transaction open: no lock and no connection is held while the
-    # network works. A reply that is then refused (below) removes them again.
+    # network works.
     files = [(uuid4(), item) for item in rendered]
     uploaded: list[str] = []
     try:
@@ -628,11 +628,14 @@ async def _answer(
             uploaded.append(key)
         async with user_tx(engine, owner_id) as conn:
             await _deliver(conn, owner_id, answer, files, result)
-    except BaseException:
-        # A reply refused or lost: its files have no row. Removed now; `storage_deletions.reconcile` is the
-        # backstop (it queues what lies under `users/` with no row for more than `ORPHAN_AGE`).
+    except _Abandoned:
+        # The one case that is known: the reply was refused (the conversation is gone, or the answer was failed and
+        # refunded) and nothing was committed, so its files belong to nobody and go now.
         await _discard(storage, uploaded)
         raise
+    # Any other error, timeout or cancellation (the upload included) leaves the files where they are: a commit may
+    # have landed with its reply lost, and a delivered reply must keep its files. If no row owns them,
+    # `storage_deletions.reconcile` queues them once past `ORPHAN_AGE` (24 h), at its weekly run (Sunday 04:00).
 
 
 async def _discard(storage: Storage, keys: list[str]) -> None:
@@ -647,14 +650,16 @@ async def _discard(storage: Storage, keys: list[str]) -> None:
 async def _deliver(conn: AsyncConnection, owner_id: UUID, answer: Row, files: list[Any], result: Any) -> None:  # noqa: ANN401
     """Writes the finished answer in one short transaction, and refuses it if the request was refunded.
 
-    The conversation is locked first (`FOR KEY SHARE`, the order of its deletion, which locks it before its
-    messages), so deleting it meanwhile waits or finds it gone, never deadlocks. The answer is then written by a
+    The conversation is locked first (`FOR NO KEY UPDATE`, which conflicts with the `FOR UPDATE` of its deletion, and
+    that deletion locks it before its messages), so deleting it meanwhile waits or finds it gone, never deadlocks. The answer is then written by a
     single conditional update: it matches a running answer, or one that a poll marked `agent_expired` (the work
     finished, the user was charged: it is delivered), and never one failed by `abandon_answer` (its enqueue failed
     and the quota was refunded), which `_Abandoned` drops.
     """
     message_id, session_id = answer["id"], answer["session_id"]
-    alive = await conn.execute(select(S.id).where(S.id == session_id).with_for_update(key_share=True))
+    alive = await conn.execute(
+        select(S.id).where(S.id == session_id).with_for_update(key_share=True)
+    )  # FOR NO KEY UPDATE
     if alive.first() is None:
         raise _Abandoned  # the conversation was deleted meanwhile
     delivered = await conn.execute(

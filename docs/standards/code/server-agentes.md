@@ -224,12 +224,16 @@ each one into its owner's type, with the same id. The types, the admin's default
   Accepted limits: a job that starts just before the mark still runs, finds its answer failed when it comes to write
   and drops its result (the user was refunded); a background refund still pending when the app shuts down is lost.
   The job writes its reply with no lock and no connection held while the files upload: the files go to the bucket
-  first, then one short transaction locks the conversation (`FOR KEY SHARE`, the order its deletion takes, so
-  deleting it meanwhile waits or finds it gone and never deadlocks) and writes the answer with one conditional
+  first, then one short transaction locks the conversation (`FOR NO KEY UPDATE`, which conflicts with the `FOR UPDATE` of its deletion, and that
+  deletion locks it before its messages, so deleting it meanwhile waits or finds it gone and never deadlocks) and writes the answer with one conditional
   update. That update matches a running answer, or one a poll marked `agent_expired` (the work finished and the user
   was charged, so it is delivered and its error cleared), and never one failed by `abandon_answer` (its error code is
-  `internal_error`, not `agent_expired`: stored, not timing). A refused reply removes the files it uploaded; if that
-  fails, `storage_deletions.reconcile` queues them (no `agent_files` row owns them) after `ORPHAN_AGE`.
+  `internal_error`, not `agent_expired`: stored, not timing). The files are removed at once only when the reply is known to be refused (the conversation is gone, or
+  the conditional update matched no row: nothing was committed). On any other error, timeout or cancellation, the
+  upload phase included, nothing is deleted: a commit may have landed with its reply lost, and a delivered reply keeps
+  its files. Files that no `agent_files` row owns are queued by `storage_deletions.reconcile` once past `ORPHAN_AGE`
+  (24 h); it runs weekly (Sunday 04:00) and the drain every minute, so the real delay is 24 h of age plus up to a
+  week for the next run.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.

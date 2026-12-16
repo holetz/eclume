@@ -1119,3 +1119,162 @@ def test_deleting_the_conversation_while_its_reply_is_written_does_not_deadlock(
     assert errors == [], f"the delete failed: {errors}"
     assert outcome == "done", outcome
     assert _count(services, "SELECT count(*) FROM agent_sessions WHERE id = :s", s=session_id) == 0
+
+
+def _lost_commit_reply(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """The reply's transaction commits, then `error` is raised as if the commit's answer never came back."""
+    from contextlib import asynccontextmanager  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+
+    real_tx, real_deliver = agent_sessions.user_tx, agent_sessions._deliver  # noqa: SLF001
+    delivering: list[bool] = []
+
+    async def deliver(*args: Any) -> None:  # noqa: ANN401
+        delivering.append(True)
+        await real_deliver(*args)
+
+    @asynccontextmanager
+    async def tx(engine: Any, owner: UUID) -> Any:  # noqa: ANN401
+        async with real_tx(engine, owner) as conn:
+            yield conn
+        if delivering:
+            delivering.clear()
+            raise error
+
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+    monkeypatch.setattr(agent_sessions, "user_tx", tx)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), asyncio.CancelledError(), ConnectionError("reset")], ids=type)
+def test_a_delivered_reply_keeps_its_files_when_its_commit_lands_and_the_reply_is_lost(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch, error: BaseException
+):
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1)
+    _lost_commit_reply(monkeypatch, error)
+
+    async def scenario() -> tuple[str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        bucket = _FakeBucket()
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+            try:
+                return str(await agent_sessions.run_agent_turn_job(ctx, answer_id)), bucket
+            except asyncio.CancelledError:
+                return "cancelled", bucket
+        finally:
+            await engine.dispose()
+
+    _, bucket = run(scenario())
+    assert _answers(services, session_id, "done") == 1, "the commit landed, the reply is delivered"
+    assert len(bucket.put) == 1
+    assert bucket.deleted == [], "a delivered reply lost its files"
+    owned = _count(
+        services,
+        "SELECT count(*) FROM agent_files WHERE message_id = :m AND storage_key = :k",
+        m=answer_id,
+        k=bucket.put[0],
+    )
+    assert owned == 1
+
+
+def test_files_left_by_a_failure_before_the_commit_are_queued_by_the_reconciliation_once_and_only_when_unowned(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+    from eclume_server.storage import Storage  # noqa: PLC0415
+    from eclume_server.storage_deletions import reconcile  # noqa: PLC0415
+
+    account = transcribed_account
+    storage = Storage(services.settings)
+    failed_session, failed_answer = _agent_reply(account, monkeypatch, files=1)
+    real_deliver = agent_sessions._deliver  # noqa: SLF001
+    calls: list[bool] = []
+
+    async def deliver(*args: Any) -> None:  # noqa: ANN401
+        calls.append(True)
+        if len(calls) == 1:
+            raise ConnectionError("the connection dropped before the commit")
+        await real_deliver(*args)
+
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+
+    async def job(answer_id: str) -> str:
+        engine = make_engine(services.settings.database_url)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": storage}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id))
+        finally:
+            await engine.dispose()
+
+    assert run(job(failed_answer)).startswith("falhou")
+    kept_session, kept_answer = _agent_reply(account, monkeypatch, files=1)
+    monkeypatch.setattr(agent_sessions, "_deliver", deliver)
+    assert run(job(kept_answer)) == "done"
+
+    def keys(session_id: str) -> set[str]:
+        return set(run(storage.list_keys(f"users/{account.user_id}/agent/{session_id}/")))
+
+    [left] = keys(failed_session)  # failed before the commit: the file stays in the bucket, no row owns it
+    [owned] = keys(kept_session)
+    assert _count(services, "SELECT count(*) FROM agent_files WHERE storage_key = :k", k=left) == 0
+    assert _count(services, "SELECT count(*) FROM agent_files WHERE storage_key = :k", k=owned) == 1
+
+    def reconciled(now: datetime) -> None:
+        async def go() -> int:
+            engine = make_engine(services.settings.database_url)
+            try:
+                return await reconcile(engine, storage, now=now)
+            finally:
+                await engine.dispose()
+
+        run(go())
+
+    queued = "SELECT count(*) FROM storage_deletions WHERE key = :k"
+    reconciled(datetime.now(UTC))
+    assert _count(services, queued, k=left) == 0, "queued before ORPHAN_AGE"
+    later = datetime.now(UTC) + timedelta(days=2)
+    reconciled(later)
+    reconciled(later)
+    assert _count(services, queued, k=left) == 1, "the orphan is queued once"
+    assert _count(services, queued, k=owned) == 0, "a file a row owns was queued"
+
+
+def test_a_reply_for_a_deleted_conversation_removes_its_files_at_once(
+    services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
+):
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine, user_tx  # noqa: PLC0415
+
+    account = transcribed_account
+    owner = UUID(str(account.user_id))
+    engine_box: list[Any] = []
+    box: dict[str, str] = {}
+
+    async def delete_conversation() -> None:  # the conversation goes while the agent works
+        async with user_tx(engine_box[0], owner) as conn:
+            await agent_sessions.delete_session(conn, UUID(box["session"]))
+
+    session_id, answer_id = _agent_reply(account, monkeypatch, files=1, before=delete_conversation)
+    box["session"] = session_id
+
+    async def scenario() -> tuple[str, _FakeBucket]:
+        engine = make_engine(services.settings.database_url)
+        engine_box.append(engine)
+        bucket = _FakeBucket()
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": bucket}
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer_id)), bucket
+        finally:
+            await engine.dispose()
+
+    outcome, bucket = run(scenario())
+    assert outcome == "resposta abandonada"
+    assert bucket.deleted == bucket.put != [], "the files of a refused reply were left"
