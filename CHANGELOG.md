@@ -337,14 +337,16 @@ v1) has its own line and each entry cites it.
   leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
   failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
   while any file is not yet sent. Remove and Cancel during the load stop the send. The two limits this left, both already
-  in the previous version, are closed (#729): the page is no longer reloaded on its own while the person has typed in, or
-  changed a select or checkbox of, a form still on the page (the agent composer, chats, a person with its tags, tokens and
-  the rest, not only the forms with the leave guard), until that form is submitted or its screen is left; a text field
-  outside any form holds it only while not empty. A failure of the two shell chunks no longer reaches the full-page
-  error: the help drawer shows the update message with a Reload button that asks with the browser's own prompt while
-  text is typed, a logout over an upload in progress still asks, and the page and the queued files stay. What is left: a
-  form that stays on the page after saving without being submitted holds the reload until its screen is left, a lone
-  select or checkbox outside a form is not seen, and text the app put in a field itself (not typed) is not seen (#724).
+  in the previous version, are closed (#729): the page is no longer reloaded on its own while the person has typed in,
+  or changed a select or checkbox of, a form still on the screen (the agent composer, chats, a person with its tags,
+  tokens and the rest, not only the forms with the leave guard), whether or not it was saved: only the form leaving the
+  screen ends it, and a text field outside any form holds it while not empty. A failure of the two shell chunks no
+  longer reaches the full-page error: the help drawer shows the update message with a Reload button that asks with the
+  browser's own prompt while text is typed, a logout over an upload in progress still asks, and the page and the queued
+  files stay. The cost: after a successful save on a screen that stays open, a failed chunk shows its error with the
+  reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Not seen: a change made
+  only by a button (the token presets), a lone select or checkbox outside a form, and text the app put in a field itself
+  (#724).
 
 ### Deprecated
 

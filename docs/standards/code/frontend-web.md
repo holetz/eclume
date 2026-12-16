@@ -159,15 +159,17 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   field, with no guard per form: `watchChunkReload` also listens to `input` and `change` on the document and remembers
   what the person touched (`textarea`, and `input` but not checkbox, radio, file, range, color, hidden or the buttons);
   a field inside a form stands for the form, so a tag input that turns its text into a chip and empties the field still
-  holds it, and a select, checkbox or radio holds only through its form. A form stays held until it is submitted; a
-  field with no form is held while not empty. Nothing is kept by reference (the page is searched), so a field or form
+  holds it, and a select, checkbox or radio holds only through its form. A form stays held until it leaves the screen: submitting does not
+  release it, because a failed save leaves the text where it was and the handler cannot know the result; a field with no
+  form is held while not empty. Nothing is kept by reference (the page is searched), so a field or form
   that left the page holds nothing. The two shell chunks (`HelpDrawerBody`, `ConfirmDialog`) sit in a `LoadBoundary`
   (`app/LoadBoundary.tsx`) that keeps the failure in its place, so the shell and the import queue stay: the drawer shows
   the error text with a Reload button that goes through `reloadAsking` (the browser's own leave prompt, once, while text
-  is typed), and a logout over an upload still asks, through the same `Dialog`. Known limits: a form that stays after
-  saving without being submitted holds the reload until its screen is left, a lone select or checkbox outside a form and
-  text the app wrote into a field itself (a restored draft) are not seen, and the chunk of a lazy piece outside those
-  two still reaches its screen's error. The edge static server (`eclume-edge`) answers `404` without
+  is typed), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
+  error with the reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Known
+  limits: a change made only by a button (the token presets), a lone select or checkbox outside a form, and text the
+  app wrote into a field itself (a restored draft) are not seen, and the chunk of a lazy piece outside those two still
+  reaches its screen's error. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.
 - **Leave guard** (`app/useLeaveGuard.tsx`): with unsaved changes, closing or reloading the
   tab fires the browser's warning (`beforeunload`), and going to another app route asks for confirmation
