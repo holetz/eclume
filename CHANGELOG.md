@@ -340,6 +340,11 @@ v1) has its own line and each entry cites it.
   previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
   still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
   full-page error, which unmounts the queue (#724).
+- Web: a chunk of the import that fails to load with files queued now says so ("reload the page and add the files again;
+  the queued files are lost on reload") instead of blaming the connection, and Retry is no longer promised to load it: it
+  asks for the chunk again, but whether the browser remembers the failed load was not verified. The idle preload of the
+  import code no longer reloads an untouched page when its chunks fail or time out, nothing is shown for it, and it does not
+  run while the browser is offline (#732).
 
 ### Deprecated
 
