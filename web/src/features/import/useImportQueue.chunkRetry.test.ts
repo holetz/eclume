@@ -193,6 +193,46 @@ describe('a failed chunk with files queued', () => {
     expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
   })
 
+  it.each([
+    ['offline', 'TypeError: Failed to fetch'],
+    ['a 404 of the wasm', 'RuntimeError: Aborted(both async and sync fetching of the wasm failed)'],
+  ])('the real conversion with ffmpeg.load() failing (%s) shows the chunk message, not the Portuguese one', async (_name, text) => {
+    vi.resetModules()
+    vi.doMock('../../app/chunkReload', () => chunkReload)
+    vi.doMock('mediabunny', () => ({}))
+    vi.doMock('@ffmpeg/ffmpeg', () => ({
+      FFFSType: { WORKERFS: 'WORKERFS' },
+      FFmpeg: class {
+        on() {}
+        off() {}
+        terminate() {}
+        load() {
+          return Promise.reject(text)
+        }
+      },
+    }))
+    vi.doMock('@ffmpeg/core?url', () => ({ default: '/core.js' }))
+    vi.doMock('@ffmpeg/core/wasm?url', () => ({ default: '/core.wasm' }))
+    vi.doMock('../../lib/media-convert/webcodecs', () => ({
+      probeWithWebCodecs: vi.fn().mockResolvedValue({ hasAudio: true, durationSec: 60, decodable: false }),
+      measureOutputDuration: vi.fn().mockResolvedValue(60),
+    }))
+    vi.doMock('../../upload/multipart', () => ({ runUpload: uploadFile, cancelUpload: vi.fn().mockResolvedValue(undefined) }))
+    vi.stubGlobal('isSecureContext', true)
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
+    vi.doUnmock('mediabunny')
+    vi.doUnmock('@ffmpeg/ffmpeg')
+    vi.doUnmock('@ffmpeg/core?url')
+    vi.doUnmock('@ffmpeg/core/wasm?url')
+    vi.doUnmock('../../lib/media-convert/webcodecs')
+  })
+
   it('a genuine conversion error keeps its own message, string cause included', async () => {
     serve(() => ({
       ...engine(),

@@ -3,6 +3,7 @@ export type MediaConvertErrorCode =
   | 'no-audio'
   | 'unsupported'
   | 'aborted'
+  | 'engine-load'
   | 'failed'
 
 const MESSAGES: Record<MediaConvertErrorCode, string> = {
@@ -11,6 +12,7 @@ const MESSAGES: Record<MediaConvertErrorCode, string> = {
   'no-audio': 'O arquivo não tem faixa de áudio.',
   unsupported: 'O navegador não consegue ler ou converter este arquivo.',
   aborted: 'A conversão foi cancelada.',
+  'engine-load': 'O código de conversão não carregou.',
   failed: 'A conversão falhou.',
 }
 

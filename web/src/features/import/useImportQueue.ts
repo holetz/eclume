@@ -107,7 +107,9 @@ function isChunkFailure(error: unknown): boolean {
 function describe(error: unknown): string {
   // Not the connection message: a chunk that is missing (an old tab after a deploy) is not a dropped network, and a
   // browser may remember the failed import, so a retry is not promised; the files wait for the person's choice.
-  if (isChunkFailure(error)) return i18n.t('import:status.chunkFailed')
+  // `engine-load`: ffmpeg.load() failed, whatever its text (the core fetches its own wasm, with no `import()` wording).
+  const engineLoad = isEngineError(error, 'MediaConvertError') && error.code === 'engine-load'
+  if (engineLoad || isChunkFailure(error)) return i18n.t('import:status.chunkFailed')
   if (isEngineError(error, 'MediaConvertError') || isEngineError(error, 'UploadError')) return error.message
   return errorMessage(error)
 }
