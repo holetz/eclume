@@ -19,7 +19,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, check_open_summaries, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, check_open_summaries, committing, refunding, take_agent_request
 from eclume_server.serialize import Row
 from eclume_server.summaries import (
     create_summary,
@@ -108,17 +108,21 @@ async def create_transcript_summary(
         quota = await agent_limit(conn, principal.user_id)
     async with refunding(ctx.queue.pool, principal.user_id) as charge:
         charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
-        async with user_tx(ctx.engine, principal.user_id) as conn:
-            transcript = await _transcript(conn, transcript_id)
-            await check_open_summaries(conn, principal.user_id)  # another request may have opened one meanwhile
-            row = await create_summary(
-                conn,
-                transcript=transcript,
-                agenda_type=agenda_type,
-                provider=provider,
-                trigger="manual",
-                created_by=principal.user_id,
-            )
+
+        async def save() -> Row:
+            async with user_tx(ctx.engine, principal.user_id) as conn:
+                transcript = await _transcript(conn, transcript_id)
+                await check_open_summaries(conn, principal.user_id)  # another request may have opened one meanwhile
+                return await create_summary(
+                    conn,
+                    transcript=transcript,
+                    agenda_type=agenda_type,
+                    provider=provider,
+                    trigger="manual",
+                    created_by=principal.user_id,
+                )
+
+        row = await committing(charge, save)
         await ctx.queue.enqueue_summarize(row["id"])
     return summary_json(row)
 

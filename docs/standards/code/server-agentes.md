@@ -200,6 +200,14 @@ each one into its owner's type, with the same id. The types, the admin's default
   `GET /me/usage` and the admin user pages read the database figures in the transaction and the request count
   after it (`usage_stored`, `agent_requests_used_many`: one pipeline, one limit). The agent worker's
   `regenerate_summary` keeps its charge in its own transaction, on its own pool.
+- **A cancellation never leaves the quota wrong (holetz/eclume#719):** the request may be cancelled (the client
+  gave up, an MCP `notifications/cancelled`, an anyio cancel scope) while the take is in flight, while the save
+  runs or after it committed. `take_agent_request` and `refunding` refund through the cancellation
+  (`refund_through_cancellation`: one attempt bounded by `REFUND_TIMEOUT_S`, never cancelled by the scope that
+  cancels the caller, no database connection held) and then re-raise it. The save of a charged request runs through
+  `quotas.committing`, which lets it end under a cancellation so the answer is always known: a save that committed
+  marks the charge `saved` and a cancellation after it (the enqueue, the response) refunds nothing, because the work
+  may already be on the queue; a save that failed is refunded. An ordinary error after the save still refunds.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.

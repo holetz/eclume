@@ -18,7 +18,8 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
+from eclume_server.serialize import Row
 from eclume_server.summaries import recording_transcript
 from eclume_server.summary_chat import abandon_reply, chat_message_json, ensure_not_busy, open_request
 
@@ -45,9 +46,13 @@ async def send_summary_chat(
         quota = await agent_limit(conn, principal.user_id)
     async with refunding(ctx.queue.pool, principal.user_id) as charge:
         charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
-        async with user_tx(ctx.engine, principal.user_id) as conn:
-            transcript = await recording_transcript(conn, recording_id)
-            request, reply = await open_request(conn, transcript, body.message, principal.user_id)
+
+        async def save() -> tuple[Row, Row]:
+            async with user_tx(ctx.engine, principal.user_id) as conn:
+                transcript = await recording_transcript(conn, recording_id)
+                return await open_request(conn, transcript, body.message, principal.user_id)
+
+        request, reply = await committing(charge, save)
         try:
             await ctx.queue.enqueue_summary_chat(reply["id"])
         except Exception:

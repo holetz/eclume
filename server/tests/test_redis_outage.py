@@ -14,12 +14,13 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from sqlalchemy import text
 
+from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
 from eclume_server.problems import ApiProblemError, not_found
@@ -212,6 +213,7 @@ ALL = ("recordings:read", "transcripts:read", "summaries:read", "summaries:write
 
 @dataclass
 class _Account:
+    user_id: UUID
     api: Api
     token: str
     recording_id: str
@@ -224,7 +226,8 @@ def transcribed_account(
 ) -> _Account:
     """A user with a transcribed recording on a platform that has a summary provider."""
     assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
-    api = as_user(make_user())
+    user = make_user()
+    api = as_user(user)
     recording = transcribed(api, services.settings)
 
     async def transcript_of(conn: Any) -> str:  # noqa: ANN401
@@ -232,7 +235,7 @@ def transcribed_account(
         return str((await conn.execute(query, {"r": recording["id"]})).scalar_one())
 
     token = api.pat(*ALL).token
-    return _Account(api, token, recording["id"], run(services.sql(transcript_of)))
+    return _Account(user.user_id, api, token, recording["id"], run(services.sql(transcript_of)))
 
 
 def _count(services: Services, query: str, **params: str) -> int:
@@ -396,3 +399,117 @@ def test_the_mcp_tool_charges_each_request_once(client: TestClient, transcribed_
     assert _charged(account.api) == 1
     assert _mcp(client, account, instruction="Mais curto.")["isError"] is False
     assert _charged(account.api) == 2
+
+
+# --- a cancellation never leaves the quota wrong ---------------------------------------------------
+#
+# The request is cancelled (the client gave up, an MCP `notifications/cancelled`, a cancel scope around the call)
+# at each point where the quota is charged: while the take is in flight, while the save runs, and after the save
+# committed. A request that was not saved gets its charge back; one that was saved keeps it (its work may be on
+# the queue). The cancellation always goes on.
+
+
+@dataclass(frozen=True)
+class _Path:
+    name: str
+    module: str  # where the save's function is looked up
+    save: str  # the function the save calls inside its transaction
+    enqueue: str  # the `Queue` method that follows the save
+    rows: Callable[[Services, _Account], int]
+    per_request: int = 1  # rows one request saves
+
+
+PATHS = [
+    _Path("http-summary", "eclume_server.routes.summaries", "create_summary", "enqueue_summarize", _summaries),
+    _Path("http-chat", "eclume_server.routes.summary_chat", "open_request", "enqueue_summary_chat", _chat_messages, 2),
+    _Path("mcp-generate", "eclume_server.mcp_server.tools", "create_regeneration", "enqueue_summarize", _summaries),
+]
+
+
+def _request_of(path: _Path, ctx: Any, account: _Account) -> Callable[[], Any]:  # noqa: ANN401
+    from eclume_server.mcp_server import tools  # noqa: PLC0415
+    from eclume_server.routes import summaries, summary_chat  # noqa: PLC0415
+
+    principal = Principal(account.user_id, "pat", ALL)
+    if path.name == "http-summary":
+        return lambda: summaries.create_transcript_summary(
+            UUID(account.transcript_id), summaries.SummaryCreate(), principal, ctx
+        )
+    if path.name == "http-chat":
+        body = summary_chat.SummaryChatRequest(message="Mais curto.")
+        return lambda: summary_chat.send_summary_chat(UUID(account.recording_id), body, principal, ctx)
+    return lambda: tools._request_summary(  # noqa: SLF001
+        ctx, principal, account.recording_id, UUID(account.recording_id), ""
+    )
+
+
+async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool:
+    """Run `request()` and cancel it `after` seconds in (`how`: asyncio task cancel or anyio scope); True if cancelled."""
+    import anyio  # noqa: PLC0415
+
+    if how == "asyncio":
+        task = asyncio.ensure_future(request())
+        await asyncio.sleep(after)
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=10)
+        except asyncio.CancelledError:
+            return True
+        return False
+    with anyio.CancelScope() as scope:
+        asyncio.get_running_loop().call_later(after, scope.cancel)
+        await asyncio.wait_for(request(), timeout=10)
+    return scope.cancelled_caught
+
+
+def _cancel_at(  # noqa: PLR0913, PLR0917
+    client: TestClient, path: _Path, account: _Account, how: str, point: str, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    import importlib  # noqa: PLC0415
+
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    real = ctx.queue.pool
+    after = 0.15
+    if point == "take":
+        # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
+        monkeypatch.setattr(ctx.queue, "pool", _LostReply(real))
+        after = 0.3
+    elif point in {"save", "failed-save"}:
+        module = importlib.import_module(path.module)
+        original = getattr(module, path.save)
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
+            if point == "failed-save":
+                raise not_found("the transcript went away")
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(module, path.save, slow)
+    else:  # "enqueue": the row is committed, the job may or may not have landed
+
+        async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(ctx.queue, path.enqueue, hang)
+    return bool(client.portal.call(_cancelled, _request_of(path, ctx, account), how, after))  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("how", ["asyncio", "anyio"])
+@pytest.mark.parametrize("point", ["take", "failed-save", "save", "enqueue"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+    point: str,
+    how: str,
+):
+    account = transcribed_account
+    before = path.rows(services, account)
+    assert _cancel_at(client, path, account, how, point, monkeypatch), "the cancellation was swallowed"
+    saved = point in {"save", "enqueue"}
+    assert path.rows(services, account) == before + (path.per_request if saved else 0)
+    assert _charged(account.api) == (1 if saved else 0), "a saved request must stay charged; any other is refunded"
+    assert _checked_out(client) == 0

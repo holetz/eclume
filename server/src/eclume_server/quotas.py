@@ -26,7 +26,7 @@ from eclume_server.db import tables as t
 from eclume_server.problems import ApiProblemError, rate_limited
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
     from uuid import UUID
 
     from arq.connections import ArqRedis
@@ -233,6 +233,10 @@ async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None)
         _log.warning("agent quota of %s: the counter did not answer", owner_id, exc_info=True)
         await refund_agent_request(redis, owner_id, member)
         raise counter_unavailable() from exc
+    except asyncio.CancelledError:
+        # Cancelled with the reply on its way: the script may have run, and the caller never sees the token.
+        await refund_through_cancellation(redis, owner_id, member)
+        raise
     if refused:
         raise quota_exceeded("agent_requests_24h", limit, refused)
     return member
@@ -247,21 +251,67 @@ async def refund_agent_request(redis: ArqRedis, owner_id: UUID, token: str) -> N
         _log.exception("could not refund the agent quota of %s", owner_id)
 
 
+async def _finish_through_cancellation(task: asyncio.Future[Any]) -> asyncio.CancelledError | None:
+    """Wait for `task` to end even if the caller is cancelled meanwhile; return the first cancellation, if any.
+
+    A cancel scope of anyio cancels again at every checkpoint, so the wait goes on in a loop (it ends with the
+    task, which the refund bounds and the save ends by itself) rather than once through `asyncio.shield`. The task
+    is never cancelled by this wait.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def refund_through_cancellation(redis: ArqRedis, owner_id: UUID, token: str) -> None:
+    """`refund_agent_request` that a cancellation of the caller does not cut short: still bounded, never raises."""
+    await _finish_through_cancellation(asyncio.ensure_future(refund_agent_request(redis, owner_id, token)))
+
+
 class AgentCharge:
     """The token of the quota spent inside `refunding`; empty until the charge happens."""
 
     token: str | None = None
+    # The request is stored: a cancellation from now on (the enqueue, the response) keeps the charge, because the
+    # work may already be on the queue. Set by `committing`; any other error still refunds.
+    saved: bool = False
+
+
+async def committing[T](charge: AgentCharge, save: Callable[[], Awaitable[T]]) -> T:
+    """Run the save of a charged request to its end, even if the caller is cancelled while it runs.
+
+    A cancellation in the middle of a commit leaves nobody knowing whether the row exists; here the answer is
+    always known before the cancellation is re-raised. A save that committed marks the charge `saved` (kept, even
+    when the cancellation then leaves `refunding`); one that failed leaves it to be refunded. The save holds its
+    own connection and has released it by the time any refund runs.
+    """
+    task = asyncio.ensure_future(save())
+    cancelled = await _finish_through_cancellation(task)
+    failed = task.cancelled() or task.exception() is not None
+    if not failed:
+        charge.saved = True
+    if cancelled is not None:
+        raise cancelled  # the caller's own cancellation, so its scope recognises it
+    return task.result()  # the result, or the save's own error
 
 
 @asynccontextmanager
 async def refunding(redis: ArqRedis, owner_id: UUID) -> AsyncIterator[AgentCharge]:
-    """Refund the charged quota (`charge.token`) if the block fails afterwards; re-raise the error."""
+    """Refund the charged quota (`charge.token`) if the block fails afterwards; re-raise the error.
+
+    The refund survives a cancellation of the caller (one attempt, bounded by `REFUND_TIMEOUT_S`, then the
+    cancellation goes on). A cancellation after the request was saved (`charge.saved`) refunds nothing.
+    """
     charge = AgentCharge()
     try:
         yield charge
-    except BaseException:
-        if charge.token is not None:
-            await refund_agent_request(redis, owner_id, charge.token)
+    except BaseException as exc:
+        if charge.token is not None and not (charge.saved and isinstance(exc, asyncio.CancelledError)):
+            await refund_through_cancellation(redis, owner_id, charge.token)
         raise
 
 

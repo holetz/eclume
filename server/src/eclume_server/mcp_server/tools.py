@@ -26,7 +26,7 @@ from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_position, encode_position
 from eclume_server.problems import ApiProblemError
-from eclume_server.quotas import agent_limit, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 from eclume_server.recordings import Library, delete_recording_of, get_visible, list_library, render
 from eclume_server.search import SearchFilters, search
 from eclume_server.summaries import edit_current, recording_transcript, summary_json, summary_state
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from eclume_server.auth import Principal
     from eclume_server.context import AppContext
+    from eclume_server.serialize import Row
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -345,11 +346,17 @@ async def _request_summary(
             quota = plan.quota
     async with refunding(app.queue.pool, principal.user_id) as charge:
         charge.token = await take_agent_request(app.queue.pool, principal.user_id, quota)
-        async with user_tx(app.engine, principal.user_id) as conn:
-            if plan is None:
-                _, reply = await open_request(conn, await recording_transcript(conn, rid), request, principal.user_id)
-            else:
-                summary_id = await create_regeneration(conn, principal.user_id, rid, plan)
+
+        async def save() -> tuple[Row | None, UUID | None]:
+            async with user_tx(app.engine, principal.user_id) as conn:
+                if plan is None:
+                    _, reply = await open_request(
+                        conn, await recording_transcript(conn, rid), request, principal.user_id
+                    )
+                    return reply, None
+                return None, await create_regeneration(conn, principal.user_id, rid, plan)
+
+        reply, summary_id = await committing(charge, save)
         if plan is None:
             await app.queue.enqueue_summary_chat(reply["id"])
             return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}
