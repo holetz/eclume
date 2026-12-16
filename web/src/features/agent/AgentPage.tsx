@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError, errorMessage } from '../../api/problem'
 import { useHelpTopic } from '../../app/help'
 import { SAFE_MARKDOWN } from '../../app/markdown'
+import { isTransient } from '../../app/polling'
 import { i18n } from '../../i18n'
 import { PageHead } from '../../app/PageHead'
 import {
@@ -92,7 +93,7 @@ function Answer({ message, onRetry }: { message: AgentMessage; onRetry: () => vo
       <span className="msg-who">{t('answer.who')}</span>
       {gone ? (
         <span className={styles.error}>{t('answer.gone')}</span>
-      ) : query.isError ? (
+      ) : query.isError && !isTransient(query.error) ? (
         <span className={styles.error}>{errorMessage(query.error)}</span>
       ) : isActive(current) ? (
         <span className={styles.working} aria-label={t('answer.working')}>

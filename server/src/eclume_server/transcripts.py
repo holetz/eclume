@@ -19,7 +19,7 @@ from eclume_server.problems import not_found
 from eclume_server.queue import AUTO_LANGUAGE, DEFAULT_LANGUAGE
 from eclume_server.serialize import Row, requester_name, user_ref
 from eclume_server.speaker_naming import gate as gate_speakers
-from eclume_server.storage import revision_prefix
+from eclume_server.storage import artifacts_prefix, revision_prefix
 from eclume_server.voice import (
     capture_links,
     keeps_samples,
@@ -263,6 +263,29 @@ def _obsolete(revision: int | None) -> str:
     return f"mensagem obsoleta: sem job em aberto da revisão {revision or 'mais recente'}"
 
 
+async def _queue_late_rendition(
+    conn: AsyncConnection, recording: Row, revision: int | None, engine_info: dict[str, Any] | None = None
+) -> None:
+    """A recording whose audio the purge already took can still receive a rendition from a late worker.
+
+    The purge queued the keys it knew; an upload that lands after it is personal audio past its
+    retention, so the message that finds the job no longer open queues the object at once instead
+    of leaving it to the weekly reconciliation. Without a revision (an old worker) the key the worker
+    reported is used, when it lies under this recording's artifacts.
+    """
+    if not recording["audio_deleted_at"]:
+        return
+    if revision is not None:
+        key = f"{revision_prefix(recording['id'], revision)}listening.ogg"
+    else:
+        rendition = (engine_info or {}).get("rendition")
+        reported = rendition.get("key") if isinstance(rendition, dict) else None
+        if not isinstance(reported, str) or not reported.startswith(artifacts_prefix(recording["id"])):
+            return
+        key = reported
+    await conn.execute(insert(t.storage_deletions).values(key=key))
+
+
 async def _swap_rendition(conn: AsyncConnection, recording: Row, new_key: str | None) -> str | None:
     """The `listening_audio_key` the revision stores; the one it replaces enters the deletion queue.
 
@@ -297,6 +320,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     if recording is None:
         return Ingested("gravação inexistente", gone=True)
     if job is None:
+        await _queue_late_rendition(conn, recording, revision, engine_info)
         return Ingested(_obsolete(revision))
     await _lock_voice_switches(conn, recording["owner_id"], embeddings_key)
 
@@ -419,8 +443,10 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
     GPU worker (from the progress hash); without it, the one already written or the queue entry applies.
     """
     now = datetime.now(UTC)
-    _, job = await _lock_open_job(conn, recording_id, revision)
+    recording, job = await _lock_open_job(conn, recording_id, revision)
     if job is None:
+        if recording is not None:
+            await _queue_late_rendition(conn, recording, revision)
         return Failed(_obsolete(revision))
     # The worker's clock may be ahead: the start never goes past the end.
     started = min(gpu_started({"started_at": started_at}, job["started_at"] or job["queued_at"]), now)

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from eclume_server import agent_actions, worker
 from eclume_server.agents.agent import AGENT_SYSTEM_PREFIX
 from eclume_server_testing.fakes import FakeAgents, run_cpu, transcribed
 from eclume_server_testing.harness import run
@@ -243,3 +246,78 @@ def test_enabled_skills_listed_to_the_agent(user: Api, services: Services):
     assert "- ata: Habilidade ata." in system
     assert "rascunho" not in system
     assert "regenerate_summaries" in system
+
+
+def _age(services: Services, action_id: str, *, status: str, seconds: float) -> None:
+    """As if the action had been confirmed `seconds` ago and its job were in `status`."""
+    _sql(
+        services,
+        "UPDATE agent_actions SET status = :status, decided_at = now() - make_interval(secs => :seconds)"
+        " WHERE id = :id",
+        status=status,
+        seconds=seconds,
+        id=action_id,
+    )
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_action_open_past_the_limit_fails_and_a_late_job_changes_nothing(user: Api, services: Services, status: str):
+    recording = transcribed(user, services.settings, tags=["cliente-aurora"])
+    action = _propose_tags(user, services)["action"]
+    assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
+    # The job died or was never enqueued: nobody will ever finish the action.
+    _age(services, action["id"], status=status, seconds=3 * 3600)
+
+    failed = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert failed["status"] == "failed"
+    assert failed["error"]["code"] == "action_stale"
+    assert "aplicad" in failed["error"]["message"]  # says that part of the change may have been applied
+    assert failed["finished_at"] is not None
+    [listed] = user.get(ACTIONS).json()["items"]
+    assert (listed["id"], listed["status"]) == (action["id"], "failed")
+
+    # A job that shows up late does not apply the change afterwards.
+    run_cpu(services.settings, FakeAgents())
+    assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"
+    assert "auditoria" not in user.get(f"/api/v1/recordings/{recording['id']}").json()["tags"]
+
+
+def test_action_still_inside_the_limit_is_never_failed(user: Api, services: Services):
+    transcribed(user, services.settings, tags=["cliente-aurora"])
+    action = _propose_tags(user, services)["action"]
+    assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
+    _age(services, action["id"], status="running", seconds=85 * 60)
+    still = user.get(f"{ACTIONS}/{action['id']}").json()
+    assert (still["status"], still["error"]) == ("running", None)
+    assert user.get(ACTIONS).json()["items"][0]["status"] == "running"
+
+
+def test_the_limit_outlasts_the_longest_life_of_a_live_job():
+    # The reschedule chain plus every arq try at the job timeout; a shorter limit would fail a live action.
+    longest = agent_actions.MAX_RETRIES * agent_actions.RETRY_DEFER_S + worker.AGENT_ACTION_TIMEOUT_S * 3
+    assert agent_actions.STALE_AFTER.total_seconds() > longest
+
+
+def test_a_job_in_flight_cannot_overwrite_a_failed_action(user: Api, services: Services):
+    recording = transcribed(user, services.settings, tags=["cliente-aurora"])
+    action = _propose_tags(user, services)["action"]
+    assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
+    owner = _sql(services, "SELECT owner_id FROM agent_actions WHERE id = :id", id=action["id"])[0][0]
+    _age(services, action["id"], status="running", seconds=3 * 3600)
+    assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"
+
+    async def late(conn: Any) -> None:  # noqa: ANN401
+        await agent_actions._record(conn, UUID(action["id"]), recording["id"], {"status": "done"})  # noqa: SLF001
+
+    with pytest.raises(agent_actions._Abandoned):  # noqa: SLF001
+        run(services.sql(late))
+
+    async def finish() -> None:
+        engine = create_async_engine(services.settings.database_url)
+        try:
+            await agent_actions._finish(engine, owner, UUID(action["id"]), status="done")  # noqa: SLF001
+        finally:
+            await engine.dispose()
+
+    run(finish())
+    assert user.get(f"{ACTIONS}/{action['id']}").json()["status"] == "failed"

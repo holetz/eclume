@@ -82,6 +82,18 @@ v1) has its own line and each entry cites it.
 - Recording page and agenda types: the leave dialog now says that every unsaved text (the segment correction and the
   summary edit) will be lost when more than one is pending, instead of naming only the first; inserting a title
   placeholder over itself no longer scrambles where the next typed characters land (#699).
+- Splitting a recording: when the connection drops after the swap commit and its reply is lost, the worker no longer deletes the audio of the two parts (the only remaining copy of the meeting). It reads the split's stored state first: `done` keeps the parts, an unreadable state leaves them for the storage reconciliation, and a failure before the commit still deletes them and keeps the original (#698).
+- Agent: a confirmed action whose job was lost (a failed enqueue or a worker that died for good) no longer stays
+  "queued" or "running" forever; after 100 minutes it reads as failed, and the card says the change may have been partly
+  applied. A late job never applies the change or overwrites that result (#686).
+- Web: the waiting screens (recording, summary, chats, preview, link code, Agent) no longer stay stuck after a server
+  restart or a network failure: the poll goes on through a transient failure and shows the finished result, the Agent
+  answer, action card and preview keep reading as in progress meanwhile; a client error (4xx) still stops with the
+  error (#685).
+- Audio retention: a listening copy the GPU worker uploads after the purge is now queued for deletion as soon as
+  its obsolete or failed ingestion arrives, instead of waiting up to a week for the storage reconciliation; and a
+  purge that waited for the recording's lock while a retranscription committed no longer deletes the audio that
+  retranscription needs (#680).
 - Splitting a recording: a split still running is no longer replaced because it waited in the queue (the 30-minute
   window now counts from when the worker started it), and a worker whose split was replaced no longer swaps the
   original for its parts, so the app is not told the recording was deleted after a split that worked (#679).
