@@ -315,11 +315,6 @@ async def refunding(redis: ArqRedis, owner_id: UUID) -> AsyncIterator[AgentCharg
         raise
 
 
-async def charge_agent(conn: AsyncConnection, redis: ArqRedis, owner_id: UUID) -> str:
-    """`take_agent_request` with the account's effective quota; return the token."""
-    return await take_agent_request(redis, owner_id, await agent_limit(conn, owner_id))
-
-
 async def check_open_summaries(conn: AsyncConnection, owner_id: UUID) -> None:
     """With `MAX_OPEN_SUMMARIES` summaries queued or running, 429 `rate_limited`."""
     s = t.summaries.c
