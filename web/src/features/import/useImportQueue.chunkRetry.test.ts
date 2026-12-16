@@ -135,7 +135,7 @@ describe('nothing is loaded at idle', () => {
 })
 
 describe('a failed chunk with files queued', () => {
-  it.each(BROWSER_WORDING)('a nested chunk failing at conversion says to reload and add the files again (%s), and drops nothing', async (wording) => {
+  it.each(BROWSER_WORDING)('a nested chunk failing at conversion says to reconnect and try again (%s), and drops nothing', async (wording) => {
     serve(() => ({ ...engine(), convertAudio: vi.fn().mockRejectedValue(new Error(wording)) }))
     const { result } = await mountQueue()
     act(() => result.current.add([file()]))
@@ -144,7 +144,7 @@ describe('a failed chunk with files queued', () => {
     await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
     const state = result.current.items[0].state
     expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
-    expect(state.kind === 'error' && state.message).toMatch(/reload the page and add the files again/i)
+    expect(state.kind === 'error' && state.message).toMatch(/reconnect and try again/i)
     expect(result.current.items).toHaveLength(1)
   })
 
@@ -263,10 +263,10 @@ describe('a failed chunk with files queued', () => {
 })
 
 describe('the message in both languages', () => {
-  it('tells to reconnect first, then reload and add the files again', () => {
-    expect(enImport.status.chunkFailed).toMatch(/reconnect/i)
-    expect(ptImport.status.chunkFailed).toMatch(/reconecte/i)
-    expect(enImport.status.chunkFailed).toMatch(/reload the page and add the files again/i)
-    expect(ptImport.status.chunkFailed).toMatch(/recarregue a página e adicione os arquivos de novo/i)
+  it('tells to reconnect and try again first, and to reload and add the files again only if that fails', () => {
+    expect(enImport.status.chunkFailed).toMatch(/reconnect and try again\..*if that fails, reload the page and add the files again/i)
+    expect(ptImport.status.chunkFailed).toMatch(/reconecte e tente de novo\..*se falhar, recarregue a página e adicione os arquivos de novo/i)
+    expect(enImport.status.chunkFailed).toMatch(/lost on reload/i)
+    expect(ptImport.status.chunkFailed).toMatch(/se perdem ao recarregar/i)
   })
 })
