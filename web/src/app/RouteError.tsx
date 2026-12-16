@@ -1,17 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { useEffect } from 'react'
 import { useRouteError } from 'react-router'
+import { isChunkError } from './chunkReload'
 import { PageHead } from './PageHead'
 import { PageStatus } from './RequireSession'
 import { usePageTitle } from './usePageTitle'
-
-// Messages of the failed dynamic `import()` in Chromium, Firefox and WebKit, and Vite's preload one.
-const CHUNK_FAILURE =
-  /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS/i
-
-function isChunkError(error: unknown): boolean {
-  return error instanceof Error && CHUNK_FAILURE.test(error.message)
-}
 
 function useErrorCopy() {
   const { t } = useTranslation('shell')

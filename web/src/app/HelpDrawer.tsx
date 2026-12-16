@@ -3,6 +3,8 @@ import { X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useRef } from 'react'
 import { Link } from 'react-router'
 import type { HelpPageKey } from '../features/help/pages'
+import { isChunkError, reloadAsking } from './chunkReload'
+import { LoadBoundary } from './LoadBoundary'
 import { NAV_ITEMS } from './nav'
 
 // The body (search, "Nesta página" and shortcuts) brings the article catalog: it loads on first open only.
@@ -35,15 +37,27 @@ export function HelpDrawer({ pageKey, onClose }: { pageKey: HelpPageKey | null; 
           <X size={16} aria-hidden />
         </button>
       </div>
-      <Suspense
-        fallback={
+      {/* A body that fails to load stays inside the drawer: the page and the import queue are not lost. */}
+      <LoadBoundary
+        fallback={(error) => (
           <div className="help-drawer-body">
-            <p role="status">{t('common:loading')}</p>
+            <p role="alert">{t(isChunkError(error) ? 'routeError.updatedText' : 'routeError.failedText')}</p>
+            <button type="button" className="btn btn-primary" onClick={() => reloadAsking()}>
+              {t('routeError.reload')}
+            </button>
           </div>
-        }
+        )}
       >
-        <HelpDrawerBody pageKey={pageKey} />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="help-drawer-body">
+              <p role="status">{t('common:loading')}</p>
+            </div>
+          }
+        >
+          <HelpDrawerBody pageKey={pageKey} />
+        </Suspense>
+      </LoadBoundary>
       <div className="help-drawer-foot">
         {HELP_CENTER?.enabled && <Link to={HELP_CENTER.to}>{t('help.openCenter')}</Link>}
         <span className="text-muted">
