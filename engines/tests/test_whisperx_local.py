@@ -20,6 +20,7 @@ from eclume_engines.vram import PeakVram, initial_batch_size
 from eclume_engines.whisperx_local import (
     DIARIZATION_MODEL,
     EMBEDDING_MODEL,
+    WARN_ALIGN_PARTIAL,
     WARN_BATCH_REDUCED,
     WARN_FALLBACK_MEDIUM,
     WARN_FLOAT16_REJECTED,
@@ -611,6 +612,94 @@ def test_oom_in_the_stage_with_resident_asr_unloads_and_repeats(monkeypatch: pyt
     result = eng.transcribe(AUDIO, EngineOptions(diarize=False))
     assert tries == [["asr", "alignment"], ["alignment"]]
     assert result.segments
+
+
+class SliceableAudio(FakeAudio):
+    """Audio whose slices and joins keep only their length."""
+
+    def __getitem__(self, cut: slice) -> SliceableAudio:
+        return SliceableAudio(len(range(*cut.indices(self.samples))))
+
+
+@dataclasses.dataclass
+class StretchedSegment:
+    """A 90 s recording whose second segment crosses a long silence, and what the aligner received."""
+
+    chunks: list[dict[str, int]]
+    errors: list[Exception] = dataclasses.field(default_factory=list)  # raised by the next long-segment calls
+    received: list[tuple[float, list[tuple[float, float]]]] = dataclasses.field(default_factory=list)
+
+    def align(self, segments: list, _model: Any, _metadata: dict, audio: Any, _device: str, **_kw: Any) -> dict:
+        self.received.append((len(audio) / 16_000, [(s["start"], s["end"]) for s in segments]))
+        if len(audio) != 16_000 * 90 and self.errors:
+            raise self.errors.pop(0)
+        return {
+            "segments": [
+                {**s, "words": [{"word": s["text"].strip(), "start": s["start"], "end": s["end"], "score": 0.9}]}
+                for s in segments
+            ]
+        }
+
+
+@pytest.fixture
+def stretched(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX) -> StretchedSegment:
+    # The segment starts at 5 s: 2 s of speech, a silence, 3 s of speech.
+    case = StretchedSegment([{"start": 0, "end": 2 * 16_000}, {"start": 72 * 16_000, "end": 75 * 16_000}])
+    fake.scripted = [[(0.0, 4.0, " Antes."), (5.0, 80.0, " Esticado."), (81.0, 85.0, " Depois.")]]
+    whisperx = sys.modules["whisperx"]
+    monkeypatch.setattr(whisperx, "align", case.align)
+    monkeypatch.setattr(whisperx, "load_audio", lambda _path: SliceableAudio(16_000 * 90))
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.get_speech_timestamps = lambda _samples: case.chunks
+    numpy = types.ModuleType("numpy")
+    numpy.concatenate = lambda parts: SliceableAudio(sum(len(part) for part in parts))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    return case
+
+
+STRETCHED_OPTIONS = EngineOptions(diarize=False, decoding="sequential")
+
+
+def test_a_segment_stretched_over_silence_takes_only_its_speech_to_the_aligner(stretched: StretchedSegment):
+    result = engine().transcribe(AUDIO, STRETCHED_OPTIONS)
+
+    assert stretched.received == [(90.0, [(0.0, 4.0), (81.0, 85.0)]), (5.0, [(0.0, 5.0)])]
+    assert [s.text for s in result.segments] == ["Antes.", "Esticado.", "Depois."]
+    # The only word spans the join, so it stays in the speech that holds its middle.
+    word = result.segments[1].words[0]
+    assert (word.start, word.end) == (77.0, 80.0)
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("chunks", [[], [{"start": 0, "end": 61 * 16_000}]])
+def test_a_long_segment_with_no_bounded_speech_is_kept_without_words(stretched: StretchedSegment, chunks: list):
+    stretched.chunks = chunks
+    result = engine().transcribe(AUDIO, STRETCHED_OPTIONS)
+
+    assert len(stretched.received) == 1
+    kept = result.segments[1]
+    assert (kept.start, kept.end, kept.text, kept.words) == (5.0, 80.0, "Esticado.", [])
+    assert result.warnings == [WARN_ALIGN_PARTIAL]
+
+
+def test_oom_on_a_long_segment_unloads_the_asr_and_then_keeps_the_segment(stretched: StretchedSegment):
+    stretched.errors = [RuntimeError("CUDA out of memory") for _ in range(2)]
+    eng = engine()
+    result = eng.transcribe(AUDIO, STRETCHED_OPTIONS)
+
+    assert [seconds for seconds, _ in stretched.received] == [90.0, 5.0, 90.0, 5.0]
+    assert [s.text for s in result.segments] == ["Antes.", "Esticado.", "Depois."]
+    assert result.segments[1].words == []
+    assert result.segments[0].words
+    assert result.warnings == [WARN_ALIGN_PARTIAL]
+
+
+def test_another_failure_on_a_long_segment_still_fails_the_job(stretched: StretchedSegment):
+    stretched.errors = [RuntimeError("boom")]
+    with pytest.raises(EngineError) as error:
+        engine().transcribe(AUDIO, STRETCHED_OPTIONS)
+    assert error.value.code == "alignment_failed"
 
 
 def test_oom_in_the_stage_frees_the_stage_before_repeating(
