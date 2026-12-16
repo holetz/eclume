@@ -339,7 +339,7 @@ v1) has its own line and each entry cites it.
   JavaScript from 181,996 to 174,442 bytes gzip. A chunk that fails to load (an old tab after a deploy, a dropped
   connection) no longer reloads the page on its own while files are waiting to be sent, or while a form that uses the
   leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
-  failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
+  failed load reaches the screen's own error, and the queued files stay in the queue. Leaving the page asks
   while any file is not yet sent. Remove and Cancel during the load stop the send. The two limits this left, both already
   in the previous version, are closed (#729): the page is no longer reloaded on its own while the person has typed in,
   or changed a select or checkbox of, a form still on the screen (the agent composer, chats, a person with its tags,
