@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Trans, useTranslation } from 'react-i18next'
-import { api } from '../../api/client'
+import { api, endAccountEpoch } from '../../api/client'
 import { ApiError, errorMessage, unwrap } from '../../api/problem'
 import { ConfirmDialog } from '../../app/ConfirmDialog'
 import { Dialog } from '../../app/Dialog'
@@ -321,6 +321,7 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
   const remove = useMutation({
     mutationFn: () => unwrap(api.POST('/api/v1/me/delete', { body: { password } })),
     onSuccess: () => {
+      endAccountEpoch()
       queryClient.removeQueries()
       queryClient.setQueryData(ME_KEY, null)
       navigate('/entrar', { replace: true, state: { notice: t('delete.done') } })

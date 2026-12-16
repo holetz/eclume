@@ -67,11 +67,18 @@ function ruleLink(field: FieldValue['field'], agendaTypeId: string | undefined):
   return `/config/campos?campo=${field.id}`
 }
 
-function FieldProp({ item, recording }: { item: FieldValue; recording: Recording }) {
+interface FieldPropProps {
+  item: FieldValue
+  recording: Recording
+  /** The text typed in this field's open form, or `null` while it is closed; kept by the panel (see `FieldsPanel`). */
+  draft: string | null
+  onDraft: (draft: string | null) => void
+}
+
+function FieldProp({ item, recording, draft, onDraft: setDraft }: FieldPropProps) {
   const recordingId = recording.id
   const { t } = useTranslation(['transcript', 'common'])
   const { put, accept } = useFieldMutations(recordingId)
-  const [draft, setDraft] = useState<string | null>(null)
   const inputId = useId()
   const { field } = item
 
@@ -319,6 +326,18 @@ export function FieldsPanel({ recording, onChangeType }: FieldsPanelProps) {
   const { acceptAll } = useFieldMutations(recording.id)
   const titleId = useId()
   const items = sortFields(fields.data?.items ?? [])
+  // The text typed in each open field form lives here, not in the field's own component: a refused read of the fields
+  // drops the list (a refusal takes its values with it), and a form already open must keep what was typed through the
+  // refusal, a later 5xx and the recovery. Only the open forms stay on screen; the values do not.
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const setDraft = (id: string, draft: string | null) =>
+    setDrafts((current) => {
+      const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== id))
+      return draft === null ? rest : { ...rest, [id]: draft }
+    })
+  const [known, setKnown] = useState<{ at: number; items: FieldValue[] }>({ at: 0, items: [] })
+  if (fields.data && fields.dataUpdatedAt !== known.at) setKnown({ at: fields.dataUpdatedAt, items })
+  const shown = fields.data ? items : known.items.filter((item) => item.field.id in drafts)
   const anyAuto = items.some((item) => item.origin === 'auto')
   const metadata = Object.entries(recording.metadata ?? {}).filter(([, value]) => value)
 
@@ -341,8 +360,14 @@ export function FieldsPanel({ recording, onChangeType }: FieldsPanelProps) {
         </p>
       )}
       <div className={`props ${styles.props}`}>
-        {items.map((item) => (
-          <FieldProp key={item.field.id} item={item} recording={recording} />
+        {shown.map((item) => (
+          <FieldProp
+            key={item.field.id}
+            item={item}
+            recording={recording}
+            draft={drafts[item.field.id] ?? null}
+            onDraft={(draft) => setDraft(item.field.id, draft)}
+          />
         ))}
         <Prop
           label={t('fields.agendaType')}
