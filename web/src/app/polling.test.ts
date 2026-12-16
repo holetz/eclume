@@ -70,6 +70,14 @@ describe('polling pace', () => {
     expect(interval(failed)).toBe(30_000)
   })
 
+  it('a 429 keeps reading at the slowest pace, never faster, while a 404 stops', () => {
+    const limited = (data: { busy: boolean } | undefined, error: ApiError) => ({ queryHash: '["limited"]', state: { data, status: 'error', error } })
+    expect(interval(limited({ busy: true }, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited({ busy: false }, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited(undefined, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited({ busy: true }, new ApiError(404, null)))).toBe(false)
+  })
+
   it('returning to the tab restarts from the initial pace', () => {
     expect(interval(waiting())).toBe(3000)
     vi.advanceTimersByTime(400_000)

@@ -25,16 +25,17 @@ export function isTransient(error: unknown): boolean {
  * transient failure and drops the data it took away (`queryClient.ts`), so the screen reads it from the query itself.
  */
 export function refusalOf(query: { isError: boolean; error: unknown }): unknown {
-  return query.isError && !isTransient(query.error) ? query.error : null
+  return query.isError && !isTransient(query.error) && !isLimited(query.error) ? query.error : null
 }
+
+/** A 429 is neither a refusal nor a stop: the content stays and the read goes on at the slowest pace. */
+const isLimited = (error: unknown) => (error as { status?: number } | null)?.status === 429
 
 /** Per query: when its wait started, and whether the last read failed. */
-const waitingSince = new Map<string, { since: number; failed: boolean }>()
+const waitingSince = new Map<string, { since: number; failed?: boolean }>()
 
 /** The page was left (the query has no observer left): the next wait starts over. */
-export function forgetWait(queryHash: string) {
-  waitingSince.delete(queryHash)
-}
+export const forgetWait = (queryHash: string) => waitingSince.delete(queryHash)
 let restartedAt = 0
 
 function restart() {
@@ -63,10 +64,11 @@ export function pollWhile<T>(
     const { status, error } = query.state
     // Only a client error (4xx) stops the wait: a network failure or a 5xx (a server restart) keeps
     // the pace until a read succeeds.
-    const stopsOnError = status === 'error' && !isTransient(error)
+    const limited = isLimited(error)
+    const stopsOnError = status === 'error' && !isTransient(error) && !limited
     // A first load that failed transiently has no data to say it is waiting: it still reads again, at the
     // same pace, so the screen recovers by itself.
-    const retriesFirstLoad = status === 'error' && query.state.data === undefined
+    const retriesFirstLoad = status === 'error' && (query.state.data === undefined || limited)
     // A first load that failed goes back to `pending` for each read: the wait it counts is still the same one, kept
     // until a read succeeds or a client error ends it.
     if (status === 'pending' && query.state.data === undefined && waitingSince.has(query.queryHash)) return false
@@ -77,10 +79,10 @@ export function pollWhile<T>(
     const now = Date.now()
     const wait = waitingSince.get(query.queryHash)
     // A read that succeeds once an outage is over starts the wait over: the pace the outage grew does not outlive it.
-    const over = wait?.failed === true && status === 'success'
-    const since = Math.max(wait === undefined || over ? now : wait.since, restartedAt)
-    waitingSince.set(query.queryHash, { since, failed: status === 'error' || (wait?.failed === true && !over) })
-    return pollDelay(initialMs, now - since)
+    const over = wait?.failed && status === 'success'
+    const since = Math.max(!wait || over ? now : wait.since, restartedAt)
+    waitingSince.set(query.queryHash, { since, failed: status === 'error' || (wait?.failed && !over) })
+    return pollDelay(initialMs, limited ? Infinity : now - since)
   }
 }
 

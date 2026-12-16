@@ -14,18 +14,15 @@ const refusals = new WeakMap<Query<unknown, unknown>, unknown>()
 function keepRefusal(cache: QueryCache, error: unknown, query: Query<unknown, unknown>) {
   const [root, id, sub] = query.queryKey
   if (root !== 'recording' && root !== 'transcript') return
-  if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+  if ([403, 404, 410].includes((error as ApiError).status)) {
     refusals.set(query, error)
-    const recording = root === 'recording' && sub === undefined
+    const recording = root === 'recording' && !sub
     const transcript = recording ? (query.state.data as { transcript_id?: string | null } | undefined)?.transcript_id : null
     query.setState({ data: undefined, dataUpdatedAt: 0 })
     if (!recording) return
-    for (const other of cache.findAll()) {
-      const [otherRoot, otherId] = other.queryKey
-      const owned = (otherRoot === 'recording' && otherId === id) || (otherRoot === 'transcript' && otherId === transcript)
-      if (other !== query && owned) cache.remove(other)
-    }
-  } else if (refusals.has(query)) {
+    for (const other of [...cache.findAll({ queryKey: ['recording', id] }), ...cache.findAll({ queryKey: ['transcript', transcript] })])
+      if (other !== query) cache.remove(other)
+  } else if (refusals.get(query)) {
     query.setState({ error: refusals.get(query) })
   }
 }
@@ -33,7 +30,7 @@ function keepRefusal(cache: QueryCache, error: unknown, query: Query<unknown, un
 export function createQueryClient(options: { retry?: boolean } = {}) {
   const cache: QueryCache = new QueryCache({
     onError: (error, query) => keepRefusal(cache, error, query),
-    onSuccess: (_data, query) => void refusals.delete(query),
+    onSuccess: (_data, query) => refusals.delete(query),
   })
   cache.subscribe((event) => {
     if (event.type === 'observerRemoved' && !event.query.getObserversCount()) forgetWait(event.query.queryHash)

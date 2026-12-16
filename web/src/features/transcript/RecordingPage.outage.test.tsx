@@ -238,3 +238,31 @@ describe('a refusal belongs to its recording', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
+
+// A 429 says nothing about the content being gone: what is loaded stays in the cache and on screen.
+describe('a 429 keeps what is loaded', () => {
+  it('the recording, its summary and its transcript stay on screen and in the cache', async () => {
+    const transcriptId = fixtures.recordingTranscribed().transcript_id!
+    mockTranscriptApi({
+      'GET /api/v1/recordings/:id': sequence(() => fixtures.recordingTranscribed(), () => problem('rate_limited', 429)),
+      'GET /api/v1/recordings/:id/summary': sequence(() => fixtures.summaryState(), () => problem('rate_limited', 429)),
+      'GET /api/v1/transcripts/:id': sequence(() => fixtures.transcript(), () => problem('rate_limited', 429)),
+    })
+    const { client } = renderApp(`/gravacoes/${RECORDING}`)
+    await openTranscript()
+    const section = await screen.findByRole('region', { name: 'Resumo' })
+    expect(await within(section).findByText(/Três turmas de 12 gestores cada/)).toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: 'Falas' })).toBeInTheDocument()
+    await reread(client, recordingKey(RECORDING))
+    await reread(client, summaryKey(RECORDING))
+    await reread(client, transcriptKey(transcriptId))
+    expect(client.getQueryData(recordingKey(RECORDING))).toBeDefined()
+    expect(client.getQueryData(summaryKey(RECORDING))).toBeDefined()
+    expect(client.getQueryData(transcriptKey(transcriptId))).toBeDefined()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: TITLE })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Resumo' })).getByText(/Três turmas de 12 gestores cada/)).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Falas' })).toBeInTheDocument()
+  })
+})
+
