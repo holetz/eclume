@@ -19,7 +19,7 @@ from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.problems import insufficient_scope, notice_required, session_required, unauthorized
+from eclume_server.problems import account_mismatch, insufficient_scope, notice_required, session_required, unauthorized
 from eclume_server.security import PAT_PREFIX, sha256_hex
 
 if TYPE_CHECKING:
@@ -32,6 +32,8 @@ ADMIN_CSRF_COOKIE = "eclume_admin_csrf"
 # The admin session cookie only travels to the panel.
 ADMIN_COOKIE_PATH = "/api/v1/admin"
 CSRF_HEADER = "X-CSRF-Token"
+# The account the web page was loaded for; only read with a session cookie.
+ACCOUNT_HEADER = "X-Account-Id"
 ALL_SCOPES = (
     "recordings:read",
     "recordings:write",
@@ -123,6 +125,10 @@ async def _from_session(ctx: AppContext, token: str, request: Request) -> Princi
     if row is None:
         raise unauthorized("Invalid or expired session.")
     _check_csrf(request, row["csrf_token"], CSRF_COOKIE)
+    # The account the page believes it is using: a tab that another account's sign-in has outdated must not write.
+    claimed = request.headers.get(ACCOUNT_HEADER)
+    if claimed is not None and claimed.lower() != str(row["user_id"]):
+        raise account_mismatch()
     pending = row["notice_version"] != NOTICE_VERSION
     return Principal(row["user_id"], "session", ALL_SCOPES, session_id=row["id"], notice_pending=pending)
 
