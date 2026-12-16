@@ -109,10 +109,14 @@ export function useAgentMessage(message: AgentMessage) {
   })
 }
 
+/** How long the page waits for a new conversation to be created before it gives up and aborts the request. */
+export const CREATE_TIMEOUT_MS = 15_000
+
 export function useCreateSession() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (title: string = '') => unwrap(api.POST('/api/v1/agent/sessions', { body: { title } })),
+    mutationFn: ({ title = '', signal }: { title?: string; signal?: AbortSignal } = {}) =>
+      unwrap(api.POST('/api/v1/agent/sessions', { body: { title }, signal })),
     onSuccess: (session) => {
       // The new conversation is born in the cache, empty: the screen need not fetch it.
       queryClient.setQueryData<AgentSessionDetail>(sessionKey(session.id), { ...session, messages: [], pending_files: [] })

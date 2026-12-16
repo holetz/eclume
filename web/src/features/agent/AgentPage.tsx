@@ -11,6 +11,7 @@ import { i18n } from '../../i18n'
 import { PageHead } from '../../app/PageHead'
 import {
   ACCEPTED_FILES,
+  CREATE_TIMEOUT_MS,
   fileUrl,
   isActive,
   MAX_ATTACHMENTS,
@@ -40,8 +41,10 @@ interface Entry {
   error: unknown
   uploadError: string | null
   sending: boolean
+  /** The new conversation is being created: Send and attach wait for it, so one creation serves both. */
+  creating: boolean
 }
-const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false }
+const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false, creating: false }
 
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
 
@@ -213,7 +216,7 @@ export function AgentPage() {
   const detail = session.data
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
-  const busy = entry.sending
+  const busy = entry.sending || entry.creating
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -224,8 +227,20 @@ export function AgentPage() {
   /** The conversation a send or an upload goes to: the open one, or a new one that takes over the new entry. */
   async function ensureSession(origin: string): Promise<string> {
     if (origin !== NEW) return origin
-    const created = await create.mutateAsync('')
-    setEntries((all) => ({ ...all, [created.id]: all[NEW] ?? EMPTY_ENTRY, [NEW]: EMPTY_ENTRY }))
+    patch(NEW, { creating: true })
+    // A creation that does not answer is cut: the block ends, the error shows, and nothing arrives late.
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), CREATE_TIMEOUT_MS)
+    let created
+    try {
+      created = await create.mutateAsync({ signal: controller.signal })
+    } catch (error) {
+      patch(NEW, { creating: false })
+      throw controller.signal.aborted ? new TypeError('The creation did not answer') : error
+    } finally {
+      window.clearTimeout(timer)
+    }
+    setEntries((all) => ({ ...all, [created.id]: { ...(all[NEW] ?? EMPTY_ENTRY), creating: false }, [NEW]: EMPTY_ENTRY }))
     // Only if the person is still on the new conversation: never away from one they opened meanwhile.
     if (liveKey.current === NEW) navigate(`/agente/${created.id}`, { replace: true })
     return created.id
@@ -233,7 +248,7 @@ export function AgentPage() {
 
   async function submit(message: string, attachments: string[] = pending.map((file) => file.id), fromBox = false) {
     const question = message.trim()
-    if (!question || entry.sending) return
+    if (!question || busy) return
     const origin = key
     let target = origin
     patch(origin, { sending: true, error: null })
@@ -255,6 +270,7 @@ export function AgentPage() {
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
+    if (busy) return
     const origin = key
     patch(origin, { uploadError: null })
     if (pending.length + chosen.length > MAX_ATTACHMENTS) {
@@ -389,7 +405,7 @@ export function AgentPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={attach.isPending || pending.length >= MAX_ATTACHMENTS}
+                  disabled={attach.isPending || busy || pending.length >= MAX_ATTACHMENTS}
                   onClick={() => fileRef.current?.click()}
                 >
                   <Paperclip aria-hidden="true" size={14} /> {attach.isPending ? t('page.attaching') : t('page.attach')}
