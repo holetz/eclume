@@ -55,6 +55,7 @@ export function LocalLeaveGuard({ dirty, options }: { dirty: boolean; options: L
  * guards register here and this component blocks while any of them is dirty, asking once.
  */
 export function LeaveGuardHost({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('shell')
   // The state holds what the render needs (who is dirty, and the text of the dialog at the moment it became dirty);
   // the ref always holds the latest entries for the blocker and the discard, which only run in handlers.
   const [dirtyEntries, setDirtyEntries] = useState<Map<string, LeaveEntry>>(new Map())
@@ -93,13 +94,16 @@ export function LeaveGuardHost({ children }: { children: ReactNode }) {
   }, [proceed])
 
   const first = dirtyEntries.values().next().value
+  // The discard runs for every dirty entry, so with more than one the dialog says so instead of naming only the first.
+  const options: LeaveOptions | undefined =
+    dirtyEntries.size > 1 ? { title: t('leave.manyTitle'), message: t('leave.manyMessage') } : first?.options
   return (
     <LeaveGuardContext.Provider value={registry}>
       {children}
-      {blocker.state === 'blocked' && first && (
+      {blocker.state === 'blocked' && options && (
         <LeaveDialog
           blocker={blocker}
-          options={first.options}
+          options={options}
           onDiscard={() => {
             for (const entry of latest.current.values()) if (entry.dirty) entry.options.onDiscard?.()
           }}
