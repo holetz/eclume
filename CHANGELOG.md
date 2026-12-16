@@ -83,10 +83,12 @@ v1) has its own line and each entry cites it.
   the sidebar, a link or back and forward no longer shows it there or sends it there; going back shows it again. A
   question that fails keeps its text, and its error, in the conversation it was asked in, also after opening another
   one; the first question keeps its text with the conversation it creates and no longer pulls the person away from
-  the one they opened meanwhile; "Try again" leaves the draft as it is. Files not yet sent are removed when leaving
-  their conversation, with a notice naming them. Proved with mocked requests in the page's route. Limits: the text is
-  kept only in the tab's memory (leaving the Agent screen, reloading or signing out loses it), and a file whose upload
-  is still running when the person leaves stays in its own conversation (#744).
+  the one they opened meanwhile; "Try again" leaves the draft as it is. Files not yet sent stay with their own conversation, as before: they are
+  never shown or sent in another one and are still there on going back, and nothing is deleted when leaving. Attach
+  is now blocked while a question is being sent or a conversation created, as Send is, so it no longer opens a second
+  conversation then; attaching a file and then pressing Send still behaves as before. Proved with mocked requests in
+  the page's route. Limits: the text is kept only in the tab's memory (leaving the Agent screen, reloading or signing
+  out loses it), and an upload still running when the person leaves lands in its own conversation (#744).
 - Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
   dialog open on the second one with the first one's details (#736). The Agent page still carries what
   is typed from one conversation to another; that is left to its own spec.
