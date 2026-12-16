@@ -293,6 +293,54 @@ async def _abandon(engine: AsyncEngine, storage: Storage, split_id: str, keys: l
         await storage.delete_keys(keys)
 
 
+async def _settle_failure(engine: AsyncEngine, split_id: str, code: str, message: str) -> bool:
+    """Fail the split if it is still `running`; `False` when it is `done`, so its parts must not be deleted.
+
+    A failure whose commit outcome is unknown (the reply was lost) is settled against the stored state.
+    """
+    s = t.recording_splits.c
+    async with system_tx(engine) as conn:
+        failed = (
+            await conn.execute(
+                update(t.recording_splits)
+                .where(s.id == split_id, s.state == "running")
+                .values(state="failed", error_code=code, error_message=message, finished_at=datetime.now(UTC))
+                .returning(s.id)
+            )
+        ).first()
+        if failed is not None:
+            return True
+        state = (await conn.execute(select(s.state).where(s.id == split_id))).scalar_one()
+    return state != "done"
+
+
+async def _after_failure(  # noqa: PLR0913, PLR0917
+    engine: AsyncEngine,
+    storage: Storage,
+    redis: ArqRedis,
+    split_id: str,
+    owner_id: UUID,
+    keys: list[str],
+    code: str,
+    exc: Exception,
+) -> str:
+    """Fail the split and delete its parts, unless the commit landed or its outcome cannot be read."""
+    try:
+        failed = await _settle_failure(engine, split_id, code, str(exc)[:500] or code)
+    except Exception:
+        # The outcome of the commit is unknown and cannot be read: the parts stay for the storage reconciliation.
+        log.exception("split %s: the stored state could not be read; the parts are kept", split_id)
+        return code
+    if not failed:
+        # The commit landed and only its reply was lost: the parts are the recordings now.
+        log.warning("split %s: the commit landed before the failure; the parts are kept", split_id)
+        await next_for(engine, redis, owner_id)
+        return "done"
+    with contextlib.suppress(Exception):
+        await storage.delete_keys(keys)
+    return code
+
+
 async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, split_id: str, cutter: Cutter = cut) -> str:
     """The `split_recording` job: cut, upload, then swap the original for its parts in one transaction."""
     async with system_tx(engine) as conn:
@@ -336,10 +384,6 @@ async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, spli
         code = getattr(exc, "code", None)
         code = code if code in {AUDIO_CUT_FAILED, RECORDING_CHANGED, RECORDING_GONE} else STORAGE_FAILED
         log.warning("split %s failed: %s", split_id, code, exc_info=code == STORAGE_FAILED)
-        async with system_tx(engine) as conn:
-            await fail_split(conn, split_id, code, str(exc)[:500] or code)
-        with contextlib.suppress(Exception):
-            await storage.delete_keys(keys)
-        return code
+        return await _after_failure(engine, storage, redis, split_id, original["owner_id"], keys, code, exc)
     await next_for(engine, redis, original["owner_id"])
     return "done"
