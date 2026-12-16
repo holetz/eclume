@@ -79,6 +79,17 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
+  dialog open on the second one with the first one's details (#736). The Agent page still carries what
+  is typed from one conversation to another; that is left to its own spec.
+- The summary draft kept in the tab is stored with the recording and the summary it was typed for.
+  A draft with no such mark, left by a version before this fix, is no longer offered in the summary
+  editor, which says so and opens on the current summary: an unsaved summary edit made before the
+  update in a tab still open is not restored (#736).
+- Web: cancelling an import (conversion or upload, whichever engine) is final: progress, a result or an error that
+  arrives after the cancel no longer puts the row back on "Convertendo" or "Enviando", so the row can be removed, the
+  leave warning stops, and the next file goes on; a new try of the same file no longer receives the old run's progress.
+  Proved with a mocked engine; no real conversion was cancelled in a browser here (#739).
 - Web: the Reload button of the failed help drawer now asks before discarding typed text. The prompt promised in #729
   did not appear in Chromium, because it was registered in the same click that reloads; it is now registered while the
   error is shown and removed when it leaves, and asks only while text is typed. Proved in real Chromium (153 and 159)
@@ -375,6 +386,11 @@ v1) has its own line and each entry cites it.
   the review of #724 reproduced in Chromium, was not verified here. The import code is no longer requested when the app
   is idle, so a failure of it cannot reload an untouched page or leave the import unusable before anyone used it; it
   loads on first use (#732).
+- Web: the message for a failed load of the import code (the import chunks and the ffmpeg load) now says to reconnect
+  and try again first, and to reload the page and add the files again only if that fails; it still says a reload loses
+  the queued files. Whether the retry loads the code depends on the browser (a retry sent the file in one Chromium
+  version and failed in another during review), so it is a suggestion, not a promise; nothing reloads by itself
+  (#739).
 
 ### Deprecated
 

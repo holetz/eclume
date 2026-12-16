@@ -37,7 +37,9 @@ export function PersonPage() {
           {errorMessage(person.error)}
         </p>
       )}
-      {person.isSuccess && <PersonDetail person={person.data} />}
+      {/* Keyed by the person: going straight from one to another (back, forward, a link) keeps this page mounted, and
+          the edit dialog open on the first must not follow to the second, where Save would write its details (#736). */}
+      {person.isSuccess && <PersonDetail key={person.data.id} person={person.data} />}
     </section>
   )
 }
