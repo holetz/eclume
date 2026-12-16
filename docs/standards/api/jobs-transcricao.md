@@ -23,7 +23,7 @@ Arq over Redis (`ECLUME_REDIS_URL`), with three queues (holetz/eclume#96):
 
 - `eclume:gpu`, consumed only by `worker-gpu` with `max_jobs=1`;
 - `eclume:default`, consumed by the CPU worker of the `server` package (`WorkerSettings`, explicit
-  `max_jobs`): `ingest_transcript`, `transcription_failed`, `purge_embedding_objects`,
+  `max_jobs`): `ingest_transcript`, `transcription_failed`, `transcription_cancelled`, `purge_embedding_objects`,
   `split_recording` (the cut of a recording split after the fact, with the image's ffmpeg;
   [server-nucleo.md](../code/server-nucleo.md)) and every cron (reaper, resume, expired uploads);
 - `eclume:agents`, consumed by the agent worker (`AgentWorkerSettings`, service
@@ -81,9 +81,19 @@ running in the thread and frees the `max_jobs=1` slot with the GPU still busy.
   while it runs, setting a `threading.Event`; the progress callback, in the engine's thread, raises
   the interruption at the next ASR or diarization batch, and there is a check between download,
   preprocessing, ASR and upload. Alignment and the ffmpeg passes have no check point: the request
-  takes effect at their end. Once cancelled, the job enqueues no return, deletes the progress hash
-  and the working directory and only then frees the slot. An old worker ignores the key and simply
-  does not cancel.
+  takes effect at their end. Once cancelled, the job enqueues no ingestion or failure, deletes the progress
+  hash and the working directory and only then frees the slot. As its last act, after its last upload, it
+  enqueues `transcription_cancelled(recording_id)` on `eclume:default` (`_job_id`
+  `transcription_cancelled:{recording_id}:{revision}`): the database already holds the job's state, so the
+  server only cleans, queueing the recording's artifacts prefix in `storage_deletions` when the recording
+  no longer exists and touching nothing of one that does. A failure to send it is logged and changes nothing.
+  An old worker ignores the key and simply does not cancel (and sends no message); an old server fails that
+  one unknown arq job and changes nothing else.
+- **A deleted recording during the job.** The deletion trigger queues the artifacts prefix once and the drain may
+  empty it before the worker's last upload, so every message that ends the job (`ingest_transcript`,
+  `transcription_failed`, `transcription_cancelled`) finds the row gone and queues the prefix again, in its own
+  transaction (one waiting row per prefix), so a storage failure is retried by the drain. A recording that
+  still exists never loses an artifact to a failure or a cancellation.
 
 ## `transcribe` — the server enqueues
 
