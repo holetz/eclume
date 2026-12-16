@@ -29,9 +29,9 @@ from eclume_engines.vram import VramMonitor
 from eclume_worker.config import GPU_QUEUE, WorkerConfig
 from eclume_worker.dictation import serve_dictations
 from eclume_worker.health import GpuDeviceProbe, heartbeat_loop, withdraw
-from eclume_worker.jobs import EngineRegistry, transcribe
+from eclume_worker.jobs import EngineRegistry, send_cancelled, transcribe
 from eclume_worker.storage import ArtifactStore
-from eclume_worker.workdirs import sweep_orphans
+from eclume_worker.workdirs import recording_of, sweep_orphans
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -89,9 +89,14 @@ async def startup(ctx: dict[str, Any]) -> None:
     configure_logs()
     # Before the dictation task and the first job: what is left under `work_dir` belongs to a dead process.
     try:
-        await asyncio.to_thread(sweep_orphans, CONFIG.work_dir)
+        removed = await asyncio.to_thread(sweep_orphans, CONFIG.work_dir)
     except OSError:
         logger.exception("the sweep of %s failed; starting without it", CONFIG.work_dir)
+        removed = []
+    # A job that died with its process sent no message; one per recording tells the server, which queues what the
+    # job uploaded only if the recording is gone.
+    for recording_id in sorted({found for entry in removed if (found := recording_of(entry))}):
+        await send_cancelled(ctx["redis"], recording_id, None)
     ctx["config"] = CONFIG
     ctx["store"] = ArtifactStore.from_config(CONFIG)
     ctx["engines"] = registry = EngineRegistry(CONFIG)

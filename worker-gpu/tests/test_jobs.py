@@ -494,11 +494,36 @@ def test_job_timeout_stops_the_engine_thread_and_frees_the_lock(tmp_path: Path):
         assert await asyncio.to_thread(engines[0].finished.wait, 5)
 
     asyncio.run(scenario())
+    # The stop sends no message of its own: this one tells the server to clean up if the recording is gone.
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
     # The engine thread stopped on the next batch through the progress callback, far from the end.
     assert isinstance(engines[0].stopped_by, jobs.JobCancelledError)
     assert registry._lock.acquire(blocking=False)
     registry._lock.release()
     assert (registry.busy, registry.current_job) == (False, None)
+
+
+def test_a_stop_during_the_uploads_tells_the_server_and_still_stops(tmp_path: Path, renderer: FakeRender):
+    """`deploy.sh --interrupt-gpu` or the job timeout cancels the coroutine after the transcript was uploaded."""
+    renderer.error = asyncio.CancelledError()
+    ctx = make_ctx(tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        run_job(ctx)
+    assert len(ctx["store"].saved) == 2
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
+
+
+def test_a_failure_to_send_the_message_of_a_stop_does_not_hide_the_stop(tmp_path: Path, renderer: FakeRender):
+    renderer.error = asyncio.CancelledError()
+    ctx = make_ctx(tmp_path)
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        msg = "redis down"
+        raise ConnectionError(msg)
+
+    ctx["redis"].enqueue_job = broken
+    with pytest.raises(asyncio.CancelledError):
+        run_job(ctx)
 
 
 def test_engine_failure_carries_the_code(tmp_path: Path):

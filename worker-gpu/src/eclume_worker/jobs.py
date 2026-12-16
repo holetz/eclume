@@ -415,6 +415,11 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
         reporter = ProgressReporter(redis, recording_id, revision)
         try:
             return await _run(ctx, recording_id, audio_key, dict(options or {}), workdir, reporter=reporter, stop=stop)
+        except asyncio.CancelledError:
+            # A stop (`deploy.sh --interrupt-gpu`, a shutdown) or arq's timeout: no other message will come, and
+            # a recording deleted meanwhile has no row left for the reaper. A crash sends none: the next startup does.
+            await send_cancelled(redis, recording_id, reporter.revision)
+            raise
         except Exception as exc:
             # When cancelled, the engine may have wrapped the interruption in an error of its own: the request wins.
             if stop.is_set() or isinstance(exc, JobCancelledError):
@@ -443,17 +448,24 @@ async def _cancelled(redis: Any, reporter: ProgressReporter) -> dict:  # noqa: A
     """
     logger.info("recording %s (revision %s): cancelled at %s", reporter.recording_id, reporter.revision, reporter.stage)
     await redis.delete(progress_key(reporter.recording_id))
+    await send_cancelled(redis, reporter.recording_id, reporter.revision)
+    return {"status": "cancelled"}
+
+
+async def send_cancelled(redis: Any, recording_id: str, revision: int | None) -> None:  # noqa: ANN401 — ArqRedis
+    """Enqueue `transcription_cancelled` for the server; a failure only goes to the log.
+
+    Without a `revision` (the job of a dead process, known only by its directory) the message has no
+    `_job_id`: the server never reads it, and a repeated message queues a harmless duplicate.
+    """
+    options: dict[str, Any] = {"_queue_name": DEFAULT_QUEUE}
+    if revision is not None:
+        options["_job_id"] = return_job_id("transcription_cancelled", recording_id, revision)
     try:
-        await redis.enqueue_job(
-            "transcription_cancelled",
-            reporter.recording_id,
-            _job_id=return_job_id("transcription_cancelled", reporter.recording_id, reporter.revision),
-            _queue_name=DEFAULT_QUEUE,
-        )
+        await redis.enqueue_job("transcription_cancelled", recording_id, **options)
     except Exception:
         # The cancellation stands; the weekly reconciliation is the backstop for what this leaves behind.
-        logger.exception("recording %s: the cancellation message was not sent", reporter.recording_id)
-    return {"status": "cancelled"}
+        logger.exception("recording %s: the cancellation message was not sent", recording_id)
 
 
 async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the failure also reads, and the cancellation; the stages in order
