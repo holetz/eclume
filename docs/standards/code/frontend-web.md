@@ -155,9 +155,15 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   in the same tab reload again. It never reloads while something registered with `guardChunkReload`
   says so: the import queue while files are not sent (neither done nor canceled), and the
   `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
-  to its caller, whose own error (the item's retry, `RouteError`) tells the person. Known limits: a form
-  without the leave guard is still reloaded over, and the two shell chunks (`HelpDrawerBody`,
-  `ConfirmDialog`) reach `RootError`, which unmounts the import queue. The edge static server (`eclume-edge`) answers `404` without
+  to its caller, whose own error (the item's retry, `RouteError`) tells the person. One rule covers every
+  field, with no guard per form: `watchChunkReload` also listens to `input` on the document and remembers each text field
+  (`textarea`, and `input` but not checkbox, radio, file, range, color, hidden or the buttons) the person typed in; while
+  one is on the page and not empty, nothing reloads by itself. Sending empties it and leaving the screen removes it. The
+  two shell chunks (`HelpDrawerBody`, `ConfirmDialog`) sit in a `LoadBoundary` (`app/LoadBoundary.tsx`) that keeps the
+  failure in its place, so the shell and the import queue stay: the drawer shows the error text with Reload, and a logout
+  over an upload still asks, through the same `Dialog`. Known limits: a field that keeps its text after saving holds the
+  reload until its screen is left, text the app wrote into a field itself (a restored draft the person did not type in) is
+  not seen, and the chunk of a lazy piece outside those two still reaches its screen's error. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.
 - **Leave guard** (`app/useLeaveGuard.tsx`): with unsaved changes, closing or reloading the
   tab fires the browser's warning (`beforeunload`), and going to another app route asks for confirmation

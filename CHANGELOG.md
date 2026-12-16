@@ -328,10 +328,13 @@ v1) has its own line and each entry cites it.
   connection) no longer reloads the page on its own while files are waiting to be sent, or while a form that uses the
   leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
   failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
-  while any file is not yet sent. Remove and Cancel during the load stop the send. Known limits, both already in the
-  previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
-  still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
-  full-page error, which unmounts the queue (#724).
+  while any file is not yet sent. Remove and Cancel during the load stop the send. The two limits this left, both already
+  in the previous version, are closed (#729): the page is no longer reloaded on its own over text typed in any field (the
+  agent composer, chats, a person, tags, tokens and the rest, not only the forms with the leave guard) while it is on the
+  page and not empty, and a failure of the two shell chunks no longer reaches the full-page error: the help drawer shows
+  the update message with Reload, a logout over an upload in progress still asks, and the page and the queued files stay.
+  What is left: a field that keeps its text after saving holds the reload until its screen is left, and text the app put
+  in a field itself (not typed) is not seen (#724).
 
 ### Deprecated
 
