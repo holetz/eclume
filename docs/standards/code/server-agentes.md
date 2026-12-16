@@ -223,6 +223,13 @@ each one into its owner's type, with the same id. The types, the admin's default
   answer is skipped by the worker (`resposta fora da fila`).
   Accepted limits: a job that starts just before the mark still runs, finds its answer failed when it comes to write
   and drops its result (the user was refunded); a background refund still pending when the app shuts down is lost.
+  The job writes its reply with no lock and no connection held while the files upload: the files go to the bucket
+  first, then one short transaction locks the conversation (`FOR KEY SHARE`, the order its deletion takes, so
+  deleting it meanwhile waits or finds it gone and never deadlocks) and writes the answer with one conditional
+  update. That update matches a running answer, or one a poll marked `agent_expired` (the work finished and the user
+  was charged, so it is delivered and its error cleared), and never one failed by `abandon_answer` (its error code is
+  `internal_error`, not `agent_expired`: stored, not timing). A refused reply removes the files it uploaded; if that
+  fails, `storage_deletions.reconcile` queues them (no `agent_files` row owns them) after `ORPHAN_AGE`.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
