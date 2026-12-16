@@ -84,7 +84,7 @@ v1) has its own line and each entry cites it.
   question that fails keeps its text, and its error, in the conversation it was asked in, also after opening another
   one; the first question keeps its text with the conversation it creates and no longer pulls the person away from
   the one they opened meanwhile (it goes to the created conversation only if the person is on the new-conversation
-  screen when it is created; leaving the Agent page meanwhile no longer brings them back to it); "Try again" leaves the draft as it is. Files not yet sent stay with their own conversation, as before: they are
+  screen when it is created; leaving the Agent page meanwhile behaves as before); "Try again" leaves the draft as it is. Files not yet sent stay with their own conversation, as before: they are
   never shown or sent in another one and are still there on going back, and nothing is deleted when leaving. Attach
   is now blocked while a question is being sent or a conversation created, as Send is, so it no longer opens a second
   conversation then; attaching a file and then pressing Send still behaves as before. Proved with mocked requests in
