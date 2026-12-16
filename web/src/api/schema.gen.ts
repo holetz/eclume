@@ -2762,6 +2762,8 @@ export interface components {
          *       transcribed, or at another point while a split of it is open
          *     - `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`, `rewrite_failed`,
          *       `shortcut_taken` (2.32.0): dictation
+         *     - `account_mismatch` (2.39.0): a session request whose `X-Account-Id` is not the session's
+         *       account (403)
          *     - `transcript_changed` (2.37.0): a segment split over a transcript `revision` that is
          *       no longer the current one
          *     - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
@@ -2773,7 +2775,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -5307,7 +5309,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Valid credential without permission (scope or owner), a PAT on an operation that accepts only a session (`code: session_required`), signup closed (`code: signup_closed`) or a session of an account that has not yet accepted the notice in force (`code: notice_required`; before acceptance, only `GET /me`, `POST /me/notice` and `/auth/*` respond, and `POST /devices/login` issues no credential). Since 2.15.0, the account's quota exceeded (`code: quota_exceeded`, with `quota`, `limit` and `used`). */
+        /** @description Valid credential without permission (scope or owner), a PAT on an operation that accepts only a session (`code: session_required`), signup closed (`code: signup_closed`), since 2.39.0 a session request whose `X-Account-Id` header is not the session's account (`code: account_mismatch`) or a session of an account that has not yet accepted the notice in force (`code: notice_required`; before acceptance, only `GET /me`, `POST /me/notice` and `/auth/*` respond, and `POST /devices/login` issues no credential). Since 2.15.0, the account's quota exceeded (`code: quota_exceeded`, with `quota`, `limit` and `used`). */
         Forbidden: {
             headers: {
                 [name: string]: unknown;

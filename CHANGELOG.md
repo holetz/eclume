@@ -86,12 +86,33 @@ v1) has its own line and each entry cites it.
   sign-up or password reset in the tab). The files still waiting in the import queue are never converted
   or uploaded after the change, and a save of the previous account that is still waiting for the network
   when the page sees the change is dropped (on a normal reconnect it can go out first, as the new account;
-  that window is left to its own spec, #748). A late error of the previous account's save is not shown to the new account. Limits: a
+  the server now refuses it when the page sends its account, see #748 below). A late error of the previous account's save is not shown to the new account. Limits: a
   save the previous account's tab sends before it reads the session again carries the cookie of the
-  account that signed in (the tabs share it), and the address stays, so a search in the previous
+  account that signed in (the tabs share it; from a page that sends its account, #748 refuses it), and the address stays, so a search in the previous
   account's URL runs as the new account. The same account renewing its session keeps the page, the
   typing and the import queue (#742). A summary draft kept after sign-out is still given back only to
   the same account.
+- A tab that another account has outdated can no longer write as the new account: the web page now sends
+  the id of the account it was loaded for (`X-Account-Id`) with every request, and the server refuses a
+  session request whose id is not the session's account with 403 `account_mismatch`, before any record,
+  file, charge or job is made (contract 2.39.0). The page then reads the session again and shows the
+  account change of #742 with the new account's content; the refused request is not sent again, so what
+  was typed is lost with the old page, as in #742. The check is a comparison on the session row the
+  server already reads: no extra database or Redis call, and the refusal names neither account. Proved
+  with real services on uploads (create, part URLs, complete), edit, delete, reads, the Agent and people,
+  and with mocked requests on the page. Absent header, bearer-token clients (desktop, phone, MCP, API
+  tokens), sign-in, sign-up, reset and the admin panel behave as before. Limits: a tab opened before this
+  version is deployed sends no header and stays unprotected until it is reloaded; `GET /me`, which is how
+  the page learns its account, is sent without it; the audio player, the voice-sample player and the
+  Agent file link cannot carry a header: they only read, isolated by account, and the signed part-upload
+  URL writes only into the upload its own account created, which `complete` then checks (#748).
+- Back on a tab another account has outdated, the first read of Pessoas, Agente or Tags (every session read
+  carries the page's account) is refused, is never shown or retried as an error of the page, and the new
+  account's content never appears under the previous account's name: the page shows the account change of
+  #742. A tab that comes back to the page now reads the session again (one `/me` request per return), because
+  a screen shown from a fresh cache makes no request that could be refused. Proved through the real page for
+  the three routes (#748). Limit: a tab that is never refocused and makes no request keeps showing the previous
+  account's own content, under its own name, until it does.
 - After a refusal (403, 404 or 410) of the fields of a recording, the page keeps in memory only the
   fields whose form is open, and nothing once the form closes (#742).
 - Web, Agent: the text typed in the question box now belongs to its conversation. Opening another conversation from
