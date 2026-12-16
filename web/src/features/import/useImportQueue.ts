@@ -116,10 +116,10 @@ function describe(error: unknown): string {
 
 // The conversion and the upload load on demand. A chunk that fails to load (here or inside the conversion, which loads
 // WebCodecs, ffmpeg and Mediabunny itself) rejects to the queue, which keeps the files and shows the item's retryable
-// error (`describe` says to reconnect, reload and add the files again); the page is not reloaded over them
+// error (`describe` says to reconnect and try again, and to reload and add the files again only if that fails); the page is not reloaded over them
 // (`guardChunkReload` in `useImportQueue`). Nothing is requested at idle: a failed `import()` may be remembered by the
 // browser for the page's lifetime (not verified here), so only a use the person asked for can hit it, and the message
-// does not promise a retry; reloading, which the leave warning confirms while files are unsent, is the person's choice.
+// only suggests a retry before the reload (it may fail again); reloading, which the leave warning confirms while files are unsent, is the person's choice.
 const loadConvert = () => import('../../lib/media-convert')
 const loadUpload = () => import('../../upload/multipart')
 
