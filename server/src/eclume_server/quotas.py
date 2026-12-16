@@ -310,11 +310,17 @@ async def enqueuing(
     """Enqueue the job of a request that was saved, to its end even if the caller is cancelled while it runs.
 
     Cancelled after the save and before the job is on the queue, the request would be charged with no job; so the
-    enqueue finishes first. If it fails, `abandon` marks the saved request failed (once, also through a
+    enqueue finishes first, but for at most `REDIS_TIMEOUT_S` (a timeout is a failed enqueue; a job that still lands
+    afterwards is skipped by the worker, which only runs a request that is open). If it fails, `abandon` marks the saved request failed (once, also through a
     cancellation), the charge stops being `saved` so `refunding` gives it back once, and the error (or the
     cancellation, if one arrived) goes on. One that succeeded keeps its charge.
     """
-    task = asyncio.ensure_future(enqueue())
+
+    async def bounded() -> None:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):  # the shared pool has no limit; a hung Redis must not pin it
+            await enqueue()
+
+    task = asyncio.ensure_future(bounded())
     cancelled = await _finish_through_cancellation(task)
     if not task.cancelled() and task.exception() is None:
         if cancelled is not None:

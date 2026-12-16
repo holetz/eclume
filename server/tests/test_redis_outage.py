@@ -20,6 +20,7 @@ import pytest
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from sqlalchemy import text
 
+from eclume_server import quotas
 from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
@@ -442,6 +443,15 @@ PATHS = [
         open_states="SELECT status FROM summary_chat_messages WHERE recording_id = :r AND role = 'assistant'",
     ),
     _Path(
+        "mcp-chat",
+        "eclume_server.mcp_server.tools",
+        "open_request",
+        "enqueue_summary_chat",
+        _chat_messages,
+        2,
+        open_states="SELECT status FROM summary_chat_messages WHERE recording_id = :r AND role = 'assistant'",
+    ),
+    _Path(
         "mcp-generate",
         "eclume_server.mcp_server.tools",
         "create_regeneration",
@@ -464,8 +474,9 @@ def _request_of(path: _Path, ctx: Any, account: _Account) -> Callable[[], Any]: 
     if path.name == "http-chat":
         body = summary_chat.SummaryChatRequest(message="Mais curto.")
         return lambda: summary_chat.send_summary_chat(UUID(account.recording_id), body, principal, ctx)
+    request = "Mais curto." if path.name == "mcp-chat" else ""
     return lambda: tools._request_summary(  # noqa: SLF001
-        ctx, principal, account.recording_id, UUID(account.recording_id), ""
+        ctx, principal, account.recording_id, UUID(account.recording_id), request
     )
 
 
@@ -501,6 +512,7 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
     import importlib  # noqa: PLC0415
 
     landed: list[str] = []
+    monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)  # the limit of the enqueue, short for the tests
 
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
     real = ctx.queue.pool
@@ -520,10 +532,12 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
             return await original(*args, **kwargs)
 
         monkeypatch.setattr(module, path.save, slow)
-    else:  # "enqueue" / "enqueue-fails": the row is committed; the job lands (after 0.4 s) or the enqueue fails
+    else:  # "enqueue" / "enqueue-fails" / "enqueue-hangs": the row is committed; the job lands (after 0.4 s) or the enqueue fails
         original_enqueue = getattr(ctx.queue, path.enqueue)
 
         async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            if point == "enqueue-hangs":
+                await asyncio.sleep(12)  # Redis accepted the connection and does not answer (past every bound here)
             await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
             if point == "enqueue-fails":
                 raise ConnectionError("the queue went away")
@@ -620,3 +634,101 @@ def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(client: Te
     cancelled, used = client.portal.call(work)  # type: ignore[attr-defined]
     assert cancelled, "the cancellation was swallowed by the counter error"
     assert used == 0, "the refund was cancelled with the request and the take stayed charged"
+
+
+@pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_an_enqueue_that_hangs_ends_in_bounded_time_marks_the_request_failed_and_refunds_it(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+    how: str,
+):
+    account = transcribed_account
+    before = path.rows(services, account)
+    started = time.monotonic()
+    cancelled, landed = _cancel_at(client, path, account, how, "enqueue-hangs", monkeypatch)
+    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that never answers"
+    assert cancelled is (how != "none"), "a cancellation must go on; an uncancelled request ends with its own error"
+    assert landed == []
+    assert path.rows(services, account) == before + path.per_request
+    assert _states(services, account, path) - {"done"} == {"failed"}
+    assert _charged(account.api) == 0
+    assert _checked_out(client) == 0
+
+
+@pytest.mark.parametrize("path", PATHS[:2], ids=lambda p: p.name)
+def test_a_job_that_lands_after_the_enqueue_timed_out_is_skipped_by_the_worker(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+):
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+    from eclume_server.summaries import run_summary  # noqa: PLC0415
+    from eclume_server.summary_chat import run_summary_chat  # noqa: PLC0415
+
+    account = transcribed_account
+    _cancel_at(client, path, account, "none", "enqueue-hangs", monkeypatch)
+    table, column = (
+        ("summaries", "transcript_id") if path.name == "http-summary" else ("summary_chat_messages", "recording_id")
+    )
+    key = account.transcript_id if column == "transcript_id" else account.recording_id
+    extra = " AND role = 'assistant'" if table == "summary_chat_messages" else " AND status = 'failed'"
+
+    async def failed_id(conn: Any) -> str:  # noqa: ANN401
+        query = text(f"SELECT id FROM {table} WHERE {column} = :k{extra}")  # noqa: S608
+        return str((await conn.execute(query, {"k": key})).scalars().first())
+
+    async def late_job(message_id: str) -> str:
+        engine = make_engine(services.settings.database_url)
+        try:
+            job = run_summary if table == "summaries" else run_summary_chat
+            return str(await job({"engine": engine, "settings": services.settings}, UUID(message_id)))
+        finally:
+            await engine.dispose()
+
+    outcome = run(late_job(run(services.sql(failed_id))))
+    assert " já failed" in outcome, outcome
+    assert _states(services, account, path) - {"done"} == {"failed"}
+
+
+@pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
+def test_the_agent_message_enqueue_that_hangs_is_bounded_and_refunds_but_leaves_the_open_answer(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+):
+    """`post_message` keeps main's handling: the quota comes back, and the queued answer is not marked."""
+    from eclume_server.routes import agent as agent_route  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
+
+    async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        await asyncio.sleep(12)  # past every bound here
+
+    monkeypatch.setattr(agent_route, "enqueue_turn", hang)
+    principal = Principal(account.user_id, "pat", ALL)
+    body = agent_route.AgentMessageCreate(message="O que foi combinado?")
+    started = time.monotonic()
+    cancelled = client.portal.call(  # type: ignore[attr-defined]
+        _cancelled, lambda: agent_route.post_message(UUID(session_id), body, principal, ctx), how, 0.15
+    )
+    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that never answers"
+    assert cancelled is (how != "none")
+    assert _charged(account.api) == 0
+    open_answers = _count(
+        services,
+        "SELECT count(*) FROM agent_messages WHERE session_id = :s AND role = 'assistant' AND status = 'queued'",
+        s=session_id,
+    )
+    assert open_answers == 1, "main leaves the open answer queued; the quota is what comes back"
+    assert _checked_out(client) == 0

@@ -209,7 +209,8 @@ each one into its owner's type, with the same id. The types, the admin's default
   marks the charge `saved` and a cancellation after it (the enqueue, the response) refunds nothing, because the work
   may already be on the queue; a save that failed is refunded. An ordinary error after the save still refunds.
   The enqueue that follows the save runs through `quotas.enqueuing` the same way: it finishes even if the client
-  disconnects, so a request that stays charged always has its job on the queue; if the enqueue fails, the saved
+  disconnects, for at most `REDIS_TIMEOUT_S` (a Redis that hangs after the charge does not pin the request), so a
+  request that stays charged always has its job on the queue; if the enqueue fails or times out, the saved
   request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
   that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
   refund is re-raised after it.
