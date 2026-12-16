@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, insert, literal, select, text, update
+from sqlalchemy import delete, func, insert, select, text, update
 
 from eclume_server.db import tables as t
 from eclume_server.pagination import iso
@@ -291,13 +291,12 @@ async def queue_gone_artifacts(conn: AsyncConnection, recording_id: UUID) -> Non
 
     The deletion trigger queued the prefix once, and the drain may have emptied it before the worker's
     last upload; the message that ends the job (the ingestion, the failure or the cancellation) comes
-    after every upload, so what it queues at once is the last word. The queue retries a storage
-    failure, and a repeated message queues nothing while the prefix is already waiting.
+    after every upload, so what it queues at once is the last word. A row is always inserted: the one
+    the drain holds still looks waiting until its batch commits, and a message that skipped on it left
+    the upload of that window behind. A repeated message adds a harmless duplicate: the drain lists
+    whatever is under the prefix and deletes each row by its own id.
     """
-    prefix = artifacts_prefix(recording_id)
-    sd = t.storage_deletions
-    waiting = select(sd.c.id).where(sd.c.prefix == prefix, sd.c.key.is_(None), sd.c.s3_upload_id.is_(None))
-    await conn.execute(insert(sd).from_select(["prefix"], select(literal(prefix)).where(~waiting.exists())))
+    await conn.execute(insert(t.storage_deletions).values(prefix=artifacts_prefix(recording_id)))
 
 
 async def cancelled(conn: AsyncConnection, recording_id: UUID) -> str:
