@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- GPU worker startup sweep: one unreadable directory in a shared `ECLUME_WORK_DIR` no longer stops the sweep of the
+  job directories after it, and `<uuid>-original` and `<uuid>-metadata` are no longer taken for job directories and
+  removed (#700).
 - Recording page and agenda types: the leave dialog now says that every unsaved text (the segment correction and the
   summary edit) will be lost when more than one is pending, instead of naming only the first; inserting a title
   placeholder over itself no longer scrambles where the next typed characters land (#699).
