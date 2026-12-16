@@ -363,14 +363,17 @@ registry.
 - **An action whose job dies:** a confirmed action still `queued` or `running` 100 minutes after
   `decided_at` (`STALE_AFTER`: the 120 × 30 s reschedule chain, the 3 arq tries of 10 minutes, and a
   margin) becomes `failed` on read (`GET /agent/actions`, `GET /agent/actions/{id}` and the reply's
-  `actions`) **only when its arq job is gone**: the read asks Redis whether any job key of the action
-  exists (`agent_action:{id}` and each `:{n}` reschedule). A job still queued (the `eclume:agents` queue is
+  `actions`) **only when its arq job is gone**: the read asks Redis whether any job key
+  (`arq:job:…`, which arq sets with a 24 h TTL and never renews) or in-progress key (`arq:in-progress:…`,
+  held while a worker runs it) of the action exists (`agent_action:{id}` and each `:{n}` reschedule), and
+  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answer; after a timeout the same client is not asked
+  again for 10 s (`REDIS_COOLDOWN_S`), so reads queued for a database connection do not each wait the limit. A job still queued (the `eclume:agents` queue is
   shared and can be long, or the worker down), deferred or running keeps the action open however long it
   waited, and applies it when its turn comes. With the job gone the action fails with `action_stale`
   (a message saying part of the change may have been applied) when it had started (`running`), and with
   `action_not_started` (nothing was changed) when it is still `queued`; the web picks its text by code. The
   update is conditional on the status the read saw, so a job that starts meanwhile is never failed. If Redis
-  cannot be read, nothing is failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
+  cannot be read or does not answer in time, nothing is failed. The web shows it in en and pt-BR. A late job never applies anything afterwards: it only picks
   `queued`/`running` rows, a job in flight stops at its next target (the target's transaction rolls back)
   and never overwrites `failed`. A new request to the Agent is the way to redo it.
 - **The `agent_turn` job** (`agent_sessions.py`, `eclume:agents` queue, no retry, ceiling of 5
