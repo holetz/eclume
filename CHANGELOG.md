@@ -106,6 +106,13 @@ v1) has its own line and each entry cites it.
   the page learns its account, is sent without it; the audio player, the voice-sample player and the
   Agent file link cannot carry a header: they only read, isolated by account, and the signed part-upload
   URL writes only into the upload its own account created, which `complete` then checks (#748).
+- Back on a tab another account has outdated, the first read of Pessoas, Agente or Tags (every session read
+  carries the page's account) is refused, is never shown or retried as an error of the page, and the new
+  account's content never appears under the previous account's name: the page shows the account change of
+  #742. A tab that comes back to the page now reads the session again (one `/me` request per return), because
+  a screen shown from a fresh cache makes no request that could be refused. Proved through the real page for
+  the three routes (#748). Limit: a tab that is never refocused and makes no request keeps showing the previous
+  account's own content, under its own name, until it does.
 - After a refusal (403, 404 or 410) of the fields of a recording, the page keeps in memory only the
   fields whose form is open, and nothing once the form closes (#742).
 - Web, Agent: the text typed in the question box now belongs to its conversation. Opening another conversation from

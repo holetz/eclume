@@ -77,7 +77,10 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   server without the cookie's account and without the header. The server refuses a session request whose id is not the
   session's with 403 `account_mismatch`, before any effect; the client's `onAccountMismatch` listener (mounted by
   `RequireSession`) reads `/me` again, which shows the other account and runs the change above. A refused request is
-  never resent (queries do not retry a 4xx, mutations do not retry). Known limits: a page opened before the server
+  never resent (queries do not retry a 4xx, mutations do not retry): the client throws `StaleSessionError`, so it is
+  never an error of the page and never cached as one. Reads are covered too, and `useMe` re-reads `/me` whenever
+  the tab comes back (`refetchOnWindowFocus: 'always'`), since a screen shown from a fresh cache makes no request to
+  refuse (`RequireSession.firstRead.test.tsx`). Known limits: a page opened before the server
   carries the check sends no header; `GET /me` is how the page learns its account and goes without it; links and
   players that cannot carry a header (`<audio src>` of the recording and of a voice sample, the Agent file link) are
   reads isolated by account, and the address is kept, so a search in the previous account's URL runs as the new account.
