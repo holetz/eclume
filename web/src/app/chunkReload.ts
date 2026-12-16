@@ -37,8 +37,9 @@ export function guardChunkReload(blocks: () => boolean): () => void {
 
 // One rule for every field, instead of a guard per form: whatever the person typed in or changed holds the reload while
 // it is on the page. A field inside a form stands for the form (a tag input turns its text into a chip and empties
-// the field, so the field alone would show nothing); the form is released when it is submitted. A field with no form
-// holds it only while not empty. Leaving the screen removes both. Nothing is held by reference: the page is searched.
+// the field, so the field alone would show nothing); submitting does not release it (a failed save leaves the text
+// there, and the result is not known here); only the form leaving the screen does. A field with no form holds it only
+// while not empty. Nothing is held by reference: the page is searched.
 const NOT_TEXT = new Set(['checkbox', 'radio', 'file', 'range', 'color', 'button', 'submit', 'reset', 'image', 'hidden'])
 const touched = new WeakSet<Element>()
 
@@ -55,10 +56,6 @@ function ownerOf(event: Event): Element | null {
 function rememberTouched(event: Event): void {
   const owner = ownerOf(event)
   if (owner) touched.add(owner)
-}
-
-function forgetSubmitted(event: Event): void {
-  if (event.target instanceof HTMLFormElement) touched.delete(event.target)
 }
 
 function hasTypedText(): boolean {
@@ -108,11 +105,9 @@ export function watchChunkReload(): () => void {
   window.addEventListener('vite:preloadError', listener)
   document.addEventListener('input', rememberTouched, true)
   document.addEventListener('change', rememberTouched, true)
-  document.addEventListener('submit', forgetSubmitted, true)
   return () => {
     window.removeEventListener('vite:preloadError', listener)
     document.removeEventListener('input', rememberTouched, true)
     document.removeEventListener('change', rememberTouched, true)
-    document.removeEventListener('submit', forgetSubmitted, true)
   }
 }

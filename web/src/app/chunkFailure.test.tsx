@@ -200,22 +200,17 @@ describe('text typed in any field', () => {
     notReloaded()
   })
 
-  it('reloads again once the form is submitted, or when its field or form is gone', async () => {
+  it('is not released by submitting, only by the form (or the field) leaving the page', async () => {
     const user = fields()
     const composer = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Composer' })
     await user.type(composer, 'hello')
+    // A submit whose save may fail: the text could still be there, so the protection stays.
+    fireEvent.submit(composer.form!)
     routeChunkFails()
     notReloaded()
-    // Sending: the form is submitted and the field emptied.
-    await user.clear(composer)
-    fireEvent.submit(composer.form!)
-    chunks.events = []
-    routeChunkFails()
-    expect(reloaded()).toBe(true)
 
-    window.sessionStorage.clear()
-    await user.type(composer, 'again')
     cleanup()
+    window.sessionStorage.clear()
     chunks.events = []
     routeChunkFails()
     expect(reloaded()).toBe(true)
