@@ -8,6 +8,7 @@ import { setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { empty, mockFetch, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
+import { AGENT_POLL_MS } from './agent'
 
 beforeAll(() => preloadRoute('/agente'))
 
@@ -265,7 +266,7 @@ describe('Agent drafts', () => {
     expect((await box()).value).toBe('rascunho novo')
   })
 
-  it('leaving a conversation drops the files not sent, with a notice, and they never go with a question in the next one', async () => {
+  it('files not sent stay with their own conversation: absent in the next one, back when returning, nothing deleted', async () => {
     const file = fixtures.agentFileInput()
     const http = mockAgent({
       'GET /api/v1/agent/sessions/:id': (_request, params) =>
@@ -276,12 +277,9 @@ describe('Agent drafts', () => {
     await sidebar('Conversa B')
     await open('Conversa B')
     await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${B}`))
-    await waitFor(() => expect(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')).toHaveLength(1))
-    expect(new URL(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')[0].url).pathname).toBe(
-      `/api/v1/agent/sessions/${A}/files/${file.id}`,
-    )
-    expect(await screen.findByRole('status')).toHaveTextContent('ata-kickoff.pdf')
+    await box()
     expect(screen.queryByRole('list', { name: 'Anexos da próxima pergunta' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     await userEvent.type(await box(), 'texto de B')
     await send()
     await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
@@ -289,16 +287,60 @@ describe('Agent drafts', () => {
       message: 'texto de B',
       attachments: [],
     })
+    await act(async () => {
+      await router.navigate(`/agente/${A}`)
+    })
+    expect(await screen.findByRole('list', { name: 'Anexos da próxima pergunta' })).toBeInTheDocument()
+    expect(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')).toHaveLength(0)
   })
 
-  it('a new conversation with no files shows no notice', async () => {
-    mockAgent()
-    const { router } = renderApp(`/agente/${A}`)
-    await box()
-    await act(async () => {
-      await router.navigate(`/agente/${B}`)
+  it('leaving A during a send with a file deletes nothing and the send completes with its file', async () => {
+    const file = fixtures.agentFileInput()
+    const held = gate()
+    const http = mockAgent({
+      'GET /api/v1/agent/sessions/:id': (_request, params) =>
+        detail(params.id, params.id === A ? { pending_files: [file] } : {}),
+      'POST /api/v1/agent/sessions/:id/messages': async () => {
+        await held.opened
+        return fixtures.agentTurn()
+      },
     })
+    const { router } = renderApp(`/agente/${A}`)
+    expect(await screen.findByRole('list', { name: 'Anexos da próxima pergunta' })).toBeInTheDocument()
+    await userEvent.type(await box(), 'pergunta de A')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    await sidebar('Conversa B')
+    await open('Conversa B')
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${B}`))
     await box()
+    held.open()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')).toHaveLength(0)
+    const [request] = http.requests('POST /api/v1/agent/sessions/:id/messages')
+    expect(new URL(request.url).pathname).toBe(`/api/v1/agent/sessions/${A}/messages`)
+    expect(await request.json()).toEqual({ message: 'pergunta de A', attachments: [file.id] })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('an answer arriving while the person types leaves the typed text', async () => {
+    const running = { ...fixtures.agentTurn().answer, status: 'running' as const }
+    let polls = 0
+    mockAgent({
+      'GET /api/v1/agent/sessions/:id': (_request, params) =>
+        detail(params.id, { messages: [fixtures.agentTurn().question, running] }),
+      'GET /api/v1/agent/sessions/:id/messages/:mid': () => (polls++ < 2 ? running : fixtures.agentMessageDone()),
+    })
+    renderApp(`/agente/${A}`)
+    expect(await screen.findByLabelText('Trabalhando na resposta')).toBeInTheDocument()
+    await userEvent.type(await box(), 'rascunho')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS + 100)
+    })
+    expect(await screen.findByText(/prazos são/)).toBeInTheDocument()
+    expect((await box()).value).toBe('rascunho')
   })
 })

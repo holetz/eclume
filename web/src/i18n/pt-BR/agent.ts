@@ -30,8 +30,6 @@ const agent: Catalog<typeof en> = {
     hint: 'Anexos: .txt, .md, .csv, .pdf ou .docx, até 10 MB cada. Comece com /nome para usar uma <skill>habilidade</skill>.',
     maxAttachments: 'Anexe até {{max}} arquivos por pergunta.',
     tooBig: '{{name}} passa de 10 MB.',
-    droppedFiles_one: 'O arquivo que você não tinha enviado foi removido da conversa que você deixou: {{names}}.',
-    droppedFiles_other: 'Os arquivos que você não tinha enviado foram removidos da conversa que você deixou: {{names}}.',
   },
   answer: {
     who: 'Agente',
