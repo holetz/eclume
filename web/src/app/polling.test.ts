@@ -132,7 +132,7 @@ describe('polling pace through the real query client', () => {
       })
       return observer.subscribe(() => {})
     }
-    await run(observe, (minutes) => vi.advanceTimersByTimeAsync(minutes * 60_000))
+    await run(observe, async (minutes) => void (await vi.advanceTimersByTimeAsync(minutes * 60_000)))
     const end = Date.now()
     client.clear()
     return at.filter((time) => time > end - 60_000).length

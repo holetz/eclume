@@ -3,7 +3,7 @@ import { ApiError } from '../api/problem'
 import { forgetWait } from './polling'
 
 /** The refusal each recording, summary or transcript query last got, for as long as no read succeeded since. */
-const refusals = new WeakMap<Query, unknown>()
+const refusals = new WeakMap<Query<unknown, unknown>, unknown>()
 
 /**
  * A recording that is gone (403, 404, 410) takes its content with it. React Query keeps `data` under an error and
@@ -11,7 +11,7 @@ const refusals = new WeakMap<Query, unknown>()
  * what the refusal took away. The query drops its data and keeps the refusal until a read succeeds; a recording
  * drops its summary, fields, markers, chat and transcript too. Restored later, the next read fills it again.
  */
-function keepRefusal(cache: QueryCache, error: unknown, query: Query) {
+function keepRefusal(cache: QueryCache, error: unknown, query: Query<unknown, unknown>) {
   const [root, id, sub] = query.queryKey
   if (root !== 'recording' && root !== 'transcript') return
   if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
