@@ -97,6 +97,9 @@ v1) has its own line and each entry cites it.
   no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
   re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down
   to the same pace as a loaded one and says it is trying again, with the way back to the library (#713).
+- Recording page: a recording refused during an outage no longer brings its content back when the page is reopened, and
+  one recording's refusal never shows on another; the cache drops the recording, its summary and its transcript on a
+  refusal, and the slow polling pace restarts after the outage ends or the page is left (#720).
 - Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
   connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
