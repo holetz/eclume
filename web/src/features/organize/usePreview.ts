@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type Schemas } from '../../api/client'
 import { ApiError, unwrap } from '../../api/problem'
-import { pollWhile } from '../../app/polling'
+import { isTransient, pollWhile } from '../../app/polling'
 import type { Preview } from './queries'
 
 export const PREVIEW_POLL_MS = 2000
@@ -72,7 +72,7 @@ export function usePreview<TBody>(start: (body: TBody) => Promise<Preview>): Pre
   const expired = query.error instanceof ApiError && query.error.status === 404
   let state: PreviewState
   if (startedAt === null) state = 'idle'
-  else if (mutation.isError || (query.isError && !expired)) state = 'failed'
+  else if (mutation.isError || (query.isError && !expired && !isTransient(query.error))) state = 'failed'
   else if (expired) state = 'expired'
   else if (!preview) state = 'queued'
   else state = preview.status
@@ -90,7 +90,7 @@ export function usePreview<TBody>(start: (body: TBody) => Promise<Preview>): Pre
     state,
     preview,
     elapsedMs: startedAt === null ? 0 : Math.max(0, now - startedAt),
-    error: mutation.error ?? (expired ? null : query.error),
+    error: mutation.error ?? (expired || isTransient(query.error) ? null : query.error),
   }
 }
 

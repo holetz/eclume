@@ -341,6 +341,25 @@ describe('Agent', () => {
       expect(await within(log).findByText(/Preparei a tabela/)).toBeInTheDocument()
     })
 
+    it('keeps the answer reading as in progress while a poll fails transiently', async () => {
+      let polls = 0
+      mockAgent({
+        'GET /api/v1/agent/sessions/:id/messages/:mid': () => {
+          polls++
+          return polls < 5 ? problem('internal_error', 502) : fixtures.agentMessageDone()
+        },
+      })
+      renderApp('/agente')
+      await ask('Liste os prazos da ata e do kickoff numa tabela.')
+      const log = await screen.findByRole('log', { name: 'Conversa' })
+      for (let i = 0; i < 2; i++) await advance(AGENT_POLL_MS)
+      expect(polls).toBeGreaterThanOrEqual(2)
+      expect(within(log).getByLabelText('Trabalhando na resposta')).toBeInTheDocument()
+      expect(within(log).queryByRole('alert')).not.toBeInTheDocument()
+      for (let i = 0; i < 6; i++) await advance(AGENT_POLL_MS)
+      expect(await within(log).findByText(/Preparei a tabela/)).toBeInTheDocument()
+    })
+
     it('stops polling the answer on a 4xx', async () => {
       const http = mockAgent({
         'GET /api/v1/agent/sessions/:id/messages/:mid': () => problem('not_found', 404),
@@ -362,15 +381,20 @@ describe('Agent', () => {
         targets: proposed.targets.map((target) => ({ ...target, result: { status: 'done' } })),
       }
       let polls = 0
-      mockAgent({
+      const http = mockAgent({
         'GET /api/v1/agent/sessions/:id': () => ({ ...emptyDetail(), messages: [answer] }),
         'POST /api/v1/agent/actions/:id/confirm': () => ({ ...proposed, status: 'queued' }),
-        'GET /api/v1/agent/actions/:id': () => (polls++ === 0 ? problem('internal_error', 502) : done),
+        'GET /api/v1/agent/actions/:id': () => (polls++ < 2 ? problem('internal_error', 502) : done),
       })
       renderApp(`/agente/${SESSION}`)
       const card = await screen.findByRole('region', { name: 'Ação proposta' })
       await userEvent.click(within(card).getByRole('button', { name: 'Confirmar' }))
-      for (let i = 0; i < 4; i++) await advance(AGENT_POLL_MS)
+      await advance(AGENT_POLL_MS)
+      // The polls failed so far: the card still reads as running, with no error alert.
+      expect(http.requests('GET /api/v1/agent/actions/:id').length).toBeGreaterThanOrEqual(1)
+      expect(await within(card).findByText('Executando a ação')).toBeInTheDocument()
+      expect(within(card).queryByRole('alert')).not.toBeInTheDocument()
+      for (let i = 0; i < 3; i++) await advance(AGENT_POLL_MS)
       expect(await within(card).findByText(/Concluída · 2 feita\(s\)/)).toBeInTheDocument()
     })
 
