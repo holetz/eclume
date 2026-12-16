@@ -43,8 +43,12 @@ interface Entry {
   sending: boolean
   /** The new conversation is being created: Send and attach wait for it, so one creation serves both. */
   creating: boolean
+  /** Files picked and not yet on the server: they stay here, in memory, when the creation or the upload fails. */
+  held: File[]
+  /** Held files are being uploaded: Send waits, so none goes twice. */
+  uploading: boolean
 }
-const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false, creating: false }
+const EMPTY_ENTRY: Entry = { text: '', skill: '', error: null, uploadError: null, sending: false, creating: false, held: [], uploading: false }
 
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
 
@@ -83,6 +87,27 @@ function FileChip({ file, onRemove, busy }: { file: AgentFile; onRemove?: () => 
           <X aria-hidden="true" size={14} />
         </button>
       )}
+    </li>
+  )
+}
+
+/** A file picked and not yet on the server (its upload or the conversation's creation failed, or is going). */
+function HeldChip({ file, onRemove, busy }: { file: File; onRemove: () => void; busy: boolean }) {
+  const { t } = useTranslation('agent')
+  return (
+    <li className={styles.file}>
+      <FileText aria-hidden="true" size={14} />
+      <span>{file.name}</span>
+      <span className="text-muted">{sizeLabel(file.size)}</span>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        aria-label={t('file.remove', { name: file.name })}
+        disabled={busy}
+        onClick={onRemove}
+      >
+        <X aria-hidden="true" size={14} />
+      </button>
     </li>
   )
 }
@@ -216,7 +241,7 @@ export function AgentPage() {
   const detail = session.data
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
-  const busy = entry.sending || entry.creating
+  const busy = entry.sending || entry.creating || entry.uploading
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -246,22 +271,56 @@ export function AgentPage() {
     return created.id
   }
 
+  /** Puts the held files on the conversation (creating it first when new); each one that arrives leaves the list. */
+  async function uploadHeld(origin: string, files: File[]): Promise<{ target: string; ids: string[] }> {
+    let target = origin
+    const ids: string[] = []
+    patch(origin, { uploading: true })
+    try {
+      target = await ensureSession(origin)
+      for (const file of files) {
+        ids.push((await attach.mutateAsync({ sessionId: target, file })).id)
+        patch(target, (current) => ({ held: current.held.filter((held) => held !== file) }))
+      }
+      return { target, ids }
+    } catch (error) {
+      patch(target, { uploadError: errorMessage(error) })
+      throw error
+    } finally {
+      patch(target, { uploading: false })
+    }
+  }
+
   async function submit(message: string, attachments: string[] = pending.map((file) => file.id), fromBox = false) {
     const question = message.trim()
     if (!question || busy) return
     const origin = key
     let target = origin
-    patch(origin, { sending: true, error: null })
+    let uploadFailed = false
+    patch(origin, { sending: true, error: null, uploadError: null })
     try {
-      target = await ensureSession(origin)
+      let ids = attachments
+      // The question does not go without the files picked for it: if one does not arrive, the question stays.
+      if (entry.held.length > 0) {
+        try {
+          const uploaded = await uploadHeld(origin, entry.held)
+          target = uploaded.target
+          ids = [...attachments, ...uploaded.ids]
+        } catch (error) {
+          uploadFailed = true
+          throw error
+        }
+      } else {
+        target = await ensureSession(origin)
+      }
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
-      await ask.mutateAsync({ sessionId: target, message: question, attachments, skill: chosen })
+      await ask.mutateAsync({ sessionId: target, message: question, attachments: ids, skill: chosen })
       // Only the box the question came from is cleared, and only if it still holds it: a retry or an example leaves
       // what is being typed alone.
       if (fromBox) patch(target, (current) => (current.text.trim() === question ? { text: '' } : {}))
     } catch (error) {
-      patch(target, { error })
+      if (!uploadFailed) patch(target, { error })
     } finally {
       patch(target, { sending: false })
     }
@@ -273,7 +332,7 @@ export function AgentPage() {
     if (busy) return
     const origin = key
     patch(origin, { uploadError: null })
-    if (pending.length + chosen.length > MAX_ATTACHMENTS) {
+    if (pending.length + entry.held.length + chosen.length > MAX_ATTACHMENTS) {
       patch(origin, { uploadError: t('page.maxAttachments', { max: MAX_ATTACHMENTS }) })
       return
     }
@@ -282,12 +341,12 @@ export function AgentPage() {
       patch(origin, { uploadError: t('page.tooBig', { name: tooBig.name }) })
       return
     }
-    let target = origin
+    const files = [...entry.held, ...chosen]
+    patch(origin, { held: files })
     try {
-      target = await ensureSession(origin)
-      for (const file of chosen) await attach.mutateAsync({ sessionId: target, file })
-    } catch (error) {
-      patch(target, { uploadError: errorMessage(error) })
+      await uploadHeld(origin, files)
+    } catch {
+      // The error shows in the composer's alert, and the files stay in the list.
     }
   }
 
@@ -364,10 +423,18 @@ export function AgentPage() {
                   }
                 }}
               />
-              {pending.length > 0 && (
+              {(pending.length > 0 || entry.held.length > 0) && (
                 <ul className={styles.files} aria-label={t('page.nextAttachments')}>
                   {pending.map((file) => (
                     <FileChip key={file.id} file={file} busy={remove.isPending} onRemove={() => remove.mutate(file)} />
+                  ))}
+                  {entry.held.map((file, index) => (
+                    <HeldChip
+                      key={`${file.name}-${index}`}
+                      file={file}
+                      busy={entry.uploading}
+                      onRemove={() => patch(key, (current) => ({ held: current.held.filter((held) => held !== file) }))}
+                    />
                   ))}
                 </ul>
               )}

@@ -24,7 +24,7 @@ const detail = () => ({ ...made(), messages: [], pending_files: [] })
 
 type Creation = (request: Request) => Response | object | Promise<Response | object>
 
-function setup(create: Creation) {
+function setup(create: Creation, extra: Parameters<typeof mockFetch>[0] = {}) {
   const http = mockFetch({
     'GET /api/v1/me': () => fixtures.me(),
     'GET /api/v1/agent/sessions': () => ({ items: [], next_cursor: null }),
@@ -34,6 +34,7 @@ function setup(create: Creation) {
     'GET /api/v1/agent/sessions/:id/messages/:mid': () => fixtures.agentMessageDone(),
     'POST /api/v1/agent/sessions/:id/files': () => ({ ...fixtures.agentFileInput(), session_id: CREATED }),
     'GET /api/v1/agent/skills': () => ({ items: [] }),
+    ...extra,
   })
   return { http, view: renderApp('/agente') }
 }
@@ -159,5 +160,90 @@ describe('while the first question or attachment creates the conversation', () =
     await settle()
     await ends(http, view.router)
     expect(tries).toBe(2)
+  })
+
+  describe('the picked files survive a creation that fails', () => {
+    const chip = () => screen.queryByText('ata.pdf')
+
+    /** After the failure: the chip is there, the text too; the next Send makes one conversation, files first, then the question. */
+    const thenSend = async (http: ReturnType<typeof setup>['http'], router: ReturnType<typeof setup>['view']['router']) => {
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+      expect(chip()).toBeInTheDocument()
+      expect(await box()).toHaveValue(TYPED)
+      expect(router.state.location.pathname).toBe('/agente')
+      await userEvent.click(send())
+      await screen.findByRole('heading', { level: 1, name: 'Conversa C' })
+      await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+      expect(http.requests('POST /api/v1/agent/sessions/:id/files')).toHaveLength(1)
+      const body = await http.requests('POST /api/v1/agent/sessions/:id/messages')[0].json()
+      expect(body.attachments).toHaveLength(1)
+      const order = http.calls.map((request) => `${request.method} ${new URL(request.url).pathname.replace(CREATED, ':id')}`)
+      expect(order.indexOf('POST /api/v1/agent/sessions/:id/files')).toBeLessThan(order.indexOf('POST /api/v1/agent/sessions/:id/messages'))
+      expect(http.requests('POST /api/v1/agent/sessions').filter((r) => r.method === 'POST')).toHaveLength(2)
+    }
+
+    it('a refused creation keeps the file and the text, and the next Send sends both to one conversation', async () => {
+      let tries = 0
+      const { http, view } = setup(() => (tries++ === 0 ? problem('internal', 500) : made()))
+      await userEvent.type(await box(), TYPED)
+      await pick()
+      await thenSend(http, view.router)
+    })
+
+    it('a dropped network keeps the file and the text, and the next Send sends both', async () => {
+      let tries = 0
+      const { http, view } = setup(() => {
+        if (tries++ === 0) throw new TypeError('Failed to fetch')
+        return made()
+      })
+      await userEvent.type(await box(), TYPED)
+      await pick()
+      await thenSend(http, view.router)
+    })
+
+    it('a creation that never answers keeps the file and the text, and the next Send sends both', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      let tries = 0
+      const { http, view } = setup(async (request) => {
+        if (tries++ > 0) return made()
+        await new Promise<void>((_resolve, reject) => {
+          request.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+        return made()
+      })
+      await userEvent.type(await box(), TYPED)
+      await pick()
+      await act(() => vi.advanceTimersByTimeAsync(CREATE_TIMEOUT_MS + 100))
+      await thenSend(http, view.router)
+    })
+
+    it('a file removed from the list is not sent', async () => {
+      let tries = 0
+      const { http } = setup(() => (tries++ === 0 ? problem('internal', 500) : made()))
+      await userEvent.type(await box(), TYPED)
+      await pick()
+      await screen.findByRole('alert')
+      await userEvent.click(screen.getByRole('button', { name: 'Tirar ata.pdf' }))
+      expect(chip()).not.toBeInTheDocument()
+      await userEvent.click(send())
+      await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+      expect(http.requests('POST /api/v1/agent/sessions/:id/files')).toHaveLength(0)
+      expect(await http.requests('POST /api/v1/agent/sessions/:id/messages')[0].json()).toMatchObject({ attachments: [] })
+    })
+
+    it('an upload that fails keeps the file, the question is not sent, and the upload error shows', async () => {
+      const { http } = setup(() => made(), {
+        'POST /api/v1/agent/sessions/:id/files': () => problem('unsupported_media_type', 415),
+      })
+      await userEvent.type(await box(), TYPED)
+      await pick()
+      await screen.findByRole('alert')
+      expect(chip()).toBeInTheDocument()
+      await userEvent.click(send())
+      await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/files').length).toBeGreaterThan(1))
+      expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(0)
+      expect(chip()).toBeInTheDocument()
+      expect(await box()).toHaveValue(TYPED)
+    })
   })
 })
