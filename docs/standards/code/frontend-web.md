@@ -327,8 +327,8 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
 - **Server state with TanStack Query.** Waiting polling is declarative and has a single rhythm
   (`app/polling.ts`, `pollWhile(estáEsperando, inicial)`): the initial interval (2–3 s) in the
   first 2 min of waiting, then doubling every minute up to 30 s. A transient failure (network or 5xx, as in a server
-  restart) never stops the wait: the pace goes on until a read succeeds, and the screen keeps reading as in progress
-  (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one. It applies to recording, summary,
+  restart) never stops the wait: the pace goes on until a read succeeds, including a first load that failed with no data
+  yet, and the screen keeps reading as in progress, with the content already loaded kept (`isTransient`); only a client error (4xx) stops it and shows the error; coming back to the tab or the network coming back restart from the initial one. It applies to recording, summary,
   recording chat, base chat, preview and link code. Three reads have their own
   rhythm (holetz/eclume#153), all with exponential backoff (`backoffDelay`, `app/polling.ts`):
   the **library** (period and list) keeps `pollDelay` (3 s at the start, up to 30 s), but with a
