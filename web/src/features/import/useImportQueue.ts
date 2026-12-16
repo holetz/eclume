@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../api/problem'
 import { guardChunkReload } from '../../app/chunkReload'
+import { i18n } from '../../i18n'
 import type { MediaProbe } from '../../lib/media-convert'
 import type { UploadProgress } from '../../upload/multipart'
 
@@ -86,24 +87,41 @@ function isEngineError(error: unknown, name: 'MediaConvertError' | 'UploadError'
   return error instanceof Error && error.name === name
 }
 
+// What the browsers say when a dynamically imported module does not load: Chromium ("Failed to fetch dynamically
+// imported module"), Firefox ("error loading dynamically imported module") and Safari ("Importing a module script
+// failed"). The conversion wraps the failure of its own chunks (`cause`), so the chain is walked.
+const CHUNK_FAILURE = /dynamically imported module|importing a module script failed/i
+
+function isChunkFailure(error: unknown): boolean {
+  let current = error
+  for (let depth = 0; depth < 5; depth++) {
+    // The ffmpeg worker rejects with a string, which the conversion stores as `cause`.
+    if (typeof current === 'string') return CHUNK_FAILURE.test(current)
+    if (!(current instanceof Error)) return false
+    if (CHUNK_FAILURE.test(current.message)) return true
+    current = current.cause
+  }
+  return false
+}
+
 function describe(error: unknown): string {
+  // Not the connection message: a chunk that is missing (an old tab after a deploy) is not a dropped network, and a
+  // browser may remember the failed import, so a retry is not promised; the files wait for the person's choice.
+  // `engine-load`: ffmpeg.load() failed, whatever its text (the core fetches its own wasm, with no `import()` wording).
+  const engineLoad = isEngineError(error, 'MediaConvertError') && error.code === 'engine-load'
+  if (engineLoad || isChunkFailure(error)) return i18n.t('import:status.chunkFailed')
   if (isEngineError(error, 'MediaConvertError') || isEngineError(error, 'UploadError')) return error.message
   return errorMessage(error)
 }
 
 // The conversion and the upload load on demand. A chunk that fails to load (here or inside the conversion, which loads
 // WebCodecs, ffmpeg and Mediabunny itself) rejects to the queue, which keeps the files and shows the item's retryable
-// error; the page is not reloaded over them (`guardChunkReload` in `useImportQueue`). Whether a retry then succeeds
-// depends on the browser: some cache a failed module fetch for the page's lifetime, so the retry fails again until
-// the person reloads, which the leave warning confirms while files are unsent.
+// error (`describe` says to reconnect, reload and add the files again); the page is not reloaded over them
+// (`guardChunkReload` in `useImportQueue`). Nothing is requested at idle: a failed `import()` may be remembered by the
+// browser for the page's lifetime (not verified here), so only a use the person asked for can hit it, and the message
+// does not promise a retry; reloading, which the leave warning confirms while files are unsent, is the person's choice.
 const loadConvert = () => import('../../lib/media-convert')
 const loadUpload = () => import('../../upload/multipart')
-
-/** Loads the conversion and the upload code ahead of use at idle; a failure is ignored (the use loads again). */
-export function preloadImportEngines(): void {
-  void loadConvert().catch(() => {})
-  void loadUpload().catch(() => {})
-}
 
 /** Files still to send: neither finished nor canceled. A reload or leaving the page would drop them. */
 export function hasUnsent(items: ImportItem[]): boolean {

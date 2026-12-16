@@ -155,8 +155,14 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   in the same tab reload again. It never reloads while something registered with `guardChunkReload`
   says so: the import queue while files are not sent (neither done nor canceled), and the
   `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
-  to its caller, whose own error (the item's retry, `RouteError`) tells the person. Known limits: a form
-  without the leave guard is still reloaded over, and the two shell chunks (`HelpDrawerBody`,
+  to its caller, whose own error (the item's retry, `RouteError`) tells the person. The queue words a failed chunk apart from a
+  dropped connection ("reconnect if offline, reload the page and add the files again"), a string `cause` of the ffmpeg
+  worker included, and any failure of `ffmpeg.load()` (the core fetches its own wasm, so its failures carry no `import()`
+  wording; it is classed by where it happened, code `engine-load`; an abort wins), and does not promise that Retry loads it: the review of #724 reproduced in Chromium that a failed
+  import is not requested again, and what other browsers do is not verified. Nothing of the import is loaded at idle, so
+  an idle failure cannot reload an untouched page or leave the import unusable before anyone asked for it. Known limits: a form
+  without the leave guard is still reloaded over, a 404 of the ffmpeg worker script itself may leave the file on "converting" (the
+  library's `load()` has no `onerror`), and the two shell chunks (`HelpDrawerBody`,
   `ConfirmDialog`) reach `RootError`, which unmounts the import queue. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.
 - **Leave guard** (`app/useLeaveGuard.tsx`): with unsaved changes, closing or reloading the
