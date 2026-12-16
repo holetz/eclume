@@ -41,6 +41,45 @@ const csrfMiddleware: Middleware = {
   },
 }
 
+const ACCOUNT_HEADER = 'X-Account-Id'
+const ME_PATH = '/api/v1/me'
+// The account this page was loaded for: set by the session guard each time `/me` settles on one.
+let pageAccount: string | null = null
+const mismatchListeners = new Set<() => void>()
+
+export function setPageAccount(userId: string): void {
+  pageAccount = userId
+}
+
+/** Notifies when the server refuses a request because the session belongs to another account than the page's. */
+export function onAccountMismatch(listener: () => void): () => void {
+  return subscribe(mismatchListeners, listener)
+}
+
+/**
+ * Every user request says which account the page believes it is using, so a tab that another account has outdated
+ * is refused by the server before any effect (`account_mismatch`). `GET /me` is how the account is learned and goes
+ * without it. A refusal is never resent: the listener rereads `/me`, which runs the account change.
+ */
+const accountMiddleware: Middleware = {
+  onRequest({ request }) {
+    const learning = request.method === 'GET' && new URL(request.url).pathname === ME_PATH
+    if (pageAccount && !learning && !isAdminUrl(request.url)) request.headers.set(ACCOUNT_HEADER, pageAccount)
+    return request
+  },
+  async onResponse({ response }) {
+    if (response.status !== 403) return response
+    const body: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null)
+    if ((body as { code?: string } | null)?.code !== 'account_mismatch') return response
+    for (const listener of mismatchListeners) listener()
+    // Not an error of the page: the account is changing, and the answer of a session that is ending is never shown.
+    throw new StaleSessionError()
+  },
+}
+
 /** The user session a request belongs to: bumped each time the user cache is cleared (401, sign-out, account switch). */
 let accountEpoch = 0
 const requestEpochs = new WeakMap<Request, number>()
@@ -131,7 +170,7 @@ export function createApiClient(baseUrl: string = ORIGIN) {
     // Resolves fetch on every call, so the tests can replace it.
     fetch: fetchInEpoch,
   })
-  client.use(csrfMiddleware, unauthorizedMiddleware, accountEpochMiddleware)
+  client.use(csrfMiddleware, accountMiddleware, unauthorizedMiddleware, accountEpochMiddleware)
   return client
 }
 

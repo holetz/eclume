@@ -23,7 +23,9 @@ async function fetchMe(): Promise<Me | null> {
 }
 
 export function useMe() {
-  return useQuery({ queryKey: ME_KEY, queryFn: fetchMe, staleTime: 60_000 })
+  // Read again each time the tab comes back: another account may have signed in meanwhile, and a screen shown from
+  // a fresh cache makes no request that would be refused (#748).
+  return useQuery({ queryKey: ME_KEY, queryFn: fetchMe, staleTime: 60_000, refetchOnWindowFocus: 'always' })
 }
 
 /** A safe internal path to return to after login; anything else returns to the start. */

@@ -46,6 +46,7 @@ const errors: Catalog<typeof en> = {
     rewrite_failed: 'A reescrita falhou. Tente de novo.',
     shortcut_taken: 'Outro modelo já usa este atalho.',
     transcript_changed: 'A transcrição mudou nesse meio-tempo. Escolha de novo onde dividir.',
+    account_mismatch: 'Esta página é de outra conta. Recarregando com a conta que entrou agora.',
     error: 'Algo deu errado.',
   },
   validation: {
