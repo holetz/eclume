@@ -74,6 +74,10 @@ const agent = {
     },
     error: {
       action_stale: 'The action did not finish in time; part of the change may have been applied. Check the recordings.',
+      rate_limited:
+        'Too many summaries are in progress; the action could not continue. Ask the Agent again in a few minutes.',
+      internal_error: 'The action failed with an internal error. Ask the Agent again.',
+      unknown: 'The action failed. Ask the Agent again.',
     },
     counts: {
       done: '{{n}} done',

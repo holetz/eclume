@@ -12,9 +12,12 @@ const statusLabel = (status: AgentAction['status']) => i18n.t(`agent:action.stat
 
 const resultLabel = (status: 'done' | 'skipped' | 'failed') => i18n.t(`agent:action.result.${status}`)
 
-/** Why a failed action failed: the text of the code the server gives, else the server's own message. */
+/**
+ * Why a failed action failed: the text of the code the server gives, else a generic text. The server's own
+ * message is never shown: it is in one language and can be an exception class name.
+ */
 const failureNote = (error: NonNullable<AgentAction['error']>) =>
-  i18n.t(`agent:action.error.${error.code}`, { defaultValue: error.message })
+  i18n.t([`agent:action.error.${error.code}`, 'agent:action.error.unknown'])
 
 function countsNote(action: AgentAction): string {
   const { done, skipped, failed, pending } = action.counts
