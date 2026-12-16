@@ -25,6 +25,7 @@ from eclume_server.agent_files import MAX_INPUT_BYTES, MAX_INPUTS_PER_MESSAGE
 from eclume_server.agent_sessions import (
     MAX_MESSAGE,
     MAX_TITLE,
+    abandon_answer,
     add_input_file,
     create_session,
     delete_input_file,
@@ -166,6 +167,7 @@ async def post_message(session_id: UUID, body: AgentMessageCreate, principal: Re
             lambda saved: enqueue_turn(
                 ctx.queue.pool, saved.answer_id, transcripts=_transcripts(principal), scopes=_write_scopes(principal)
             ),
+            lambda saved: abandon_answer(ctx.engine, principal.user_id, saved.answer_id),
         )
     return {"question": turn.question, "answer": turn.answer}
 

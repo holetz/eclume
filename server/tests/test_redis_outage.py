@@ -827,39 +827,125 @@ def test_the_server_stops_promptly_while_an_enqueue_hangs(
     assert stopped_in < REDIS_BOUND_S + 3, f"the shutdown waited {stopped_in:.1f}s for a pinned request"
 
 
+def _answers(services: Services, session_id: str, status: str) -> int:
+    query = "SELECT count(*) FROM agent_messages WHERE session_id = :s AND role = 'assistant' AND status = :st"
+    return _count(services, query, s=session_id, st=status)
+
+
 @pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
-def test_the_agent_message_enqueue_that_hangs_is_bounded_and_refunds_but_leaves_the_open_answer(
+@pytest.mark.parametrize("point", ["fails", "hangs", "lost-reply", "late"])
+def test_a_failed_agent_enqueue_fails_the_answer_refunds_once_frees_the_conversation_and_the_late_job_is_skipped(  # noqa: PLR0913, PLR0915, PLR0917
     client: TestClient,
     transcribed_account: _Account,
     services: Services,
     monkeypatch: pytest.MonkeyPatch,
+    point: str,
     how: str,
 ):
-    """`post_message` keeps main's handling: the quota comes back, and the queued answer is not marked."""
+    """`post_message`: the enqueue errors, hangs, or lands with its reply lost or 2.5 s late, cancelled or not."""
+    from eclume_server.agent_sessions import run_agent_turn_job  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
     from eclume_server.routes import agent as agent_route  # noqa: PLC0415
 
     account = transcribed_account
     session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
     monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
+    real_enqueue = agent_route.enqueue_turn
+    landed: list[str] = []
+    tasks: list[asyncio.Future[None]] = []
 
-    async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+    async def land(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        await real_enqueue(*args, **kwargs)
+        landed.append(str(args[1]))
+
+    async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if point == "fails":
+            await asyncio.sleep(0.3)
+            raise ConnectionError("the queue went away")
+        if point == "lost-reply":
+            await land(*args, **kwargs)
+        if point == "late":  # the job is in flight and reaches Redis 2.5 s later, long after the timeout
+
+            async def later() -> None:
+                await asyncio.sleep(2.5)
+                await land(*args, **kwargs)
+
+            tasks.append(asyncio.ensure_future(later()))
         await asyncio.sleep(12)  # past every bound here
 
-    monkeypatch.setattr(agent_route, "enqueue_turn", hang)
+    monkeypatch.setattr(agent_route, "enqueue_turn", enqueue)
     principal = Principal(account.user_id, "pat", ALL)
     body = agent_route.AgentMessageCreate(message="O que foi combinado?")
     started = time.monotonic()
     cancelled = client.portal.call(  # type: ignore[attr-defined]
         _cancelled, lambda: agent_route.post_message(UUID(session_id), body, principal, ctx), how, 0.15
     )
-    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that never answers"
+    assert time.monotonic() - started < 5, "the request is pinned by an enqueue that does not answer"
     assert cancelled is (how != "none")
-    assert _charged(account.api) == 0
-    open_answers = _count(
-        services,
-        "SELECT count(*) FROM agent_messages WHERE session_id = :s AND role = 'assistant' AND status = 'queued'",
-        s=session_id,
-    )
-    assert open_answers == 1, "main leaves the open answer queued; the quota is what comes back"
+    assert (_answers(services, session_id, "failed"), _answers(services, session_id, "queued")) == (1, 0)
+    assert _charged(account.api) == 0, "the failed request stays charged (or was refunded twice)"
     assert _checked_out(client) == 0
+
+    async def finish_late() -> None:
+        await asyncio.gather(*tasks)
+
+    client.portal.call(finish_late)  # type: ignore[attr-defined]
+    assert len(landed) == (1 if point in {"lost-reply", "late"} else 0)
+    # The conversation is free: a new question is accepted (this time the real enqueue).
+    monkeypatch.setattr(agent_route, "enqueue_turn", real_enqueue)
+    assert (
+        account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "De novo."}).status_code
+        == 202
+    )
+    # The job that landed late finds the answer failed and does nothing.
+    if landed:
+
+        async def late_job() -> str:
+            engine = make_engine(services.settings.database_url)
+            try:
+                return str(await run_agent_turn_job({"engine": engine, "settings": services.settings}, landed[0]))
+            finally:
+                await engine.dispose()
+
+        assert run(late_job()) == "resposta fora da fila"
+        assert _answers(services, session_id, "failed") == 1
+
+
+def test_an_agent_job_that_started_before_the_mark_drops_its_result(
+    client: TestClient, transcribed_account: _Account, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    """Accepted: it still runs, the answer is already failed, so the result is dropped (the user was refunded)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from eclume_server import agent_sessions  # noqa: PLC0415
+    from eclume_server.db.session import make_engine  # noqa: PLC0415
+
+    account = transcribed_account
+    session_id = account.api.post("/api/v1/agent/sessions", json={"title": ""}).json()["id"]
+    answer = account.api.post(f"/api/v1/agent/sessions/{session_id}/messages", json={"message": "Olá"}).json()["answer"]
+
+    async def provider(_ctx: Any) -> None:  # noqa: ANN401
+        return None
+
+    async def run_agent(*_args: Any) -> Any:  # noqa: ANN401
+        # The job is running when the enqueue of the request is given up: the mark comes in the middle.
+        await agent_sessions.abandon_answer(engine, UUID(str(account.user_id)), UUID(answer["id"]))
+        return SimpleNamespace(files=[], proposals=[], message="tarde demais", calls=[], completion=None, sources=[])
+
+    monkeypatch.setattr(agent_sessions, "chat_provider", provider)
+    monkeypatch.setattr(agent_sessions, "run_agent", run_agent)
+
+    async def job() -> str:
+        nonlocal engine
+        engine = make_engine(services.settings.database_url)
+        try:
+            ctx = {"engine": engine, "settings": services.settings, "storage": client.app.state.ctx.storage}  # type: ignore[attr-defined]
+            return str(await agent_sessions.run_agent_turn_job(ctx, answer["id"]))
+        finally:
+            await engine.dispose()
+
+    engine: Any = None
+    assert run(job()) == "resposta abandonada"
+    assert _answers(services, session_id, "failed") == 1
+    assert _answers(services, session_id, "done") == 0

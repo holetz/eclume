@@ -586,6 +586,24 @@ async def _context(  # noqa: PLR0913 — the session, the answer, the credential
     )
 
 
+class _Abandoned(Exception):  # noqa: N818 — a control signal, not an error
+    """The answer was marked failed (`abandon_answer`) while its job ran: the result is dropped."""
+
+
+async def abandon_answer(engine: AsyncEngine, owner_id: UUID, message_id: UUID) -> None:
+    """Fails the answer whose job did not enter the queue, only while it is still open; this frees the conversation.
+
+    A job that already started still runs, but finds the answer failed when it comes to write and drops its result.
+    """
+    error = {"code": INTERNAL_ERROR, "message": "O pedido não chegou ao worker; envie a pergunta de novo."}
+    async with user_tx(engine, owner_id) as conn:
+        await conn.execute(
+            update(t.agent_messages)
+            .where(and_(M.id == message_id, M.status.in_(OPEN)))
+            .values(status="failed", error=error)
+        )
+
+
 async def _answer(
     ctx: dict[str, Any], owner_id: UUID, answer: Row, *, transcripts: bool, scopes: frozenset[str]
 ) -> None:
@@ -600,6 +618,12 @@ async def _answer(
     result = await run_agent(provider, context, SessionEnv(engine, owner_id, session_id))
     rendered = [await asyncio.to_thread(render_output, item.name, item.format, item.content) for item in result.files]
     async with user_tx(engine, owner_id) as conn:
+        # Locks the answer: an abandon that comes meanwhile waits for this commit and then finds it done.
+        live = await conn.execute(
+            select(M.id).where(and_(M.id == answer["id"], M.status == "running")).with_for_update()
+        )
+        if live.first() is None:
+            raise _Abandoned
         for item in rendered:
             file_id = uuid4()
             key = file_key(owner_id, session_id, file_id)
@@ -663,6 +687,8 @@ async def run_agent_turn_job(
     try:
         async with asyncio.timeout(CHAT_TIMEOUT_S):
             await _answer(ctx, owner_id, answer, transcripts=transcripts, scopes=frozenset(scopes or []))
+    except _Abandoned:
+        return "resposta abandonada"
     except (ChatError, ProviderError) as exc:
         error = {"code": exc.code, "message": exc.message}
     except TimeoutError:
@@ -673,12 +699,17 @@ async def run_agent_turn_job(
     else:
         return "done"
     async with user_tx(engine, owner_id) as conn:
-        await conn.execute(update(t.agent_messages).where(M.id == answer["id"]).values(status="failed", error=error))
+        await conn.execute(
+            update(t.agent_messages)
+            .where(and_(M.id == answer["id"], M.status.in_(OPEN)))
+            .values(status="failed", error=error)
+        )
     return f"falhou: {error['code']}"
 
 
 __all__ = [
     "PreparedFile",
+    "abandon_answer",
     "add_input_file",
     "create_session",
     "delete_input_file",
