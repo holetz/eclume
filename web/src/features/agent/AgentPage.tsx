@@ -219,7 +219,7 @@ export function AgentPage() {
     const created = await create.mutateAsync('')
     // The text typed before the first question belongs to the conversation it creates, wherever the person is now.
     setDrafts(({ [NEW]: typed = '', ...rest }) => (typed ? { ...rest, [created.id]: typed } : rest))
-    if (onShow.current === undefined) navigate(`/agente/${created.id}`, { replace: true })
+    if (onShow.current === undefined) navigate(`/agente/${created.id}`, { replace: true, flushSync: true })
     return created.id
   }
 
