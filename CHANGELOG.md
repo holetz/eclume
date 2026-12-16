@@ -79,6 +79,15 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- When another account signs in from a second tab and this tab reads the session again, the library,
+  the text being typed and the files waiting to be imported of the previous account no
+  longer stay on screen: the page starts over for the new account, which loads its own content, with a
+  notice saying that what the previous account had typed and not yet sent was discarded. Nothing of
+  the previous account is sent as the new one, and a late error of its save is not shown to the new
+  account. The same account renewing its session keeps the page, the typing and the import queue (#742).
+  A summary draft kept after sign-out is still given back only to the same account.
+- After a refusal (403, 404 or 410) of the fields of a recording, the page keeps in memory only the
+  fields whose form is open, and nothing once the form closes (#742).
 - Going straight from one person to another (browser back and forward, a link) no longer keeps the edit
   dialog open on the second one with the first one's details (#736). The Agent page still carries what
   is typed from one conversation to another; that is left to its own spec.

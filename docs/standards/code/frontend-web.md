@@ -61,6 +61,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   (except the session just read) and the `eclume-resumo-rascunho:*` drafts. A 401 with the session
   open removes the queries outside `['admin']` and clears `['me']`, without deleting drafts: the same
   account that comes back finds them again. `useLogout` uses the same removal.
+  A different account in `/me` while the shell is mounted (another tab signed in and this tab reads the session
+  again) unmounts the whole shell (`RequireSession` renders only the loading status), clears the same things, and mounts
+  the shell again keyed by the account, so no typed text, no unsent import and no save in flight of the previous account
+  stays, the new account's own content loads, and a notice (`shell:accountChanged`) says what was discarded. The same
+  account's `/me` renewing keeps the page, the typing and the import queue. A sign-out alone keeps the summary draft for
+  the same account; any other account that enters finds it removed.
   Each of those removals also ends the **session epoch** (`endAccountEpoch`, `api/client.ts`): the client stamps every
   non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
   ended, checked when the headers arrive and when the call is rejected (a dropped connection), before any `onSuccess`
