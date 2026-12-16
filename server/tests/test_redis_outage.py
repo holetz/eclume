@@ -417,12 +417,35 @@ class _Path:
     enqueue: str  # the `Queue` method that follows the save
     rows: Callable[[Services, _Account], int]
     per_request: int = 1  # rows one request saves
+    open_states: str = ""  # SQL listing the status of what the request leaves behind
 
 
 PATHS = [
-    _Path("http-summary", "eclume_server.routes.summaries", "create_summary", "enqueue_summarize", _summaries),
-    _Path("http-chat", "eclume_server.routes.summary_chat", "open_request", "enqueue_summary_chat", _chat_messages, 2),
-    _Path("mcp-generate", "eclume_server.mcp_server.tools", "create_regeneration", "enqueue_summarize", _summaries),
+    _Path(
+        "http-summary",
+        "eclume_server.routes.summaries",
+        "create_summary",
+        "enqueue_summarize",
+        _summaries,
+        open_states="SELECT status FROM summaries WHERE transcript_id = :t",
+    ),
+    _Path(
+        "http-chat",
+        "eclume_server.routes.summary_chat",
+        "open_request",
+        "enqueue_summary_chat",
+        _chat_messages,
+        2,
+        open_states="SELECT status FROM summary_chat_messages WHERE recording_id = :r AND role = 'assistant'",
+    ),
+    _Path(
+        "mcp-generate",
+        "eclume_server.mcp_server.tools",
+        "create_regeneration",
+        "enqueue_summarize",
+        _summaries,
+        open_states="SELECT status FROM summaries WHERE transcript_id = :t",
+    ),
 ]
 
 
@@ -447,6 +470,12 @@ async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool
     """Run `request()` and cancel it `after` seconds in (`how`: asyncio task cancel or anyio scope); True if cancelled."""
     import anyio  # noqa: PLC0415
 
+    if how == "none":  # not cancelled at all: the request ends by itself, with its own error
+        try:
+            await asyncio.wait_for(request(), timeout=10)
+        except Exception:  # noqa: BLE001
+            return False
+        return False
     if how == "asyncio":
         task = asyncio.ensure_future(request())
         await asyncio.sleep(after)
@@ -464,8 +493,11 @@ async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool
 
 def _cancel_at(  # noqa: PLR0913, PLR0917
     client: TestClient, path: _Path, account: _Account, how: str, point: str, monkeypatch: pytest.MonkeyPatch
-) -> bool:
+) -> tuple[bool, list[str]]:
+    """Cancel (or not) the request at `point`; whether it ended cancelled, and the jobs that landed on the queue."""
     import importlib  # noqa: PLC0415
+
+    landed: list[str] = []
 
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
     real = ctx.queue.pool
@@ -485,17 +517,23 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
             return await original(*args, **kwargs)
 
         monkeypatch.setattr(module, path.save, slow)
-    else:  # "enqueue": the row is committed, the job may or may not have landed
+    else:  # "enqueue" / "enqueue-fails": the row is committed; the job lands (after 0.4 s) or the enqueue fails
+        original_enqueue = getattr(ctx.queue, path.enqueue)
 
-        async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
-            await asyncio.sleep(60)
+        async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
+            if point == "enqueue-fails":
+                raise ConnectionError("the queue went away")
+            await original_enqueue(*args, **kwargs)
+            landed.append(path.enqueue)
 
-        monkeypatch.setattr(ctx.queue, path.enqueue, hang)
-    return bool(client.portal.call(_cancelled, _request_of(path, ctx, account), how, after))  # type: ignore[attr-defined]
+        monkeypatch.setattr(ctx.queue, path.enqueue, enqueue)
+    cancelled = client.portal.call(_cancelled, _request_of(path, ctx, account), how, after)  # type: ignore[attr-defined]
+    return bool(cancelled), landed
 
 
 @pytest.mark.parametrize("how", ["asyncio", "anyio"])
-@pytest.mark.parametrize("point", ["take", "failed-save", "save", "enqueue"])
+@pytest.mark.parametrize("point", ["take", "failed-save", "save", "enqueue", "enqueue-fails"])
 @pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
 def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, PLR0917
     client: TestClient,
@@ -508,11 +546,40 @@ def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, 
 ):
     account = transcribed_account
     before = path.rows(services, account)
-    assert _cancel_at(client, path, account, how, point, monkeypatch), "the cancellation was swallowed"
-    saved = point in {"save", "enqueue"}
-    assert path.rows(services, account) == before + (path.per_request if saved else 0)
-    assert _charged(account.api) == (1 if saved else 0), "a saved request must stay charged; any other is refunded"
+    cancelled, landed = _cancel_at(client, path, account, how, point, monkeypatch)
+    assert cancelled, "the cancellation was swallowed"
+    assert path.rows(services, account) == before + (path.per_request if point.startswith(("save", "enqueue")) else 0)
+    # A saved request with its job on the queue stays charged; one with no job, or not saved, is refunded.
+    assert _charged(account.api) == (1 if point in {"save", "enqueue"} else 0)
+    assert landed == ([path.enqueue] if point == "enqueue" else [])
+    if point == "enqueue-fails":
+        assert _states(services, account, path) - {"done"} == {"failed"}, "a request with no job was left open"
+    elif point == "enqueue":
+        assert "failed" not in _states(services, account, path)
     assert _checked_out(client) == 0
+
+
+def _states(services: Services, account: _Account, path: _Path) -> set[str]:
+    async def rows(conn: Any) -> set[str]:  # noqa: ANN401
+        result = await conn.execute(text(path.open_states), {"t": account.transcript_id, "r": account.recording_id})
+        return {row[0] for row in result}
+
+    return set(run(services.sql(rows)))
+
+
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_an_enqueue_that_fails_marks_the_request_failed_and_refunds_it_once(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    path: _Path,
+):
+    account = transcribed_account
+    cancelled, landed = _cancel_at(client, path, account, "none", "enqueue-fails", monkeypatch)
+    assert (cancelled, landed) == (False, [])
+    assert _states(services, account, path) - {"done"} == {"failed"}
+    assert _charged(account.api) == 0, "a request with no job stays charged (or was refunded twice)"
 
 
 class _FailsThenRefundsSlowly:

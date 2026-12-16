@@ -26,11 +26,18 @@ from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_position, encode_position
 from eclume_server.problems import ApiProblemError
-from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, enqueuing, refunding, take_agent_request
 from eclume_server.recordings import Library, delete_recording_of, get_visible, list_library, render
 from eclume_server.search import SearchFilters, search
-from eclume_server.summaries import edit_current, recording_transcript, summary_json, summary_state
-from eclume_server.summary_chat import ensure_not_busy, open_request
+from eclume_server.summaries import (
+    INTERNAL_ERROR,
+    edit_current,
+    fail_summary,
+    recording_transcript,
+    summary_json,
+    summary_state,
+)
+from eclume_server.summary_chat import abandon_reply, ensure_not_busy, open_request
 from eclume_server.transcripts import load_speakers, load_transcript, speaker_json, transcript_text_window
 
 if TYPE_CHECKING:
@@ -358,9 +365,19 @@ async def _request_summary(
 
         reply, summary_id = await committing(charge, save)
         if plan is None:
-            await app.queue.enqueue_summary_chat(reply["id"])
+            await enqueuing(
+                charge,
+                lambda: app.queue.enqueue_summary_chat(reply["id"]),
+                lambda: abandon_reply(app.engine, reply["id"]),
+            )
             return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}
-        await app.queue.enqueue_summarize(summary_id)
+        await enqueuing(
+            charge,
+            lambda: app.queue.enqueue_summarize(summary_id),
+            lambda: fail_summary(
+                app.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0
+            ),
+        )
         return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
 
 

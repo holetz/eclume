@@ -208,6 +208,11 @@ each one into its owner's type, with the same id. The types, the admin's default
   `quotas.committing`, which lets it end under a cancellation so the answer is always known: a save that committed
   marks the charge `saved` and a cancellation after it (the enqueue, the response) refunds nothing, because the work
   may already be on the queue; a save that failed is refunded. An ordinary error after the save still refunds.
+  The enqueue that follows the save runs through `quotas.enqueuing` the same way: it finishes even if the client
+  disconnects, so a request that stays charged always has its job on the queue; if the enqueue fails, the saved
+  request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
+  that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
+  refund is re-raised after it.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.

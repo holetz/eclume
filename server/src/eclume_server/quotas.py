@@ -304,6 +304,34 @@ async def committing[T](charge: AgentCharge, save: Callable[[], Awaitable[T]]) -
     return task.result()  # the result, or the save's own error
 
 
+async def enqueuing(
+    charge: AgentCharge, enqueue: Callable[[], Awaitable[None]], abandon: Callable[[], Awaitable[None]] | None = None
+) -> None:
+    """Enqueue the job of a request that was saved, to its end even if the caller is cancelled while it runs.
+
+    Cancelled after the save and before the job is on the queue, the request would be charged with no job; so the
+    enqueue finishes first. If it fails, `abandon` marks the saved request failed (once, also through a
+    cancellation), the charge stops being `saved` so `refunding` gives it back once, and the error (or the
+    cancellation, if one arrived) goes on. One that succeeded keeps its charge.
+    """
+    task = asyncio.ensure_future(enqueue())
+    cancelled = await _finish_through_cancellation(task)
+    if not task.cancelled() and task.exception() is None:
+        if cancelled is not None:
+            raise cancelled
+        return
+    charge.saved = False
+    if abandon is not None:
+        mark = asyncio.ensure_future(abandon())
+        again = await _finish_through_cancellation(mark)
+        cancelled = cancelled or again
+        if not mark.cancelled() and mark.exception() is not None:
+            _log.error("could not mark an unqueued request as failed", exc_info=mark.exception())
+    if cancelled is not None:
+        raise cancelled
+    task.result()  # the enqueue's own error
+
+
 @asynccontextmanager
 async def refunding(redis: ArqRedis, owner_id: UUID) -> AsyncIterator[AgentCharge]:
     """Refund the charged quota (`charge.token`) if the block fails afterwards; re-raise the error.

@@ -19,12 +19,14 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, check_open_summaries, committing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, check_open_summaries, committing, enqueuing, refunding, take_agent_request
 from eclume_server.serialize import Row
 from eclume_server.summaries import (
+    INTERNAL_ERROR,
     create_summary,
     delete_all,
     edit_summary,
+    fail_summary,
     recording_transcript,
     revert_summary,
     summary_agenda_type,
@@ -93,6 +95,11 @@ async def list_summaries(
     return {"items": [summary_json(row) for row in rows[:limit]], "next_cursor": next_cursor}
 
 
+async def _abandon(ctx: AppContext, summary_id: UUID) -> None:
+    """Fail the summary whose job did not enter the queue: it would stay open and count against the ceiling."""
+    await fail_summary(ctx.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0)
+
+
 @router.post("/transcripts/{transcript_id}/summaries", status_code=202)
 async def create_transcript_summary(
     transcript_id: UUID, body: SummaryCreate, principal: Writer, ctx: Ctx
@@ -123,7 +130,11 @@ async def create_transcript_summary(
                 )
 
         row = await committing(charge, save)
-        await ctx.queue.enqueue_summarize(row["id"])
+        await enqueuing(
+            charge,
+            lambda: ctx.queue.enqueue_summarize(row["id"]),
+            lambda: _abandon(ctx, row["id"]),
+        )
     return summary_json(row)
 
 
