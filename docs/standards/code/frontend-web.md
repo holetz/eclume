@@ -63,7 +63,8 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   account that comes back finds them again. `useLogout` uses the same removal.
   A different account in `/me` while the shell is mounted (another tab signed in and this tab reads the session
   again) unmounts the whole shell (`RequireSession` renders only the loading status), clears the same things plus the
-  mutation cache (a save paused for the network is dropped, not resumed), and mounts the shell again keyed by the
+  mutation cache (a save still paused for the network when the page sees the change is dropped, not resumed; on a normal
+  reconnect it can go out first, as the new account, which spec #748 closes), and mounts the shell again keyed by the
   account. The typed text, the unsent imports and the screens of the previous account go with the unmount: the import
   queue stops draining for good (`useImportQueue` counts its unmounts), so files still waiting are never converted or
   uploaded. The new account's own content loads, and a notice (`shell:accountChanged`) says what was discarded; an
@@ -190,8 +191,9 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   form is held while not empty. Nothing is kept by reference (the page is searched), so a field or form
   that left the page holds nothing. The two shell chunks (`HelpDrawerBody`, `ConfirmDialog`) sit in a `LoadBoundary`
   (`app/LoadBoundary.tsx`) that keeps the failure in its place, so the shell and the import queue stay: the drawer shows
-  the error text with a Reload button that goes through `reloadAsking` (the browser's own leave prompt, once, while text
-  is typed), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
+  the error text with a Reload button, and the browser's own leave prompt (`askBeforeLeavingWhileTyped`) is on the page
+  only while that error is shown and asks only while text is typed (Chromium ignores a listener added in the click that
+  reloads, so it is registered on mount and removed on unmount; proved in real Chromium by `HelpDrawer.reload.browser.test.tsx`), and a logout over an upload still asks, through the same `Dialog`. Accepted cost: after a successful save on a screen that stays open, a failed chunk shows its
   error with the reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Known
   limits: a 404 of the ffmpeg worker script itself may leave the file on "converting" (the library's `load()` has no
   `onerror`); a change made only by a button (the token presets), a lone select or checkbox outside a form, and text the
@@ -237,6 +239,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   seeds its cache empty and swaps the route (`replace`). Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
   already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
+  typed text is kept per conversation in the page's memory (`drafts`, keyed by the session id, or the new-conversation
+  screen): a send clears only its own conversation's draft and only if it was not edited, a failure keeps the question
+  and its error in that conversation, "Tentar de novo" and the examples never touch a draft, and a creation started on
+  the new screen moves its text to the created conversation and swaps the route only if the person is on the new-conversation screen when the creation ends (on another conversation the page stays; leaving the Agent page behaves as on main, with two rare differences: after a creation started on the new screen, then another conversation opened, then the page left, the page does not go to the created conversation (main does; the question or file still reaches it); and after leaving and returning to `/agente` and typing before the creation ends, the page goes to the created conversation with an empty box and the new text stays in the new screen's draft (main shows it in the created conversation)). Unsent files stay with their own conversation (they are the session's `pending_files` on the server): nothing is deleted on leaving, and they are never shown or sent in another one. Attach is blocked by Send's own condition
+  (`ask.isPending || create.isPending`), in the button and in `onFiles`; attach-then-Send is not blocked, as on main.
+  The drafts do not survive leaving the Agent screen or a reload, and an upload still running when the person leaves lands in its own conversation (holetz/eclume#744). The
   generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
   origin, cookie session). `ConversationsPage` (`/agente/conversas`) lists all of them by page, with
   Rename (dialog) and Delete (confirmation).

@@ -33,6 +33,9 @@ import { useSkills } from './skills'
 
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
 
+/** The key of the draft of the new-conversation screen, which has no session id yet. */
+const NEW = ''
+
 function queriesNote(message: AgentMessage): string {
   return i18n.t('agent:answer.queries', { count: message.queries })
 }
@@ -178,7 +181,9 @@ export function AgentPage() {
   const skills = useSkills()
   const enabledSkills = (skills.data?.items ?? []).filter((skill) => skill.enabled)
   const [skill, setSkill] = useState('')
-  const [text, setText] = useState('')
+  // The typed text of each conversation, in the tab's memory: leaving the Agent screen or signing out drops it.
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [sendFailure, setSendFailure] = useState<{ key: string; error: unknown } | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -188,6 +193,12 @@ export function AgentPage() {
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
   const busy = ask.isPending || create.isPending
+  const key = sessionId ?? NEW
+  const text = drafts[key] ?? ''
+  const setDraft = (at: string, value: string) => setDrafts((current) => ({ ...current, [at]: value }))
+  // The conversation on show (undefined on the new screen): a creation that ends moves the person only if they are
+  // on the new screen.
+  const onShow = useRef<string | undefined>(sessionId)
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -195,30 +206,42 @@ export function AgentPage() {
     if (log) log.scrollTop = log.scrollHeight
   }, [messages.length])
 
+  useEffect(() => {
+    onShow.current = sessionId
+    setUploadError(null)
+  }, [sessionId])
+
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId
     const created = await create.mutateAsync('')
-    navigate(`/agente/${created.id}`, { replace: true })
+    // The text typed before the first question belongs to the conversation it creates, wherever the person is now.
+    setDrafts(({ [NEW]: typed = '', ...rest }) => (typed ? { ...rest, [created.id]: typed } : rest))
+    if (onShow.current === undefined) navigate(`/agente/${created.id}`, { replace: true, flushSync: true })
     return created.id
   }
 
-  async function submit(message: string, attachments: string[] = pending.map((file) => file.id)) {
+  async function submit(message: string, attachments: string[] = pending.map((file) => file.id), typed = false) {
     const question = message.trim()
     if (!question || busy) return
+    setSendFailure(null)
+    let at = key
     try {
-      const id = await ensureSession()
+      at = await ensureSession()
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
-      await ask.mutateAsync({ sessionId: id, message: question, attachments, skill: chosen })
-      setText('')
-    } catch {
-      // The error shows in the composer's alert.
+      await ask.mutateAsync({ sessionId: at, message: question, attachments, skill: chosen })
+      // Only the draft that was sent goes, and only if it was not edited meanwhile.
+      if (typed) setDrafts((current) => (current[at]?.trim() === question ? { ...current, [at]: '' } : current))
+    } catch (error) {
+      setSendFailure({ key: at, error })
     }
   }
 
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
+    // The same condition as Send: attaching while a conversation is created or a question is sent would open a second one.
+    if (busy) return
     setUploadError(null)
     if (pending.length + chosen.length > MAX_ATTACHMENTS) {
       setUploadError(t('page.maxAttachments', { max: MAX_ATTACHMENTS }))
@@ -239,7 +262,7 @@ export function AgentPage() {
 
   function onSubmit(event: FormEvent) {
     event.preventDefault()
-    void submit(text)
+    void submit(text, undefined, true)
   }
 
   // "Tentar de novo" repeats the question that came before the answer, without resending attachments.
@@ -249,7 +272,7 @@ export function AgentPage() {
   }
 
   const title = sessionId ? detail?.title || t('untitled') : t('newConversation')
-  const askError = ask.error ?? create.error
+  const askError = sendFailure?.key === key ? sendFailure.error : null
 
   return (
     <div className={styles.layout}>
@@ -303,11 +326,11 @@ export function AgentPage() {
                 placeholder={t('page.placeholder')}
                 maxLength={MAX_QUESTION}
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => setDraft(key, event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
-                    void submit(text)
+                    void submit(text, undefined, true)
                   }
                 }}
               />
@@ -352,7 +375,7 @@ export function AgentPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={attach.isPending || pending.length >= MAX_ATTACHMENTS}
+                  disabled={busy || attach.isPending || pending.length >= MAX_ATTACHMENTS}
                   onClick={() => fileRef.current?.click()}
                 >
                   <Paperclip aria-hidden="true" size={14} /> {attach.isPending ? t('page.attaching') : t('page.attach')}

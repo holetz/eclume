@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- The help drawer alone in its own top-level page, for the real-browser test of its Reload button
+     (HelpDrawer.reload.browser.test.tsx). Built and served by the test's command (a dev server would not do: its client adds a `beforeunload`
+     listener of its own, and the bug is only seen on a page that has none). -->
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>help drawer harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./helpDrawerHarness.tsx"></script>
+  </body>
+</html>
