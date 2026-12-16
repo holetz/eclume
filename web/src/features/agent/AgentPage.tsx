@@ -196,8 +196,9 @@ export function AgentPage() {
   const key = sessionId ?? NEW
   const text = drafts[key] ?? ''
   const setDraft = (at: string, value: string) => setDrafts((current) => ({ ...current, [at]: value }))
-  // How many times the route changed: a creation that started on the new screen only moves the person if it did not.
-  const visits = useRef(0)
+  // The conversation on show (undefined on the new screen), or null once the page is left: a creation that ends
+  // moves the person only if they are on the new screen.
+  const onShow = useRef<string | null | undefined>(sessionId)
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -206,17 +207,19 @@ export function AgentPage() {
   }, [messages.length])
 
   useEffect(() => {
-    visits.current += 1
+    onShow.current = sessionId
     setUploadError(null)
+    return () => {
+      onShow.current = null
+    }
   }, [sessionId])
 
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId
-    const onScreen = visits.current
     const created = await create.mutateAsync('')
     // The text typed before the first question belongs to the conversation it creates, wherever the person is now.
     setDrafts(({ [NEW]: typed = '', ...rest }) => (typed ? { ...rest, [created.id]: typed } : rest))
-    if (visits.current === onScreen) navigate(`/agente/${created.id}`, { replace: true })
+    if (onShow.current === undefined) navigate(`/agente/${created.id}`, { replace: true })
     return created.id
   }
 

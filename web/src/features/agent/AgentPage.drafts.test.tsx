@@ -10,7 +10,7 @@ import { empty, mockFetch, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 import { AGENT_POLL_MS } from './agent'
 
-beforeAll(() => preloadRoute('/agente'))
+beforeAll(() => preloadRoute('/agente', '/agente/conversas'))
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(async () => {
@@ -367,6 +367,85 @@ describe('Agent drafts', () => {
     expect(screen.getByRole('button', { name: 'Anexar' })).toBeDisabled()
     held.open()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Anexar' })).toBeEnabled())
+  })
+
+  it('opening B during the creation and coming back to the new screen: the page goes to the created conversation with the text, on Send', async () => {
+    const held = gate()
+    const http = mockAgent({
+      'POST /api/v1/agent/sessions': async () => {
+        await held.opened
+        return { ...fixtures.agentSession(), id: CREATED }
+      },
+      'POST /api/v1/agent/sessions/:id/messages': () =>
+        problem('rate_limited', 429, { detail: 'Já há 2 perguntas em andamento.' }),
+    })
+    const { router } = renderApp('/agente')
+    await userEvent.type(await box(), 'primeira pergunta')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions')).toHaveLength(1))
+    await sidebar('Conversa B')
+    await open('Conversa B')
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${B}`))
+    await act(async () => {
+      await router.navigate('/agente')
+    })
+    await box()
+    held.open()
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${CREATED}`))
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    expect((await box()).value).toBe('primeira pergunta')
+  })
+
+  it('opening B during the creation and coming back to the new screen: the page goes to the created conversation with the text, on attach', async () => {
+    const held = gate()
+    const http = mockAgent({
+      'POST /api/v1/agent/sessions': async () => {
+        await held.opened
+        return { ...fixtures.agentSession(), id: CREATED }
+      },
+    })
+    const { router } = renderApp('/agente')
+    await userEvent.type(await box(), 'texto antes do arquivo')
+    await userEvent.upload(
+      screen.getByLabelText('Arquivos para anexar'),
+      new File(['%PDF-1.4'], 'ata.pdf', { type: 'application/pdf' }),
+    )
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions')).toHaveLength(1))
+    await sidebar('Conversa B')
+    await open('Conversa B')
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${B}`))
+    await act(async () => {
+      await router.navigate('/agente')
+    })
+    await box()
+    held.open()
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${CREATED}`))
+    expect((await box()).value).toBe('texto antes do arquivo')
+  })
+
+  it('leaving the Agent page during the creation: the question is still sent to the created conversation and the page stays where the person went', async () => {
+    const held = gate()
+    const http = mockAgent({
+      'POST /api/v1/agent/sessions': async () => {
+        await held.opened
+        return { ...fixtures.agentSession(), id: CREATED }
+      },
+    })
+    const { router } = renderApp('/agente')
+    await userEvent.type(await box(), 'primeira pergunta')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions')).toHaveLength(1))
+    await act(async () => {
+      await router.navigate('/agente/conversas')
+    })
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.queryByRole('textbox', { name: 'Pergunta' })).not.toBeInTheDocument()
+    held.open()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(router.state.location.pathname).toBe('/agente/conversas')
   })
 
   it('an answer arriving while the person types leaves the typed text', async () => {
