@@ -247,16 +247,76 @@ def test_ingestion_of_a_deleted_recording_queues_the_cleanup_and_a_storage_failu
     assert _keys(services, rid) == []
 
 
-def test_a_duplicated_late_message_queues_one_cleanup(
+def test_a_duplicated_late_message_queues_a_cleanup_each_time_and_the_drain_empties_them_all(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
+    """A row already waiting does not stop the next one: a row being drained looks waiting until its batch commits."""
     rid, _ = _setup("recording", as_user, make_user, services, 9180)
     _write(services, rid, "transcript.raw.json")
     for _ in range(3):
         _deliver(services, transcription_failed, "transcription_failed", rid, "engine_error", "x", "asr")
         _deliver(services, worker.transcription_cancelled, "transcription_cancelled", rid)
     queued = _sql(services, "SELECT count(*) FROM storage_deletions WHERE prefix = :p", p=artifacts_prefix(rid))
-    assert queued == [(1,)]
+    assert queued == [(6,)]
+    _drain_all(services)
+    assert _keys(services, rid) == []
+    assert _sql(services, "SELECT count(*) FROM storage_deletions WHERE prefix = :p", p=artifacts_prefix(rid)) == [(0,)]
+
+
+class _RacingStorage(Storage):
+    """After the drain empties the folder and before its batch commits, the worker uploads and its message arrives."""
+
+    def __init__(self, settings: Any, prefix: str, during: Callable[[], Any]) -> None:  # noqa: ANN401
+        super().__init__(settings)
+        self.prefix = prefix
+        self.during = during
+        self.fired = False
+        self._listed: str | None = None
+
+    async def list_keys(self, prefix: str) -> list[str]:
+        self._listed = prefix
+        return await super().list_keys(prefix)
+
+    async def delete_keys(self, keys: list[str]) -> None:
+        await super().delete_keys(keys)
+        if not self.fired and self._listed == self.prefix:
+            self.fired = True
+            await self.during()
+
+
+@pytest.mark.parametrize("message", ["cancelled", "failed", "ingested"])
+def test_an_upload_and_its_message_during_the_drain_of_the_same_recording_leave_nothing(
+    message: str,
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+):
+    """The row being drained is still in the table when the message arrives: the message queues its own row."""
+    api = as_user(make_user())
+    rid = upload_file(api, audio_bytes(9185 + len(message)))["id"]
+    assert api.delete(f"/api/v1/recordings/{rid}").status_code == 204
+    assert _sql(services, "SELECT count(*) FROM storage_deletions WHERE prefix = :p", p=artifacts_prefix(rid)) == [(1,)]
+
+    async def during() -> None:
+        storage = Storage(services.settings)
+        prefix = f"{artifacts_prefix(rid)}r1/"
+        for name in ALL:
+            await put_json(storage, prefix + name, raw_transcript())
+        engine = make_engine(services.settings.database_url)
+        ctx = {"engine": engine, "storage": storage, "redis": _Redis(), "job_id": f"x:{rid}:1"}
+        try:
+            if message == "cancelled":
+                await worker.transcription_cancelled(ctx, rid)
+            elif message == "failed":
+                await transcription_failed(ctx, rid, "engine_error", "x", "asr")
+            else:
+                await ingest_transcript(ctx, rid, prefix + "transcript.raw.json", None, ENGINE_INFO)
+        finally:
+            await engine.dispose()
+
+    racing = _RacingStorage(services.settings, artifacts_prefix(rid), during)
+    _drain_all(services, racing)
+    assert racing.fired
     _drain_all(services)
     assert _keys(services, rid) == []
 
