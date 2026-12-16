@@ -1,9 +1,9 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { ImportContext } from './importContext'
-import { engineLoadFailed, preloadImportEngines, useImportQueue } from './useImportQueue'
+import { hasUnsent, preloadImportEngines, useImportQueue } from './useImportQueue'
 
 /**
- * Mounts the import queue in the shell. While a file converts or uploads, leaving the page asks the
+ * Mounts the import queue in the shell. While files are waiting, converting or uploading, leaving the page asks the
  * browser for confirmation.
  */
 export function ImportProvider({ children }: { children: ReactNode }) {
@@ -21,30 +21,19 @@ export function ImportProvider({ children }: { children: ReactNode }) {
     return () => window.cancelIdleCallback(handle)
   }, [])
 
-  // Where the browser caches a failed engine load, the only way out is a reload: it asks first while files are queued.
-  const queued = useRef(queue.items)
+  // Leaving or reloading drops the files not sent yet, not only the one being sent; finished and canceled ones are
+  // no reason to ask.
+  const unsent = hasUnsent(queue.items)
+  const warn = sending || unsent
   useEffect(() => {
-    queued.current = queue.items
-  })
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (!engineLoadFailed() || queued.current.length === 0) return
+    if (!warn) return
+    const ask = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ''
     }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [])
-
-  useEffect(() => {
-    if (!sending) return
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [sending])
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [warn])
 
   return <ImportContext.Provider value={queue}>{children}</ImportContext.Provider>
 }

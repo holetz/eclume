@@ -4,7 +4,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../api/problem'
-import { holdChunkReload } from '../../app/chunkReload'
+import { guardChunkReload } from '../../app/chunkReload'
 import type { MediaProbe } from '../../lib/media-convert'
 import type { UploadProgress } from '../../upload/multipart'
 
@@ -91,41 +91,23 @@ function describe(error: unknown): string {
   return errorMessage(error)
 }
 
-// The load of the engine is handled here: a failure keeps the queued files and ends in the item's retryable error, so
-// the automatic reload of a failed chunk (`chunkReload`, which would drop the in-memory queue) is held while it runs,
-// the idle warm-up included. This code does not cache the failure, but some browsers do cache a failed module
-// fetch for the page's lifetime: there the retry fails again, and the way out is a reload the person confirms
-// (`engineLoadFailed` makes the leave prompt ask while files are queued) and then adds the files again.
-let engineFailed = false
-
-/** An engine load failed and no later one succeeded: the queue cannot be sent until the page reloads. */
-export function engineLoadFailed(): boolean {
-  return engineFailed
-}
-
-function loadEngine<T>(load: () => Promise<T>): Promise<T> {
-  const release = holdChunkReload()
-  return load()
-    .then(
-      (module) => {
-        engineFailed = false
-        return module
-      },
-      (error: unknown) => {
-        engineFailed = true
-        throw error
-      },
-    )
-    .finally(release)
-}
-
-const loadConvert = () => loadEngine(() => import('../../lib/media-convert'))
-const loadUpload = () => loadEngine(() => import('../../upload/multipart'))
+// The conversion and the upload load on demand. A chunk that fails to load (here or inside the conversion, which loads
+// WebCodecs, ffmpeg and Mediabunny itself) rejects to the queue, which keeps the files and shows the item's retryable
+// error; the page is not reloaded over them (`guardChunkReload` in `useImportQueue`). Whether a retry then succeeds
+// depends on the browser: some cache a failed module fetch for the page's lifetime, so the retry fails again until
+// the person reloads, which the leave warning confirms while files are unsent.
+const loadConvert = () => import('../../lib/media-convert')
+const loadUpload = () => import('../../upload/multipart')
 
 /** Loads the conversion and the upload code ahead of use at idle; a failure is ignored (the use loads again). */
 export function preloadImportEngines(): void {
   void loadConvert().catch(() => {})
   void loadUpload().catch(() => {})
+}
+
+/** Files still to send: neither finished nor canceled. A reload or leaving the page would drop them. */
+export function hasUnsent(items: ImportItem[]): boolean {
+  return items.some((item) => item.state.kind !== 'done' && item.state.kind !== 'canceled')
 }
 
 const BUSY: ItemState['kind'][] = ['converting', 'uploading']
@@ -153,6 +135,9 @@ export function useImportQueue(): ImportQueue {
     [commit],
   )
   const setState = useCallback((id: string, state: ItemState) => update(id, (item) => ({ ...item, state })), [update])
+
+  // A failed chunk never reloads the page while files are unsent, whichever chunk it was.
+  useEffect(() => guardChunkReload(() => hasUnsent(itemsRef.current)), [])
 
   useEffect(() => {
     const map = runtime.current
