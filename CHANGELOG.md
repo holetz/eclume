@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Going straight from one recording to another (for example from a notification) no longer
+  carries an open edit over: the field form, the summary editor and the segment correction close,
+  and the text typed on the first recording is never saved onto the second, including after
+  choosing "Discard" at the leave warning (#733).
 - Transcription: when a recording or account is deleted while its transcription runs, a failure, a cancellation or a
   late ingestion now queues whatever the GPU worker wrote (transcript, voice embeddings, listening copy) for deletion
   at once, through the retried deletion queue, instead of leaving it in the bucket until the weekly reconciliation
