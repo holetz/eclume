@@ -250,6 +250,7 @@ const transcript: Catalog<typeof en> = {
     kicker: 'Editando',
     kept: 'A versão gerada fica guardada',
     revert: 'Voltar à gerada',
+    unmatched: 'Um rascunho guardado antes da atualização não pôde ser ligado a este resumo e não foi aproveitado.',
     conflict: 'O resumo mudou enquanto você editava (agora na versão {{version}}).',
     closeCompare: 'Fechar a comparação',
     seeVersion: 'Ver a versão {{version}}',
