@@ -30,6 +30,7 @@ from eclume_worker.config import GPU_QUEUE, WorkerConfig
 from eclume_worker.dictation import serve_dictations
 from eclume_worker.health import GpuDeviceProbe, heartbeat_loop, withdraw
 from eclume_worker.jobs import EngineRegistry, send_cancelled, transcribe
+from eclume_worker.running import reap_loop
 from eclume_worker.storage import ArtifactStore
 from eclume_worker.workdirs import recording_of, sweep_orphans
 
@@ -108,6 +109,9 @@ async def startup(ctx: dict[str, Any]) -> None:
             ctx["redis"], CONFIG, registry, VramMonitor(), device=GpuDeviceProbe(), terminate=_terminate_process
         )
     )
+    # Jobs a dead process left in Redis (a recreated container has no work directories to sweep); this also keeps
+    # this process's `alive` key fresh.
+    ctx["reap_task"] = asyncio.create_task(reap_loop(ctx["redis"], send_cancelled))
     ctx["dictation_stop"] = stop = asyncio.Event()
     ctx["dictation_task"] = asyncio.create_task(serve_dictations(ctx["redis"], CONFIG, registry, stop))
 
@@ -118,7 +122,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
         ctx["dictation_stop"].set()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ctx["dictation_task"], DICTATION_DRAIN_S)
-    for name in ("idle_task", "heartbeat_task"):
+    for name in ("idle_task", "heartbeat_task", "reap_task"):
         task = ctx.get(name)
         if task is not None:
             task.cancel()

@@ -345,3 +345,34 @@ def test_an_existing_recording_loses_nothing_to_a_failure_or_a_cancellation(
     # A cancellation message never touches the open job: the database already holds its state.
     body = api.get(f"/api/v1/recordings/{rid}").json()
     assert (body["status"], body["job"]["state"]) == ("queued", "queued")
+
+
+def test_two_workers_telling_of_a_dead_job_of_an_existing_recording_lose_it_nothing(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    """A live worker reaping a dead one's job and the dead one's own restart both send the message, with no `_job_id`."""
+    api = as_user(make_user())
+    rid = upload_file(api, audio_bytes(9210))["id"]
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
+    _write(services, rid, *ALL, revision=2)
+    before = _keys(services, rid)
+    queued_before = _sql(services, "SELECT count(*) FROM storage_deletions")
+
+    async def both() -> None:
+        engine = make_engine(services.settings.database_url)
+        ctx = {"engine": engine, "storage": Storage(services.settings), "redis": _Redis(), "job_id": None}
+        try:
+            await asyncio.gather(
+                worker.transcription_cancelled(ctx, rid), worker.transcription_cancelled(dict(ctx), rid)
+            )
+        finally:
+            await engine.dispose()
+
+    run(both())
+    _drain_all(services)
+    assert _keys(services, rid) == before
+    assert _sql(services, "SELECT count(*) FROM storage_deletions") == queued_before
+    body = api.get(f"/api/v1/recordings/{rid}").json()
+    assert (body["status"], body["job"]["state"]) == ("queued", "queued")

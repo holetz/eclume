@@ -122,7 +122,17 @@ class FakeRedis:
 
     async def hset(self, key: str, mapping: dict) -> None:
         self.hashes.setdefault(key, {}).update(mapping)
-        self.history.append((mapping["stage"], mapping["pct"]))
+        if "stage" in mapping:
+            self.history.append((mapping["stage"], mapping["pct"]))
+
+    async def hdel(self, key: str, field: str) -> int:
+        return int(self.hashes.get(key, {}).pop(field, None) is not None)
+
+    async def hgetall(self, key: str) -> dict:
+        return dict(self.hashes.get(key, {}))
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.keys.add(key)
 
     async def expire(self, key: str, seconds: int) -> None:
         pass
@@ -511,6 +521,81 @@ def test_a_stop_during_the_uploads_tells_the_server_and_still_stops(tmp_path: Pa
         run_job(ctx)
     assert len(ctx["store"].saved) == 2
     assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
+
+
+class BlockingStore(FakeStore):
+    """The upload of `blocked` (`put_json` or `put_file`) keeps its thread busy until `release` is set."""
+
+    def __init__(self, blocked: str) -> None:
+        super().__init__()
+        self.blocked = blocked
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def _wait(self) -> None:
+        self.started.set()
+        assert self.release.wait(10)
+
+    def put_json(self, key: str, document: dict) -> None:
+        if self.blocked == "put_json":
+            self._wait()
+        super().put_json(key, document)
+
+    def put_file(self, key: str, path: Path, content_type: str) -> None:
+        if self.blocked == "put_file":
+            self._wait()
+        super().put_file(key, path, content_type)
+
+
+@pytest.mark.parametrize("blocked", ["put_json", "put_file"])
+def test_the_message_of_a_stop_waits_for_the_upload_thread_still_running(tmp_path: Path, blocked: str):
+    """Cancelling the coroutine leaves the thread uploading: a message sent now would reach the server before the file."""
+    store = BlockingStore(blocked)
+    ctx = make_ctx(tmp_path, store=store)
+    seen: dict[str, Any] = {}
+
+    async def scenario() -> None:
+        job = asyncio.ensure_future(transcribe(ctx, RECORDING, f"orgs/o/users/u/{RECORDING}.ogg", None))
+        assert await asyncio.to_thread(store.started.wait, 5)
+        job.cancel()
+        await asyncio.sleep(0.3)
+        seen["jobs_while_uploading"] = list(ctx["redis"].jobs)
+        seen["done_while_uploading"] = job.done()
+        store.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        seen["upload_ended"] = True
+
+    asyncio.run(scenario())
+    assert seen["jobs_while_uploading"] == []
+    assert seen["done_while_uploading"] is False
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
+    assert len(store.saved) == (1 if blocked == "put_json" else 2)  # the blocked upload still landed
+
+
+def test_a_running_job_is_noted_in_redis_until_its_last_message(tmp_path: Path):
+    store = BlockingStore("put_json")
+    store.release.set()
+    ctx = make_ctx(tmp_path, store=store)
+    seen: list[dict] = []
+    original = store.put_json
+
+    def spy(key: str, document: dict) -> None:
+        seen.append(dict(ctx["redis"].hashes.get("eclume:gpu:running", {})))
+        original(key, document)
+
+    store.put_json = spy
+    assert run_job(ctx)["status"] == "done"
+    assert list(seen[0]) == [f"{RECORDING}:3"]
+    assert ctx["redis"].hashes["eclume:gpu:running"] == {}
+
+
+def test_a_stop_clears_the_running_note_after_the_message(tmp_path: Path, renderer: FakeRender):
+    renderer.error = asyncio.CancelledError()
+    ctx = make_ctx(tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        run_job(ctx)
+    assert ctx["redis"].hashes["eclume:gpu:running"] == {}
 
 
 def test_a_failure_to_send_the_message_of_a_stop_does_not_hide_the_stop(tmp_path: Path, renderer: FakeRender):
