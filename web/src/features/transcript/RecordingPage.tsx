@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorMessage } from '../../api/problem'
+import { isTransient } from '../../app/polling'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
 import { ChatPanel } from './ChatPanel'
@@ -71,8 +72,9 @@ export function RecordingPage() {
     </Link>
   )
 
-  if (recording.isPending) return <p role="status">{t('page.loading')}</p>
-  if (recording.isError) {
+  // A transient failure (network or 5xx) keeps the screen as it is: the content loaded, else the loading
+  // status; the read goes on by itself. Only a client error (4xx) replaces it with the error.
+  if (recording.isError && !isTransient(recording.error)) {
     return (
       <div className={styles.content}>
         {back}
@@ -84,6 +86,7 @@ export function RecordingPage() {
   }
 
   const data = recording.data
+  if (data === undefined) return <p role="status">{t('page.loading')}</p>
   return (
     <div className={`bleed ${styles.layout}`}>
       <div className={styles.content}>
