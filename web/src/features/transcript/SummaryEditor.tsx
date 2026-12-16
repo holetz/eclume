@@ -53,12 +53,16 @@ export function SummaryEditor({ recording, state, onDone }: SummaryEditorProps) 
   const latest = useSummaryState(recording.id)
   const opened = state.current
   // The stored draft comes back on reopening; if the version moved since then, it comes back with the conflict notice.
-  const [saved] = useState(() => readSummaryDraft(recording.id))
+  // A draft that is not this recording's and this summary's is not offered (#736): the editor opens on the summary and says so.
+  const [stored] = useState(() => readSummaryDraft(recording.id, opened))
+  const saved = stored.draft
   const [draft, setDraft] = useState(saved?.content_md ?? opened?.content_md ?? '')
   const [base, setBase] = useState(saved?.base_version ?? opened?.version ?? 0)
-  const [conflict, setConflict] = useState<{ version: number; content: string } | null>(() =>
+  // The summary the draft is typed on top of, kept with it.
+  const [baseId, setBaseId] = useState(saved ? stored.summary_id : (opened?.id ?? null))
+  const [conflict, setConflict] = useState<{ id: string; version: number; content: string } | null>(() =>
     saved && opened && saved.base_version < opened.version
-      ? { version: opened.version, content: opened.content_md ?? '' }
+      ? { id: opened.id, version: opened.version, content: opened.content_md ?? '' }
       : null,
   )
   const [showConflict, setShowConflict] = useState(false)
@@ -85,11 +89,11 @@ export function SummaryEditor({ recording, state, onDone }: SummaryEditorProps) 
       return
     }
     const timer = window.setTimeout(
-      () => writeSummaryDraft(recording.id, { base_version: base, content_md: draft }),
+      () => writeSummaryDraft(recording.id, { base_version: base, content_md: draft }, baseId),
       DRAFT_WRITE_DELAY_MS,
     )
     return () => window.clearTimeout(timer)
-  }, [recording.id, draft, base, opened])
+  }, [recording.id, draft, base, baseId, opened])
 
   // Saving, discarding or reverting to the generated one ends the edit and deletes the stored draft.
   function finish() {
@@ -105,7 +109,7 @@ export function SummaryEditor({ recording, state, onDone }: SummaryEditorProps) 
         onError: async (error) => {
           if (!isSummaryChanged(error)) return
           const fresh = (await latest.refetch()).data?.current
-          if (fresh) setConflict({ version: fresh.version, content: fresh.content_md ?? '' })
+          if (fresh) setConflict({ id: fresh.id, version: fresh.version, content: fresh.content_md ?? '' })
         },
       },
     )
@@ -135,6 +139,11 @@ export function SummaryEditor({ recording, state, onDone }: SummaryEditorProps) 
         </button>
       </div>
 
+      {stored.unmatched && (
+        <p className="alert alert-info" role="status">
+          {t('editor.unmatched')}
+        </p>
+      )}
       {conflict && (
         <div className="alert alert-warning" role="alert">
           <span>{t('editor.conflict', { version: conflict.version })}</span>
@@ -147,6 +156,7 @@ export function SummaryEditor({ recording, state, onDone }: SummaryEditorProps) 
               className="btn btn-primary btn-sm"
               onClick={() => {
                 setBase(conflict.version)
+                setBaseId(conflict.id)
                 setConflict(null)
                 setShowConflict(false)
                 save(conflict.version)
