@@ -63,10 +63,13 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   account that comes back finds them again. `useLogout` uses the same removal.
   Each of those removals also ends the **session epoch** (`endAccountEpoch`, `api/client.ts`): the client stamps every
   non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
-  ended, before any mutation's `onSuccess` writes it to the cache or a late 401 reaches the login guard. That is why a
-  new mutation needs no account check of its own, as long as it reaches the API through `api`
-  (`app/accountEpoch.test.tsx` fails when another source file calls `fetch` directly). A read of `['me']` refused this way is made
-  again. The admin panel is outside it.
+  ended, checked once the headers are in and again once the body is read, before any `onSuccess` writes it to the cache
+  or a late 401 reaches the login guard. A mutation that reaches the API through `api` needs no account check in its
+  `onSuccess`. Its `onMutate`, `onError` and `onSettled` do run on a refused answer: one that writes to the cache must
+  return early on `StaleSessionError` (`useSetAutoFill`), and `errorMessage` shows the generic message for it. A read of
+  `['me']` refused this way is made again. `app/accountEpoch.test.tsx` fails when another source file calls `fetch`
+  directly or when a new file writes to the cache from those callbacks without being reviewed. The admin panel is
+  outside it.
 
 ## Generated Markdown and CSP
 
