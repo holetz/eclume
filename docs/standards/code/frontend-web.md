@@ -227,6 +227,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   seeds its cache empty and swaps the route (`replace`). Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
   already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
+  typed text is kept per conversation in the page's memory (`drafts`, keyed by the session id, or the new-conversation
+  screen): a send clears only its own conversation's draft and only if it was not edited, a failure keeps the question
+  and its error in that conversation, "Tentar de novo" and the examples never touch a draft, and a creation started on
+  the new screen moves its text to the created conversation and swaps the route only if the person is on the new-conversation screen when the creation ends (on another conversation the page stays; leaving the Agent page behaves as on main, with two rare differences: after a creation started on the new screen, then another conversation opened, then the page left, the page does not go to the created conversation (main does; the question or file still reaches it); and after leaving and returning to `/agente` and typing before the creation ends, the page goes to the created conversation with an empty box and the new text stays in the new screen's draft (main shows it in the created conversation)). Unsent files stay with their own conversation (they are the session's `pending_files` on the server): nothing is deleted on leaving, and they are never shown or sent in another one. Attach is blocked by Send's own condition
+  (`ask.isPending || create.isPending`), in the button and in `onFiles`; attach-then-Send is not blocked, as on main.
+  The drafts do not survive leaving the Agent screen or a reload, and an upload still running when the person leaves lands in its own conversation (holetz/eclume#744). The
   generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
   origin, cookie session). `ConversationsPage` (`/agente/conversas`) lists all of them by page, with
   Rename (dialog) and Delete (confirmation).
