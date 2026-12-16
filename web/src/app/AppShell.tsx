@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import styles from './AppShell.module.css'
 import { Brand } from './Brand'
 import { ConnectionBanner } from './ConnectionBanner'
+import { LateNotices } from './LateNotices'
 import { Dialog } from './Dialog'
 import { LoadBoundary } from './LoadBoundary'
 import { useImportContext } from '../features/import/importContext'
@@ -210,6 +211,7 @@ export function AppShell({ user, onLogout, loggingOut = false }: AppShellProps) 
           }
         >
           <ConnectionBanner />
+          <LateNotices />
           <Outlet />
         </ShellFrame>
       </ImportProvider>

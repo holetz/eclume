@@ -3,9 +3,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type Schemas } from '../../api/client'
 import { ApiError, unwrap } from '../../api/problem'
+import { useLateFailure } from '../../app/lateWrites'
 import { pollWhile } from '../../app/polling'
 import { i18n } from '../../i18n'
-import { fieldsKey, recordingKey, summaryKey } from './queries'
+import { fieldsKey, recordingKey, recordingTitle, summaryKey } from './queries'
 
 type Summary = Schemas['Summary']
 export type SummaryState = Schemas['SummaryState']
@@ -55,10 +56,12 @@ export function isSummaryChanged(error: unknown): boolean {
 
 export function useSummaryMutations(recording: Pick<Schemas['Recording'], 'id' | 'transcript_id'>) {
   const queryClient = useQueryClient()
+  const late = useLateFailure(() => recordingTitle(queryClient, { recordingId: recording.id }))
   const path = { params: { path: { recording_id: recording.id } } }
   const refresh = () => queryClient.invalidateQueries({ queryKey: summaryKey(recording.id) })
 
   const edit = useMutation({
+    ...late,
     mutationFn: (body: Schemas['SummaryEdit']) =>
       unwrap(api.PUT('/api/v1/recordings/{recording_id}/summary', { ...path, body })),
     onSuccess: refresh,

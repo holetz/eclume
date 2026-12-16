@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import { errorMessage, unwrap } from '../../api/problem'
 import { Dialog } from '../../app/Dialog'
 import { useHelpTopic } from '../../app/help'
+import { inSessionAt, isOnShow, sameSession, useLateFailure } from '../../app/lateWrites'
 import { PageHead } from '../../app/PageHead'
 import { usePageTitle } from '../../app/usePageTitle'
 
@@ -184,7 +185,9 @@ function PersonTabs({ person }: { person: Person }) {
 function EditDialog({ person, onClose, onDelete }: { person: Person; onClose: () => void; onDelete: () => void }) {
   const { t } = useTranslation('people')
   const queryClient = useQueryClient()
+  const late = useLateFailure(person.name)
   const save = useMutation({
+    ...late,
     mutationFn: (fields: PersonFields) =>
       unwrap(api.PATCH('/api/v1/people/{person_id}', { params: { path: { person_id: person.id } }, body: fields })),
     onSuccess: (updated) => {
@@ -215,12 +218,17 @@ function DeleteDialog({ person, onClose }: { person: Person; onClose: () => void
   const { t } = useTranslation('people')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { id = '' } = useParams()
   const remove = useMutation({
     mutationFn: () => unwrap(api.DELETE('/api/v1/people/{person_id}', { params: { path: { person_id: person.id } } })),
-    onSuccess: () => {
+    // The route the delete starts in, never the id in the answer, is what the route on show is compared with.
+    ...inSessionAt(`/pessoas/${id}`),
+    onSuccess: (_deleted, _variables, started) => {
       queryClient.removeQueries({ queryKey: [...PEOPLE_KEY, person.id] })
       queryClient.invalidateQueries({ queryKey: PEOPLE_KEY })
-      navigate('/pessoas', { replace: true })
+      // The person goes to the list only from this person's own page: not from another one they went to meanwhile,
+      // nor from somewhere else, nor under another session.
+      if (sameSession(started.epoch) && isOnShow(started.path)) navigate('/pessoas', { replace: true })
     },
   })
   return (

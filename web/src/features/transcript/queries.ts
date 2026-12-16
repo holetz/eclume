@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { useEffect, useRef } from 'react'
 import { api, type Schemas } from '../../api/client'
 import { unwrap } from '../../api/problem'
+import { inSession, sameSession } from '../../app/lateWrites'
 import { pollWhile } from '../../app/polling'
+import { i18n } from '../../i18n'
 
 import { stepsDone, type PipelineStep } from './steps'
 import type { Transcript } from './segments'
@@ -81,18 +83,42 @@ export function useCancelTranscription(id: string) {
   })
 }
 
-/** Deletes the recording: removes from the cache everything that belongs to it and re-reads the library. */
-export function useDeleteRecording(recording: Pick<Schemas['Recording'], 'id' | 'transcript_id'>) {
+/**
+ * The title of a recording for a notice about its unsaved changes, from what the cache still holds, by the recording or
+ * by its transcript; a generic name when the cache no longer has it.
+ */
+export function recordingTitle(client: QueryClient, of: { recordingId: string } | { transcriptId: string }): string {
+  const found =
+    'recordingId' in of
+      ? client.getQueryData<Schemas['Recording']>(recordingKey(of.recordingId))
+      : client
+          .getQueriesData<Schemas['Recording']>({ queryKey: ['recording'] })
+          .map(([, data]) => data)
+          .find((data) => data?.transcript_id === of.transcriptId)
+  return found?.title || i18n.t('shell:late.recording')
+}
+
+/**
+ * Deletes the recording: removes from the cache everything that belongs to it and re-reads the library.
+ * `onDeleted` runs when the deletion ends under the session it started in, wherever the person is by then: the page
+ * that asked decides, with what is on show then, whether to take them away (#746).
+ */
+export function useDeleteRecording(
+  recording: Pick<Schemas['Recording'], 'id' | 'transcript_id'>,
+  onDeleted?: () => void,
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () =>
       unwrap(
         api.DELETE('/api/v1/recordings/{recording_id}', { params: { path: { recording_id: recording.id } } }),
       ),
-    onSuccess: () => {
+    ...inSession,
+    onSuccess: (_deleted, _variables, epoch) => {
       queryClient.removeQueries({ queryKey: recordingKey(recording.id) })
       if (recording.transcript_id) queryClient.removeQueries({ queryKey: transcriptKey(recording.transcript_id) })
       void queryClient.invalidateQueries({ queryKey: ['recordings'] })
+      if (sameSession(epoch)) onDeleted?.()
     },
   })
 }

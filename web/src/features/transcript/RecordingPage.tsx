@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorMessage } from '../../api/problem'
+import { isOnShow } from '../../app/lateWrites'
 import { refusalOf } from '../../app/polling'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
@@ -116,7 +117,10 @@ function RecordingPageOf() {
         <RecordingHeader
           recording={data}
           hasSummary={Boolean(summary.data?.current)}
-          onDeleted={() => navigate(backTo, { state: { notice: t('page.deleted') } })}
+          onDeleted={() => {
+            // The id of the route this page is keyed by, never the one in the answer.
+            if (isOnShow(`/gravacoes/${id}`)) navigate(backTo, { state: { notice: t('page.deleted') } })
+          }}
         />
         <Pipeline recording={data} />
 
