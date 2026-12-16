@@ -218,6 +218,11 @@ each one into its owner's type, with the same id. The types, the admin's default
   refund is re-raised after it. A refund that has not reached Redis within `REFUND_TIMEOUT_S` goes on in the
   background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`), so a slow Redis
   does not keep a charge while the answer stays bounded; the app's shutdown ends those tasks (`cancel_late_refunds`).
+  The Agent's `post_message` uses the same path: a failed or timed-out enqueue marks the answer failed
+  (`abandon_answer`, only while it is open, which frees the conversation) and refunds once; the job of a failed
+  answer is skipped by the worker (`resposta fora da fila`).
+  Accepted limits: a job that starts just before the mark still runs, finds its answer failed when it comes to write
+  and drops its result (the user was refunded); a background refund still pending when the app shuts down is lost.
 - The automatic pipeline steps (agenda type, fields, automatic summary) do not count: they are already
   bounded by the minutes quota, one per recording, and failing on quota would leave a recording without a summary
   without the person having asked for anything.
