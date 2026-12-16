@@ -79,6 +79,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- A recording with a long silence inside a passage no longer fails at alignment for lack of GPU memory:
+  a passage over 30 s is aligned on its speech only, and one that still cannot be aligned keeps its
+  text without word times, with the warning `alignment_partial` in `engine_info` (#753).
 - When another account signs in from a second tab and this tab reads the session again, the library,
   the text being typed and the files waiting to be imported of the previous account no longer stay on
   screen: the page starts over for the new account, which loads its own content, with a notice saying
