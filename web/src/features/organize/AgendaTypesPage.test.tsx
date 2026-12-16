@@ -147,6 +147,25 @@ describe('agenda types', () => {
     }
   })
 
+  it('reinserting the same placeholder over itself returns focus after it and later typing lands there', async () => {
+    mockAgendaTypes()
+    renderApp(`/config/agendas?tipo=${ONE_ON_ONE}`)
+    const panel = await screen.findByRole('form', { name: 'Editar 1:1' })
+    const markers = within(panel).getByRole('group', { name: 'Marcadores do título' })
+    await waitFor(() => expect(within(markers).getAllByRole('button')).toHaveLength(5))
+    const title = within(panel).getByRole<HTMLInputElement>('textbox', { name: /^Título da gravação/ })
+    await userEvent.clear(title)
+    await userEvent.type(title, '{{cliente} abc')
+    title.focus()
+    title.setSelectionRange(0, 9)
+    await userEvent.click(within(markers).getByRole('button', { name: 'Inserir {cliente}' }))
+    expect(title).toHaveValue('{cliente} abc')
+    expect(title).toHaveFocus()
+    expect(title.selectionStart).toBe(9)
+    await userEvent.keyboard('XYZ')
+    expect(title).toHaveValue('{cliente}XYZ abc')
+  })
+
   it('offers the placeholders, with the keys of the user fields, and inserts them at the cursor', async () => {
     const http = mockAgendaTypes()
     renderApp(`/config/agendas?tipo=${ONE_ON_ONE}`)

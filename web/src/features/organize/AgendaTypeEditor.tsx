@@ -101,8 +101,16 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
     const value = draft.title_pattern ?? ''
     const start = input?.selectionStart ?? value.length
     const end = input?.selectionEnd ?? value.length
-    set({ title_pattern: value.slice(0, start) + marker + value.slice(end) })
-    pendingCursor.current = start + marker.length
+    const next = value.slice(0, start) + marker + value.slice(end)
+    const cursor = start + marker.length
+    if (next === value) {
+      // The title does not change, so no commit would run the effect: returning focus now keeps no stale cursor pending.
+      input?.focus()
+      input?.setSelectionRange(cursor, cursor)
+      return
+    }
+    set({ title_pattern: next })
+    pendingCursor.current = cursor
   }
 
   function submit(event: FormEvent) {
