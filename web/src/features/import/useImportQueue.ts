@@ -4,6 +4,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../api/problem'
+import { holdChunkReload } from '../../app/chunkReload'
 import type { MediaProbe } from '../../lib/media-convert'
 import type { UploadProgress } from '../../upload/multipart'
 
@@ -90,13 +91,38 @@ function describe(error: unknown): string {
   return errorMessage(error)
 }
 
-// A failed load is never cached: the next call asks the network again, so a dropped connection or an old tab
-// (stale chunk) recovers when the person retries. `loadEngines` runs at idle after the shell mounts, so the
-// chunks are already in when a file is added, and a later connection drop does not matter.
-const loadConvert = () => import('../../lib/media-convert')
-const loadUpload = () => import('../../upload/multipart')
+// The load of the engine is handled here: a failure keeps the queued files and ends in the item's retryable error, so
+// the automatic reload of a failed chunk (`chunkReload`, which would drop the in-memory queue) is held while it runs,
+// the idle warm-up included. This code does not cache the failure, but some browsers do cache a failed module
+// fetch for the page's lifetime: there the retry fails again, and the way out is a reload the person confirms
+// (`engineLoadFailed` makes the leave prompt ask while files are queued) and then adds the files again.
+let engineFailed = false
 
-/** Loads the conversion and the upload code ahead of use; a failure is ignored (the use loads again). */
+/** An engine load failed and no later one succeeded: the queue cannot be sent until the page reloads. */
+export function engineLoadFailed(): boolean {
+  return engineFailed
+}
+
+function loadEngine<T>(load: () => Promise<T>): Promise<T> {
+  const release = holdChunkReload()
+  return load()
+    .then(
+      (module) => {
+        engineFailed = false
+        return module
+      },
+      (error: unknown) => {
+        engineFailed = true
+        throw error
+      },
+    )
+    .finally(release)
+}
+
+const loadConvert = () => loadEngine(() => import('../../lib/media-convert'))
+const loadUpload = () => loadEngine(() => import('../../upload/multipart'))
+
+/** Loads the conversion and the upload code ahead of use at idle; a failure is ignored (the use loads again). */
 export function preloadImportEngines(): void {
   void loadConvert().catch(() => {})
   void loadUpload().catch(() => {})
@@ -198,10 +224,15 @@ export function useImportQueue(): ImportQueue {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item) return
       try {
-        const [{ convertAudio, OUTPUT_FORMAT }, { runUpload, cancelUpload }] = await Promise.all([loadConvert(), loadUpload()])
+        // Busy from the start, while the engine loads: Remove is refused and Cancel aborts this run.
+        setState(id, entry.converted ? { kind: 'uploading', progress: null } : { kind: 'converting', ratio: 0 })
+        const [{ convertAudio, OUTPUT_FORMAT }, { runUpload, cancelUpload }] = await Promise.all([
+          loadConvert(),
+          loadUpload(),
+        ])
+        if (entry.canceled || controller.signal.aborted) return
         entry.cancelUpload = cancelUpload
         if (!entry.converted) {
-          setState(id, { kind: 'converting', ratio: 0 })
           entry.converted = await convertAudio(item.file, {
             signal: controller.signal,
             onProgress: ({ ratio }) => setState(id, { kind: 'converting', ratio }),

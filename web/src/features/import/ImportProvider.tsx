@@ -1,6 +1,6 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { ImportContext } from './importContext'
-import { preloadImportEngines, useImportQueue } from './useImportQueue'
+import { engineLoadFailed, preloadImportEngines, useImportQueue } from './useImportQueue'
 
 /**
  * Mounts the import queue in the shell. While a file converts or uploads, leaving the page asks the
@@ -19,6 +19,21 @@ export function ImportProvider({ children }: { children: ReactNode }) {
     }
     const handle = idle(preloadImportEngines, { timeout: 5000 })
     return () => window.cancelIdleCallback(handle)
+  }, [])
+
+  // Where the browser caches a failed engine load, the only way out is a reload: it asks first while files are queued.
+  const queued = useRef(queue.items)
+  useEffect(() => {
+    queued.current = queue.items
+  })
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!engineLoadFailed() || queued.current.length === 0) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
   }, [])
 
   useEffect(() => {

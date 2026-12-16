@@ -21,8 +21,26 @@ function writeStamp(value: number): boolean {
   }
 }
 
+let holds = 0
+
+/**
+ * Holds the automatic reload while a load that the caller handles itself is in flight (the import engine, whose
+ * failure keeps the queued files and offers a retry). The failed `import()` still rejects to its caller.
+ * Returns the release.
+ */
+export function holdChunkReload(): () => void {
+  holds += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    holds -= 1
+  }
+}
+
 /** Handles a `vite:preloadError`: reloads if there was no chunk reload in the last 60 s. */
 export function handlePreloadError(event: Event, now = Date.now(), reload = () => window.location.reload()): void {
+  if (holds > 0) return
   // Without `sessionStorage` there is no way to prove it is not a loop: the error goes on to the screen.
   if (now - readStamp() <= WINDOW_MS || !writeStamp(now)) return
   event.preventDefault()
