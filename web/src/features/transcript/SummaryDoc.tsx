@@ -7,7 +7,7 @@ import { safeMarkdown } from '../../app/markdown'
 import { i18n } from '../../i18n'
 import type { Schemas } from '../../api/client'
 import { errorMessage } from '../../api/problem'
-import { useRefusal } from '../../app/polling'
+import { refusalOf } from '../../app/polling'
 import { ConfirmDialog } from '../../app/ConfirmDialog'
 import { Dialog } from '../../app/Dialog'
 import { useAgendaTypes } from '../organize/queries'
@@ -137,7 +137,7 @@ interface SummaryDocProps {
 /** The summary document with the `.doc-bar` (agenda type, origin and version, and the actions) and the generation states. */
 export function SummaryDoc({ recording, transcriptRevision, onChangeType }: SummaryDocProps) {
   const state = useSummaryState(recording.id, recording.transcript_id !== null)
-  const refusal = useRefusal(state)
+  const refusal = refusalOf(state)
   const { remove, generate } = useSummaryMutations(recording)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [confirmingRegenerate, setConfirmingRegenerate] = useState(false)

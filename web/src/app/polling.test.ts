@@ -1,6 +1,7 @@
 import { focusManager, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/problem'
+import { createQueryClient } from './queryClient'
 import { pollDelay, pollWhile } from './polling'
 
 const REAL_NOW = Date.now()
@@ -69,6 +70,14 @@ describe('polling pace', () => {
     expect(interval(failed)).toBe(30_000)
   })
 
+  it('a 429 keeps reading at the slowest pace, never faster, while a 404 stops', () => {
+    const limited = (data: { busy: boolean } | undefined, error: ApiError) => ({ queryHash: '["limited"]', state: { data, status: 'error', error } })
+    expect(interval(limited({ busy: true }, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited({ busy: false }, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited(undefined, new ApiError(429, null)))).toBe(30_000)
+    expect(interval(limited({ busy: true }, new ApiError(404, null)))).toBe(false)
+  })
+
   it('returning to the tab restarts from the initial pace', () => {
     expect(interval(waiting())).toBe(3000)
     vi.advanceTimersByTime(400_000)
@@ -110,5 +119,56 @@ describe('polling pace through the real query client', () => {
     // From 400 reads (3 s for 20 min) down to the same few dozen.
     expect(loaded).toBeLessThan(120)
     expect(Math.abs(first - loaded)).toBeLessThanOrEqual(3)
+  })
+
+  /** Runs `queryFn` answers (a 503 or a busy recording) under an observer and counts the reads in the last minute. */
+  async function lastMinute(key: string, script: (calls: number) => 'busy' | 'down', run: (observe: () => () => void, advance: (m: number) => Promise<void>) => Promise<void>) {
+    vi.setSystemTime(REAL_NOW + 7_200_000)
+    const client = createQueryClient({ retry: false })
+    let calls = 0
+    const at: number[] = []
+    const observe = () => {
+      const observer = new QueryObserver(client, {
+        queryKey: [key],
+        queryFn: async () => {
+          calls += 1
+          at.push(Date.now())
+          if (script(calls) === 'down') throw new ApiError(503, null)
+          return { busy: true }
+        },
+        refetchInterval: pollWhile<{ busy: boolean }>((data) => data?.busy ?? false, 3000),
+      })
+      return observer.subscribe(() => {})
+    }
+    await run(observe, async (minutes) => void (await vi.advanceTimersByTimeAsync(minutes * 60_000)))
+    const end = Date.now()
+    client.clear()
+    return at.filter((time) => time > end - 60_000).length
+  }
+
+  it('a read that succeeds after an outage restarts the pace of a busy recording', async () => {
+    // Busy, then 10 min of 503 (the pace grows to 30 s), then busy again: read every 3 s, not every 30 s.
+    let down = false
+    const reads = await lastMinute('recovered', () => (down ? 'down' : 'busy'), async (observe, advance) => {
+      observe()
+      await advance(0.1)
+      down = true
+      await advance(10)
+      down = false
+      await advance(2)
+    })
+    expect(reads).toBeGreaterThan(12)
+  })
+
+  it('leaving the page and coming back starts the wait over', async () => {
+    const reads = await lastMinute('left', () => 'down', async (observe, advance) => {
+      const leave = observe()
+      await advance(10)
+      leave()
+      await advance(5)
+      observe()
+      await advance(1)
+    })
+    expect(reads).toBeGreaterThan(12)
   })
 })
