@@ -264,4 +264,41 @@ describe('Agent drafts', () => {
     })
     expect((await box()).value).toBe('rascunho novo')
   })
+
+  it('leaving a conversation drops the files not sent, with a notice, and they never go with a question in the next one', async () => {
+    const file = fixtures.agentFileInput()
+    const http = mockAgent({
+      'GET /api/v1/agent/sessions/:id': (_request, params) =>
+        detail(params.id, params.id === A ? { pending_files: [file] } : {}),
+    })
+    const { router } = renderApp(`/agente/${A}`)
+    expect(await screen.findByRole('list', { name: 'Anexos da próxima pergunta' })).toBeInTheDocument()
+    await sidebar('Conversa B')
+    await open('Conversa B')
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agente/${B}`))
+    await waitFor(() => expect(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')).toHaveLength(1))
+    expect(new URL(http.requests('DELETE /api/v1/agent/sessions/:id/files/:fid')[0].url).pathname).toBe(
+      `/api/v1/agent/sessions/${A}/files/${file.id}`,
+    )
+    expect(await screen.findByRole('status')).toHaveTextContent('ata-kickoff.pdf')
+    expect(screen.queryByRole('list', { name: 'Anexos da próxima pergunta' })).not.toBeInTheDocument()
+    await userEvent.type(await box(), 'texto de B')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    expect(await http.requests('POST /api/v1/agent/sessions/:id/messages')[0].json()).toEqual({
+      message: 'texto de B',
+      attachments: [],
+    })
+  })
+
+  it('a new conversation with no files shows no notice', async () => {
+    mockAgent()
+    const { router } = renderApp(`/agente/${A}`)
+    await box()
+    await act(async () => {
+      await router.navigate(`/agente/${B}`)
+    })
+    await box()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })

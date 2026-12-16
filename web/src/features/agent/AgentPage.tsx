@@ -185,6 +185,7 @@ export function AgentPage() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [sendFailure, setSendFailure] = useState<{ key: string; error: unknown } | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [dropped, setDropped] = useState<string[]>([])
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -198,6 +199,7 @@ export function AgentPage() {
   const setDraft = (at: string, value: string) => setDrafts((current) => ({ ...current, [at]: value }))
   // How many times the route changed: a creation that started on the new screen only moves the person if it did not.
   const visits = useRef(0)
+  const lastScreen = useRef({ id: sessionId, files: pending })
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -205,10 +207,22 @@ export function AgentPage() {
     if (log) log.scrollTop = log.scrollHeight
   }, [messages.length])
 
+  // Leaving a conversation drops the files not sent: they stay out of the next one, and the notice names them.
   useEffect(() => {
     visits.current += 1
     setUploadError(null)
+    const left = lastScreen.current
+    if (left.id === sessionId || left.files.length === 0) {
+      setDropped([])
+      return
+    }
+    setDropped(left.files.map((file) => file.name))
+    for (const file of left.files) remove.mutate(file)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a change of conversation drops files
   }, [sessionId])
+  useEffect(() => {
+    lastScreen.current = { id: sessionId, files: pending }
+  })
 
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId
@@ -338,6 +352,11 @@ export function AgentPage() {
                     <FileChip key={file.id} file={file} busy={remove.isPending} onRemove={() => remove.mutate(file)} />
                   ))}
                 </ul>
+              )}
+              {dropped.length > 0 && (
+                <p className="alert alert-info" role="status">
+                  {t('page.droppedFiles', { names: dropped.join(', '), count: dropped.length })}
+                </p>
               )}
               {(askError || uploadError) && (
                 <p className="alert alert-error" role="alert">

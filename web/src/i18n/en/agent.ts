@@ -27,6 +27,8 @@ const agent = {
     hint: 'Attachments: .txt, .md, .csv, .pdf or .docx, up to 10 MB each. Start with /name to use a <skill>skill</skill>.',
     maxAttachments: 'Attach up to {{max}} files per question.',
     tooBig: '{{name}} is over 10 MB.',
+    droppedFiles_one: 'The file you had not sent was removed from the conversation you left: {{names}}.',
+    droppedFiles_other: 'The files you had not sent were removed from the conversation you left: {{names}}.',
   },
   answer: {
     who: 'Agent',
