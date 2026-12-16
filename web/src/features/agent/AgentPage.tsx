@@ -240,6 +240,8 @@ export function AgentPage() {
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
+    // The same condition as Send: attaching while a conversation is created or a question is sent would open a second one.
+    if (busy) return
     setUploadError(null)
     if (pending.length + chosen.length > MAX_ATTACHMENTS) {
       setUploadError(t('page.maxAttachments', { max: MAX_ATTACHMENTS }))
@@ -373,7 +375,7 @@ export function AgentPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={attach.isPending || pending.length >= MAX_ATTACHMENTS}
+                  disabled={busy || attach.isPending || pending.length >= MAX_ATTACHMENTS}
                   onClick={() => fileRef.current?.click()}
                 >
                   <Paperclip aria-hidden="true" size={14} /> {attach.isPending ? t('page.attaching') : t('page.attach')}

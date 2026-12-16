@@ -326,6 +326,49 @@ describe('Agent drafts', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  it('attaching while the conversation is being created is refused, as Send is', async () => {
+    const held = gate()
+    const http = mockAgent({
+      'POST /api/v1/agent/sessions': async () => {
+        await held.opened
+        return { ...fixtures.agentSession(), id: CREATED }
+      },
+    })
+    renderApp('/agente')
+    await userEvent.type(await box(), 'primeira pergunta')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions')).toHaveLength(1))
+    expect(screen.getByRole('button', { name: 'Anexar' })).toBeDisabled()
+    await userEvent.upload(
+      screen.getByLabelText('Arquivos para anexar'),
+      new File(['%PDF-1.4'], 'ata.pdf', { type: 'application/pdf' }),
+    )
+    held.open()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(http.requests('POST /api/v1/agent/sessions')).toHaveLength(1)
+    expect(http.requests('POST /api/v1/agent/sessions/:id/files')).toHaveLength(0)
+  })
+
+  it('attaching while an answer is being asked is refused, and works again once Send does', async () => {
+    const held = gate()
+    const http = mockAgent({
+      'POST /api/v1/agent/sessions/:id/messages': async () => {
+        await held.opened
+        return fixtures.agentTurn()
+      },
+    })
+    renderApp(`/agente/${A}`)
+    await userEvent.type(await box(), 'pergunta')
+    await send()
+    await waitFor(() => expect(http.requests('POST /api/v1/agent/sessions/:id/messages')).toHaveLength(1))
+    expect(screen.getByRole('button', { name: 'Anexar' })).toBeDisabled()
+    held.open()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Anexar' })).toBeEnabled())
+  })
+
   it('an answer arriving while the person types leaves the typed text', async () => {
     const running = { ...fixtures.agentTurn().answer, status: 'running' as const }
     let polls = 0
