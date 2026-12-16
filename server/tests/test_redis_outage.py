@@ -513,3 +513,40 @@ def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, 
     assert path.rows(services, account) == before + (path.per_request if saved else 0)
     assert _charged(account.api) == (1 if saved else 0), "a saved request must stay charged; any other is refunded"
     assert _checked_out(client) == 0
+
+
+class _FailsThenRefundsSlowly:
+    """The take's script runs and then the connection breaks; the refund (`zrem`) that follows takes 0.5 s."""
+
+    def __init__(self, real: ArqRedis) -> None:
+        self.real = real
+
+    def register_script(self, body: str) -> Any:  # noqa: ANN401
+        script = self.real.register_script(body)
+
+        async def call(**kwargs: Any) -> int:  # noqa: ANN401
+            await script(**kwargs)
+            raise ConnectionError("the reply was lost")
+
+        return call
+
+    async def zrem(self, *args: Any) -> int:  # noqa: ANN401
+        await asyncio.sleep(0.5)
+        return int(await self.real.zrem(*args))
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("how", ["asyncio", "anyio"])
+def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(client: TestClient, how: str):
+    owner = uuid4()
+    real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
+
+    async def work() -> tuple[bool, int]:
+        cancelled = await _cancelled(lambda: take_agent_request(_FailsThenRefundsSlowly(real), owner, None), how, 0.2)
+        return cancelled, await agent_requests_used(real, owner)
+
+    cancelled, used = client.portal.call(work)  # type: ignore[attr-defined]
+    assert cancelled, "the cancellation was swallowed by the counter error"
+    assert used == 0, "the refund was cancelled with the request and the take stayed charged"

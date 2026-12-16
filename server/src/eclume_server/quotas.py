@@ -231,7 +231,7 @@ async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None)
             )
     except (RedisError, OSError, TimeoutError) as exc:
         _log.warning("agent quota of %s: the counter did not answer", owner_id, exc_info=True)
-        await refund_agent_request(redis, owner_id, member)
+        await refund_through_cancellation(redis, owner_id, member)  # a cancel during it wins
         raise counter_unavailable() from exc
     except asyncio.CancelledError:
         # Cancelled with the reply on its way: the script may have run, and the caller never sees the token.
@@ -268,8 +268,13 @@ async def _finish_through_cancellation(task: asyncio.Future[Any]) -> asyncio.Can
 
 
 async def refund_through_cancellation(redis: ArqRedis, owner_id: UUID, token: str) -> None:
-    """`refund_agent_request` that a cancellation of the caller does not cut short: still bounded, never raises."""
-    await _finish_through_cancellation(asyncio.ensure_future(refund_agent_request(redis, owner_id, token)))
+    """`refund_agent_request` that a cancellation of the caller does not cut short: still bounded, never raises.
+
+    A cancellation that arrived meanwhile is re-raised once the refund is done, so it is never lost.
+    """
+    cancelled = await _finish_through_cancellation(asyncio.ensure_future(refund_agent_request(redis, owner_id, token)))
+    if cancelled is not None:
+        raise cancelled
 
 
 class AgentCharge:
