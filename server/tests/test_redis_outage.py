@@ -229,8 +229,12 @@ class _Account:
 @pytest.fixture
 def transcribed_account(
     admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
-) -> _Account:
-    """A user with a transcribed recording on a platform that has a summary provider."""
+) -> Iterator[_Account]:
+    """A user with a transcribed recording on a platform that has a summary provider.
+
+    The chat is deleted at the end: many of these tests leave a reply open on purpose, and the sweep of stalled
+    replies, which other tests count, covers every account of the session database.
+    """
     assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
     user = make_user()
     api = as_user(user)
@@ -241,7 +245,12 @@ def transcribed_account(
         return str((await conn.execute(query, {"r": recording["id"]})).scalar_one())
 
     token = api.pat(*ALL).token
-    return _Account(user.user_id, api, token, recording["id"], run(services.sql(transcript_of)))
+    yield _Account(user.user_id, api, token, recording["id"], run(services.sql(transcript_of)))
+
+    async def delete_chat(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(text("DELETE FROM summary_chat_messages WHERE recording_id = :r"), {"r": recording["id"]})
+
+    run(services.sql(delete_chat))
 
 
 def _count(services: Services, query: str, **params: str) -> int:
