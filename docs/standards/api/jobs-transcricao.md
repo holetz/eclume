@@ -87,10 +87,18 @@ running in the thread and frees the `max_jobs=1` slot with the GPU still busy.
   `transcription_cancelled:{recording_id}:{revision}`): the database already holds the job's state, so the
   server only cleans, queueing the recording's artifacts prefix in `storage_deletions` when the recording
   no longer exists and touching nothing of one that does. A failure to send it is logged and changes nothing.
-  The same message goes when the coroutine itself is stopped (`deploy.sh --interrupt-gpu`, a shutdown or the
-  job timeout: the stop is re-raised after it), and, for a worker killed without sending anything, from the next
-  startup: the sweep that removes the working directories the dead process left sends one message per recording
-  named by a removed directory (no `_job_id`: the revision is unknown, and the server never reads it).
+  The same message goes when the coroutine itself is cancelled (the job timeout, or a stop that outlasts arq's
+  drain), after the upload thread in flight has ended (a wait of up to 300 s: cancelling the coroutine does not stop
+  the thread, and a message sent first would reach the server before the file). A killed worker (`stop -t 10` of
+  `deploy.sh --interrupt-gpu` kills a job longer than the timeout, and a recreated container has no work directory to
+  sweep) sends nothing, so every running job is also noted in the Redis hash `eclume:gpu:running`
+  (`{recording_id}:{revision}` to the process token) and each process keeps `eclume:gpu:alive:{token}` (45 s TTL,
+  refreshed every 15 s). A live worker finding an entry whose process has no `alive` key removes it (`HDEL` answers
+  1 to one worker only) and sends the message, with no `_job_id` (the server never reads it); the startup sweep of
+  work directories does the same for a persistent volume. Both keys lie under the `eclume:gpu*` the GPU worker's Redis
+  user already owns. Not covered: the weekly reconciliation remains the backstop when no worker comes back, when
+  Redis loses the entry (an outage at the write, a flush), when the upload wait runs out, or in the minute between the
+  kill and the first round of the new worker.
   An old worker ignores the key and simply does not cancel (and sends no message); an old server fails that
   one unknown arq job and changes nothing else.
 - **A deleted recording during the job.** The deletion trigger queues the artifacts prefix once and the drain may
