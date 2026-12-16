@@ -152,7 +152,12 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   `vite:preloadError`, if the last chunk reload (stamp `eclume-recarga-chunk` in
   `sessionStorage`) is more than 60 s old, it writes the stamp, cancels the event and reloads; otherwise the error
   goes on to `RouteError`. The time window, and not an eternal flag, lets a second deploy
-  in the same tab reload again. The edge static server (`eclume-edge`) answers `404` without
+  in the same tab reload again. It never reloads while something registered with `guardChunkReload`
+  says so: the import queue while files are not sent (neither done nor canceled), and the
+  `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
+  to its caller, whose own error (the item's retry, `RouteError`) tells the person. Known limits: a form
+  without the leave guard is still reloaded over, and the two shell chunks (`HelpDrawerBody`,
+  `ConfirmDialog`) reach `RootError`, which unmounts the import queue. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.
 - **Leave guard** (`app/useLeaveGuard.tsx`): with unsaved changes, closing or reloading the
   tab fires the browser's warning (`beforeunload`), and going to another app route asks for confirmation

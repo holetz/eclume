@@ -79,10 +79,27 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Transcription: when a recording or account is deleted while its transcription runs, a failure, a cancellation or a
+  late ingestion now queues whatever the GPU worker wrote (transcript, voice embeddings, listening copy) for deletion
+  at once, through the retried deletion queue, instead of leaving it in the bucket until the weekly reconciliation
+  (up to 8 days). The worker sends a new `transcription_cancelled` message when it stops a cancelled job; an old
+  worker or an old server in the middle of a deploy keeps working, and a recording that still exists never loses a
+  file to it (#714).
+- Transcription: two narrow windows no longer leave the files of a deleted recording until the weekly reconciliation:
+  an upload that lands while its own cleanup runs is queued too, and a GPU worker cancelled by the job timeout while
+  it uploads tells the server only after the upload thread ended. A worker killed mid-job (`deploy.sh --interrupt-gpu`
+  kills a job longer than the stop timeout) is now noted in Redis, and the next live worker, about a minute after it
+  starts, tells the server for it; the startup sweep of work directories does the same on a persistent volume. A
+  recording that still exists loses nothing, and an old worker or server in the middle of a deploy keeps working. Still
+  left to the weekly reconciliation: a worker that never comes back, a Redis that lost the note, and an upload that
+  outlasts the 300 s wait (#722).
 - Recording page through a server outage: after the recording, its transcript or its summary was refused (not found,
   no permission), a later 5xx no longer brings the deleted content back; an unsaved segment correction survives a failed
   re-read of the transcript; the transcript's first load recovers by itself; a first load that keeps failing slows down
   to the same pace as a loaded one and says it is trying again, with the way back to the library (#713).
+- Recording page: a recording refused during an outage no longer brings its content back when the page is reopened, and
+  one recording's refusal never shows on another; the cache drops the recording, its summary and its transcript on a
+  refusal, and the slow polling pace restarts after the outage ends or the page is left (#720).
 - Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
   connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
@@ -320,6 +337,15 @@ v1) has its own line and each entry cites it.
   loops and dropped quiet speech of batched decoding, at about 23% more time per whole job. An
   installation still on the shipped batched + automatic pair moves to it; batched stays available
   at Admin › Transcription (contract 2.38.1, #493).
+- Web: the import's conversion and upload code now load on demand instead of with the first screen, taking the initial
+  JavaScript from 181,996 to 174,442 bytes gzip. A chunk that fails to load (an old tab after a deploy, a dropped
+  connection) no longer reloads the page on its own while files are waiting to be sent, or while a form that uses the
+  leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
+  failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
+  while any file is not yet sent. Remove and Cancel during the load stop the send. Known limits, both already in the
+  previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
+  still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
+  full-page error, which unmounts the queue (#724).
 
 ### Deprecated
 

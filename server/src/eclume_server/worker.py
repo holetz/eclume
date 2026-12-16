@@ -63,7 +63,7 @@ from eclume_server.storage import Storage
 from eclume_server.storage_deletions import drain, reconcile
 from eclume_server.summaries import INTERNAL_ERROR, run_summary, start_auto_summary
 from eclume_server.summary_chat import CHAT_TIMEOUT_S, reap_stalled_chats, run_summary_chat
-from eclume_server.transcripts import fail, ingest
+from eclume_server.transcripts import cancelled, fail, ingest
 from eclume_server.transient import is_transient
 from eclume_server.voice import keeps_samples, platform_voice
 
@@ -184,10 +184,9 @@ async def ingest_transcript(
         return f"falhou: {INGEST_FAILED}"
     if outcome.persisted or outcome.gone:
         await ctx["redis"].delete(progress_key(recording_id))
-    if outcome.gone:
-        # Deleted during transcription: the artifacts the GPU worker just wrote do not stay.
-        await ctx["storage"].delete_artifacts(recording_id)
-    elif outcome.persisted:
+    # A recording deleted during transcription already queued its artifacts' cleanup inside `ingest`'s
+    # transaction: the drain retries it, nothing here depends on the bucket answering.
+    if outcome.persisted:
         await _keep_only_revision(ctx["storage"], recording_id, outcome.revision)
         # The agent chain starts with the type, only when this ingestion wrote the transcript and no
         # speaker is waiting to be named (the route that names it enqueues the type).
@@ -345,6 +344,24 @@ async def transcription_failed(
     log.info("transcription_failed %s (revision %s): %s", recording_id, revision, result.message)
     await next_for_recording(ctx["engine"], ctx["redis"], recording_id)
     return result.message
+
+
+async def transcription_cancelled(ctx: dict[str, Any], recording_id: str) -> str:
+    """The GPU worker stopped a cancelled job; a recording deleted meanwhile loses what the worker left.
+
+    Sent after the worker's last upload (`_job_id` `transcription_cancelled:{recording_id}:{revision}`).
+    The job's state is already in the database, so this message only cleans: it queues the artifacts of
+    a recording that no longer exists and touches nothing of one that does. A transient Postgres failure
+    goes back to the queue as in the other returns.
+    """
+    try:
+        async with system_tx(ctx["engine"]) as conn:
+            result = await cancelled(conn, UUID(recording_id))
+    except Exception as exc:
+        _retry_if_transient(ctx, "transcription_cancelled", recording_id, exc)
+        raise
+    log.info("transcription_cancelled %s: %s", recording_id, result)
+    return result
 
 
 async def purge_embedding_objects(ctx: dict[str, Any], owner_id: str | None = None) -> int:
@@ -538,6 +555,7 @@ def worker_settings(settings: Settings) -> dict[str, Any]:
             # Only a transient failure goes back to the queue (`Retry`); the rest ends on the first attempt.
             func(ingest_transcript, max_tries=RETURN_MAX_TRIES),
             func(transcription_failed, max_tries=RETURN_MAX_TRIES),
+            func(transcription_cancelled, max_tries=RETURN_MAX_TRIES),
             purge_embedding_objects,
             # A failed split leaves the original as it was and the user asks again: one attempt.
             func(split_recording, max_tries=1, timeout=SPLIT_TIMEOUT_S),

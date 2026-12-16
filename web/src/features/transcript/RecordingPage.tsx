@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorMessage } from '../../api/problem'
-import { useRefusal } from '../../app/polling'
+import { refusalOf } from '../../app/polling'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
 import { ChatPanel } from './ChatPanel'
@@ -41,8 +41,8 @@ export function RecordingPage() {
   const recording = useRecording(id)
   const transcript = useTranscript(recording.data?.transcript_id ?? null)
   // A 4xx stays on screen until a read succeeds: a later 5xx never brings back what it took away.
-  const refusal = useRefusal(recording)
-  const transcriptRefusal = useRefusal(transcript)
+  const refusal = refusalOf(recording)
+  const transcriptRefusal = refusalOf(transcript)
   // With `?t=` (coming from search), the transcript opens already at the segment.
   const [transcriptOpen, setTranscriptOpen] = useState(startMs !== null)
   const [speakersOpen, setSpeakersOpen] = useState(false)

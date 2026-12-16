@@ -36,6 +36,7 @@ from eclume_worker.config import DEFAULT_QUEUE
 from eclume_worker.listening import CONTENT_TYPE, render
 from eclume_worker.preprocess import PreprocessError, PreprocessResult, preprocess
 from eclume_worker.progress import PROGRESS_REFRESH_SECONDS, ProgressReporter, overall_pct, progress_key
+from eclume_worker.running import Uploads, register, unregister
 from eclume_worker.secrets import SecretError, open_secret
 from eclume_worker.storage import ArtifactStore, embeddings_key, listening_key, sha256_file, transcript_key
 from eclume_worker.transcript import build_embeddings, build_transcript
@@ -413,8 +414,27 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
         claim = claim_workdir(config.work_dir, f"{recording_id}-")
         workdir = claim.path
         reporter = ProgressReporter(redis, recording_id, revision)
+        uploads = Uploads()
+        await register(redis, recording_id, revision)
         try:
-            return await _run(ctx, recording_id, audio_key, dict(options or {}), workdir, reporter=reporter, stop=stop)
+            return await _run(
+                ctx,
+                recording_id,
+                audio_key,
+                dict(options or {}),
+                workdir,
+                reporter=reporter,
+                stop=stop,
+                uploads=uploads,
+            )
+        except asyncio.CancelledError:
+            # arq's timeout, or a stop that outlasted the drain. Cancelling the coroutine leaves an upload thread
+            # running, so the message waits for it: sent earlier, the file would land after the server looked. A kill
+            # sends nothing and leaves the entry in Redis, which a live worker reaps (`running.py`).
+            if not await uploads.drained():
+                logger.warning("recording %s: an upload was still running when the wait for it ran out", recording_id)
+            await send_cancelled(redis, recording_id, reporter.revision)
+            raise
         except Exception as exc:
             # When cancelled, the engine may have wrapped the interruption in an error of its own: the request wins.
             if stop.is_set() or isinstance(exc, JobCancelledError):
@@ -429,15 +449,39 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             # thread keeps running and holding the registry lock unless it is told to stop at its next batch.
             stop.set()
             claim.release()
+            await unregister(redis, recording_id, revision)
     finally:
         registry.current_job = None
 
 
 async def _cancelled(redis: Any, reporter: ProgressReporter) -> dict:  # noqa: ANN401 — ArqRedis
-    """No return to the server (the job is already `cancelled` in the database); the progress hash goes away."""
+    """Tell the server to clean up (the job is already `cancelled` in the database); the progress hash goes away.
+
+    The message goes after the last upload this job made: a recording deleted while the worker was
+    still writing has no row left to ingest or fail, so the server queues what the job left for deletion.
+    A server that does not know the message (the other side of a deploy) fails that one arq job and
+    changes nothing else; a recording that still exists is never touched by it.
+    """
     logger.info("recording %s (revision %s): cancelled at %s", reporter.recording_id, reporter.revision, reporter.stage)
     await redis.delete(progress_key(reporter.recording_id))
+    await send_cancelled(redis, reporter.recording_id, reporter.revision)
     return {"status": "cancelled"}
+
+
+async def send_cancelled(redis: Any, recording_id: str, revision: int | None) -> None:  # noqa: ANN401 — ArqRedis
+    """Enqueue `transcription_cancelled` for the server; a failure only goes to the log.
+
+    Without a `revision` (the job of a dead process, known only by its directory) the message has no
+    `_job_id`: the server never reads it, and a repeated message queues a harmless duplicate.
+    """
+    options: dict[str, Any] = {"_queue_name": DEFAULT_QUEUE}
+    if revision is not None:
+        options["_job_id"] = return_job_id("transcription_cancelled", recording_id, revision)
+    try:
+        await redis.enqueue_job("transcription_cancelled", recording_id, **options)
+    except Exception:
+        # The cancellation stands; the weekly reconciliation is the backstop for what this leaves behind.
+        logger.exception("recording %s: the cancellation message was not sent", recording_id)
 
 
 async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the failure also reads, and the cancellation; the stages in order
@@ -449,6 +493,7 @@ async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the
     *,
     reporter: ProgressReporter,
     stop: threading.Event,
+    uploads: Uploads,
 ) -> dict:
     started = time.monotonic()
     redis = ctx["redis"]
@@ -511,12 +556,19 @@ async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the
     t_key = transcript_key(recording_id, reporter.revision)
     e_key = embeddings_key(recording_id, reporter.revision)
     try:
-        await asyncio.to_thread(store.put_json, t_key, transcript)
-        await asyncio.to_thread(store.put_json, e_key, build_embeddings(result))
+        await uploads.run(store.put_json, t_key, transcript)
+        await uploads.run(store.put_json, e_key, build_embeddings(result))
     except Exception as exc:
         raise JobFailedError(UPLOAD_FAILED, f"falha ao gravar os artefatos: {exc}") from exc
     rendition = await _rendition(
-        store, pre, result, recording_id=recording_id, revision=reporter.revision, workdir=workdir, stop=stop
+        store,
+        pre,
+        result,
+        recording_id=recording_id,
+        revision=reporter.revision,
+        workdir=workdir,
+        stop=stop,
+        uploads=uploads,
     )
 
     info = _engine_info(
@@ -553,6 +605,7 @@ async def _rendition(  # noqa: PLR0913 — the job state the render and its uplo
     revision: int,
     workdir: Path,
     stop: threading.Event,
+    uploads: Uploads,
 ) -> dict[str, Any]:
     """Render and upload the listening rendition; its `engine_info.rendition` record.
 
@@ -569,7 +622,7 @@ async def _rendition(  # noqa: PLR0913 — the job state the render and its uplo
             render, pre.full_paths, result.turns, pre.pieces(), pre.steps, target, duration_ms=pre.duration_ms
         )
         _checkpoint(stop)
-        await asyncio.to_thread(store.put_file, key, target, CONTENT_TYPE)
+        await uploads.run(store.put_file, key, target, CONTENT_TYPE)
     except JobCancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 — any rendition failure degrades to the original, never fails the job
