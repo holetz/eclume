@@ -92,6 +92,13 @@ v1) has its own line and each entry cites it.
 - Recording page: a recording refused during an outage no longer brings its content back when the page is reopened, and
   one recording's refusal never shows on another; the cache drops the recording, its summary and its transcript on a
   refusal, and the slow polling pace restarts after the outage ends or the page is left (#720).
+- Web: the late answer of a previous session no longer reaches the next one. Every API response of a session that ended
+  since (sign-out, expiry or another account signing in on the same tab) is refused before any save writes it to the
+  cache or a 401 sends the next account to the login; the admin panel, which has its own session, is not covered. A field
+  being edited stays open when the read of the fields is refused (not found, no permission) and when it recovers; a
+  refusal of the recording itself still replaces the page, and the edit is not kept there. The slow polling pace no
+  longer restarts after one or two failed reads: it restarts only after a failure streak of at least 90 s, and still
+  when the page is left or the network returns (#725).
 - Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
   connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
