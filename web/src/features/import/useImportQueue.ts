@@ -4,15 +4,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../api/problem'
-import {
-  convertAudio,
-  MediaConvertError,
-  OUTPUT_FORMAT,
-  probeMedia,
-  readRecordedAt,
-  type MediaProbe,
-} from '../../lib/media-convert'
-import { cancelUpload, runUpload, UploadError, type UploadProgress } from '../../upload/multipart'
+import type { MediaProbe } from '../../lib/media-convert'
+import type { UploadProgress } from '../../upload/multipart'
 
 type ItemState =
   | { kind: 'reading' }
@@ -63,6 +56,8 @@ export interface ImportQueue {
 interface Runtime {
   converted?: { blob: Blob; sha256: string; durationSec: number }
   uploadId?: string
+  /** From the upload code the run already loaded: an upload id exists only after it. */
+  cancelUpload?: (uploadId: string) => Promise<void>
   controller?: AbortController
   canceled?: boolean
 }
@@ -84,9 +79,27 @@ export function recordedAtSource(date: ImportDate): 'file_metadata' | 'user' {
   return date.source === 'metadata' || date.source === 'metadata_day' ? 'file_metadata' : 'user'
 }
 
+// The conversion and the upload load on demand (they are not on the first screen). Their error classes are
+// recognized by name, so the queue does not import the modules just to run `instanceof`.
+function isEngineError(error: unknown, name: 'MediaConvertError' | 'UploadError'): error is Error & { code: string } {
+  return error instanceof Error && error.name === name
+}
+
 function describe(error: unknown): string {
-  if (error instanceof MediaConvertError || error instanceof UploadError) return error.message
+  if (isEngineError(error, 'MediaConvertError') || isEngineError(error, 'UploadError')) return error.message
   return errorMessage(error)
+}
+
+// A failed load is never cached: the next call asks the network again, so a dropped connection or an old tab
+// (stale chunk) recovers when the person retries. `loadEngines` runs at idle after the shell mounts, so the
+// chunks are already in when a file is added, and a later connection drop does not matter.
+const loadConvert = () => import('../../lib/media-convert')
+const loadUpload = () => import('../../upload/multipart')
+
+/** Loads the conversion and the upload code ahead of use; a failure is ignored (the use loads again). */
+export function preloadImportEngines(): void {
+  void loadConvert().catch(() => {})
+  void loadUpload().catch(() => {})
 }
 
 const BUSY: ItemState['kind'][] = ['converting', 'uploading']
@@ -132,15 +145,18 @@ export function useImportQueue(): ImportQueue {
       commit([...itemsRef.current, ...added])
       for (const item of added) {
         runtime.current.set(item.id, {})
-        const probe = probeMedia(item.file).catch(() => null)
-        const date = readRecordedAt(item.file)
-        void Promise.all([probe, date]).then(([probed, read]) =>
+        const reading = loadConvert().then(async ({ probeMedia, readRecordedAt }) => {
+          const probe = probeMedia(item.file).catch(() => null)
+          return Promise.all([probe, readRecordedAt(item.file)])
+        })
+        // The code that did not load leaves the date from the modification and no probe: the file stays in the queue.
+        void reading.catch(() => [null, null] as const).then(([probed, read]) =>
           update(item.id, (current) => ({
             ...current,
             probe: probed,
             // A date already edited by the person is not replaced by the reading.
             date:
-              current.date.source === 'user'
+              current.date.source === 'user' || !read
                 ? current.date
                 : {
                     value: toLocalInput(read.at),
@@ -182,6 +198,8 @@ export function useImportQueue(): ImportQueue {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item) return
       try {
+        const [{ convertAudio, OUTPUT_FORMAT }, { runUpload, cancelUpload }] = await Promise.all([loadConvert(), loadUpload()])
+        entry.cancelUpload = cancelUpload
         if (!entry.converted) {
           setState(id, { kind: 'converting', ratio: 0 })
           entry.converted = await convertAudio(item.file, {
@@ -217,7 +235,7 @@ export function useImportQueue(): ImportQueue {
       } catch (error) {
         if (entry.canceled) return
         // Upload expired or aborted on the server: the next attempt starts another one.
-        if (error instanceof UploadError && error.code === 'upload_gone') entry.uploadId = undefined
+        if (isEngineError(error, 'UploadError') && error.code === 'upload_gone') entry.uploadId = undefined
         setState(id, { kind: 'error', message: describe(error), resumable: Boolean(entry.uploadId) })
       } finally {
         entry.controller = undefined
@@ -257,7 +275,8 @@ export function useImportQueue(): ImportQueue {
       if (entry) {
         entry.canceled = true
         entry.controller?.abort(new DOMException('Import cancelled.', 'AbortError'))
-        if (entry.uploadId) void cancelUpload(entry.uploadId).catch(() => {})
+        const uploadId = entry.uploadId
+        if (uploadId) void entry.cancelUpload?.(uploadId).catch(() => {})
         runtime.current.delete(id)
       }
       confirmed.current.delete(id)
