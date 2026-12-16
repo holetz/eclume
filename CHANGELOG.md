@@ -79,6 +79,10 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Going straight from one recording to another (for example from a notification) no longer
+  carries an open edit over: the field form, the summary editor and the segment correction close,
+  and the text typed on the first recording is never saved onto the second, including after
+  choosing "Discard" at the leave warning (#733).
 - Transcription: when a recording or account is deleted while its transcription runs, a failure, a cancellation or a
   late ingestion now queues whatever the GPU worker wrote (transcript, voice embeddings, listening copy) for deletion
   at once, through the retried deletion queue, instead of leaving it in the bucket until the weekly reconciliation
@@ -341,11 +345,26 @@ v1) has its own line and each entry cites it.
   JavaScript from 181,996 to 174,442 bytes gzip. A chunk that fails to load (an old tab after a deploy, a dropped
   connection) no longer reloads the page on its own while files are waiting to be sent, or while a form that uses the
   leave guard (the summary editor, the segment correction, the custom fields, the agenda types) has unsaved text: the
-  failed load reaches the screen's own error, and the queued files stay with the usual retry. Leaving the page asks
-  while any file is not yet sent. Remove and Cancel during the load stop the send. Known limits, both already in the
-  previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
-  still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
-  full-page error, which unmounts the queue (#724).
+  failed load reaches the screen's own error, and the queued files stay in the queue. Leaving the page asks
+  while any file is not yet sent. Remove and Cancel during the load stop the send. The two limits this left, both already
+  in the previous version, are closed (#729): the page is no longer reloaded on its own while the person has typed in,
+  or changed a select or checkbox of, a form still on the screen (the agent composer, chats, a person with its tags,
+  tokens and the rest, not only the forms with the leave guard), whether or not it was saved: only the form leaving the
+  screen ends it, and a text field outside any form holds it while not empty. A failure of the two shell chunks no
+  longer reaches the full-page error: the help drawer shows the update message with a Reload button that asks with the
+  browser's own prompt while text is typed, a logout over an upload in progress still asks, and the page and the queued
+  files stay. The cost: after a successful save on a screen that stays open, a failed chunk shows its error with the
+  reload button instead of reloading, and the drawer's Reload may ask when nothing would be lost. Not seen: a change made
+  only by a button (the token presets), a lone select or checkbox outside a form, and text the app put in a field itself
+  (#724).
+- Web: a chunk of the import that fails to load with files queued now says so ("if you are offline, reconnect first;
+  then reload the page and add the files again; the queued files are lost on reload") instead of blaming the connection,
+  and this also covers a failed ffmpeg core or wasm download (any failure while the ffmpeg engine loads), which used to
+  say "A conversão falhou." in Portuguese in the English interface. Known limit: if the ffmpeg worker script itself
+  returns 404, the library may never answer and the file stays on "converting". Retry is no longer promised to load the chunk: whether a browser remembers a failed load, as
+  the review of #724 reproduced in Chromium, was not verified here. The import code is no longer requested when the app
+  is idle, so a failure of it cannot reload an untouched page or leave the import unusable before anyone used it; it
+  loads on first use (#732).
 
 ### Deprecated
 

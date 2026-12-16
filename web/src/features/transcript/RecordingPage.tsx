@@ -30,7 +30,17 @@ function useBackTo(): string {
   return typeof from === 'string' && from.startsWith('/') ? from : '/'
 }
 
+/**
+ * Keyed by the recording: going straight from one recording to another on this route (a notification, a link) keeps
+ * the page mounted, and what is open on the first (a field form, the summary editor, a segment correction, its
+ * transcript) must not follow to the second, where Save would write the first one's text onto it (#725).
+ */
 export function RecordingPage() {
+  const { id = '' } = useParams()
+  return <RecordingPageOf key={id} />
+}
+
+function RecordingPageOf() {
   useHelpTopic('gravacao')
   const { t } = useTranslation('transcript')
   const { id = '' } = useParams()
