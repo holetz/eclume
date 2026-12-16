@@ -10,6 +10,8 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Added
 
 - Community files for the public repository: `SECURITY.md`, project rules in `CONTRIBUTING.md` and issue forms (#255).
