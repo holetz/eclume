@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import weakref
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -50,6 +52,10 @@ STALE_AFTER = timedelta(minutes=100)
 # How long the stale check waits for Redis before it gives up and fails nothing; the read holds a database
 # connection meanwhile.
 REDIS_CHECK_TIMEOUT_S = 2.0
+# After a check times out, the same Redis client is not asked again for this long: reads queued for a database
+# connection behind the ones that timed out would otherwise each wait the limit in turn.
+REDIS_COOLDOWN_S = 10.0
+_unresponsive_until: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
 STALE_CODE = "action_stale"
 STALE_MESSAGE = "A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações."
 NOT_STARTED_CODE = "action_not_started"
@@ -302,11 +308,15 @@ async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
     """
     stmt = select(A.id, A.status).where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
     candidates = (await conn.execute(stmt)).all()
+    if candidates and _unresponsive_until.get(redis, 0.0) > time.monotonic():
+        return  # it did not answer a moment ago: decide on a later read
     for action_id, status in candidates:
         try:
             async with asyncio.timeout(REDIS_CHECK_TIMEOUT_S):
                 alive = await redis.exists(*_job_keys(action_id), *_in_progress_keys(action_id))
-        except (RedisError, OSError, TimeoutError):
+        except (RedisError, OSError, TimeoutError) as exc:
+            if isinstance(exc, TimeoutError):
+                _unresponsive_until[redis] = time.monotonic() + REDIS_COOLDOWN_S
             log.warning("action %s: Redis unreadable, not failing it as stale", action_id, exc_info=True)
             return
         if alive:

@@ -366,7 +366,8 @@ registry.
   `actions`) **only when its arq job is gone**: the read asks Redis whether any job key
   (`arq:job:…`, which arq sets with a 24 h TTL and never renews) or in-progress key (`arq:in-progress:…`,
   held while a worker runs it) of the action exists (`agent_action:{id}` and each `:{n}` reschedule), and
-  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answer. A job still queued (the `eclume:agents` queue is
+  waits at most 2 s (`REDIS_CHECK_TIMEOUT_S`) for the answer; after a timeout the same client is not asked
+  again for 10 s (`REDIS_COOLDOWN_S`), so reads queued for a database connection do not each wait the limit. A job still queued (the `eclume:agents` queue is
   shared and can be long, or the worker down), deferred or running keeps the action open however long it
   waited, and applies it when its turn comes. With the job gone the action fails with `action_stale`
   (a message saying part of the change may have been applied) when it had started (`running`), and with

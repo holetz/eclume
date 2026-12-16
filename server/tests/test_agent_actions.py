@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server import agent_actions, worker
 from eclume_server.agents.agent import AGENT_SYSTEM_PREFIX
+from eclume_server.db import session
 from eclume_server_testing.fakes import FakeAgents, run_cpu, transcribed
 from eclume_server_testing.harness import run
 
@@ -397,6 +398,53 @@ def test_a_hung_redis_fails_nothing_and_releases_the_connection(user: Api, servi
 
     assert run(hung()) < 6
     # Read from the table: a normal read with a healthy Redis would (rightly) fail this job-less action.
+    assert _sql(services, "SELECT status FROM agent_actions WHERE id = :id", id=action["id"])[0][0] == "running"
+
+
+def test_concurrent_reads_against_a_hung_redis_return_together_and_free_the_pool(user: Api, services: Services):
+    _, action = _confirmed(user, services)
+    _age(services, action["id"], status="running", seconds=5 * 3600)
+    _drop_job(services, action["id"])
+    reads = session.API_POOL[0] + session.API_POOL[1] + 4  # more than the API pool holds
+
+    async def hung() -> dict[str, Any]:
+        async def silent(_reader: asyncio.StreamReader, _writer: asyncio.StreamWriter) -> None:
+            await asyncio.sleep(120)  # accepts, never answers
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = aioredis.Redis(host="127.0.0.1", port=port)
+        engine = session.make_runtime_engine(services.settings)
+        clock = asyncio.get_running_loop().time
+        started = clock()
+
+        async def read() -> float:
+            async with session.system_tx(engine) as conn:
+                await agent_actions.expire_stale_actions(conn, client)  # type: ignore[arg-type]
+            return clock() - started
+
+        try:
+            tasks = [asyncio.ensure_future(read()) for _ in range(reads)]
+            done, pending = await asyncio.wait(tasks, timeout=15)
+            for task in pending:
+                task.cancel()
+            took = sorted(task.result() for task in done)
+            checked_out = engine.pool.checkedout()  # type: ignore[attr-defined]
+            async with session.system_tx(engine) as conn:
+                probe_started = clock()
+                await asyncio.wait_for(conn.execute(text("SELECT 1")), timeout=1)
+                probe = clock() - probe_started
+            return {"reads": reads, "took": took, "pending": len(pending), "checked_out": checked_out, "probe": probe}
+        finally:
+            await client.aclose()
+            server.close()
+            await engine.dispose()
+
+    result = run(hung())
+    assert result["pending"] == 0, "reads still hung after 15 s"
+    assert max(result["took"]) < 3.5  # one wait of the limit, not one per read queued for the pool
+    assert result["checked_out"] == 0
+    assert result["probe"] < 0.5
     assert _sql(services, "SELECT status FROM agent_actions WHERE id = :id", id=action["id"])[0][0] == "running"
 
 
