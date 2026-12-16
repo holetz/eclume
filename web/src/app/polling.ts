@@ -31,8 +31,14 @@ export function refusalOf(query: { isError: boolean; error: unknown }): unknown 
 /** A 429 is neither a refusal nor a stop: the content stays and the read goes on at the slowest pace. */
 const isLimited = (error: unknown) => (error as { status?: number } | null)?.status === 429
 
-/** Per query: when its wait started, and whether the last read failed. */
-const waitingSince = new Map<string, { since: number; failed?: boolean }>()
+/**
+ * A streak of failed reads at least this long is an outage: the read that ends it starts the wait over. A failed read
+ * among successes, or two in a row, is not: the pace the wait has grown to stays.
+ */
+export const OUTAGE_MS = 90_000
+
+/** Per query: when its wait started, and when the current streak of failed reads began (absent while reads succeed). */
+const waitingSince = new Map<string, { since: number; failedAt?: number }>()
 
 /** The page was left (the query has no observer left): the next wait starts over. */
 export const forgetWait = (queryHash: string) => waitingSince.delete(queryHash)
@@ -79,9 +85,11 @@ export function pollWhile<T>(
     const now = Date.now()
     const wait = waitingSince.get(query.queryHash)
     // A read that succeeds once an outage is over starts the wait over: the pace the outage grew does not outlive it.
-    const over = wait?.failed && status === 'success'
+    // An isolated failure is not an outage (`OUTAGE_MS`): the pace stays.
+    const over = status === 'success' && wait?.failedAt !== undefined && now - wait.failedAt >= OUTAGE_MS
     const since = Math.max(!wait || over ? now : wait.since, restartedAt)
-    waitingSince.set(query.queryHash, { since, failed: status === 'error' || (wait?.failed && !over) })
+    const failedAt = status === 'error' ? (wait?.failedAt ?? now) : status === 'success' ? undefined : wait?.failedAt
+    waitingSince.set(query.queryHash, { since, failedAt })
     return pollDelay(initialMs, limited ? Infinity : now - since)
   }
 }
