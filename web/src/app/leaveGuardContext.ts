@@ -2,6 +2,7 @@
 // this one holds the context and the helpers, `LeaveGuardHost.tsx` the host and dialog components, `useLeaveGuard.tsx`
 // the hook.
 import { createContext, useEffect, type ReactNode } from 'react'
+import { guardChunkReload } from './chunkReload'
 
 export interface LeaveOptions {
   title: string
@@ -34,6 +35,11 @@ export function useBeforeUnloadWarning(dirty: boolean) {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
+    // The same decision for a failed chunk: the page is not reloaded over unsaved text.
+    const unguard = guardChunkReload(() => true)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      unguard()
+    }
   }, [dirty])
 }
