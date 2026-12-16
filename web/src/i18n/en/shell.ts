@@ -52,6 +52,11 @@ const shell = {
   connection: {
     offline: 'No connection to the server. What is on the screen may be out of date; trying again…',
   },
+  late: {
+    notSaved: 'The changes to {{name}} were not saved.',
+    dismiss: 'Dismiss',
+    recording: 'this recording',
+  },
   copy: {
     failed: 'Could not copy. Select the text and copy it.',
   },
