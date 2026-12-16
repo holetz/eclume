@@ -286,22 +286,41 @@ class AgentCharge:
     saved: bool = False
 
 
-async def committing[T](charge: AgentCharge, save: Callable[[], Awaitable[T]]) -> T:
-    """Run the save of a charged request to its end, even if the caller is cancelled while it runs.
+async def committing[T](
+    charge: AgentCharge,
+    save: Callable[[], Awaitable[T]],
+    enqueue: Callable[[T], Awaitable[None]],
+    abandon: Callable[[T], Awaitable[None]] | None = None,
+) -> T:
+    """Save a charged request and enqueue its job, both to their end even if the caller is cancelled meanwhile.
 
     A cancellation in the middle of a commit leaves nobody knowing whether the row exists; here the answer is
     always known before the cancellation is re-raised. A save that committed marks the charge `saved` (kept, even
     when the cancellation then leaves `refunding`); one that failed leaves it to be refunded. The save holds its
     own connection and has released it by the time any refund runs.
+
+    A save that committed goes straight on to `enqueuing` (no await point between them where a cancellation could
+    be lost), so a charged row is never left `queued` with no job; the cancellation is re-raised after it.
     """
     task = asyncio.ensure_future(save())
     cancelled = await _finish_through_cancellation(task)
-    failed = task.cancelled() or task.exception() is not None
-    if not failed:
-        charge.saved = True
+    if task.cancelled() or task.exception() is not None:
+        if cancelled is not None:
+            raise cancelled  # the caller's own cancellation, so its scope recognises it
+        return task.result()  # the save's own error
+    charge.saved = True
+    result = task.result()
+    try:
+        await enqueuing(charge, lambda: enqueue(result), (lambda: abandon(result)) if abandon else None)
+    except asyncio.CancelledError:
+        raise
+    except BaseException:
+        if cancelled is not None:
+            raise cancelled from None  # a cancellation that came first wins over the enqueue's error
+        raise
     if cancelled is not None:
-        raise cancelled  # the caller's own cancellation, so its scope recognises it
-    return task.result()  # the result, or the save's own error
+        raise cancelled
+    return result
 
 
 async def enqueuing(

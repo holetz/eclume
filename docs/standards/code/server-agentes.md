@@ -208,7 +208,9 @@ each one into its owner's type, with the same id. The types, the admin's default
   `quotas.committing`, which lets it end under a cancellation so the answer is always known: a save that committed
   marks the charge `saved` and a cancellation after it (the enqueue, the response) refunds nothing, because the work
   may already be on the queue; a save that failed is refunded. An ordinary error after the save still refunds.
-  The enqueue that follows the save runs through `quotas.enqueuing` the same way: it finishes even if the client
+  `committing` takes the enqueue (and what undoes it) too and runs it right after a committed save, with no await
+  point between them, so a cancellation during the save cannot leave a charged row queued with no job: the
+  cancellation is re-raised after the enqueue. The enqueue runs through `quotas.enqueuing` the same way: it finishes even if the client
   disconnects, for at most `REDIS_TIMEOUT_S` (a Redis that hangs after the charge does not pin the request), so a
   request that stays charged always has its job on the queue; if the enqueue fails or times out, the saved
   request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take

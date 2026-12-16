@@ -19,7 +19,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, check_open_summaries, committing, enqueuing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, check_open_summaries, committing, refunding, take_agent_request
 from eclume_server.serialize import Row
 from eclume_server.summaries import (
     INTERNAL_ERROR,
@@ -129,11 +129,8 @@ async def create_transcript_summary(
                     created_by=principal.user_id,
                 )
 
-        row = await committing(charge, save)
-        await enqueuing(
-            charge,
-            lambda: ctx.queue.enqueue_summarize(row["id"]),
-            lambda: _abandon(ctx, row["id"]),
+        row = await committing(
+            charge, save, lambda row: ctx.queue.enqueue_summarize(row["id"]), lambda row: _abandon(ctx, row["id"])
         )
     return summary_json(row)
 

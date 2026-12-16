@@ -26,7 +26,7 @@ from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_position, encode_position
 from eclume_server.problems import ApiProblemError
-from eclume_server.quotas import agent_limit, committing, enqueuing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 from eclume_server.recordings import Library, delete_recording_of, get_visible, list_library, render
 from eclume_server.search import SearchFilters, search
 from eclume_server.summaries import (
@@ -363,21 +363,25 @@ async def _request_summary(
                     return reply, None
                 return None, await create_regeneration(conn, principal.user_id, rid, plan)
 
-        reply, summary_id = await committing(charge, save)
+        async def enqueue(saved: tuple[Row | None, UUID | None]) -> None:
+            reply, summary_id = saved
+            if plan is None:
+                await app.queue.enqueue_summary_chat(reply["id"])  # type: ignore[index]
+            else:
+                await app.queue.enqueue_summarize(summary_id)
+
+        async def abandon(saved: tuple[Row | None, UUID | None]) -> None:
+            reply, summary_id = saved
+            if plan is None:
+                await abandon_reply(app.engine, reply["id"])  # type: ignore[index]
+            else:
+                await fail_summary(
+                    app.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0
+                )
+
+        reply, summary_id = await committing(charge, save, enqueue, abandon)
         if plan is None:
-            await enqueuing(
-                charge,
-                lambda: app.queue.enqueue_summary_chat(reply["id"]),
-                lambda: abandon_reply(app.engine, reply["id"]),
-            )
-            return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}
-        await enqueuing(
-            charge,
-            lambda: app.queue.enqueue_summarize(summary_id),
-            lambda: fail_summary(
-                app.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0
-            ),
-        )
+            return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}  # type: ignore[index]
         return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
 
 

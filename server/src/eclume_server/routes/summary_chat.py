@@ -18,7 +18,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, committing, enqueuing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 from eclume_server.serialize import Row
 from eclume_server.summaries import recording_transcript
 from eclume_server.summary_chat import abandon_reply, chat_message_json, ensure_not_busy, open_request
@@ -52,9 +52,11 @@ async def send_summary_chat(
                 transcript = await recording_transcript(conn, recording_id)
                 return await open_request(conn, transcript, body.message, principal.user_id)
 
-        request, reply = await committing(charge, save)
-        await enqueuing(
-            charge, lambda: ctx.queue.enqueue_summary_chat(reply["id"]), lambda: abandon_reply(ctx.engine, reply["id"])
+        request, reply = await committing(
+            charge,
+            save,
+            lambda saved: ctx.queue.enqueue_summary_chat(saved[1]["id"]),
+            lambda saved: abandon_reply(ctx.engine, saved[1]["id"]),
         )
     return {"message": chat_message_json(request), "reply": chat_message_json(reply)}
 

@@ -521,7 +521,7 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
         # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
         monkeypatch.setattr(ctx.queue, "pool", _LostReply(real))
         after = 0.3
-    elif point in {"save", "failed-save"}:
+    if point in {"save", "failed-save"}:
         module = importlib.import_module(path.module)
         original = getattr(module, path.save)
 
@@ -532,13 +532,16 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
             return await original(*args, **kwargs)
 
         monkeypatch.setattr(module, path.save, slow)
-    else:  # "enqueue" / "enqueue-fails" / "enqueue-hangs": the row is committed; the job lands (after 0.4 s) or the enqueue fails
+    if point not in {"take", "failed-save"}:
+        # "enqueue" / "enqueue-fails" / "enqueue-hangs": the row is committed; the job lands (after 0.4 s) or the
+        # enqueue fails. "save": the enqueue is the real one, only watched for the job that lands.
         original_enqueue = getattr(ctx.queue, path.enqueue)
 
         async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
             if point == "enqueue-hangs":
                 await asyncio.sleep(12)  # Redis accepted the connection and does not answer (past every bound here)
-            await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
+            if point != "save":
+                await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
             if point == "enqueue-fails":
                 raise ConnectionError("the queue went away")
             await original_enqueue(*args, **kwargs)
@@ -568,10 +571,10 @@ def test_a_cancelled_request_is_charged_only_if_it_was_saved(  # noqa: PLR0913, 
     assert path.rows(services, account) == before + (path.per_request if point.startswith(("save", "enqueue")) else 0)
     # A saved request with its job on the queue stays charged; one with no job, or not saved, is refunded.
     assert _charged(account.api) == (1 if point in {"save", "enqueue"} else 0)
-    assert landed == ([path.enqueue] if point == "enqueue" else [])
+    assert landed == ([path.enqueue] if point in {"save", "enqueue"} else []), "a charged row was left with no job"
     if point == "enqueue-fails":
         assert _states(services, account, path) - {"done"} == {"failed"}, "a request with no job was left open"
-    elif point == "enqueue":
+    elif point in {"save", "enqueue"}:
         assert "failed" not in _states(services, account, path)
     assert _checked_out(client) == 0
 

@@ -43,7 +43,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit
 from eclume_server.problems import payload_too_large
-from eclume_server.quotas import agent_limit, committing, enqueuing, refunding, take_agent_request
+from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -160,11 +160,11 @@ async def post_message(session_id: UUID, body: AgentMessageCreate, principal: Re
                     conn, principal.user_id, session_id, body.message, body.attachments, skill=body.skill
                 )
 
-        turn = await committing(charge, save)
-        await enqueuing(
+        turn = await committing(
             charge,
-            lambda: enqueue_turn(
-                ctx.queue.pool, turn.answer_id, transcripts=_transcripts(principal), scopes=_write_scopes(principal)
+            save,
+            lambda saved: enqueue_turn(
+                ctx.queue.pool, saved.answer_id, transcripts=_transcripts(principal), scopes=_write_scopes(principal)
             ),
         )
     return {"question": turn.question, "answer": turn.answer}
