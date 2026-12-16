@@ -81,7 +81,8 @@ v1) has its own line and each entry cites it.
 
 - Agent: an action whose worker is still running it is no longer failed as stale when its arq job key
   (24 h TTL, never renewed) has expired, and the stale check gives up after 2 s when Redis accepts the
-  connection but never answers, so a hung Redis no longer holds the API's database connections (#712).
+  connection but never answers (and stops asking for 10 s after a timeout), so a hung Redis no longer holds the API's
+  database connections (#712).
 - Agent: a failed action's card now says why in the account's language for every failure code (too many open
   summaries, internal error, expired, never started and nothing changed) and gives a generic text for a code it does not know, instead of the server's
   raw message; the recording and summary screens keep the content already loaded through a server outage, and a first
