@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -10,8 +11,11 @@ from uuid import uuid4
 
 import pytest
 import redis
+from arq import create_pool
+from arq.connections import RedisSettings
 from sqlalchemy import text
 
+from eclume_server import splits
 from eclume_server.audio_cut import AudioCutError
 from eclume_server.db.session import make_engine
 from eclume_server.splits import run_split
@@ -505,3 +509,78 @@ def test_the_parts_inherit_the_collections_the_agent_added(
             id=part_id,
         )
         assert [(origin, [str(c) for c in ids]) for origin, ids in copied] == [("auto", [automatic])]
+
+
+def _lose_the_commit_reply(monkeypatch: pytest.MonkeyPatch, *, stay_down: bool) -> None:
+    """The transaction that ran `_commit_parts` commits and then raises, as if the connection dropped on the reply."""
+    real_tx, real_commit = splits.system_tx, splits._commit_parts  # noqa: SLF001
+    state = {"committed": False, "down": False}
+
+    async def commit(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        await real_commit(*args, **kwargs)
+        state["committed"] = True
+
+    @contextlib.asynccontextmanager
+    async def tx(engine: Any):  # noqa: ANN202, ANN401
+        if state["down"]:
+            msg = "connection lost"
+            raise ConnectionResetError(msg)
+        async with real_tx(engine) as conn:
+            yield conn
+        if state["committed"]:
+            state["committed"], state["down"] = False, stay_down
+            msg = "connection reset after the commit"
+            raise ConnectionResetError(msg)
+
+    monkeypatch.setattr(splits, "_commit_parts", commit)
+    monkeypatch.setattr(splits, "system_tx", tx)
+
+
+def _run_split_once(services: Services, split_id: str) -> str:
+    async def go() -> str:
+        engine = make_engine(services.settings.database_url)
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        try:
+            return await run_split(engine, Storage(services.settings), pool, split_id, fake_cut)
+        finally:
+            await pool.aclose()
+            await engine.dispose()
+
+    return run(go())
+
+
+def test_a_lost_commit_reply_keeps_the_parts_and_the_done_split(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The commit landed and only its reply was lost: nothing is deleted, the split stays `done`."""
+    account = make_user()
+    api = as_user(account)
+    recording = _settled(services, api)
+    split = _split(api, recording["id"]).json()
+    _lose_the_commit_reply(monkeypatch, stay_down=False)
+    assert _run_split_once(services, split["id"]) == "done"
+    done = api.get(f"/api/v1/recording-splits/{split['id']}").json()
+    assert done["state"] == "done", done
+    for part in done["recording_ids"]:
+        assert api.get(f"/api/v1/recordings/{part}").status_code == 200
+        assert _exists(services, audio_key(account.user_id, part))
+
+
+def test_an_unreadable_state_after_a_lost_commit_reply_deletes_nothing(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The database stays unreachable after the reply is lost: the parts stay for the storage reconciliation."""
+    account = make_user()
+    api = as_user(account)
+    recording = _settled(services, api)
+    split = _split(api, recording["id"]).json()
+    _lose_the_commit_reply(monkeypatch, stay_down=True)
+    _run_split_once(services, split["id"])
+    parts = _sql(services, "SELECT part_ids FROM recording_splits WHERE id = :id", id=split["id"])[0][0]
+    assert all(_exists(services, audio_key(account.user_id, part)) for part in parts)

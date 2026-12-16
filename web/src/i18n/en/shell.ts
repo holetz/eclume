@@ -80,6 +80,8 @@ const shell = {
     message: 'The changes have not been saved yet.',
     keepEditing: 'Keep editing',
     discard: 'Discard',
+    manyTitle: 'Discard all unsaved changes?',
+    manyMessage: 'Several texts on this page have not been saved, and leaving discards all of them.',
   },
   outcome: {
     recording: 'Recording',

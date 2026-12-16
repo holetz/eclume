@@ -79,3 +79,33 @@ def test_the_sweep_removes_a_marked_directory_and_a_legacy_named_one(tmp_path: P
     legacy = tmp_path / "eclume-dictation-a1b2c3d4"
     legacy.mkdir()
     assert sorted(sweep_orphans(tmp_path)) == sorted([dead.path, legacy])
+
+
+def test_an_unreadable_entry_is_skipped_and_the_orphans_after_it_are_removed(tmp_path: Path):
+    import os  # noqa: PLC0415
+
+    locked = tmp_path / "aaa-private"
+    locked.mkdir()
+    orphan = tmp_path / "eclume-dictation-ab12cd34"  # sorts after the unreadable entry
+    orphan.mkdir()
+    (orphan / "audio.wav").write_bytes(b"x")
+    locked.chmod(0)
+    try:
+        if os.access(locked / "x", os.R_OK):  # running as root: the mode does not stop us
+            return
+        assert sweep_orphans(tmp_path) == [orphan]
+    finally:
+        locked.chmod(0o700)
+    assert locked.is_dir()
+    assert not orphan.exists()
+
+
+def test_the_sweep_keeps_names_that_only_look_like_a_job_directory(tmp_path: Path):
+    kept = [
+        tmp_path / "01928f3a-1c00-7a00-8000-000000000401-original",
+        tmp_path / "01928f3a-1c00-7a00-8000-000000000401-metadata",
+    ]
+    for path in kept:
+        path.mkdir()
+    assert sweep_orphans(tmp_path) == []
+    assert all(path.is_dir() for path in kept)

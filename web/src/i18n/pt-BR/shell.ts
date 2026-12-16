@@ -83,6 +83,8 @@ const shell: Catalog<typeof en> = {
     message: 'As alterações ainda não foram salvas.',
     keepEditing: 'Continuar editando',
     discard: 'Descartar',
+    manyTitle: 'Descartar todas as alterações?',
+    manyMessage: 'Há mais de um texto não salvo nesta página: a correção da fala e a edição do resumo serão perdidas.',
   },
   outcome: {
     recording: 'Gravação',
