@@ -156,9 +156,10 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   says so: the import queue while files are not sent (neither done nor canceled), and the
   `beforeunload` warning of the leave guard while a form is dirty; the failed `import()` then rejects
   to its caller, whose own error (the item's retry, `RouteError`) tells the person. The queue words a failed chunk apart from a
-  dropped connection ("reload the page and add the files again"), and does not promise that Retry loads it: whether a browser
-  remembers a failed `import()` is not verified. The idle preload of the import code holds a guard until its imports settle,
-  so its failure never reloads an untouched page, and it does not run offline. Known limits: a form
+  dropped connection ("reconnect if offline, reload the page and add the files again"), a string `cause` of the ffmpeg
+  worker included, and does not promise that Retry loads it: the review of #724 reproduced in Chromium that a failed
+  import is not requested again, and what other browsers do is not verified. Nothing of the import is loaded at idle, so
+  an idle failure cannot reload an untouched page or leave the import unusable before anyone asked for it. Known limits: a form
   without the leave guard is still reloaded over, and the two shell chunks (`HelpDrawerBody`,
   `ConfirmDialog`) reach `RootError`, which unmounts the import queue. The edge static server (`eclume-edge`) answers `404` without
   `immutable` for a missing `/assets/*`, so `import()` fails fast and with a reason.

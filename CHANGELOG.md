@@ -340,11 +340,13 @@ v1) has its own line and each entry cites it.
   previous version: forms without the leave guard (the agent composer, chats, a person, tags, tokens and others) are
   still reloaded over, and a failure of the two shell chunks (the help drawer and the confirmation dialog) reaches the
   full-page error, which unmounts the queue (#724).
-- Web: a chunk of the import that fails to load with files queued now says so ("reload the page and add the files again;
-  the queued files are lost on reload") instead of blaming the connection, and Retry is no longer promised to load it: it
-  asks for the chunk again, but whether the browser remembers the failed load was not verified. The idle preload of the
-  import code no longer reloads an untouched page when its chunks fail or time out, nothing is shown for it, and it does not
-  run while the browser is offline (#732).
+- Web: a chunk of the import that fails to load with files queued now says so ("if you are offline, reconnect first;
+  then reload the page and add the files again; the queued files are lost on reload") instead of blaming the connection,
+  and this also covers a failed ffmpeg core or wasm download, which used to say "A conversão falhou." in Portuguese in
+  the English interface. Retry is no longer promised to load the chunk: whether a browser remembers a failed load, as
+  the review of #724 reproduced in Chromium, was not verified here. The import code is no longer requested when the app
+  is idle, so a failure of it cannot reload an untouched page or leave the import unusable before anyone used it; it
+  loads on first use (#732).
 
 ### Deprecated
 
