@@ -1,14 +1,20 @@
 // What the previous account's late answers do to the next one (#725), with the real query client, the real client and
 // the real sign-out path: no write and no 401 of a session that ended reaches the cache or the guard of the next one.
-import { act, screen, within } from '@testing-library/react'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { StaleSessionError } from '../api/client'
+import { errorMessage } from '../api/problem'
+import { i18n } from '../i18n'
+import { FIELDS_KEY, useFields, useSetAutoFill } from '../features/organize/queries'
 import { fieldsKey, recordingKey } from '../features/transcript/queries'
 import { fixtures } from '../test/fixtures'
 import { empty, problem } from '../test/http'
 import { preloadRoute, renderApp } from '../test/render'
 import { mockTranscriptApi, RECORDING_ID as RECORDING } from '../test/transcriptApi'
 import { enterAccount } from './accountScope'
+import { createQueryClient } from './queryClient'
 import { ME_KEY } from './session'
 
 beforeAll(() => preloadRoute('/gravacoes/x', '/entrar'))
@@ -165,6 +171,104 @@ describe('a late 401 of the previous account', () => {
     })
     await flush()
     expect(client.getQueryData(ME_KEY)).toEqual(other)
+  })
+})
+
+describe('what the previous account\'s late answer does besides onSuccess', () => {
+  it('a refused optimistic toggle of A never writes A\'s previous list into B\'s fields', async () => {
+    const held = gate()
+    const listA = fixtures.fieldPage()
+    const listB = { ...listA, items: listA.items.slice(0, 1) }
+    mockTranscriptApi({
+      'PATCH /api/v1/fields/:id': async () => {
+        await held.opened
+        return fixtures.fieldPage().items[0]
+      },
+    })
+    const client = createQueryClient({ retry: false })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(
+      () => {
+        useFields()
+        return useSetAutoFill()
+      },
+      { wrapper },
+    )
+    await vi.waitFor(() => expect(client.getQueryData(FIELDS_KEY)).toEqual(listA))
+    await act(async () => {
+      result.current.mutate({ id: listA.items[0].id, autoFill: !listA.items[0].auto_fill })
+    })
+    await vi.waitFor(() =>
+      expect(client.getQueryData<typeof listA>(FIELDS_KEY)?.items[0].auto_fill).toBe(!listA.items[0].auto_fill),
+    )
+    window.sessionStorage.setItem('eclume-conta', 'conta-a')
+    await act(async () => {
+      enterAccount(client, 'conta-b', ME_KEY)
+      client.setQueryData(FIELDS_KEY, listB)
+    })
+    held.open()
+    await flush()
+    await vi.waitFor(() => expect(result.current.isError || result.current.isSuccess).toBe(true))
+    expect(client.getQueryData(FIELDS_KEY)).toEqual(listB)
+  })
+
+  it('a session that ends after the headers and before the body is read writes nothing either', async () => {
+    const held = gate()
+    const encoder = new TextEncoder()
+    const http = mockTranscriptApi({
+      'PATCH /api/v1/recordings/:id': () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              await held.opened
+              controller.enqueue(encoder.encode(JSON.stringify({ ...fixtures.recordingTranscribed(), title: LATE_TITLE })))
+              controller.close()
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    })
+    const user = userEvent.setup()
+    const { client } = renderApp(`/gravacoes/${RECORDING}`)
+    const section = await screen.findByRole('region', { name: 'Campos' })
+    const collections = await within(section).findByRole('group', { name: 'Coleções' })
+    await user.click(within(collections).getByRole('button', { name: 'Editar Coleções' }))
+    await user.click(within(collections).getByRole('button', { name: 'Salvar' }))
+    await vi.waitFor(() => expect(http.requests('PATCH /api/v1/recordings/:id')).toHaveLength(1))
+    await flush()
+    await act(async () => {
+      client.setQueryData(ME_KEY, other)
+      enterAccount(client, other.user.id, ME_KEY)
+    })
+    held.open()
+    await flush()
+    expect(lateWritesLanded(client)).toBe(false)
+  })
+
+  it('shows the person no English message for a refused stale answer', () => {
+    expect(errorMessage(new StaleSessionError())).toBe(i18n.t('errors:generic'))
+  })
+
+  it('every callback that writes to the cache on an error or on settling either checks the session or is guarded by an API error code', () => {
+    const sources = import.meta.glob('../**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+    const writing = Object.entries(sources).filter(
+      ([path, text]) =>
+        !/\.test\.|\/test\//.test(path) &&
+        !path.includes('/features/admin/') &&
+        /\bon(Error|Settled|Mutate)\b/.test(text) &&
+        /setQueryData|invalidateQueries|removeQueries/.test(text),
+    )
+    // AccountPage and AwaitingSpeakers use `onSettled` only to close a dialog. chat.ts and segmentSplit.ts write only for a specific ApiError code (`chat_busy`, `transcript_changed`), which a stale answer never is.
+    expect(writing.map(([path]) => path).sort()).toEqual([
+      '../features/account/AccountPage.tsx',
+      '../features/organize/queries.ts',
+      '../features/transcript/AwaitingSpeakers.tsx',
+      '../features/transcript/chat.ts',
+      '../features/transcript/segmentSplit.ts',
+    ])
+    expect(sources['../features/organize/queries.ts']).toContain('StaleSessionError')
   })
 })
 

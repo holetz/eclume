@@ -1,6 +1,6 @@
 // API errors in application/problem+json (RFC 9457). The UI decides by `code`, never by `title`.
 import { activeLocale, i18n } from '../i18n'
-import type { Schemas } from './client'
+import { StaleSessionError, type Schemas } from './client'
 
 export type Problem = Schemas['Problem']
 type ProblemCode = Schemas['ProblemCode']
@@ -93,6 +93,8 @@ export function errorMessage(error: unknown): string {
     const code = known ?? (problem ? codeOfStatus(error.status) : null)
     return code ? i18n.t(`errors:code.${code}`) : i18n.t('errors:http', { status: error.status })
   }
+  // The answer of a session that ended: nothing the person did wrong, and nothing to tell them in English.
+  if (error instanceof StaleSessionError) return i18n.t('errors:generic')
   if (error instanceof TypeError) return i18n.t('errors:network')
   return error instanceof Error ? error.message : i18n.t('errors:generic')
 }

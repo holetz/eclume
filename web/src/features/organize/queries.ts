@@ -1,7 +1,7 @@
 // User fields and agenda types (Organizar), with the previews that test a draft
 // without saving anything. Few per user: one page covers the whole screen.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type Schemas } from '../../api/client'
+import { api, StaleSessionError, type Schemas } from '../../api/client'
 import { ApiError, unwrap } from '../../api/problem'
 import { i18n } from '../../i18n'
 
@@ -32,7 +32,7 @@ export function invalidFields(error: unknown): Record<string, string> {
   return byField
 }
 
-const FIELDS_KEY = ['fields'] as const
+export const FIELDS_KEY = ['fields'] as const
 // A single query, also used by the recording's summaries panel (switching the agenda type).
 const AGENDA_TYPES_KEY = ['agenda-types'] as const
 
@@ -69,10 +69,13 @@ export function useSetAutoFill() {
       }
       return { previous }
     },
-    onError: (_error, _vars, context) => {
+    // A refusal that comes from an ended session (`StaleSessionError`) writes nothing: the cache is the next account's.
+    onError: (error, _vars, context) => {
+      if (error instanceof StaleSessionError) return
       if (context?.previous) queryClient.setQueryData(FIELDS_KEY, context.previous)
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: FIELDS_KEY }),
+    onSettled: (_data, error) =>
+      error instanceof StaleSessionError ? undefined : queryClient.invalidateQueries({ queryKey: FIELDS_KEY }),
   })
 }
 

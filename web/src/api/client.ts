@@ -58,21 +58,35 @@ export class StaleSessionError extends Error {
   }
 }
 
-/**
- * Stamps each user request with the session epoch and refuses its response when the epoch has moved on, before any
- * `onSuccess` writes it to the cache and before a 401 can send the next account to the login. The admin panel has its
- * own session and is left out.
- */
+/** Stamps each user request with the session epoch. The admin panel has its own session and is left out. */
 const accountEpochMiddleware: Middleware = {
   onRequest({ request }) {
     if (!isAdminUrl(request.url)) requestEpochs.set(request, accountEpoch)
     return request
   },
-  onResponse({ request, response }) {
-    const epoch = requestEpochs.get(request)
-    if (epoch !== undefined && epoch !== accountEpoch) throw new StaleSessionError()
-    return response
-  },
+}
+
+/** A body that cannot carry content, which `new Response` refuses to be given. */
+const NULL_BODY_STATUS = new Set([101, 204, 205, 304])
+
+/**
+ * The network call, with the epoch checked on the answer: once the headers are in, and again once the body is read
+ * (openapi-fetch reads it only after the middlewares), so a session that ends in between does not write either. The
+ * check precedes every middleware, a 401 listener included. The body is read here whole, then handed on.
+ */
+async function fetchInEpoch(request: Request): Promise<Response> {
+  const epoch = requestEpochs.get(request)
+  const stale = () => epoch !== undefined && epoch !== accountEpoch
+  const response = await globalThis.fetch(request)
+  if (stale()) throw new StaleSessionError()
+  if (epoch === undefined || response.body === null) return response
+  const body = await response.arrayBuffer()
+  if (stale()) throw new StaleSessionError()
+  return new Response(NULL_BODY_STATUS.has(response.status) ? null : body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
 }
 
 const unauthorizedListeners = new Set<() => void>()
@@ -114,7 +128,7 @@ export function createApiClient(baseUrl: string = ORIGIN) {
     baseUrl,
     credentials: 'same-origin',
     // Resolves fetch on every call, so the tests can replace it.
-    fetch: (request) => globalThis.fetch(request),
+    fetch: fetchInEpoch,
   })
   client.use(csrfMiddleware, unauthorizedMiddleware, accountEpochMiddleware)
   return client
