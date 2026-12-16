@@ -44,6 +44,7 @@ CALLS = POOL + 6  # more simultaneous calls than the API pool holds
 # machine, the admin list's queries) and never reads Redis. A full pool is far beyond it: the base keeps its
 # connections for as long as Redis stays silent (`/me` never answers) and the pool's own wait is 30 s.
 ANSWERS_IN_S = 5.0
+REDIS_BOUND_S = quotas.REDIS_TIMEOUT_S  # what a request may wait for a Redis that does not answer
 
 
 class _Silent:
@@ -505,7 +506,7 @@ async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool
     return scope.cancelled_caught
 
 
-def _cancel_at(  # noqa: PLR0913, PLR0917
+def _cancel_at(  # noqa: C901, PLR0913, PLR0917
     client: TestClient, path: _Path, account: _Account, how: str, point: str, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[bool, list[str]]:
     """Cancel (or not) the request at `point`; whether it ended cancelled, and the jobs that landed on the queue."""
@@ -540,6 +541,10 @@ def _cancel_at(  # noqa: PLR0913, PLR0917
         async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
             if point == "enqueue-hangs":
                 await asyncio.sleep(12)  # Redis accepted the connection and does not answer (past every bound here)
+            if point == "enqueue-lost-reply":
+                await original_enqueue(*args, **kwargs)  # the job is on the queue, but its reply never comes back
+                landed.append(path.enqueue)
+                await asyncio.sleep(12)
             if point != "save":
                 await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
             if point == "enqueue-fails":
@@ -747,41 +752,79 @@ def test_an_enqueue_that_hangs_ends_in_bounded_time_marks_the_request_failed_and
     assert _checked_out(client) == 0
 
 
-@pytest.mark.parametrize("path", PATHS[:2], ids=lambda p: p.name)
-def test_a_job_that_lands_after_the_enqueue_timed_out_is_skipped_by_the_worker(
+@pytest.mark.parametrize("point", ["enqueue-hangs", "enqueue-lost-reply"])
+@pytest.mark.parametrize("path", PATHS, ids=lambda p: p.name)
+def test_a_job_that_reaches_redis_after_the_request_was_failed_is_skipped_by_the_worker(  # noqa: PLR0913, PLR0917
     client: TestClient,
     transcribed_account: _Account,
     services: Services,
     monkeypatch: pytest.MonkeyPatch,
     path: _Path,
+    point: str,
 ):
+    """The enqueue timed out (the job never arrived, or arrived and its reply was lost); the real worker skips it."""
     from eclume_server.db.session import make_engine  # noqa: PLC0415
     from eclume_server.summaries import run_summary  # noqa: PLC0415
     from eclume_server.summary_chat import run_summary_chat  # noqa: PLC0415
 
     account = transcribed_account
-    _cancel_at(client, path, account, "none", "enqueue-hangs", monkeypatch)
-    table, column = (
-        ("summaries", "transcript_id") if path.name == "http-summary" else ("summary_chat_messages", "recording_id")
+    _, landed = _cancel_at(client, path, account, "none", point, monkeypatch)
+    assert landed == ([path.enqueue] if point == "enqueue-lost-reply" else [])
+    summaries = path.enqueue == "enqueue_summarize"
+    query = (
+        "SELECT id FROM summaries WHERE transcript_id = :k AND status = 'failed'"
+        if summaries
+        else "SELECT id FROM summary_chat_messages WHERE recording_id = :k AND role = 'assistant'"
     )
-    key = account.transcript_id if column == "transcript_id" else account.recording_id
-    extra = " AND role = 'assistant'" if table == "summary_chat_messages" else " AND status = 'failed'"
 
     async def failed_id(conn: Any) -> str:  # noqa: ANN401
-        query = text(f"SELECT id FROM {table} WHERE {column} = :k{extra}")  # noqa: S608
-        return str((await conn.execute(query, {"k": key})).scalars().first())
+        key = account.transcript_id if summaries else account.recording_id
+        return str((await conn.execute(text(query), {"k": key})).scalars().first())
 
     async def late_job(message_id: str) -> str:
         engine = make_engine(services.settings.database_url)
         try:
-            job = run_summary if table == "summaries" else run_summary_chat
+            job = run_summary if summaries else run_summary_chat
             return str(await job({"engine": engine, "settings": services.settings}, UUID(message_id)))
         finally:
             await engine.dispose()
 
+    assert _states(services, account, path) - {"done"} == {"failed"}
     outcome = run(late_job(run(services.sql(failed_id))))
     assert " já failed" in outcome, outcome
-    assert _states(services, account, path) - {"done"} == {"failed"}
+    assert _states(services, account, path) - {"done"} == {"failed"}, "the late job ran for a failed request"
+    assert _charged(account.api) == 0
+
+
+def test_the_server_stops_promptly_while_an_enqueue_hangs(
+    services: Services, admin: Api, make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    """Shutdown waits for the requests in flight: one pinned on a Redis that never answers must end in `REDIS_TIMEOUT_S`."""
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    from eclume_server.app import create_app  # noqa: PLC0415
+    from eclume_server_testing.api import login  # noqa: PLC0415
+
+    assert admin.post("/api/v1/admin/agent-providers", json=CLAUDE).status_code == 201
+    user = make_user()
+    threads = ThreadPoolExecutor(1)
+    with TestClient(create_app(services.settings), base_url="https://testserver") as own:
+        api = login(own, user.email)
+        recording = transcribed(api, services.settings)
+        ctx = own.app.state.ctx  # type: ignore[attr-defined]
+
+        async def hang(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+            await asyncio.sleep(30)  # a Redis that accepted the job and never answers (past every bound here)
+
+        monkeypatch.setattr(ctx.queue, "enqueue_summary_chat", hang)
+        pinned = threads.submit(api.post, f"/api/v1/recordings/{recording['id']}/summary/chat", json={"message": "x"})
+        time.sleep(0.7)  # the request is saved and waiting on its enqueue
+        assert not pinned.done()
+        stopping = time.monotonic()
+    stopped_in = time.monotonic() - stopping
+    threads.shutdown()
+    print(f"\nSHUTDOWN with a hung enqueue took {stopped_in:.1f}s")  # noqa: T201
+    assert stopped_in < REDIS_BOUND_S + 3, f"the shutdown waited {stopped_in:.1f}s for a pinned request"
 
 
 @pytest.mark.parametrize("how", ["none", "asyncio", "anyio"])
