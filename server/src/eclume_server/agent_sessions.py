@@ -214,21 +214,21 @@ async def _files_by_message(
     return by_message, pending
 
 
-async def session_detail(conn: AsyncConnection, session_id: UUID) -> dict[str, Any]:
+async def session_detail(conn: AsyncConnection, redis: ArqRedis, session_id: UUID) -> dict[str, Any]:
     """Schema `AgentSessionDetail`: the conversation, the messages in order and the attachments not yet sent."""
     session = await _session(conn, session_id)
     await expire_stale(conn, session_id)
     by_message, pending = await _files_by_message(conn, session_id)
     stmt = select(t.agent_messages).where(M.session_id == session_id).order_by(M.created_at, M.id)
     rows = (await conn.execute(stmt)).mappings().all()
-    actions = await actions_by_message(conn, [row["id"] for row in rows if row["role"] == "assistant"])
+    actions = await actions_by_message(conn, redis, [row["id"] for row in rows if row["role"] == "assistant"])
     return session_json(session) | {
         "messages": [message_json(row, by_message.get(row["id"], []), actions.get(row["id"])) for row in rows],
         "pending_files": pending,
     }
 
 
-async def read_message(conn: AsyncConnection, session_id: UUID, message_id: UUID) -> dict[str, Any]:
+async def read_message(conn: AsyncConnection, redis: ArqRedis, session_id: UUID, message_id: UUID) -> dict[str, Any]:
     """Schema `AgentMessage` (the reply's query until `done` or `failed`)."""
     await expire_stale(conn, session_id)
     row = (
@@ -243,7 +243,7 @@ async def read_message(conn: AsyncConnection, session_id: UUID, message_id: UUID
         .mappings()
         .all()
     )
-    actions = await actions_by_message(conn, [message_id])
+    actions = await actions_by_message(conn, redis, [message_id])
     return message_json(row, [file_json(item) for item in files], actions.get(message_id))
 
 

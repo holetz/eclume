@@ -48,6 +48,18 @@ describe('polling pace', () => {
     expect(interval(failed(new ApiError(401, null)))).toBe(false)
   })
 
+  it('a first load that fails transiently keeps polling at the growing pace, and a 4xx stops', () => {
+    const first = (error: unknown) => ({
+      queryHash: '["first"]',
+      state: { data: undefined, status: 'error', error },
+    })
+    expect(interval(first(new ApiError(503, null)))).toBe(3000)
+    expect(interval(first(new TypeError('Failed to fetch')))).toBe(3000)
+    vi.advanceTimersByTime(400_000)
+    expect(interval(first(new ApiError(503, null)))).toBe(30_000)
+    expect(interval(first(new ApiError(404, null)))).toBe(false)
+  })
+
   it('keeps the growing pace through a transient failure', () => {
     const failed = { queryHash: '["job"]', state: { data: { busy: true }, status: 'error', error: new ApiError(503, null) } }
     expect(interval(failed)).toBe(3000)

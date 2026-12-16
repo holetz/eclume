@@ -77,6 +77,11 @@ const agent: Catalog<typeof en> = {
     },
     error: {
       action_stale: 'A execução não terminou a tempo; parte das mudanças pode ter sido aplicada. Confira as gravações.',
+      rate_limited:
+        'Há resumos demais em andamento; a ação não pôde continuar. Pergunte ao Agente de novo em alguns minutos.',
+      action_not_started: 'A ação não chegou a começar e nada foi alterado. Pergunte ao Agente de novo.',
+      internal_error: 'A ação falhou por um erro interno. Pergunte ao Agente de novo.',
+      unknown: 'A ação falhou. Pergunte ao Agente de novo.',
     },
     counts: {
       done: '{{n}} feita(s)',

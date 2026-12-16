@@ -7,6 +7,7 @@ import { safeMarkdown } from '../../app/markdown'
 import { i18n } from '../../i18n'
 import type { Schemas } from '../../api/client'
 import { errorMessage } from '../../api/problem'
+import { isTransient } from '../../app/polling'
 import { ConfirmDialog } from '../../app/ConfirmDialog'
 import { Dialog } from '../../app/Dialog'
 import { useAgendaTypes } from '../organize/queries'
@@ -145,8 +146,8 @@ export function SummaryDoc({ recording, transcriptRevision, onChangeType }: Summ
   const { t } = useTranslation(['transcript', 'common'])
 
   if (recording.transcript_id === null) return null
-  if (state.isPending) return <p role="status">{t('summary.loading')}</p>
-  if (state.isError) {
+  // A transient failure keeps what is on screen (the summary loaded, else the loading status); a 4xx shows the error.
+  if (state.isError && !isTransient(state.error)) {
     return (
       <p className="alert alert-error" role="alert">
         {errorMessage(state.error)}
@@ -154,6 +155,7 @@ export function SummaryDoc({ recording, transcriptRevision, onChangeType }: Summ
     )
   }
 
+  if (state.data === undefined) return <p role="status">{t('summary.loading')}</p>
   const { current, pending } = state.data
   const typeName = pending?.agenda_type?.name ?? recording.agenda_type?.name ?? null
   const summaryStep = recording.pipeline.find((step) => step.step === 'summary')

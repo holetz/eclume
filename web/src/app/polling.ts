@@ -38,7 +38,8 @@ export function pollDelay(initialMs: number, elapsed: number): number {
 
 /**
  * The `refetchInterval` of a query waiting on a job: re-reads while `isWaiting(data)` holds,
- * at the `pollDelay` pace through a transient error, and stops on a client error (4xx).
+ * at the `pollDelay` pace through a transient error (a first load that failed included), and stops on a
+ * client error (4xx).
  */
 export function pollWhile<T>(
   isWaiting: (data: T | undefined) => boolean,
@@ -49,7 +50,10 @@ export function pollWhile<T>(
     // Only a client error (4xx) stops the wait: a network failure or a 5xx (a server restart) keeps
     // the pace until a read succeeds.
     const stopsOnError = status === 'error' && !isTransient(error)
-    if (stopsOnError || !isWaiting(query.state.data)) {
+    // A first load that failed transiently has no data to say it is waiting: it still reads again, at the
+    // same pace, so the screen recovers by itself.
+    const retriesFirstLoad = status === 'error' && query.state.data === undefined
+    if (stopsOnError || (!retriesFirstLoad && !isWaiting(query.state.data))) {
       waitingSince.delete(query.queryHash)
       return false
     }

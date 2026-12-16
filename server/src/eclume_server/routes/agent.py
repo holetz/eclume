@@ -104,7 +104,7 @@ async def post_session(principal: Reader, ctx: Ctx, body: AgentSessionCreate | N
 async def get_session(session_id: UUID, principal: Reader, ctx: Ctx) -> dict[str, Any]:
     """The conversation with its messages, files and attachments not yet sent."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        return await session_detail(conn, session_id)
+        return await session_detail(conn, ctx.queue.pool, session_id)
 
 
 @router.patch("/agent/sessions/{session_id}")
@@ -167,7 +167,7 @@ async def post_message(session_id: UUID, body: AgentMessageCreate, principal: Re
 async def get_message(session_id: UUID, message_id: UUID, principal: Reader, ctx: Ctx) -> dict[str, Any]:
     """A message of the conversation (the answer, until `done` or `failed`)."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        return await read_message(conn, session_id, message_id)
+        return await read_message(conn, ctx.queue.pool, session_id, message_id)
 
 
 def _disposition(name: str) -> str:
@@ -197,14 +197,14 @@ async def download_file(file_id: UUID, principal: Reader, ctx: Ctx) -> Streaming
 async def get_actions(principal: Reader, ctx: Ctx, limit: Limit = 50, cursor: Cursor = None) -> dict[str, Any]:
     """The log of the actions the Agent proposed, from the most recent backwards."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        return await list_actions(conn, cursor, limit)
+        return await list_actions(conn, ctx.queue.pool, cursor, limit)
 
 
 @router.get("/agent/actions/{action_id}")
 async def get_action(action_id: UUID, principal: Reader, ctx: Ctx) -> dict[str, Any]:
     """An action, with the result per target (polled until `done` or `failed`)."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        return await read_action(conn, action_id)
+        return await read_action(conn, ctx.queue.pool, action_id)
 
 
 @router.post("/agent/actions/{action_id}/confirm", status_code=202)
