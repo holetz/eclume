@@ -214,37 +214,43 @@ describe('what the previous account\'s late answer does besides onSuccess', () =
     expect(client.getQueryData(FIELDS_KEY)).toEqual(listB)
   })
 
-  it('a session that ends after the headers and before the body is read writes nothing either', async () => {
+  it('a connection that drops after A\'s session ended does not write A\'s previous list into B\'s fields either', async () => {
     const held = gate()
-    const encoder = new TextEncoder()
-    const http = mockTranscriptApi({
-      'PATCH /api/v1/recordings/:id': () =>
-        new Response(
-          new ReadableStream({
-            async start(controller) {
-              await held.opened
-              controller.enqueue(encoder.encode(JSON.stringify({ ...fixtures.recordingTranscribed(), title: LATE_TITLE })))
-              controller.close()
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
+    const listA = fixtures.fieldPage()
+    const listB = { ...listA, items: listA.items.slice(0, 1) }
+    mockTranscriptApi({
+      'PATCH /api/v1/fields/:id': async () => {
+        await held.opened
+        throw new TypeError('Failed to fetch')
+      },
     })
-    const user = userEvent.setup()
-    const { client } = renderApp(`/gravacoes/${RECORDING}`)
-    const section = await screen.findByRole('region', { name: 'Campos' })
-    const collections = await within(section).findByRole('group', { name: 'Coleções' })
-    await user.click(within(collections).getByRole('button', { name: 'Editar Coleções' }))
-    await user.click(within(collections).getByRole('button', { name: 'Salvar' }))
-    await vi.waitFor(() => expect(http.requests('PATCH /api/v1/recordings/:id')).toHaveLength(1))
-    await flush()
+    const client = createQueryClient({ retry: false })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(
+      () => {
+        useFields()
+        return useSetAutoFill()
+      },
+      { wrapper },
+    )
+    await vi.waitFor(() => expect(client.getQueryData(FIELDS_KEY)).toEqual(listA))
     await act(async () => {
-      client.setQueryData(ME_KEY, other)
-      enterAccount(client, other.user.id, ME_KEY)
+      result.current.mutate({ id: listA.items[0].id, autoFill: !listA.items[0].auto_fill })
+    })
+    await vi.waitFor(() =>
+      expect(client.getQueryData<typeof listA>(FIELDS_KEY)?.items[0].auto_fill).toBe(!listA.items[0].auto_fill),
+    )
+    window.sessionStorage.setItem('eclume-conta', 'conta-a')
+    await act(async () => {
+      enterAccount(client, 'conta-b', ME_KEY)
+      client.setQueryData(FIELDS_KEY, listB)
     })
     held.open()
     await flush()
-    expect(lateWritesLanded(client)).toBe(false)
+    await vi.waitFor(() => expect(result.current.isError || result.current.isSuccess).toBe(true))
+    expect(client.getQueryData(FIELDS_KEY)).toEqual(listB)
   })
 
   it('shows the person no English message for a refused stale answer', () => {
@@ -268,7 +274,7 @@ describe('what the previous account\'s late answer does besides onSuccess', () =
       '../features/transcript/chat.ts',
       '../features/transcript/segmentSplit.ts',
     ])
-    expect(sources['../features/organize/queries.ts']).toContain('StaleSessionError')
+    expect(sources['../features/organize/queries.ts']).toContain('currentAccountEpoch')
   })
 })
 
