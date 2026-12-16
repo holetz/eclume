@@ -93,8 +93,13 @@ function isEngineError(error: unknown, name: 'MediaConvertError' | 'UploadError'
 const CHUNK_FAILURE = /dynamically imported module|importing a module script failed/i
 
 function isChunkFailure(error: unknown): boolean {
-  for (let current = error, depth = 0; current instanceof Error && depth < 5; current = current.cause, depth++) {
+  let current = error
+  for (let depth = 0; depth < 5; depth++) {
+    // The ffmpeg worker rejects with a string, which the conversion stores as `cause`.
+    if (typeof current === 'string') return CHUNK_FAILURE.test(current)
+    if (!(current instanceof Error)) return false
     if (CHUNK_FAILURE.test(current.message)) return true
+    current = current.cause
   }
   return false
 }

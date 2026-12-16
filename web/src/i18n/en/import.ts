@@ -28,7 +28,7 @@ const importCatalog = {
     open: 'Open',
     error: '{{state}}: {{message}}',
     canceled: 'Cancelled',
-    chunkFailed: 'The code for the upload did not load. Reload the page and add the files again; the queued files are lost on reload.',
+    chunkFailed: 'The code for the upload did not load. If you are offline, reconnect first. Then reload the page and add the files again; the queued files are lost on reload.',
   },
   row: {
     start: 'Start of the recording of {{name}}',

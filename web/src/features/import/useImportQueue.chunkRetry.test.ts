@@ -8,6 +8,8 @@ import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chunkReload from '../../app/chunkReload'
 import { createQueryClient } from '../../app/queryClient'
+import enImport from '../../i18n/en/import'
+import ptImport from '../../i18n/pt-BR/import'
 
 const MODIFIED = new Date('2026-09-23T16:00:00Z')
 const STAMP = 'eclume-recarga-chunk'
@@ -175,6 +177,38 @@ describe('a failed chunk with files queued', () => {
     expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
   })
 
+  it('the worker rejecting with a string (stored as `cause`) is the chunk message, not the Portuguese conversion one', async () => {
+    serve(() => ({
+      ...engine(),
+      convertAudio: vi.fn().mockRejectedValue(
+        Object.assign(new Error('A conversão falhou.'), { name: 'MediaConvertError', code: 'failed', cause: 'Failed to fetch dynamically imported module: /assets/ffmpeg-core.wasm' }),
+      ),
+    }))
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe(await t('import:status.chunkFailed'))
+  })
+
+  it('a genuine conversion error keeps its own message, string cause included', async () => {
+    serve(() => ({
+      ...engine(),
+      convertAudio: vi.fn().mockRejectedValue(
+        Object.assign(new Error('A conversão falhou.'), { name: 'MediaConvertError', code: 'failed', cause: 'decoder error: bad frame' }),
+      ),
+    }))
+    const { result } = await mountQueue()
+    act(() => result.current.add([file()]))
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('ready'))
+    act(() => result.current.send())
+    await waitFor(() => expect(result.current.items[0].state.kind).toBe('error'))
+    const state = result.current.items[0].state
+    expect(state.kind === 'error' && state.message).toBe('A conversão falhou.')
+  })
+
   it('a real connection failure keeps the connection message', async () => {
     serve(engine)
     uploadFile.mockRejectedValue(new TypeError('Failed to fetch'))
@@ -188,3 +222,11 @@ describe('a failed chunk with files queued', () => {
   })
 })
 
+describe('the message in both languages', () => {
+  it('tells to reconnect first, then reload and add the files again', () => {
+    expect(enImport.status.chunkFailed).toMatch(/reconnect/i)
+    expect(ptImport.status.chunkFailed).toMatch(/reconecte/i)
+    expect(enImport.status.chunkFailed).toMatch(/reload the page and add the files again/i)
+    expect(ptImport.status.chunkFailed).toMatch(/recarregue a página e adicione os arquivos de novo/i)
+  })
+})
