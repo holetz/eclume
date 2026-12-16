@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.38.1
+  version: 2.39.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -5915,6 +5915,19 @@ components:
 
         voice routes accept **only** a session. It does not reach `/api/v1/admin/*`.
 
+
+        Since 2.39.0, a request authenticated by this cookie may carry `X-Account-Id`: the id of the
+
+        account the page was loaded for. When it is not the session''s account (another account
+
+        signed in on the same browser since), the request is refused with 403 `account_mismatch`
+
+        before any effect, and the client reloads `GET /me`. Absent, the header means no check;
+
+        with a PAT it is never read. It is not declared on each operation, and `GET /me`, which
+
+        is how a page learns its account, is sent without it.
+
         '
     adminSessionCookie:
       type: apiKey
@@ -6171,11 +6184,12 @@ components:
               $ref: '#/components/examples/ProblemUnauthorized'
     Forbidden:
       description: 'Valid credential without permission (scope or owner), a PAT on an operation that accepts
-        only a session (`code: session_required`), signup closed (`code: signup_closed`) or a session
-        of an account that has not yet accepted the notice in force (`code: notice_required`; before acceptance,
-        only `GET /me`, `POST /me/notice` and `/auth/*` respond, and `POST /devices/login` issues no credential).
-        Since 2.15.0, the account''s quota exceeded (`code: quota_exceeded`, with `quota`, `limit` and
-        `used`).'
+        only a session (`code: session_required`), signup closed (`code: signup_closed`), since 2.39.0
+        a session request whose `X-Account-Id` header is not the session''s account (`code: account_mismatch`)
+        or a session of an account that has not yet accepted the notice in force (`code: notice_required`;
+        before acceptance, only `GET /me`, `POST /me/notice` and `/auth/*` respond, and `POST /devices/login`
+        issues no credential). Since 2.15.0, the account''s quota exceeded (`code: quota_exceeded`, with
+        `quota`, `limit` and `used`).'
       content:
         application/problem+json:
           schema:
@@ -6268,7 +6282,8 @@ components:
         - `invalid_reset_link` (2.18.0)\n- `unsupported_media_type` (2.23.0)\n- `audio_deleted` (2.29.0)\n\
         - `recording_busy`, `split_in_progress` (2.31.0): splitting a recording that is being\n  transcribed,\
         \ or at another point while a split of it is open\n- `audio_too_long`, `dictation_unavailable`,\
-        \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- `transcript_changed`\
+        \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- `account_mismatch`\
+        \ (2.39.0): a session request whose `X-Account-Id` is not the session's\n  account (403)\n- `transcript_changed`\
         \ (2.37.0): a segment split over a transcript `revision` that is\n  no longer the current one\n\
         - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the\n  route\
         \ does not accept), `error` (any other HTTP error with no specific code),\n  `tag_exists`, `skill_exists`,\
@@ -6321,6 +6336,7 @@ components:
       - rewrite_failed
       - shortcut_taken
       - transcript_changed
+      - account_mismatch
       - error
     Problem:
       description: RFC 9457 error. The client decides by `code`, never by `title`.

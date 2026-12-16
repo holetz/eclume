@@ -236,7 +236,11 @@ in both.
   opening the transaction. **User session:** a random token in the cookie
   `eclume_session` (HttpOnly, Secure, SameSite=Lax, 14 days) and a readable `eclume_csrf`; the database
   stores the token's SHA-256 and the CSRF (`sessions`). A mutating method with a session requires `X-CSRF-Token`
-  equal to the session's CSRF.
+  equal to the session's CSRF. A session request may also carry `X-Account-Id`, the account the web page was loaded
+  for: in `_from_session`, after the CSRF check, it is compared with the `user_id` the session query already selected,
+  and a different value (or an empty one) is refused with 403 `account_mismatch` before the route runs. No extra query
+  or Redis call, and the refusal's detail names neither id. An absent header means no check; a Bearer is never
+  compared (`server/tests/test_account_header.py`).
 - **PAT** `eclp_` + 40 base62 characters, stored as SHA-256 (a high-entropy secret
   needs no slow hash); `prefix` = the first 9 characters. `last_used_at` (and
   `mcp_last_used_at`, on use through MCP) is only rewritten when the stored value is more than 60 s old

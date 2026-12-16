@@ -26,6 +26,7 @@ CODES: dict[str, str] = {
     "forbidden": "Forbidden",
     "session_required": "Browser session required",
     "notice_required": "Notice not accepted",
+    "account_mismatch": "Account mismatch",
     "not_found": "Not found",
     "method_not_allowed": "Method not allowed",
     "validation_failed": "Invalid request",
@@ -128,6 +129,13 @@ def session_required() -> ApiProblemError:
 def notice_required() -> ApiProblemError:
     """403 — session of an account that has not yet accepted the notice in force."""
     return ApiProblemError(403, "notice_required", "Accept the notice in force at POST /api/v1/me/notice.")
+
+
+def account_mismatch() -> ApiProblemError:
+    """403 — the session belongs to another account than the one the page says it is using (`X-Account-Id`)."""
+    return ApiProblemError(
+        403, "account_mismatch", "The session belongs to another account than the one this page was opened for."
+    )
 
 
 def insufficient_scope(missing: list[str], *, any_of: bool = False) -> ApiProblemError:
