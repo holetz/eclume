@@ -64,15 +64,26 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   A different account in `/me` while the shell is mounted (another tab signed in and this tab reads the session
   again) unmounts the whole shell (`RequireSession` renders only the loading status), clears the same things plus the
   mutation cache (a save still paused for the network when the page sees the change is dropped, not resumed; on a normal
-  reconnect it can go out first, as the new account, which spec #748 closes), and mounts the shell again keyed by the
+  reconnect it can go out first, but with the previous account's id, which the server refuses, see below), and mounts the shell again keyed by the
   account. The typed text, the unsent imports and the screens of the previous account go with the unmount: the import
   queue stops draining for good (`useImportQueue` counts its unmounts), so files still waiting are never converted or
   uploaded. The new account's own content loads, and a notice (`shell:accountChanged`) says what was discarded; an
   account change made on the sign-in, sign-up or reset page, with no shell mounted, is carried to the notice by
   `takeSwitchNotice`. The same account's `/me` renewing keeps the page, the typing and the import queue. A sign-out alone
-  keeps the summary draft for the same account; any other account that enters finds it removed. Known limits: a write
-  the previous account's tab sends before it reads `/me` again carries the cookie of the other account (the tabs share
-  it), and the address is kept, so a search in the previous account's URL runs as the new account.
+  keeps the summary draft for the same account; any other account that enters finds it removed.
+  **The page's account is sent** (spec #748): `api/client.ts` sets `X-Account-Id` on every user request (not the admin
+  panel, not `GET /me`) with the id `RequireSession` last settled on from `/me` (`setPageAccount`), the multipart
+  upload's create, part-URL and complete calls included (they use the same client); the signed part URL goes to the
+  server without the cookie's account and without the header. The server refuses a session request whose id is not the
+  session's with 403 `account_mismatch`, before any effect; the client's `onAccountMismatch` listener (mounted by
+  `RequireSession`) reads `/me` again, which shows the other account and runs the change above. A refused request is
+  never resent (queries do not retry a 4xx, mutations do not retry): the client throws `StaleSessionError`, so it is
+  never an error of the page and never cached as one. Reads are covered too, and `useMe` re-reads `/me` whenever
+  the tab comes back (`refetchOnWindowFocus: 'always'`), since a screen shown from a fresh cache makes no request to
+  refuse (`RequireSession.firstRead.test.tsx`). Known limits: a page opened before the server
+  carries the check sends no header; `GET /me` is how the page learns its account and goes without it; links and
+  players that cannot carry a header (`<audio src>` of the recording and of a voice sample, the Agent file link) are
+  reads isolated by account, and the address is kept, so a search in the previous account's URL runs as the new account.
   Each of those removals also ends the **session epoch** (`endAccountEpoch`, `api/client.ts`): the client stamps every
   non-admin request with it and refuses, with `StaleSessionError`, the response of a request made under an epoch that
   ended, checked when the headers arrive and when the call is rejected (a dropped connection), before any `onSuccess`

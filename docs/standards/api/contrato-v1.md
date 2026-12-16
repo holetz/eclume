@@ -35,7 +35,9 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
 - **Authentication.** Three schemes.
   - **User session** (`sessionCookie`): cookie `eclume_session` (HttpOnly, Secure,
     SameSite=Lax) with double-submit CSRF (`X-CSRF-Token` = cookie `eclume_csrf`) on mutating
-    methods.
+    methods. Since 2.39.0 a session request may add `X-Account-Id` (the account the page was loaded
+    for): a value that is not the session's account is 403 `account_mismatch`, before any effect;
+    absent means no check, and a PAT never reads it. It is documented once, on the scheme.
   - **PAT** (`pat`) in `Authorization: Bearer eclp_<segredo>`, stored only as a hash and shown
     once. `Token.kind` tells the **personal** PAT (`personal`, created at `POST /tokens`) from the
     **device credential** (`device`, with `platform`), which is only born from

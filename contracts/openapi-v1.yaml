@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.38.1
+  version: 2.39.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -5463,6 +5463,13 @@ components:
         user's permissions over their own account. Mutating methods require an `X-CSRF-Token` equal
         to the `eclume_csrf` cookie (double-submit). PAT management, the notice acceptance and the
         voice routes accept **only** a session. It does not reach `/api/v1/admin/*`.
+
+        Since 2.39.0, a request authenticated by this cookie may carry `X-Account-Id`: the id of the
+        account the page was loaded for. When it is not the session's account (another account
+        signed in on the same browser since), the request is refused with 403 `account_mismatch`
+        before any effect, and the client reloads `GET /me`. Absent, the header means no check;
+        with a PAT it is never read. It is not declared on each operation, and `GET /me`, which
+        is how a page learns its account, is sent without it.
     adminSessionCookie:
       type: apiKey
       in: cookie
@@ -5705,7 +5712,8 @@ components:
     Forbidden:
       description: >-
         Valid credential without permission (scope or owner), a PAT on an operation that accepts only a session
-        (`code: session_required`), signup closed (`code: signup_closed`) or a session of an account that
+        (`code: session_required`), signup closed (`code: signup_closed`), since 2.39.0 a session request whose
+        `X-Account-Id` header is not the session's account (`code: account_mismatch`) or a session of an account that
         has not yet accepted the notice in force (`code: notice_required`; before acceptance, only `GET /me`,
         `POST /me/notice` and `/auth/*` respond, and `POST /devices/login` issues no credential).
         Since 2.15.0, the account's quota exceeded (`code: quota_exceeded`, with `quota`, `limit` and
@@ -5818,6 +5826,8 @@ components:
           transcribed, or at another point while a split of it is open
         - `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`, `rewrite_failed`,
           `shortcut_taken` (2.32.0): dictation
+        - `account_mismatch` (2.39.0): a session request whose `X-Account-Id` is not the session's
+          account (403)
         - `transcript_changed` (2.37.0): a segment split over a transcript `revision` that is
           no longer the current one
         - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
@@ -5872,6 +5882,7 @@ components:
         - rewrite_failed
         - shortcut_taken
         - transcript_changed
+        - account_mismatch
         - error
 
     Problem:
