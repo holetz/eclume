@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Desktop app interface in the Design System
-description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
-resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
-tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos]
-timestamp: 2026-12-13
+description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
+resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
+tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
+timestamp: 2026-12-20
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760
 maintainer: holetz
 ---
 
@@ -289,6 +289,55 @@ only loads it after one log-out and in. The AppImage does not carry it.
   log-in; a package that changes the extension takes effect only after a log-out and in, and
   until then the old code runs (the dead shortcut of spec 462 was the 0.9.0 extension still
   loaded under 0.9.1). The extension's `metadata.json` `version` goes up with every change to it.
+
+### The OpenCode plugin
+
+`desktop/opencode-plugin/` (spec 760) is an OpenCode Desktop GUI plugin that dictates into the
+OpenCode prompt: the eclume server transcribes, and the **raw** text lands at the prompt's caret,
+for the person to review — it is never sent. It reaches the server only through the desktop binary,
+so it holds no credential and opens no port, and the server's internal CA keeps working through the
+app's pinned transport.
+
+- **Files.** `plugin.toml` (id `eclume-dictation`, `contract = "1.22"` — `Process.WriteBytes`; the
+  audio capture is 1.15 and `Composer.InsertText` 1.14 — and `capabilities = ["microphone",
+  "process"]`), `init.js` (the window half), `lib/dictation.js` (the pure logic: the binary's
+  arguments, reading its answer, the 120 s ceiling and the toggle/hold state machine, proved by
+  `node --test desktop/opencode-plugin/tests/` in the `desktop` pillar) and `config.js`, which
+  exports `{ binary }`: the development copy names `eclume-desktop` on `PATH`.
+- **Installation.** At startup, beside `gnome_extension::enable_in_background()`, the app runs
+  `opencode_plugin::install_in_background()` (`desktop/src-tauri/src/opencode_plugin.rs`): with an
+  OpenCode config folder (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, on every
+  platform) it writes the files embedded at build time into `plugins/eclume-dictation/` there, plus
+  a `config.js` naming its own executable (`$APPIMAGE` for an AppImage, whose mounted path changes
+  on every start), each through a temporary file renamed into place and **only when its content
+  differs**. Without that folder it writes nothing, and a development build skips it, as autostart
+  does. No `opencode.jsonc` is edited: OpenCode Desktop discovers the folder.
+- **Approval.** OpenCode Desktop asks the person once to approve "eclume dictation" with its
+  `microphone` and `process` capabilities, and again whenever a file's hash changes — an app update
+  that changes the plugin or the executable path. Uninstalling the app leaves the folder behind.
+- **Interaction.** The command "eclume: Dictate into the prompt" (palette, and the keybind
+  `mod+shift+e`, rebindable in OpenCode's Settings › Shortcuts and active while the prompt has
+  focus) toggles: press to record, press again to transcribe. The composer pill shows `Dictate`,
+  `Listening <level>%` (the capture's live `Level`) or `Transcribing…`; its popover has a "Hold to
+  talk" area that records while the pointer is held down and stops on release. Nothing starts
+  without a prompt on screen; a recording stops by itself at 120 s (16 kHz mono WAV, under the
+  server's 4 MiB body).
+- **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 70 s timeout),
+  writes the WAV to its stdin and closes it. The mode (`desktop/src-tauri/src/dictate_cli.rs`) runs
+  before the Tauri builder and the single-instance hand-off, so it never reaches the open app:
+  it refuses a clip over 4 MiB, reads `config.json` and the stored credential as the app does
+  (never repairing or rewriting them), sends `POST /api/v1/dictation/transcriptions` as
+  `audio/wav` with no template and no retry (`Client::for_dictation`), and prints one JSON line on
+  stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1.
+  The codes: `not_signed_in`, `no_server`, `ca_changed` (a pinned call that never reached the
+  server, and the served CA is another), `audio_too_large`, `empty_audio`, `config_unreadable`,
+  `credential_unreadable`, `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
+  `unreachable`, the server problem's own `code` (`rate_limited`, `quota_exceeded`,
+  `audio_too_long`, `dictation_unavailable`, …), else `http_<status>`. It starts no logger.
+- **What lands.** The plugin reads only the last stdout line and never stderr, inserts `text`
+  (never `rewritten_text`; a `rewrite_error` is ignored) with `Composer.InsertText` and gives the
+  prompt the focus. Every failure is a toast; a missing binary reads "The eclume app was not
+  found". Neither side logs the audio or the text ([dictation.md](../api/dictation.md#privacy)).
 
 ## Window on Linux
 
