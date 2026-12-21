@@ -335,9 +335,13 @@ app's pinned transport.
   plugin console (`[eclume-dictation] stop requested`, `capture stopped in <ms> ms, <bytes> B`,
   `binary exited in <ms> ms code=<n>`, the cancels and timeouts), never the audio or the text.
 - **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 70 s timeout),
-  writes the WAV to its stdin and closes it. The mode (`desktop/src-tauri/src/dictate_cli.rs`) runs
-  before the Tauri builder and the single-instance hand-off, so it never reaches the open app:
-  it refuses a clip over 4 MiB, reads `config.json` and the stored credential as the app does
+  and writes the WAV to its stdin with `WriteBytes(wav, true)`. **That call does not close stdin**
+  (measured on OpenCode 2.6.6, spec 768: the host keeps the pipe's write end open, and a binary
+  reading to EOF blocked until the timeout without opening a socket), so the binary never waits for
+  EOF on a WAV: it reads the 12-byte RIFF header and then exactly the length it declares
+  (`size + 8`), refusing a declared length over 4 MiB before the body; any other input is read to
+  EOF. The mode (`desktop/src-tauri/src/dictate_cli.rs`) runs before the Tauri builder and the
+  single-instance hand-off, so it never reaches the open app: it refuses a clip over 4 MiB, reads `config.json` and the stored credential as the app does
   (never repairing or rewriting them), sends `POST /api/v1/dictation/transcriptions` as
   `audio/wav` with no template and no retry (`Client::for_dictation`), and prints one JSON line on
   stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1.
