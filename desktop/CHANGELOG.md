@@ -8,6 +8,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Corrigido
+
+- The OpenCode dictation never stays stuck on "Transcribing…" any more: the plugin gives up on a
+  microphone that does not stop within 5 s or an answer that does not come within 75 s, and a click
+  on "Transcribing…" (or "eclume: Cancel dictation") cancels. A clip under 0.3 s is refused with
+  "Too short" instead of going to the server. The pill now shows "Dictating 0:03 · Ctrl+Shift+E to
+  stop", turns green while the microphone hears you and yellow when it hears nothing, and is clicked
+  to start and stop; the hold area of its popover was removed (spec 768).
+
 ## [0.11.0] - 2026-12-21
 
 ### Adicionado
