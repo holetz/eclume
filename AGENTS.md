@@ -52,7 +52,7 @@ Knowledge lives in the OKF bundle under [docs/](docs/index.md), not here: point,
 - [docs/vision/](docs/vision/index.md) — direction with no operational deadline.
 - [docs/project/](docs/project/index.md) — the repository's manual: market references and the host runbook.
 
-Specs: GitHub backend (`holetz/eclume`) via `/quenching-specs`; knowledge via `/quenching-knowledge`.
+Specs: git backend (the `quenching` branch, no GitHub issue mirror) via `/quenching-specs`; knowledge via `/quenching-knowledge`.
 
 ## Agent etiquette
 
