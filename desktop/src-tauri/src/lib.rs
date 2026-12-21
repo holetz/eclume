@@ -16,6 +16,7 @@ mod indicator;
 mod legacy_migration;
 mod mirror_sync;
 mod notify;
+mod opencode_plugin;
 mod recent;
 pub mod shortcuts;
 pub mod state;
@@ -451,6 +452,7 @@ pub fn run() {
             dictation::init(app.handle());
             indicator::init(app.handle());
             gnome_extension::enable_in_background();
+            opencode_plugin::install_in_background();
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())
