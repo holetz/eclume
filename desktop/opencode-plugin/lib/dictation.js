@@ -12,7 +12,9 @@ const WAV_HEADER_BYTES = 44
 const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * 2
 // Below this the server can only answer `empty_text`, after a full round trip.
 const MIN_SECONDS = 0.3
-// The binary's own call to the server times out at 60 s; the host kills it 10 s after that.
+// The host kills the binary at 70 s: the server answers a template-less clip within its 45 s ASR
+// wait, so this is the effective ceiling (the binary's own HTTP timeout, 110 s, also covers a
+// template's rewrite, which the plugin never asks for).
 const TIMEOUT_SECONDS = 70
 // The plugin's own limits, so a promise the host never settles cannot hold the pill: a capture
 // stops in milliseconds, and the answer gets the host's timeout plus a margin.
