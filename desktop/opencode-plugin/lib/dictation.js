@@ -1,14 +1,26 @@
 // The plugin's pure logic, with no host service: what the binary is run with, how its answer reads,
-// the capture's ceiling and the toggle/hold state machine. CommonJS with no Node API, so the same
-// file loads in OpenCode Desktop's plugin runtime and under `node --test`.
+// the capture's ceiling and floor, the toggle/cancel state machine, the pill's look and a timeout
+// race. CommonJS with no Node API, so the same file loads in OpenCode Desktop's plugin runtime and
+// under `node --test`.
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
 
 // The server's dictation ceiling is a 4 MiB body: 120 s of 16 kHz mono 16-bit WAV is 3.84 MB.
 const MAX_SECONDS = 120
 const SAMPLE_RATE = 16000
 const CHANNELS = 1
+const WAV_HEADER_BYTES = 44
+const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * 2
+// Below this the server can only answer `empty_text`, after a full round trip.
+const MIN_SECONDS = 0.3
 // The binary's own call to the server times out at 60 s; the host kills it 10 s after that.
 const TIMEOUT_SECONDS = 70
+// The plugin's own limits, so a promise the host never settles cannot hold the pill: a capture
+// stops in milliseconds, and the answer gets the host's timeout plus a margin.
+const STOP_TIMEOUT_SECONDS = 5
+const ANSWER_TIMEOUT_SECONDS = 75
+// An input level above this counts as sound; the pill shows it for `HEARD_SECONDS` after.
+const SOUND_LEVEL = 0.01
+const HEARD_SECONDS = 1
 const FLAG = "--dictate-stdin"
 
 /** `Audio.StartCaptureAsync` options: the WAV the server accepts, capped at `MAX_SECONDS`. */
@@ -29,6 +41,17 @@ function reachedLimit(startedAt, now) {
   return now - startedAt >= MAX_SECONDS * 1000
 }
 
+/** Seconds of audio in a 16 kHz mono 16-bit WAV, from its size. */
+function clipSeconds(wav) {
+  const bytes = wav && typeof wav.length === "number" ? wav.length : 0
+  return Math.max(0, bytes - WAV_HEADER_BYTES) / BYTES_PER_SECOND
+}
+
+/** Whether a clip is too short to send. */
+function tooShort(wav) {
+  return clipSeconds(wav) < MIN_SECONDS
+}
+
 const MESSAGES = {
   not_signed_in: "Sign in to the eclume app to dictate.",
   no_server: "Choose a server in the eclume app to dictate.",
@@ -41,6 +64,8 @@ const MESSAGES = {
   unreachable: "The eclume server could not be reached.",
   empty_audio: "Nothing was recorded.",
   empty_text: "No speech was recognised.",
+  too_short: "Too short: speak a little longer.",
+  stop_timeout: "The microphone did not stop in time.",
   binary_missing: "The eclume app was not found: install or reopen it.",
   timeout: "The eclume server took too long to answer.",
   bad_answer: "The eclume app gave an answer the plugin cannot read.",
@@ -84,58 +109,144 @@ function parseAnswer(stdout, exit) {
 }
 
 /**
- * The toggle/hold state machine. States: `idle`, `recording` (with `mode` `toggle` or `hold`) and
- * `transcribing`. Events: `toggle` (the keybind), `holdStart`/`holdEnd` (the pill's hold area),
- * `limit` (the ceiling), `startFailed` (no capture) and `done` (the answer arrived). Returns the
- * next state and the action the caller runs: `start`, `stop` or `none`.
+ * The state machine. States: `idle`, `recording` and `transcribing`. Events: `toggle` (the keybind
+ * or a click on the pill), `limit` (the ceiling), `startFailed` (no capture), `cancel` and `done`
+ * (the dictation ended, however it ended). Returns the next state and the action the caller runs:
+ * `start`, `stop`, `discard` (drop the capture), `abort` (kill the process; a late answer is
+ * ignored) or `none`.
  */
 function next(state, event) {
   const current = state || { name: "idle" }
   switch (current.name) {
     case "idle":
-      if (event === "toggle") return { state: { name: "recording", mode: "toggle" }, action: "start" }
-      if (event === "holdStart") return { state: { name: "recording", mode: "hold" }, action: "start" }
+      if (event === "toggle") return { state: { name: "recording" }, action: "start" }
       return { state: current, action: "none" }
     case "recording":
-      if (event === "startFailed") return { state: { name: "idle" }, action: "none" }
       if (event === "toggle" || event === "limit") {
         return { state: { name: "transcribing" }, action: "stop" }
       }
-      // A release ends only a hold; a toggle keeps recording until the key is pressed again.
-      if (event === "holdEnd" && current.mode === "hold") {
-        return { state: { name: "transcribing" }, action: "stop" }
-      }
+      if (event === "startFailed") return { state: { name: "idle" }, action: "none" }
+      if (event === "cancel") return { state: { name: "idle" }, action: "discard" }
       return { state: current, action: "none" }
     case "transcribing":
       if (event === "done") return { state: { name: "idle" }, action: "none" }
+      // A keybind press here is a stray double press; only an explicit cancel drops the answer.
+      if (event === "cancel") return { state: { name: "idle" }, action: "abort" }
       return { state: current, action: "none" }
     default:
       return { state: { name: "idle" }, action: "none" }
   }
 }
 
-/** The pill's text for a state and the last input level (`0..1`). */
-function pillLabel(state, level) {
+/** `mm:ss` of a duration in ms, as `0:03` or `1:05`. */
+function formatElapsed(ms) {
+  const seconds = Math.max(0, Math.floor((ms || 0) / 1000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+}
+
+const KEY_NAMES = { mod: "Ctrl", ctrl: "Ctrl", control: "Ctrl", meta: "Cmd", cmd: "Cmd", alt: "Alt", shift: "Shift" }
+
+/** A keybind as people read it: `mod+shift+e` → `Ctrl+Shift+E`; empty without one. */
+function formatKeys(bind) {
+  if (typeof bind !== "string" || bind.trim() === "") return ""
+  return bind
+    .trim()
+    .split("+")
+    .filter((part) => part !== "")
+    .map((part) => {
+      const lower = part.toLowerCase()
+      if (KEY_NAMES[lower]) return KEY_NAMES[lower]
+      return part.length === 1 ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1)
+    })
+    .join("+")
+}
+
+/** Whether the last sound, at `lastSoundAt` (ms), is recent enough at `now` (ms) to show. */
+function heardRecently(lastSoundAt, now) {
+  return typeof lastSoundAt === "number" && lastSoundAt > 0 && now - lastSoundAt < HEARD_SECONDS * 1000
+}
+
+/**
+ * The composer pill for a state: `{ label, icon, tone, title }`. `info` carries the recording's
+ * `elapsedMs`, whether the mic `heard` sound lately and the toggle's `keys` as formatted.
+ */
+function pillView(state, info) {
   const name = state ? state.name : "idle"
+  const { elapsedMs = 0, heard = false, keys = "" } = info || {}
   if (name === "recording") {
-    const percent = Math.max(0, Math.min(100, Math.round((level || 0) * 100)))
-    return `Listening ${percent}%`
+    const hint = keys ? `${keys} to stop` : "click to stop"
+    return {
+      label: `Dictating ${formatElapsed(elapsedMs)} · ${hint}`,
+      icon: heard ? "waveform" : "dash",
+      tone: heard ? "success" : "warning",
+      title: heard ? "The mic hears you. Click to stop" : "No sound from the mic. Click to stop",
+    }
   }
-  if (name === "transcribing") return "Transcribing…"
-  return "Dictate"
+  if (name === "transcribing") {
+    return { label: "Transcribing…", icon: "pencil-line", title: "Click to cancel" }
+  }
+  return {
+    label: "Dictate",
+    icon: "microphone",
+    title: keys ? `eclume dictation: click or ${keys} to dictate` : "eclume dictation: click to dictate",
+  }
+}
+
+/**
+ * Settles with `promise`, or with `fallback()` when `seconds` pass first. `delay(seconds, fn)`
+ * schedules and returns a handle `cancel(handle)` takes (the host's `task.delay`/`task.cancel`).
+ * A rejection settles as the rejection, and the timer is always cancelled.
+ */
+function race(promise, seconds, delay, cancel, fallback) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const timer = delay(seconds, () => {
+      if (settled) return
+      settled = true
+      try {
+        resolve(fallback())
+      } catch (err) {
+        reject(err)
+      }
+    })
+    Promise.resolve(promise).then(
+      (value) => {
+        if (settled) return
+        settled = true
+        if (cancel) cancel(timer)
+        resolve(value)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        if (cancel) cancel(timer)
+        reject(err)
+      },
+    )
+  })
 }
 
 module.exports = {
   MAX_SECONDS,
+  MIN_SECONDS,
   SAMPLE_RATE,
   CHANNELS,
   TIMEOUT_SECONDS,
+  STOP_TIMEOUT_SECONDS,
+  ANSWER_TIMEOUT_SECONDS,
+  SOUND_LEVEL,
   FLAG,
   captureOptions,
   spawnSpec,
   reachedLimit,
+  clipSeconds,
+  tooShort,
   messageFor,
   parseAnswer,
   next,
-  pillLabel,
+  formatElapsed,
+  formatKeys,
+  heardRecently,
+  pillView,
+  race,
 }

@@ -76,9 +76,7 @@ test("only the last stdout line is read", () => {
 test("the keybind toggles: start, then stop on the second press", () => {
   let step = dictation.next(undefined, "toggle")
   assert.equal(step.action, "start")
-  assert.deepEqual(step.state, { name: "recording", mode: "toggle" })
-  // A release means nothing to a toggle.
-  assert.equal(dictation.next(step.state, "holdEnd").action, "none")
+  assert.deepEqual(step.state, { name: "recording" })
   step = dictation.next(step.state, "toggle")
   assert.equal(step.action, "stop")
   assert.equal(step.state.name, "transcribing")
@@ -86,30 +84,135 @@ test("the keybind toggles: start, then stop on the second press", () => {
   assert.deepEqual(step, { state: { name: "idle" }, action: "none" })
 })
 
-test("the pill records while held and stops on release", () => {
-  let step = dictation.next({ name: "idle" }, "holdStart")
-  assert.equal(step.action, "start")
-  assert.deepEqual(step.state, { name: "recording", mode: "hold" })
-  assert.equal(dictation.next(step.state, "holdStart").action, "none")
-  step = dictation.next(step.state, "holdEnd")
-  assert.equal(step.action, "stop")
-  assert.equal(step.state.name, "transcribing")
-})
-
-test("the ceiling stops a recording, and nothing starts while transcribing", () => {
-  const recording = { name: "recording", mode: "toggle" }
+test("the ceiling stops a recording, and a stray press while transcribing does nothing", () => {
+  const recording = { name: "recording" }
   assert.equal(dictation.next(recording, "limit").action, "stop")
   const transcribing = { name: "transcribing" }
-  for (const event of ["toggle", "holdStart", "holdEnd", "limit"]) {
+  for (const event of ["toggle", "limit", "startFailed"]) {
     assert.deepEqual(dictation.next(transcribing, event), { state: transcribing, action: "none" })
   }
   assert.deepEqual(dictation.next(recording, "startFailed"), { state: { name: "idle" }, action: "none" })
-  assert.deepEqual(dictation.next({ name: "idle" }, "holdEnd"), { state: { name: "idle" }, action: "none" })
+  assert.deepEqual(dictation.next({ name: "idle" }, "done"), { state: { name: "idle" }, action: "none" })
 })
 
-test("the pill names the state and the level", () => {
-  assert.equal(dictation.pillLabel({ name: "idle" }, 0), "Dictate")
-  assert.equal(dictation.pillLabel({ name: "recording", mode: "hold" }, 0.424), "Listening 42%")
-  assert.equal(dictation.pillLabel({ name: "recording", mode: "toggle" }, 3), "Listening 100%")
-  assert.equal(dictation.pillLabel({ name: "transcribing" }, 0.5), "Transcribing…")
+test("cancel leaves recording and transcribing, so the pill can never stay stuck", () => {
+  assert.deepEqual(dictation.next({ name: "recording" }, "cancel"), {
+    state: { name: "idle" },
+    action: "discard",
+  })
+  assert.deepEqual(dictation.next({ name: "transcribing" }, "cancel"), {
+    state: { name: "idle" },
+    action: "abort",
+  })
+  assert.deepEqual(dictation.next({ name: "idle" }, "cancel"), { state: { name: "idle" }, action: "none" })
+})
+
+test("a clip under 0.3 s is too short to send", () => {
+  const wav = (seconds) => new Uint8Array(44 + Math.round(seconds * 16000) * 2)
+  assert.equal(dictation.clipSeconds(wav(1)), 1)
+  assert.equal(dictation.clipSeconds(new Uint8Array(10)), 0)
+  assert.equal(dictation.clipSeconds(undefined), 0)
+  assert.equal(dictation.tooShort(wav(0.1)), true)
+  assert.equal(dictation.tooShort(new Uint8Array(0)), true)
+  assert.equal(dictation.tooShort(wav(0.3)), false)
+  assert.equal(dictation.tooShort(wav(2)), false)
+  assert.match(dictation.messageFor("too_short"), /Too short/)
+  assert.match(dictation.messageFor("stop_timeout"), /microphone/)
+})
+
+test("the elapsed time and the keys read as people read them", () => {
+  assert.equal(dictation.formatElapsed(0), "0:00")
+  assert.equal(dictation.formatElapsed(3_400), "0:03")
+  assert.equal(dictation.formatElapsed(65_000), "1:05")
+  assert.equal(dictation.formatKeys("mod+shift+e"), "Ctrl+Shift+E")
+  assert.equal(dictation.formatKeys("meta+alt+space"), "Cmd+Alt+Space")
+  assert.equal(dictation.formatKeys(""), "")
+  assert.equal(dictation.formatKeys(null), "")
+})
+
+test("sound counts as heard for one second", () => {
+  assert.equal(dictation.heardRecently(1_000, 1_500), true)
+  assert.equal(dictation.heardRecently(1_000, 2_000), false)
+  assert.equal(dictation.heardRecently(0, 500), false)
+  assert.equal(dictation.heardRecently(undefined, 500), false)
+})
+
+test("the pill shows each state, the time, the keys and whether the mic hears", () => {
+  assert.deepEqual(dictation.pillView({ name: "idle" }, { keys: "Ctrl+Shift+E" }), {
+    label: "Dictate",
+    icon: "microphone",
+    title: "eclume dictation: click or Ctrl+Shift+E to dictate",
+  })
+  assert.deepEqual(
+    dictation.pillView({ name: "recording" }, { elapsedMs: 3_200, heard: true, keys: "Ctrl+Shift+E" }),
+    {
+      label: "Dictating 0:03 · Ctrl+Shift+E to stop",
+      icon: "waveform",
+      tone: "success",
+      title: "The mic hears you. Click to stop",
+    },
+  )
+  const silent = dictation.pillView({ name: "recording" }, { elapsedMs: 0, heard: false, keys: "" })
+  assert.equal(silent.label, "Dictating 0:00 · click to stop")
+  assert.equal(silent.icon, "dash")
+  assert.equal(silent.tone, "warning")
+  assert.match(silent.title, /No sound from the mic/)
+  assert.deepEqual(dictation.pillView({ name: "transcribing" }), {
+    label: "Transcribing…",
+    icon: "pencil-line",
+    title: "Click to cancel",
+  })
+  assert.equal(dictation.pillView(undefined).label, "Dictate")
+})
+
+// A scheduler under the test's control, as the host's task.delay/task.cancel.
+function manualClock() {
+  const timers = new Map()
+  let id = 0
+  return {
+    delay: (seconds, fn) => {
+      id += 1
+      timers.set(id, { seconds, fn })
+      return id
+    },
+    cancel: (handle) => timers.delete(handle),
+    fire: () => {
+      for (const [handle, timer] of [...timers]) {
+        timers.delete(handle)
+        timer.fn()
+      }
+    },
+    pending: () => timers.size,
+  }
+}
+
+test("race settles with the promise and cancels its timer", async () => {
+  const clock = manualClock()
+  const value = await dictation.race(Promise.resolve("wav"), 5, clock.delay, clock.cancel, () => "late")
+  assert.equal(value, "wav")
+  assert.equal(clock.pending(), 0)
+  await assert.rejects(
+    dictation.race(Promise.reject(new Error("boom")), 5, clock.delay, clock.cancel, () => "late"),
+    /boom/,
+  )
+  assert.equal(clock.pending(), 0)
+})
+
+test("race settles with the fallback when the promise never does", async () => {
+  const clock = manualClock()
+  let fellBack = 0
+  const never = new Promise(() => {})
+  const raced = dictation.race(never, 5, clock.delay, clock.cancel, () => {
+    fellBack += 1
+    return null
+  })
+  clock.fire()
+  assert.equal(await raced, null)
+  assert.equal(fellBack, 1)
+})
+
+test("the plugin's own limits sit above the host's", () => {
+  assert.ok(dictation.ANSWER_TIMEOUT_SECONDS > dictation.TIMEOUT_SECONDS)
+  assert.ok(dictation.STOP_TIMEOUT_SECONDS > 0)
+  assert.equal(dictation.MIN_SECONDS, 0.3)
 })
