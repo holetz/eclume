@@ -2,12 +2,12 @@
 type: standard
 title: Dictation (synchronous transcription and rewrite templates)
 description: The synchronous path of push-to-talk dictation — `/dictation/*` routes, their limits and errors, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
-resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py
+resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs
 tags: [api, dictation, redis, pubsub, privacy, templates]
-timestamp: 2026-12-03
+timestamp: 2026-12-20
 audience: both
 authority: current
-source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628
+source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760
 maintainer: holetz
 ---
 
@@ -29,6 +29,13 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 - The API reads the body into memory; the GPU worker keeps the clip in `/dev/shm` when it exists and
   deletes it before replying.
 - Errors from these paths log a code or an exception type, never a message that may carry the text.
+- **The desktop's `--dictate-stdin` mode is a dictation client under the same rule** (spec 760): the
+  OpenCode plugin pipes a clip to `eclume-desktop --dictate-stdin`, which sends it with the app's
+  device credential and pinned trust and prints the reply as one JSON line on stdout, or
+  `{"error": "<code>"}`. The clip travels over the pipe, never to disk; the mode starts no logger
+  and writes nothing of the audio or the text anywhere but that stdout, and its error carries only a
+  code, never the server's `detail`; the plugin reads stdout alone and logs nothing. Its contract is
+  [desktop-interface.md](../code/desktop-interface.md#the-opencode-plugin).
 
 ## Routes
 

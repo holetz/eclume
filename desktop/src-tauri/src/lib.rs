@@ -7,6 +7,7 @@ mod auto;
 pub mod capture;
 mod commands;
 pub mod config;
+mod dictate_cli;
 mod dictation;
 mod gnome_extension;
 pub mod i18n;
@@ -15,6 +16,7 @@ mod indicator;
 mod legacy_migration;
 mod mirror_sync;
 mod notify;
+mod opencode_plugin;
 mod recent;
 pub mod shortcuts;
 pub mod state;
@@ -387,6 +389,11 @@ fn reap_once(app: &AppHandle, ticks: u64) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A headless dictation (the OpenCode plugin) answers on stdout and exits: before the builder and
+    // the single-instance hand-off, which would pass the arguments to the open app instead.
+    if dictate_cli::requested(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(dictate_cli::main());
+    }
     tauri::Builder::default()
         // First plugin: the second instance passes its arguments to the first and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -445,6 +452,7 @@ pub fn run() {
             dictation::init(app.handle());
             indicator::init(app.handle());
             gnome_extension::enable_in_background();
+            opencode_plugin::install_in_background();
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())

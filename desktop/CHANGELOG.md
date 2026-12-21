@@ -8,6 +8,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- Dictate into the OpenCode Desktop prompt: when OpenCode is installed, the app adds the "eclume
+  dictation" plugin to it (OpenCode asks you to approve it once). Press `Ctrl+Shift+E`
+  (`⌘+Shift+E` on macOS) or hold the dictation pill above the prompt and speak. The eclume server
+  transcribes, and the text lands at the cursor for you to review, never sent. It uses the app's
+  sign-in, and neither the audio nor the text is kept or logged (holetz/eclume#760).
+
 ## [0.10.0] - 2026-12-16
 
 ### Adicionado
