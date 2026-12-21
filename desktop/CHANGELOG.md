@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
 ### Adicionado
 
 - Dictate into the OpenCode Desktop prompt: when OpenCode is installed, the app adds the "eclume
