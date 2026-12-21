@@ -21,7 +21,7 @@ canonical in kebab-case English; **the prose follows the repository's language (
 
 - `standards/` = "how **WE** do things (current)"; a rule agreed but not proven stays as `authority: background`.
 - `concepts/` = "what we **understand**" (explanatory, not binding).
-- The **task inbox** lives outside this bundle, in the specs workspace managed by Quenching (GitHub backend, `holetz/eclume`). Product direction is in [vision/](vision/index.md); epic `holetz/eclume#1` is the record of the first build.
+- The **task inbox** lives outside this bundle, in the specs workspace managed by Quenching (git backend: the `quenching` branch, with no GitHub issue mirror). Product direction is in [vision/](vision/index.md); epic `holetz/eclume#1` is the record of the first build.
 - Still-empty homes — `catalog/`, `external/`, `tutorials/`, `explanation/` — are installed when the first doc arrives.
 
 **Resolving a term.** Unfamiliar word, acronym or codename? Look it up first in the
