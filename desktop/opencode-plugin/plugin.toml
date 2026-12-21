@@ -1,0 +1,14 @@
+# OpenCode Desktop GUI plugin: push-to-talk dictation into the prompt, transcribed by the eclume
+# server through the eclume desktop app (`<eclume> --dictate-stdin`). The desktop app installs this
+# folder; contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
+id = "eclume-dictation"
+name = "eclume dictation"
+version = "0.1.0"
+# 1.22: Process.WriteBytes (the clip goes to the binary's stdin as bytes); Audio capture is 1.15 and
+# Composer.InsertText 1.14.
+contract = "1.22"
+description = "Dictate into the prompt: the eclume server transcribes, the text lands at the caret, never sent."
+entry = "init.js"
+os = ["linux", "windows", "macos"]
+capabilities = ["microphone", "process"]
+license = "GPL-3.0-or-later"
