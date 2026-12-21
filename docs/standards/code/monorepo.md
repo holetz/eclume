@@ -4,10 +4,10 @@ title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates) — and these are the build, lint and test commands that CI, the host gate and the specs use.
 resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/skips.py, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-10-01
+timestamp: 2026-12-20
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760
 maintainer: holetz
 ---
 
@@ -135,7 +135,14 @@ cargo fmt --manifest-path desktop/Cargo.toml --all --check
 cargo check --manifest-path desktop/Cargo.toml --workspace
 cargo clippy --manifest-path desktop/Cargo.toml --workspace -- -D warnings
 cargo test --manifest-path desktop/Cargo.toml --workspace
+node --test desktop/opencode-plugin/tests/
 ```
+
+The `desktop` pillar also runs the OpenCode Desktop plugin's pure logic under Node, with no
+dependency and no `npm ci` (`desktop/opencode-plugin/`,
+[desktop-interface.md](desktop-interface.md#the-opencode-plugin)): `node --test` over the
+`tests/` folder, which Node 22 loads through its `index.js` (requiring every `*.test.js` beside
+it), after cargo and before the window UI tests.
 
 ## Mobile — npm and cargo workspace in `mobile/`
 
