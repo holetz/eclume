@@ -317,11 +317,23 @@ app's pinned transport.
   that changes the plugin or the executable path. Uninstalling the app leaves the folder behind.
 - **Interaction.** The command "eclume: Dictate into the prompt" (palette, and the keybind
   `mod+shift+e`, rebindable in OpenCode's Settings › Shortcuts and active while the prompt has
-  focus) toggles: press to record, press again to transcribe. The composer pill shows `Dictate`,
-  `Listening <level>%` (the capture's live `Level`) or `Transcribing…`; its popover has a "Hold to
-  talk" area that records while the pointer is held down and stops on release. Nothing starts
-  without a prompt on screen; a recording stops by itself at 120 s (16 kHz mono WAV, under the
-  server's 4 MiB body).
+  focus) toggles: press to record, press again to transcribe. The composer pill is one clickable
+  capsule with no popover (spec 768, after qonto/opencode-dictation): `Dictate` with a microphone
+  icon starts; `Dictating 0:03 · Ctrl+Shift+E to stop` (the effective keybind from
+  `Commands.Keybind`, else "click to stop") stops, its icon `waveform` in `success` tone while the
+  capture's `Level` passed 0.01 in the last second, else `dash` in `warning` tone titled "No sound
+  from the mic"; `Transcribing…` with a `pencil-line` icon cancels. "eclume: Cancel dictation"
+  (palette, no keybind) cancels too: a recording is discarded, a running binary is killed and its
+  answer ignored, and nothing is inserted. There is no hold-to-talk: a pill takes a click or a
+  popover, not both, and a command fires on keydown only. Nothing starts without a prompt on
+  screen; a recording stops by itself at 120 s (16 kHz mono WAV, under the server's 4 MiB body),
+  and a clip under 0.3 s is refused with "Too short" without running the binary.
+- **Every dictation ends.** On top of the host's 70 s process timeout the plugin keeps its own
+  limits: 5 s for `StopAsync` (then `Cancel`, "The microphone did not stop in time") and 75 s for
+  the binary's exit (then `Kill`, "The eclume server took too long to answer"); the pill returns
+  to `Dictate` in a `finally`, whatever happened. Each step writes a `console.debug` line to the
+  plugin console (`[eclume-dictation] stop requested`, `capture stopped in <ms> ms, <bytes> B`,
+  `binary exited in <ms> ms code=<n>`, the cancels and timeouts), never the audio or the text.
 - **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 70 s timeout),
   writes the WAV to its stdin and closes it. The mode (`desktop/src-tauri/src/dictate_cli.rs`) runs
   before the Tauri builder and the single-instance hand-off, so it never reaches the open app:
