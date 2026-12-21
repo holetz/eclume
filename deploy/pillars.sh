@@ -90,6 +90,8 @@ pillar_desktop() {
   run cargo clippy --workspace --locked -- -D warnings
   run cargo test --workspace --locked
   cd "$ROOT"
+  # The OpenCode Desktop plugin's pure logic, under Node with no dependency.
+  run node --test desktop/opencode-plugin/tests/
   # The window UI (desktop/ui) in a Chromium, with Tauri mocked. The browser's system dependencies
   # come from the caller (CI setup, gate image).
   run npm --prefix desktop/ui-tests ci
