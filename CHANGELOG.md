@@ -22,7 +22,7 @@ v1) has its own line and each entry cites it.
 
 - The first dictation after a pause no longer fails while the GPU worker loads the model or restarts:
   the server waits up to 5 minutes for the text. A worker that is down still fails at once, and one that
-  dies with the dictation, in seconds (spec 774).
+  dies with the dictation, within a minute (spec 774).
 - On the recording page, a click is no longer lost when a notice or content that arrives late moves or
   covers the button before the mouse is released: "Copiar com título" always answers, with the copy done
   or with the notice that it failed (spec 782).
