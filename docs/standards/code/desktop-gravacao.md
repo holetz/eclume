@@ -313,8 +313,9 @@ Implemented by `holetz/eclume#13`; the detail is in
 
 - **Capture.** A dictation opens its own microphone stream (`MicSource::open_named`), so it
   coexists with a meeting recording; if the device refuses, a notice says so and the meeting is
-  untouched. The clip is WAV 16 kHz mono 16-bit, capped at 100 s (the server limit is 120 s and
-  4 MiB); a clip with no usable audio is discarded silently.
+  untouched. The clip is WAV 16 kHz mono 16-bit, capped at 300 s, 9.6 MB (the server takes 305 s and
+  10 MiB, [dictation.md](../api/dictation.md#the-clip-and-the-ceilings-it-crosses)); a clip with no
+  usable audio is discarded silently.
 - **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
@@ -351,7 +352,7 @@ Implemented by `holetz/eclume#13`; the detail is in
   `recording`, `working`), `stage` (`opening` while the microphone is being opened, `listening`
   from the first audio, then `transcribing`, `loading_model`, `rewriting`, `pasting`; none while idle),
   `listening_since_ms` (Unix milliseconds of the first audio, so elapsed time is now minus it),
-  `max_ms` (the 100 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
+  `max_ms` (the 300 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
   slot's template name once it is known). Stage and level are measured, never inferred: the
   capture thread computes the level from the samples it already reads (RMS from -60..0 dBFS
   mapped to 0..1, read every 50 ms), and no second stream is opened.
@@ -371,7 +372,7 @@ Implemented by `holetz/eclume#13`; the detail is in
   `dictation-changed` to idle. **Neither event carries dictated text or audio**; the text stays in
   the clipboard and the local history.
 - **Retry** (spec 628). The session keeps, **in memory only**, the last usable clip that was not
-  delivered — one whose dictation failed (the server was unavailable, the 120 s timeout, the rate
+  delivered — one whose dictation failed (the server was unavailable, the 300 s timeout, the rate
   limit, a network drop) or that the person cancelled while recording or working — with its slot
   (`eclume_dictation::kept::Keeper`, held by the session; the template is looked up again from the
   slot). It is never written to disk and the server stores nothing. It is dropped when a dictation

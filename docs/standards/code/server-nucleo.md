@@ -69,7 +69,8 @@ Everything by environment (`eclume_server/config.py`):
   `code: internal_error`, without detail, and records the exception with its traceback in
   `eclume_server.problems` (level `ERROR`), with the response's `request_id`.
 - **Body ceiling:** `limits.BodyLimitMiddleware`, plain ASGI, picks the ceiling by path (64 KiB
-  on the credentials, `ECLUME_UPLOAD_PART_SIZE` on the part `PUT`, 1 MiB on the rest and on `/mcp`),
+  on the credentials, `ECLUME_UPLOAD_PART_SIZE` on the part `PUT`, 10 MiB on the dictation clip, 1 MiB on
+  the rest and on `/mcp`),
   refuses by `Content-Length` without reading and counts the bytes of `receive` when the header is
   missing; past the ceiling, it discards what the app would answer and returns 413 `payload_too_large`.
 - **Never in the log:** query string (the part and audio URLs are signed), credential
@@ -174,8 +175,8 @@ change, because the Redis DSN and the S3 keys come from the env (`ECLUME_REDIS_U
 | Redis `eclume-server` | server, CPU and agent workers | all keys, all commands except `@dangerous` (`INFO`, which arq reads at startup, comes back) |
 | Redis `eclume-gpu` | GPU worker | only `arq:*`, `eclume:gpu*`, `eclume:default`, `eclume:progress:*` and, read-only, `eclume:cancel:*`; no `@dangerous` or `@admin`; pub/sub (`subscribe`, `unsubscribe`, `publish`) only on the channels `eclume:gpu:dictation*` ([dictation.md](../api/dictation.md)) |
 
-- The Redis ACL is a `configs.content` interpolated from the production compose (the
-  Caddyfile pattern). `minio-init` (root) creates the bucket, the users and the policies on every deploy,
+- The Redis ACL and `redis.conf` (`maxmemory`, the pub/sub buffer that holds unread dictation clips) are a
+  `configs.content` interpolated from the production compose (the Caddyfile pattern). `minio-init` (root) creates the bucket, the users and the policies on every deploy,
   idempotently: `user add` on an existing user only swaps the password for the env's, and the policy is
   recreated on top, without deleting the user.
 - The passwords (`ECLUME_MINIO_SERVER_PASSWORD`, `ECLUME_MINIO_GPU_PASSWORD`,

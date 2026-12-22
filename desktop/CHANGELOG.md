@@ -8,6 +8,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Alterado
+
+- Dictate for up to 5 minutes at a time, in the app (it was 100 s) and in OpenCode (it was 2 minutes).
+  It needs a server with contract 2.40.0: an older one refuses a dictation of more than 2 minutes, which
+  the app keeps for you to send again and OpenCode does not. After the update, OpenCode asks you to
+  approve the plugin again (spec 774).
+
 ### Corrigido
 
 - The first dictation after a pause no longer fails while the server loads its transcription model: the

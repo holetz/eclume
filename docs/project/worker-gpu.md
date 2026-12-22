@@ -444,7 +444,7 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
 | `ECLUME_ENGINE` | empty | forces the process's engine (`cpu` in dev and E2E); empty, `options.engine` applies. Forced, it ignores the admin's model, compute type and batch |
 | `ECLUME_DEVICE` | `cuda` | torch and CTranslate2 device |
 | `ECLUME_BATCH_SIZE` | empty | fixed initial ASR batch; empty, it comes from the free VRAM |
-| `ECLUME_MODEL_IDLE_SECONDS` | `300` | unloads the models after this time without a job or a dictation; a model loaded by a dictation warm-up and never used goes after 180 s, whatever this says |
+| `ECLUME_MODEL_IDLE_SECONDS` | `300` | unloads the models after this time without a job or a dictation; a dictation warm-up keeps the model for up to 420 s, and one that it loaded and nothing used goes then, whatever this says |
 | `ECLUME_RECYCLE_ON_IDLE` | `1` | after the idle unload, exits the process if torch was imported (the container comes back up without it); `0` keeps the process |
 | `ECLUME_KEEP_ASR_RESIDENT` | `1` | keeps the ASR loaded between steps and between jobs; `0` goes back to one model at a time |
 | `ECLUME_RESIDENT_MIN_FREE_MB` | `2500` | minimum free VRAM, with the ASR loaded, for it to stay when loading the aligner or pyannote |

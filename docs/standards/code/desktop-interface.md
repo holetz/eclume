@@ -301,7 +301,7 @@ app's pinned transport.
 - **Files.** `plugin.toml` (id `eclume-dictation`, `contract = "1.22"` — `Process.WriteBytes`; the
   audio capture is 1.15 and `Composer.InsertText` 1.14 — and `capabilities = ["microphone",
   "process"]`), `init.js` (the window half), `lib/dictation.js` (the pure logic: the binary's
-  arguments, handing it the clip, reading its answer, the 120 s ceiling and the toggle/cancel state
+  arguments, handing it the clip, reading its answer, the 300 s ceiling and the toggle/cancel state
   machine, proved by
   `node --test desktop/opencode-plugin/tests/` in the `desktop` pillar) and `config.js`, which
   exports `{ binary }`: the development copy names `eclume-desktop` on `PATH`.
@@ -328,8 +328,8 @@ app's pinned transport.
   (palette, no keybind) cancels too: a recording is discarded, a running binary is killed and its
   answer ignored, and nothing is inserted. There is no hold-to-talk: a pill takes a click or a
   popover, not both, and a command fires on keydown only. Nothing starts without a prompt on
-  screen; a recording stops by itself at 120 s (16 kHz mono WAV, under the server's 4 MiB body),
-  and a clip under 0.3 s is refused with "Too short" without running the binary.
+  screen; a recording stops by itself at 300 s (16 kHz mono WAV, 9.6 MB, under the server's 10 MiB
+  body; the host captures up to 600 s), and a clip under 0.3 s is refused with "Too short" without running the binary.
 - **Warm-up.** When a recording starts, the plugin also spawns `<binary> --dictate-stdin --warm-up`,
   so the server loads the model while the person speaks
   ([dictation.md](../api/dictation.md#the-model-that-is-not-loaded)). Nothing waits for it and any
@@ -338,10 +338,10 @@ app's pinned transport.
   at 15 s. `tests/dictation.test.js` runs `init.js` over a fake host to prove that a cancel, a clip the
   host never takes and the answer limit kill the dictation's process and never the warm-up's, and the
   reverse.
-- **Every dictation ends.** On top of the host's 160 s process timeout the plugin keeps its own
+- **Every dictation ends.** On top of the host's 400 s process timeout the plugin keeps its own
   limits: 5 s for `StopAsync` (then `Cancel`, "The microphone did not stop in time"), 5 s for the
   host to take the clip (then `Kill`, "OpenCode did not pass the recording to the eclume app: try
-  again.": the server was never asked, so the message does not blame it) and 165 s for the binary's
+  again.": the server was never asked, so the message does not blame it) and 405 s for the binary's
   exit (then `Kill`, "The eclume server took too long to answer"). The last two follow the server's
   wait for a cold load, in the [order](../api/dictation.md#time-limits) a test pins. The pill returns to `Dictate` in
   a `finally`, whatever happened. A dictation kills and clears only its own process, so a cancelled
@@ -350,7 +350,7 @@ app's pinned transport.
   `clip <accepted|refused|failed|stopped> in <ms> ms tries=<n>, <bytes> B`,
   `binary exited in <ms> ms code=<n>`, `warm-up exited in <ms> ms code=<n> loading=<bool>`, the
   cancels and timeouts), never the audio or the text.
-- **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 160 s timeout),
+- **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 400 s timeout),
   and writes the WAV to its stdin with `WriteBytes(wav, true)`. **A write before the process has
   started is dropped**: `Process.Spawn` only queues it, and until the host starts it `WriteBytes`
   returns `false`, keeps no byte and leaves a stdin nobody writes to or closes (OpenCode 2.6.6 and
@@ -359,9 +359,10 @@ app's pinned transport.
   it repeats the write every 50 ms until it returns `true`, for at most 5 s, and stops as soon as
   the dictation is cancelled or the binary exits. The binary does not wait for EOF on a WAV either:
   it reads the 12-byte RIFF header and then exactly the length it declares
-  (`size + 8`), refusing a declared length over 4 MiB before the body; any other input is read to
+  (`size + 8`), refusing a declared length over 10 MiB before the body; any other input is read to
   EOF. The mode (`desktop/src-tauri/src/dictate_cli.rs`) runs before the Tauri builder and the
-  single-instance hand-off, so it never reaches the open app: it refuses a clip over 4 MiB, reads `config.json` and the stored credential as the app does
+  single-instance hand-off, so it never reaches the open app: it refuses a clip over 10 MiB, reads
+  `config.json` and the stored credential as the app does
   (never repairing or rewriting them), sends `POST /api/v1/dictation/transcriptions` as
   `audio/wav` with no template and no retry (`Client::for_dictation`), and prints one JSON line on
   stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1.
