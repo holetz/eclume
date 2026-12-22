@@ -10,6 +10,17 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Fixed
+
+- On the recording page, a click is no longer lost when a notice or content that arrives late moves or
+  covers the button before the mouse is released: "Copiar com título" always answers, with the copy done
+  or with the notice that it failed (spec 782).
+
+### Removed
+
+- GitHub issue forms: Issues are disabled and specs live only on the git backend; contributors
+  propose changes and ask questions through pull requests (spec 769).
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
