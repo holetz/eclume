@@ -2,9 +2,9 @@
 
 The production Redis runs with `appendonly yes`: a key, a list or an arq job holding audio or text
 would be written to the AOF. Published messages live only in memory. A request goes to `<channel>`
-and its reply to `<channel>:reply:<id>`; nobody subscribed means `NoListenerError` at once. With
-more than one listener on a channel, the `<channel>:claim:<id>` key (an id, no content) picks the
-one that answers.
+and its reply to `<channel>:reply:<id>`; nobody subscribed means `NoListenerError` at once, unless
+the caller knows the listener is on its way back (`returning`). With more than one listener on a
+channel, the `<channel>:claim:<id>` key (an id, no content) picks the one that answers.
 
 Both ends take a `redis.asyncio.Redis` (or arq's pool); this module does not import `redis`.
 """
@@ -23,18 +23,26 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How long a claim outlives the request, and how long a broken subscription waits to be redone.
-CLAIM_TTL_S = 60
+# A claim outlives the longest wait of a caller: a listener that reads the message late must still find
+# it, or the request is answered twice.
+CLAIM_TTL_S = 180
+# How long a broken subscription waits to be redone, and a caller to publish again to a listener on its way back.
 RETRY_S = 1.0
+# How often a waiting caller checks that somebody can still answer.
+ALIVE_EVERY_S = 5.0
 _POLL_S = 1.0
+_UNSUBSCRIBE_S = 5.0
 _LENGTH = 4
 
 type Handler = Callable[[dict[str, Any], bytes], Awaitable[dict[str, Any]]]
 """Answer one request: `(header, body)` to the reply header."""
 
+type Check = Callable[[], Awaitable[bool]]
+"""A question the caller answers about the process that listens."""
+
 
 class NoListenerError(Exception):
-    """Nobody is subscribed to the channel: the process that answers it is down."""
+    """Nobody answers the channel: the process that does is down, or died with the request."""
 
 
 class ReplyTimeoutError(Exception):
@@ -53,59 +61,109 @@ def unpack(message: bytes) -> tuple[dict[str, Any], bytes]:
     return json.loads(message[_LENGTH:end]), message[end:]
 
 
-async def call(
+async def call(  # noqa: PLR0913 — the request and what the caller knows about the listener, all named
     redis: Any,  # noqa: ANN401 — redis.asyncio.Redis
     channel: str,
     header: dict[str, Any],
     body: bytes = b"",
     *,
     timeout: float,  # noqa: ASYNC109 — the reply is awaited by polling the subscription
+    returning: Check | None = None,
+    alive: Check | None = None,
 ) -> dict[str, Any]:
-    """Publish the request and return the reply header."""
+    """Publish the request and return the reply header, `timeout` covering the whole call.
+
+    With nobody listening, `returning` says whether the listener is restarting: while it is, the request
+    is offered again; otherwise it fails at once. While the reply is awaited, `alive` says whether the
+    process still exists: with it gone and nobody listening, the wait ends early.
+    """
     request_id = secrets.token_hex(16)
     reply_to = f"{channel}:reply:{request_id}"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     async with redis.pubsub() as pubsub:
         await pubsub.subscribe(reply_to)
-        if not await redis.publish(channel, pack({**header, "id": request_id}, body)):
-            msg = f"no listener on {channel}"
-            raise NoListenerError(msg)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
+        await _deliver(redis, channel, pack({**header, "id": request_id}, body), deadline, returning)
+        check_at = loop.time() + ALIVE_EVERY_S
         while (left := deadline - loop.time()) > 0:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(left, _POLL_S))
+            if message is None and alive is not None and loop.time() >= check_at:
+                check_at = loop.time() + ALIVE_EVERY_S
+                if not await _listening(redis, channel) and not await alive():
+                    # A listener that answered and then left: its reply is already here.
+                    message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
+                    if message is None:
+                        msg = f"the listener on {channel} died"
+                        raise NoListenerError(msg)
             if message is not None:
                 return unpack(message["data"])[0]
     msg = f"no reply on {channel} in {timeout:g} s"
     raise ReplyTimeoutError(msg)
 
 
-async def serve(
+async def _deliver(redis: Any, channel: str, message: bytes, deadline: float, returning: Check | None) -> None:  # noqa: ANN401
+    """Publish until somebody hears it; only a listener on its way back is worth another try."""
+    loop = asyncio.get_running_loop()
+    while not await redis.publish(channel, message):
+        if returning is not None and loop.time() + RETRY_S < deadline:
+            if await returning():
+                await asyncio.sleep(RETRY_S)
+                continue
+            # It may have subscribed, and withdrawn the sign it was coming, between the two questions.
+            if await redis.publish(channel, message):
+                return
+        msg = f"no listener on {channel}"
+        raise NoListenerError(msg)
+
+
+async def _listening(redis: Any, channel: str) -> bool:  # noqa: ANN401
+    return any(count for _channel, count in await redis.pubsub_numsub(channel))
+
+
+async def notify(redis: Any, channel: str, header: dict[str, Any]) -> bool:  # noqa: ANN401 — redis.asyncio.Redis
+    """Publish a request whose reply nobody awaits; return whether somebody was listening."""
+    return bool(await redis.publish(channel, pack({**header, "id": secrets.token_hex(16)})))
+
+
+async def serve(  # noqa: PLR0913 — the listener's knobs, all named
     redis: Any,  # noqa: ANN401 — redis.asyncio.Redis
     channel: str,
     handler: Handler,
     *,
     concurrency: int = 1,
     stop: asyncio.Event | None = None,
+    ready: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Answer the requests of `channel` until `stop` is set, then finish the ones in flight.
 
-    A lost connection is logged and the subscription redone. Cancelling the task drops the requests
-    in flight.
+    `ready` runs after each subscription. A lost connection is logged and the subscription redone.
+    Cancelling the task drops the requests in flight.
     """
     stop = stop or asyncio.Event()
     slots = asyncio.Semaphore(concurrency)
     tasks: set[asyncio.Task[None]] = set()
+
+    async def take(pubsub: Any) -> None:  # noqa: ANN401
+        message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
+        if message is not None:
+            task = asyncio.create_task(_answer(redis, channel, message["data"], handler, slots))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
     try:
         while not stop.is_set():
             try:
                 async with redis.pubsub() as pubsub:
                     await pubsub.subscribe(channel)
+                    if ready is not None:
+                        await ready()
                     while not stop.is_set():
-                        message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
-                        if message is not None:
-                            task = asyncio.create_task(_answer(redis, channel, message["data"], handler, slots))
-                            tasks.add(task)
-                            task.add_done_callback(tasks.discard)
+                        await take(pubsub)
+                    # A request published before Redis confirms the unsubscribe was counted as heard.
+                    await pubsub.unsubscribe(channel)
+                    async with asyncio.timeout(_UNSUBSCRIBE_S):
+                        while pubsub.subscribed:
+                            await take(pubsub)
             except Exception:
                 logger.exception("subscription to %s failed", channel)
                 with contextlib.suppress(TimeoutError):

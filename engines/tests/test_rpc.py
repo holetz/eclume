@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 
 from eclume_engines import rpc
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class FakePubSub:
@@ -15,6 +18,7 @@ class FakePubSub:
         self.bus = bus
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.channels: set[str] = set()
+        self.leaving: str | None = None
 
     async def __aenter__(self) -> Self:
         self.bus.subscribers.append(self)
@@ -26,10 +30,21 @@ class FakePubSub:
     async def subscribe(self, channel: str) -> None:
         self.channels.add(channel)
 
+    async def unsubscribe(self, channel: str) -> None:
+        # What was published until now is still delivered, as in Redis.
+        self.bus.on_unsubscribe()
+        self.leaving = channel
+
+    @property
+    def subscribed(self) -> bool:
+        return bool(self.channels)
+
     async def get_message(self, *, ignore_subscribe_messages: bool, timeout: float) -> dict[str, Any] | None:  # noqa: ASYNC109
         try:
             return await asyncio.wait_for(self.queue.get(), min(timeout, 0.01))
         except TimeoutError:
+            if self.leaving is not None:
+                self.channels.discard(self.leaving)
             return None
 
 
@@ -37,6 +52,7 @@ class FakeRedis:
     def __init__(self) -> None:
         self.subscribers: list[FakePubSub] = []
         self.keys: dict[str, Any] = {}
+        self.on_unsubscribe: Callable[[], None] = lambda: None
 
     def pubsub(self) -> FakePubSub:
         return FakePubSub(self)
@@ -46,6 +62,9 @@ class FakeRedis:
         for subscriber in listening:
             subscriber.queue.put_nowait({"data": message})
         return len(listening)
+
+    async def pubsub_numsub(self, channel: str) -> list[tuple[str, int]]:
+        return [(channel, sum(channel in s.channels for s in self.subscribers))]
 
     async def set(self, key: str, value: Any, *, nx: bool, ex: int) -> bool:
         if nx and key in self.keys:
@@ -142,5 +161,166 @@ def test_stop_finishes_the_request_in_flight():
         stop.set()
         await server
         assert await reply == {"done": True}
+
+    asyncio.run(scenario())
+
+
+async def _echo(header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+    return {"heard": header["say"]}
+
+
+async def _yes() -> bool:
+    return True
+
+
+async def _no() -> bool:
+    return False
+
+
+def test_a_call_waits_for_a_listener_on_its_way_back(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "RETRY_S", 0.01)
+
+    async def scenario() -> None:
+        redis, stop, asked = FakeRedis(), asyncio.Event(), []
+        servers: list[asyncio.Task[None]] = []
+
+        async def returning() -> bool:
+            asked.append(1)
+            if len(asked) == 3:
+                servers.append(asyncio.create_task(rpc.serve(redis, "work", _echo, stop=stop)))
+            return True
+
+        assert await rpc.call(redis, "work", {"say": "oi"}, timeout=5, returning=returning) == {"heard": "oi"}
+        assert len(asked) >= 3
+        stop.set()
+        await servers[0]
+
+    asyncio.run(scenario())
+
+
+def test_a_listener_that_is_down_fails_at_once_even_when_the_caller_would_wait():
+    async def scenario() -> None:
+        async with asyncio.timeout(1):
+            with pytest.raises(rpc.NoListenerError):
+                await rpc.call(FakeRedis(), "work", {}, timeout=30, returning=_no)
+
+    asyncio.run(scenario())
+
+
+def test_a_listener_that_subscribed_between_the_two_questions_is_heard():
+    async def scenario() -> None:
+        redis, stop = FakeRedis(), asyncio.Event()
+        servers: list[asyncio.Task[None]] = []
+
+        async def returning() -> bool:
+            servers.append(asyncio.create_task(rpc.serve(redis, "work", _echo, stop=stop)))
+            await _subscribed(redis, 1)
+            return False
+
+        assert await rpc.call(redis, "work", {"say": "oi"}, timeout=5, returning=returning) == {"heard": "oi"}
+        stop.set()
+        await servers[0]
+
+    asyncio.run(scenario())
+
+
+def test_the_wait_for_a_listener_on_its_way_back_is_bounded(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "RETRY_S", 0.01)
+
+    async def scenario() -> None:
+        async with asyncio.timeout(2):
+            with pytest.raises(rpc.NoListenerError):
+                await rpc.call(FakeRedis(), "work", {}, timeout=0.1, returning=_yes)
+
+    asyncio.run(scenario())
+
+
+def test_a_listener_that_dies_with_the_request_ends_the_wait(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.02)
+
+    async def scenario() -> None:
+        redis, entered = FakeRedis(), asyncio.Event()
+
+        async def handler(_header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            entered.set()
+            await asyncio.sleep(30)
+            return {}
+
+        server = asyncio.create_task(rpc.serve(redis, "work", handler))
+        await _subscribed(redis, 1)
+        call = asyncio.create_task(rpc.call(redis, "work", {}, timeout=30, alive=_no))
+        await entered.wait()
+        await asyncio.sleep(0.1)
+        assert not call.done(), "it still listens, so it is not dead"
+        server.cancel()
+        async with asyncio.timeout(2):
+            with pytest.raises(rpc.NoListenerError):
+                await call
+
+    asyncio.run(scenario())
+
+
+def test_a_listener_that_stopped_listening_but_still_works_is_waited_for(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.02)
+
+    async def scenario() -> None:
+        redis, stop, entered = FakeRedis(), asyncio.Event(), asyncio.Event()
+
+        async def handler(_header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            entered.set()
+            await asyncio.sleep(0.2)
+            return {"done": True}
+
+        server = asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop))
+        await _subscribed(redis, 1)
+        call = asyncio.create_task(rpc.call(redis, "work", {}, timeout=5, alive=_yes))
+        await entered.wait()
+        stop.set()
+        assert await call == {"done": True}
+        await server
+
+    asyncio.run(scenario())
+
+
+def test_a_request_that_lands_while_the_listener_leaves_is_answered():
+    async def scenario() -> None:
+        redis, stop = FakeRedis(), asyncio.Event()
+        calls: list[asyncio.Task[dict[str, Any]]] = []
+        message = rpc.pack({"say": "last", "id": "x"})
+        redis.on_unsubscribe = lambda: calls.append(asyncio.ensure_future(redis.publish("work", message)))
+        answered: list[str] = []
+
+        async def handler(header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            answered.append(header["say"])
+            return {}
+
+        server = asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop))
+        await _subscribed(redis, 1)
+        stop.set()
+        await server
+        assert await calls[0] == 1
+        assert answered == ["last"]
+
+    asyncio.run(scenario())
+
+
+def test_notify_says_whether_somebody_listened_and_awaits_no_reply():
+    async def scenario() -> None:
+        redis, stop, heard, ready = FakeRedis(), asyncio.Event(), [], asyncio.Event()
+
+        async def handler(header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            heard.append(header["say"])
+            return {}
+
+        async def subscribed() -> None:
+            ready.set()
+
+        assert await rpc.notify(redis, "work", {"say": "nobody"}) is False
+        server = asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop, ready=subscribed))
+        await ready.wait()
+        assert await rpc.notify(redis, "work", {"say": "oi"}) is True
+        stop.set()
+        await server
+        assert heard == ["oi"]
 
     asyncio.run(scenario())
