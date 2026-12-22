@@ -162,6 +162,9 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `ProblemCode` gains `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`,
   `rewrite_failed` and `shortcut_taken`, and `Problem.quota` gains `gpu_minutes_24h`
   ([dictation.md](dictation.md)). All additive. Minor.
+- **Dictation warm-up (2.40.0, `dictation`):** `POST /dictation/warm-up` (no body, 202 with
+  `DictationWarmUp`, scope `recordings:write`) loads the model when a recording starts
+  ([dictation.md](dictation.md) §The model that is not loaded). Additive. Minor.
 - **Split a segment (2.37.0, `transcripts`):** `POST /transcripts/{id}/segments/{segment_id}/split`
   (`splitSegment`, `transcripts:write`) takes a `SegmentSplit` (`base_revision`, the `revision` the
   client read; `at_word`, the index in the segment's `words` of the second part's first word; and

@@ -2328,6 +2328,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dictation/warm-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Load the dictation model ahead of the clip
+         * @description Since 2.40.0. A client calls it when a recording starts, so the model loads while the person
+         *     speaks. It has no body, answers at once with the state of the model at that moment and does
+         *     nothing when the model is loaded. It is optional: a dictation without it, or after a failed
+         *     one, loads the model itself and answers the same, only later.
+         *
+         *     Limits: the per-minute dictation number, counted apart from the dictations (429
+         *     `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. A model
+         *     loaded here and not used by a dictation is unloaded within minutes, and an account whose last
+         *     warm-up was followed by no dictation gets no other for 15 min: the answer is still 202.
+         */
+        post: operations["warmUpDictation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dictation/transcriptions": {
         parameters: {
             query?: never;
@@ -2341,10 +2369,12 @@ export interface paths {
          * Transcribe a short clip and answer with the text
          * @description Since 2.32.0. The body is the audio itself (WAV, Ogg, WebM, MP4, MP3, AAC or FLAC), at most
          *     4 MiB and 120 s. The server answers synchronously, without creating a recording, and does not
-         *     wait behind meeting jobs. It uses the account's transcription language (`/me/transcription`,
-         *     then the server default; `auto` detects) and vocabulary. With `template_id`, the text is also
-         *     rewritten by that template; if only the rewrite fails, the answer is still 200, with the raw
-         *     text and `rewrite_error`. Neither the audio nor the text is stored.
+         *     wait behind meeting jobs. Since 2.40.0 it waits up to 120 s for a model that is still loading
+         *     (45 s before), so a client's own timeout must be longer. It uses the account's transcription
+         *     language (`/me/transcription`, then the server default; `auto` detects) and vocabulary. With
+         *     `template_id`, the text is also rewritten by that template; if only the rewrite fails, the
+         *     answer is still 200, with the raw text and `rewrite_error`. Neither the audio nor the text is
+         *     stored.
          *
          *     Limits: a per-account number of requests per minute (429 `rate_limited`); an account out of
          *     its 24 h GPU minutes gets 403 `quota_exceeded` (dictation does not add to them); with
@@ -4967,6 +4997,14 @@ export interface components {
         AgentProviderPage: {
             items: components["schemas"]["AgentProvider"][];
             next_cursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Since 2.40.0. Whether the next dictation will wait for the model. */
+        DictationWarmUp: {
+            /**
+             * @description `ready`: loaded, or a transcription engine with nothing to load. `loading`: a dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. New values may come; a client that does not know one treats it as no information.
+             * @enum {string}
+             */
+            model: "ready" | "loading" | "unavailable";
         };
         /** @description Since 2.32.0. The text of a clip, and its rewrite when a template was asked. */
         DictationTranscription: {
@@ -9312,6 +9350,32 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    warmUpDictation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the model when the request arrived. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationWarmUp"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     createDictationTranscription: {
