@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import text
 
-from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.api import OVERSIZED_CMAP, audio_bytes, pdf_bytes, upload_file
 from eclume_server_testing.fakes import FakeAgents, run_cpu, run_gpu
 from eclume_server_testing.harness import run
 
@@ -167,6 +167,21 @@ def test_attachments_refused_by_type_size_and_session(user: Api):
     # An attachment from another session is not sent along.
     assert _ask(user, session["id"], attachments=[file["id"]]).status_code == 422
     assert user.delete(f"{SESSIONS}/{other['id']}/files/{file['id']}").status_code == 204
+
+
+def test_pdf_over_a_pypdf_limit_is_refused_and_an_ordinary_one_attached(user: Api, services: Services):
+    session = _session(user)
+    crafted = pdf_bytes("AAA", OVERSIZED_CMAP)
+    long_stream = pdf_bytes("AAA", declared_length=90_000_000)
+    for data in (crafted, long_stream):
+        refused = _attach(user, session["id"], "ata.pdf", data)
+        assert refused.status_code == 415
+        assert refused.json()["code"] == "unsupported_media_type"
+        assert refused.json()["detail"] == "The PDF could not be read."
+    attached = _attach(user, session["id"], "ata.pdf", pdf_bytes("Ação não é exceção"))
+    assert attached.status_code == 201
+    stored = _sql(services, "SELECT name, text_content FROM agent_files WHERE session_id = :id", id=session["id"])
+    assert [tuple(row) for row in stored] == [("ata.pdf", "Ação não é exceção")]
 
 
 def test_another_account_sees_no_session_message_or_file(
