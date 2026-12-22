@@ -109,7 +109,7 @@ def test_returns_the_text_and_leaves_no_file_nor_text_in_the_log(setup: Setup, c
 
 @pytest.mark.parametrize(
     ("audio", "code"),
-    [(clip(121), "audio_too_long"), (b"#EXTM3U\n", "audio_decode_failed"), (b"", "audio_decode_failed")],
+    [(clip(306), "audio_too_long"), (b"#EXTM3U\n", "audio_decode_failed"), (b"", "audio_decode_failed")],
     # Without ids, pytest puts the clip's bytes in `PYTEST_CURRENT_TEST` and no subprocess starts.
     ids=["too-long", "playlist", "empty"],
 )
@@ -119,6 +119,13 @@ def test_refuses_a_clip_that_is_too_long_or_not_audio(setup: Setup, audio: bytes
     assert ask(config, registry, audio) == {"ok": False, "error_code": code}
     assert engine.calls == []
     assert list(dictation.MEMORY_DIR.iterdir()) == []
+
+
+def test_takes_five_minutes_and_what_the_microphone_had_already_delivered(setup: Setup):
+    config, registry, _ = setup
+    for seconds in (dictation.MAX_CLIP_S, dictation.MAX_CLIP_S + dictation.TOLERANCE_S):
+        assert ask(config, registry, clip(seconds))["duration_ms"] == seconds * 1000
+    assert dictation.MAX_CLIP_S == 300
 
 
 def test_engine_failure_replies_its_code(setup: Setup):
@@ -198,11 +205,24 @@ def test_a_model_no_dictation_used_is_given_back_whatever_the_idle_setting(setup
     registry.warm_up("whisperx-local", EngineOptions())
 
     clock.now += WARM_HOLD_S - 1
-    registry.warm_up("whisperx-local", EngineOptions())
     assert registry.unload_if_idle(0) is False, "the person may still be speaking"
     clock.now += 1
-    assert registry.unload_if_idle(3600) is True, "a repeated warm-up does not extend the hold"
+    assert registry.unload_if_idle(3600) is True
     assert engine.unloads == 1
+
+
+def test_a_loaded_model_waits_for_a_recording_as_long_as_the_idle_time(setup: Setup, clock: Clock):
+    """A clip of 300 s starts with the model loaded: the 300 s of idle would end while the person speaks."""
+    config, registry, _ = setup
+    registry.warm_up("whisperx-local", EngineOptions())
+    ask(config, registry, clip(1))
+    clock.now += 200
+    assert registry.warm_up("whisperx-local", EngineOptions()) is False
+
+    clock.now += WARM_HOLD_S - 1
+    assert registry.unload_if_idle(300) is False
+    clock.now += 1
+    assert registry.unload_if_idle(300) is True, "nobody dictated: the hold ends"
 
 
 def test_a_dictation_puts_a_warmed_model_back_on_the_idle_clock(setup: Setup, clock: Clock):
@@ -212,10 +232,19 @@ def test_a_dictation_puts_a_warmed_model_back_on_the_idle_clock(setup: Setup, cl
 
     clock.now += WARM_HOLD_S
     assert registry.unload_if_idle(3600) is False
-    # Loaded and in use: a warm-up is a no-op and does not extend the idle clock either.
+    # Loaded: a warm-up holds the model for its recording, and does not start the idle clock again.
     assert registry.warm_up("whisperx-local", EngineOptions()) is False
     clock.now += 3600 - WARM_HOLD_S
     assert registry.unload_if_idle(3600) is True
+
+
+def test_a_short_dictation_ends_the_hold_of_its_recording(setup: Setup, clock: Clock):
+    config, registry, _ = setup
+    registry.warm_up("whisperx-local", EngineOptions())
+    ask(config, registry, clip(1))
+
+    clock.now += 60
+    assert registry.unload_if_idle(60) is True, "the operator's idle time applies again"
 
 
 def test_a_warm_up_in_progress_holds_the_idle_unload_and_the_recycle(setup: Setup):
@@ -259,6 +288,16 @@ def test_a_failed_warm_up_leaves_the_registry_free(setup: Setup, clock: Clock):
     assert ask(config, registry, clip(1))["ok"] is True
     clock.now += WARM_HOLD_S
     assert registry.unload_if_idle(3600) is False
+
+
+def test_a_failed_warm_up_does_not_recycle_the_worker_under_its_dictation(setup: Setup, clock: Clock):
+    _, registry, engine = setup
+    engine.error = EngineError("out_of_memory", "no VRAM")
+    with pytest.raises(EngineError):
+        registry.warm_up("whisperx-local", EngineOptions())
+    assert registry.unload_if_idle(0) is False
+    clock.now += WARM_HOLD_S
+    assert registry.unload_if_idle(3600) is True
 
 
 def warm(registry: EngineRegistry, **options: Any) -> dict:

@@ -322,4 +322,4 @@ def test_the_idle_unload_and_the_lost_gpu_end_the_process_as_a_recycle(tmp_path:
 def test_the_shutdown_waits_for_a_dictation_as_long_as_the_server_does():
     from eclume_engines import rpc  # noqa: PLC0415
 
-    assert worker.DICTATION_DRAIN_S == 120.0 < rpc.CLAIM_TTL_S
+    assert worker.DICTATION_DRAIN_S == 300.0 < rpc.CLAIM_TTL_S

@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 CONFIG = WorkerConfig.from_env()
 IDLE_CHECK_SECONDS = 30.0
 # How long the shutdown waits for the dictation in flight: as long as the server waits for its text.
-DICTATION_DRAIN_S = 120.0
+DICTATION_DRAIN_S = 300.0
 
 
 def _rss_mb() -> float:

@@ -7,7 +7,7 @@ ffmpeg input as a meeting's and deleted before the reply. Nothing goes to the bu
 and the log carries no text.
 
 When a recording starts, the server publishes on `eclume:gpu:dictation:warm-up` the ASR options
-alone, and the worker loads the model while the person speaks. One that found the worker restarting
+alone, and the worker loads the model, or keeps the one it has, while the person speaks. One that found the worker restarting
 waits in `eclume:gpu:dictation:warm-up:pending` for the new process.
 """
 
@@ -42,9 +42,9 @@ CHANNEL = "eclume:gpu:dictation"
 WARM_UP_CHANNEL = "eclume:gpu:dictation:warm-up"
 PENDING_WARM_UP_KEY = "eclume:gpu:dictation:warm-up:pending"
 AUDIO_TOO_LONG = "audio_too_long"
-MAX_CLIP_S = 120
-# A recorder closes the last frame a little after the ceiling.
-_TOLERANCE_S = 0.5
+MAX_CLIP_S = 300
+# The clients stop at the ceiling, and what the microphone had already delivered comes after it.
+TOLERANCE_S = 5.0
 CONVERT_TIMEOUT_S = 30.0
 MEMORY_DIR = Path("/dev/shm")  # noqa: S108 — tmpfs: the clip never reaches the disk
 
@@ -54,7 +54,16 @@ def _convert(source: Path, target: Path) -> float:
     try:
         fmt = demuxer(source)
         command = ["ffmpeg", "-hide_banner", "-nostdin", "-protocol_whitelist", "file", "-f", fmt]
-        command += ["-i", f"file:{source}", "-t", str(MAX_CLIP_S + 1), "-ac", "1", "-ar", str(SAMPLE_RATE)]
+        command += [
+            "-i",
+            f"file:{source}",
+            "-t",
+            str(MAX_CLIP_S + TOLERANCE_S + 1),
+            "-ac",
+            "1",
+            "-ar",
+            str(SAMPLE_RATE),
+        ]
         command += ["-c:a", "pcm_s16le", str(target)]
         subprocess.run(command, capture_output=True, check=True, timeout=CONVERT_TIMEOUT_S)
         with wave.open(str(target)) as audio:
@@ -92,7 +101,7 @@ def _transcribe(
         source.write_bytes(audio)
         wav = workdir / "clip.wav"
         duration_s = _convert(source, wav)
-        if duration_s > MAX_CLIP_S + _TOLERANCE_S:
+        if duration_s > MAX_CLIP_S + TOLERANCE_S:
             raise JobFailedError(AUDIO_TOO_LONG, f"the clip passes {MAX_CLIP_S} s")
         text, language = registry.dictate(name, wav, engine_options, base_url=options.get("endpoint_url"))
     finally:
