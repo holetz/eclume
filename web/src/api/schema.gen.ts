@@ -2340,9 +2340,9 @@ export interface paths {
         /**
          * Load the dictation model ahead of the clip
          * @description Since 2.40.0. A client calls it when a recording starts, so the model loads while the person
-         *     speaks. It has no body, answers at once with the state of the model at that moment and does
-         *     nothing when the model is loaded. It is optional: a dictation without it, or after a failed
-         *     one, loads the model itself and answers the same, only later.
+         *     speaks, or stays if it is loaded. It has no body and answers at once with the state of the
+         *     model at that moment. It is optional: a dictation without it, or after a failed one, loads
+         *     the model itself and answers the same, only later.
          *
          *     Limits: the per-minute dictation number, counted apart from the dictations (429
          *     `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. A model
@@ -2368,13 +2368,14 @@ export interface paths {
         /**
          * Transcribe a short clip and answer with the text
          * @description Since 2.32.0. The body is the audio itself (WAV, Ogg, WebM, MP4, MP3, AAC or FLAC), at most
-         *     4 MiB and 120 s. The server answers synchronously, without creating a recording, and does not
-         *     wait behind meeting jobs. Since 2.40.0 it waits up to 120 s for a model that is still loading
-         *     (45 s before), so a client's own timeout must be longer. It uses the account's transcription
-         *     language (`/me/transcription`, then the server default; `auto` detects) and vocabulary. With
-         *     `template_id`, the text is also rewritten by that template; if only the rewrite fails, the
-         *     answer is still 200, with the raw text and `rewrite_error`. Neither the audio nor the text is
-         *     stored.
+         *     10 MiB and 300 s (4 MiB and 120 s before 2.40.0). The server answers synchronously, without
+         *     creating a recording, and does not wait behind meeting jobs. Since 2.40.0 it waits up to 300 s
+         *     for the text, a model that is still loading included (45 s before), and up to 240 s more for
+         *     the rewrite of a long text with `template_id`, so a client's own timeout must be longer. It
+         *     uses the account's transcription language (`/me/transcription`, then the server default;
+         *     `auto` detects) and vocabulary. With `template_id`, the text is also rewritten by that
+         *     template; if only the rewrite fails, the answer is still 200, with the raw text and
+         *     `rewrite_error`. Neither the audio nor the text is stored.
          *
          *     Limits: a per-account number of requests per minute (429 `rate_limited`); an account out of
          *     its 24 h GPU minutes gets 403 `quota_exceeded` (dictation does not add to them); with

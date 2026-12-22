@@ -41,7 +41,7 @@ const codes = {
   action_not_proposed: 'The agent did not propose this action.',
   action_expired: 'This action expired. Ask the agent again.',
   action_cancelled: 'This action was cancelled.',
-  audio_too_long: 'The clip is longer than dictation accepts (120 seconds).',
+  audio_too_long: 'The clip is longer than dictation accepts (5 minutes).',
   dictation_unavailable: 'Dictation is unavailable right now. Try again in a moment.',
   rewrite_unavailable: 'The rewrite is unavailable. Ask the administration to set up its provider.',
   rewrite_failed: 'The rewrite failed. Try again.',

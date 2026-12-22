@@ -164,7 +164,8 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   ([dictation.md](dictation.md)). All additive. Minor.
 - **Dictation warm-up (2.40.0, `dictation`):** `POST /dictation/warm-up` (no body, 202 with
   `DictationWarmUp`, scope `recordings:write`) loads the model when a recording starts
-  ([dictation.md](dictation.md) §The model that is not loaded). Additive. Minor.
+  ([dictation.md](dictation.md) §The model that is not loaded), and `POST /dictation/transcriptions`
+  takes up to 10 MiB and 300 s (4 MiB and 120 s before). Additive. Minor.
 - **Split a segment (2.37.0, `transcripts`):** `POST /transcripts/{id}/segments/{segment_id}/split`
   (`splitSegment`, `transcripts:write`) takes a `SegmentSplit` (`base_revision`, the `revision` the
   client read; `at_word`, the index in the segment's `words` of the second part's first word; and
@@ -268,9 +269,10 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
 - **Body ceiling** (2.14.0): **413** `payload_too_large` on any operation with a body, with
   `limit` (bytes), refused by `Content-Length` before reading or counted as it arrives when the
   header is missing. Ceilings: 64 KiB on the public credential routes (`/auth/*`, `/admin/auth/*`,
-  `/devices/*`), the part's bytes on the part `PUT` and 1 MiB on the rest of the API and on `/mcp`.
-  The edge Caddy refuses above 9 MiB (without problem+json, because it only fires above the app's
-  largest ceiling).
+  `/devices/*`), the part's bytes on the part `PUT`, 10 MiB on the dictation clip
+  (`/dictation/transcriptions`, 4 MiB before 2.40.0) and 1 MiB on the rest of the API and on `/mcp`.
+  The edge Caddy refuses above 9 MiB, and above 11 MiB on the dictation clip (without problem+json,
+  because it only fires above the app's ceiling).
 - **Pagination** by opaque cursor: `?cursor=&limit=` (1–200), response `{items, next_cursor}`,
   `next_cursor: null` on the last page. Incremental listing by `?since=` compares
   `updated_at >= since` (inclusive) and the client deduplicates by `id` + `revision`. Since 2.8.0, a
