@@ -10,6 +10,20 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Dictating into OpenCode no longer ends in "The eclume server took too long to answer" with nothing
+  sent: OpenCode dropped the recording when it arrived before the eclume app had started, so the
+  plugin now offers it again until OpenCode takes it. If OpenCode does not take it within 5 s, the
+  dictation ends and says so. After the update, OpenCode asks you to approve the plugin again
+  (spec 773).
+- Cancelling a dictation in OpenCode no longer interrupts the next one you start (spec 773).
+
+## [0.11.1] - 2026-12-21
+
+### Corrigido
+
+- Dictating into OpenCode works: the app no longer waits for OpenCode to close the audio stream,
+  which it never did, so every dictation used to hang on "Transcribing…" and never reached the
+  server. The app now reads the recording up to the length its WAV header declares.
 - The OpenCode dictation never stays stuck on "Transcribing…" any more: the plugin gives up on a
   microphone that does not stop within 5 s or an answer that does not come within 75 s, and a click
   on "Transcribing…" (or "eclume: Cancel dictation") cancels. A clip under 0.3 s is refused with

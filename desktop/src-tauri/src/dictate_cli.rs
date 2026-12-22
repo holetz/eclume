@@ -72,14 +72,30 @@ impl Failure {
     }
 }
 
-/// Reads the whole clip, refusing above [`MAX_AUDIO_BYTES`] (`audio_too_large`) and an empty one
-/// (`empty_audio`) before anything reaches the network.
-fn read_clip(reader: impl Read) -> Result<Vec<u8>, Failure> {
+/// The RIFF header's first 12 bytes: `RIFF`, the size of what follows, `WAVE`.
+const RIFF_HEADER_BYTES: usize = 12;
+
+/// Reads the clip, refusing above [`MAX_AUDIO_BYTES`] (`audio_too_large`) and an empty one
+/// (`empty_audio`) before anything reaches the network. A RIFF/WAVE clip is read up to the length
+/// its header declares and no further, so it does not depend on the caller closing stdin. OpenCode
+/// closes it once it takes the clip, but drops a `WriteBytes` made before this process has started:
+/// the plugin repeats it (`desktop/opencode-plugin/init.js`). Anything else is read to EOF.
+fn read_clip(mut reader: impl Read) -> Result<Vec<u8>, Failure> {
+    let unreadable = |_| Failure::new("stdin_unreadable");
     let mut audio = Vec::new();
-    reader
-        .take(MAX_AUDIO_BYTES as u64 + 1)
+    (&mut reader)
+        .take(RIFF_HEADER_BYTES as u64)
         .read_to_end(&mut audio)
-        .map_err(|_| Failure::new("stdin_unreadable"))?;
+        .map_err(unreadable)?;
+    let limit = match riff_length(&audio) {
+        Some(length) if length > MAX_AUDIO_BYTES => return Err(Failure::new("audio_too_large")),
+        Some(length) => length,
+        None => MAX_AUDIO_BYTES + 1,
+    };
+    reader
+        .take(limit.saturating_sub(audio.len()) as u64)
+        .read_to_end(&mut audio)
+        .map_err(unreadable)?;
     if audio.len() > MAX_AUDIO_BYTES {
         return Err(Failure::new("audio_too_large"));
     }
@@ -87,6 +103,16 @@ fn read_clip(reader: impl Read) -> Result<Vec<u8>, Failure> {
         return Err(Failure::new("empty_audio"));
     }
     Ok(audio)
+}
+
+/// The whole length a RIFF/WAVE header declares (its size field plus the 8 bytes before it), or
+/// `None` when `header` is not one.
+fn riff_length(header: &[u8]) -> Option<usize> {
+    if header.len() < RIFF_HEADER_BYTES || &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+        return None;
+    }
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    usize::try_from(size).ok()?.checked_add(8)
 }
 
 /// The OS config dir Tauri resolves for the app (`app_config_dir`): `$XDG_CONFIG_HOME` or
@@ -307,6 +333,83 @@ mod tests {
         let at = vec![1u8; MAX_AUDIO_BYTES];
         assert_eq!(read_clip(at.as_slice()).unwrap().len(), MAX_AUDIO_BYTES);
         assert_eq!(read_clip(&[][..]).unwrap_err().code, "empty_audio");
+    }
+
+    /// A WAV of `data` bytes of samples, as the plugin's capture writes it.
+    fn wav(data: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(44 + data);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((36 + data) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&[1, 0, 1, 0]);
+        bytes.extend_from_slice(&16_000u32.to_le_bytes());
+        bytes.extend_from_slice(&32_000u32.to_le_bytes());
+        bytes.extend_from_slice(&[2, 0, 16, 0]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data as u32).to_le_bytes());
+        bytes.resize(44 + data, 7);
+        bytes
+    }
+
+    /// A stdin its caller never closes: the clip, then a pipe that never ends. Reading past the
+    /// clip fails the test instead of blocking it.
+    struct OpenStdin {
+        clip: io::Cursor<Vec<u8>>,
+    }
+
+    impl Read for OpenStdin {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.clip.read(buf)? {
+                0 => panic!("read past the clip: this would block on an open stdin"),
+                n => Ok(n),
+            }
+        }
+    }
+
+    #[test]
+    fn a_wav_is_read_up_to_its_header_length_without_waiting_for_eof() {
+        let clip = wav(96_000);
+        let read = read_clip(OpenStdin {
+            clip: io::Cursor::new(clip.clone()),
+        })
+        .unwrap();
+        assert_eq!(read, clip);
+        // A short one too: the header is read in pieces when the pipe hands it over that way.
+        let tiny = wav(2);
+        assert_eq!(
+            read_clip(OpenStdin {
+                clip: io::Cursor::new(tiny.clone())
+            })
+            .unwrap(),
+            tiny
+        );
+    }
+
+    #[test]
+    fn a_wav_header_over_four_mib_is_refused_before_its_body() {
+        let mut header = wav(0);
+        header[4..8].copy_from_slice(&(MAX_AUDIO_BYTES as u32).to_le_bytes());
+        assert_eq!(
+            read_clip(OpenStdin {
+                clip: io::Cursor::new(header[..12].to_vec())
+            })
+            .unwrap_err()
+            .code,
+            "audio_too_large"
+        );
+    }
+
+    #[test]
+    fn a_truncated_wav_and_other_audio_are_read_to_eof() {
+        let mut short = wav(1_000);
+        short.truncate(500);
+        assert_eq!(read_clip(short.as_slice()).unwrap(), short);
+        let other = b"OggS not a wav".to_vec();
+        assert_eq!(read_clip(other.as_slice()).unwrap(), other);
+        assert_eq!(riff_length(&wav(10)), Some(54));
+        assert_eq!(riff_length(b"RIFF\0\0\0\0AVI "), None);
+        assert_eq!(riff_length(b"RIFF"), None);
     }
 
     #[test]
