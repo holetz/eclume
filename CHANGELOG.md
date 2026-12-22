@@ -10,6 +10,25 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Added
+
+- Dictation warm-up: a client can ask for the model when a recording starts, so it loads while the
+  person speaks (`POST /dictation/warm-up`). A model loaded this way and not used is given back after
+  3 minutes, so nobody holds the GPU without dictating (contract 2.40.0, spec 774).
+
+### Fixed
+
+- The first dictation after a pause no longer fails while the GPU worker loads the model or restarts:
+  the server waits up to 120 s for it. A worker that is down still fails at once (spec 774).
+
+### For those who host
+
+- `ECLUME_DICTATION_ASR_TIMEOUT_S` defaults to 120 (it was 45). An environment that sets it keeps its
+  own value and, if lower, the old failure. A reverse proxy of your own must wait longer than that for
+  `/api/v1/dictation/*`. No migration, no new variable and no new Redis grant (spec 774).
+- Contract 2.40.0. Apps from before it keep dictating as before, with their own shorter limits: the
+  desktop app gives up at 110 s and its OpenCode plugin at 70 s, until they are updated (spec 774).
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

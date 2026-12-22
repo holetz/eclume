@@ -16,6 +16,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   dictation ends and says so. After the update, OpenCode asks you to approve the plugin again
   (spec 773).
 - Cancelling a dictation in OpenCode no longer interrupts the next one you start (spec 773).
+- The first dictation after a pause no longer fails while the server loads its transcription model: the
+  model starts loading when you start to speak, in the app and in OpenCode, and the dictation waits
+  for what is left. While it waits, you read "Loading the model…". It needs a server with contract
+  2.40.0; with an older one, dictation works as before (spec 774).
 
 ## [0.11.1] - 2026-12-21
 
