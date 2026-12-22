@@ -301,7 +301,8 @@ app's pinned transport.
 - **Files.** `plugin.toml` (id `eclume-dictation`, `contract = "1.22"` — `Process.WriteBytes`; the
   audio capture is 1.15 and `Composer.InsertText` 1.14 — and `capabilities = ["microphone",
   "process"]`), `init.js` (the window half), `lib/dictation.js` (the pure logic: the binary's
-  arguments, reading its answer, the 120 s ceiling and the toggle/hold state machine, proved by
+  arguments, handing it the clip, reading its answer, the 120 s ceiling and the toggle/cancel state
+  machine, proved by
   `node --test desktop/opencode-plugin/tests/` in the `desktop` pillar) and `config.js`, which
   exports `{ binary }`: the development copy names `eclume-desktop` on `PATH`.
 - **Installation.** At startup, beside `gnome_extension::enable_in_background()`, the app runs
