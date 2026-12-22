@@ -563,10 +563,10 @@ moves down; below 56rem, the fields too):
   goes back with "Gravação excluída.".
 - **A press counts for the button pressed** (`steadyPress`, `app/steadyPress.ts`, the `onMouseDown` of the page's
   root): the audio notice, the markers and the transcript come in above buttons already on screen. When one of
-  them moves a button between the press and the release, the browser gives the `click` to the common ancestor and
-  the button does nothing, in silence. `steadyPress` then clicks the button, only if the release is where the button was
-  when pressed: sliding off still gives up, and a release on the button stays with the browser. The smoke forces
-  that order in the three engines, with the audio failing while "Copiar com título" is held.
+  them moves or covers a button between the press and the release, the browser gives the `click` to the common
+  ancestor and the button does nothing, in silence. `steadyPress` then clicks the button, only if the release is where
+  the button was when pressed: sliding off still gives up, and a release on the button stays with the browser. The
+  smoke forces that order in the three engines, with the audio failing while "Copiar com título" is held.
 - **Pipeline** (`Pipeline.tsx`, labels in `steps.ts` through the vocabulary): the seven steps in the
   `ol.pipeline`, each with its state in words when it is not completed ("Resumo · pulada"), the
   "Motivos das etapas" list under the bar with the reason of each skipped, waiting or failed step, the worker's progress with the
