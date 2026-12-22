@@ -10,6 +10,14 @@ async function openIndicator(page: Page) {
   await expect(page.locator('#indicator-meter .dictation-indicator-bar')).toHaveCount(12)
 }
 
+/** Opens the indicator with the page's clock stopped: only `runFor` moves it, however slow the machine is. */
+async function openIndicatorWithStoppedClock(page: Page) {
+  const now = Date.now()
+  await page.clock.install({ time: now - 60_000 })
+  await openIndicator(page)
+  await page.clock.pauseAt(now)
+}
+
 const emit = (page: Page, event: string, payload: unknown) =>
   page.evaluate(([name, body]) => (window as any).__mock.emit(name, body), [event, payload] as const)
 
@@ -95,8 +103,7 @@ test('the ✕ cancels the dictation without hiding before the result', async ({ 
 
 test('each result is shown and the indicator hides after its linger', async ({ open }) => {
   const page = await open()
-  await page.clock.install()
-  await openIndicator(page)
+  await openIndicatorWithStoppedClock(page)
   const root = page.locator('#indicator')
   const cases: [string, object, string, RegExp, number][] = [
     ['pasted', {}, 'pasted', /Colado|Pasted/, 1500],
@@ -125,8 +132,7 @@ test('each result is shown and the indicator hides after its linger', async ({ o
 
 test('a new dictation during the linger keeps the indicator', async ({ open }) => {
   const page = await open()
-  await page.clock.install()
-  await openIndicator(page)
+  await openIndicatorWithStoppedClock(page)
   await emit(page, 'dictation-outcome', outcome('copied'))
   await emit(page, 'dictation-changed', idle)
   await expect(page.locator('#indicator')).toHaveAttribute('data-state', 'copied')
@@ -140,8 +146,7 @@ const retries = async (page: Page) => (await calls(page)).filter((c) => c.comman
 
 test('a failure that kept its clip offers "Tentar de novo" and sends it again', async ({ open }) => {
   const page = await open()
-  await page.clock.install()
-  await openIndicator(page)
+  await openIndicatorWithStoppedClock(page)
   const action = page.locator('#indicator-action')
   await emit(page, 'dictation-changed', { ...recording, stage: 'listening', listening_since_ms: Date.now() })
   await expect(action).toBeHidden()
@@ -172,8 +177,7 @@ test('a failure without a kept clip has no retry button', async ({ open }) => {
 
 test('a cancel that kept its clip offers "Desfazer" for about 5 s', async ({ open }) => {
   const page = await open()
-  await page.clock.install()
-  await openIndicator(page)
+  await openIndicatorWithStoppedClock(page)
   await emit(page, 'dictation-changed', { ...recording, stage: 'listening', listening_since_ms: Date.now() })
   await emit(page, 'dictation-outcome', outcome('cancelled', { retry: true }))
   await emit(page, 'dictation-changed', idle)
