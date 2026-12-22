@@ -280,6 +280,8 @@ def test_refuses_what_is_not_a_short_clip(api: Api, client: TestClient):
 
 def test_a_clip_above_the_default_body_ceiling_is_accepted(api: Api, services: Services):
     gpu = Gpu()
+    # Five minutes of 16 kHz mono 16-bit WAV, with a little to spare.
+    assert DICTATION_AUDIO_LIMIT > 44 + 300 * 32_000
     clip = b"x" * DICTATION_AUDIO_LIMIT
     with listening(services.settings, gpu=gpu):
         assert api.post(TRANSCRIPTIONS, content=clip, headers=WAV).status_code == 200
@@ -430,18 +432,24 @@ def test_a_failed_dictation_does_not_pay_for_a_warm_up(api: Api, services: Servi
         assert len(_settled(gpu.warmed, 1)) == 1
 
 
-def test_a_warm_up_of_a_loaded_model_or_of_an_engine_without_one_does_nothing(
-    api: Api, services: Services, keys: redis_sync.Redis
-):
+def test_a_warm_up_of_an_engine_without_a_model_does_nothing(api: Api, services: Services, keys: redis_sync.Redis):
     gpu = Gpu()
     with listening(services.settings, gpu=gpu):
-        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"models": json.dumps([ASR])})
+        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"engine": "cpu"})
         assert _warm_up(api) == "ready"
         keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"models": json.dumps([ASR | {"kind": "alignment"}])})
         assert _warm_up(api) == "loading"
-        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"engine": "cpu"})
-        assert _warm_up(api) == "ready"
         assert len(_settled(gpu.warmed, 1)) == 1
+
+
+def test_a_warm_up_of_a_loaded_model_asks_the_worker_to_keep_it_once(
+    api: Api, services: Services, keys: redis_sync.Redis
+):
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"models": json.dumps([ASR])})
+    gpu = Gpu()
+    with listening(services.settings, gpu=gpu):
+        assert [_warm_up(api), _warm_up(api)] == ["ready", "ready"]
+        assert len(_settled(gpu.warmed, 1)) == 1, "no dictation followed the first one"
 
 
 def test_a_warm_up_without_a_worker_says_so_and_waits_for_nothing(api: Api, keys: redis_sync.Redis):
@@ -515,6 +523,34 @@ def test_a_worker_that_dies_with_the_clip_fails_before_the_whole_wait(
     keys.delete(GPU_HEALTH_KEY)
     request.join(10)
     assert [(a.status_code, a.json()["code"]) for a in answers] == [(503, "dictation_unavailable")]
+
+
+def test_a_worker_that_died_with_the_clip_and_is_back_fails_at_once(
+    api: Api, services: Services, keys: redis_sync.Redis, monkeypatch: pytest.MonkeyPatch
+):
+    """Its heartbeat never expired, so only the new process can say that it does not have the clip."""
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.2)
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    dead = keys.pubsub()
+    dead.subscribe(dictation.ASR_CHANNEL)
+    assert dead.get_message(timeout=5)["type"] == "subscribe"
+    answers: list[Any] = []
+    request = threading.Thread(
+        target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
+    )
+    request.start()
+    time.sleep(0.5)
+    dead.close()
+    with listening(services.settings, gpu=Gpu()):
+        request.join(5)
+    assert [(a.status_code, a.json()["code"]) for a in answers] == [(503, "dictation_unavailable")]
+
+
+@pytest.mark.parametrize(
+    ("setting", "characters", "wait"), [(60, 2_400, 60), (60, 7_500, 187.5), (60, 20_000, 240), (400, 20_000, 400)]
+)
+def test_a_long_text_gets_longer_to_be_rewritten(setting: float, characters: int, wait: float):
+    assert dictation.rewrite_wait(setting, "x" * characters) == wait
 
 
 def test_the_agent_worker_answers_rewrites_while_it_runs(services: Services):

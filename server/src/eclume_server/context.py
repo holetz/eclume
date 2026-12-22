@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 # At runtime: FastAPI resolves the annotation of `get_ctx` to inject the request.
@@ -16,6 +17,11 @@ if TYPE_CHECKING:
     from eclume_server.storage import Storage
 
 
+# Dictation clips on their way to Redis together. One takes up to 10 MiB of its memory, twice for a
+# moment; a dozen at once passed its `maxmemory`, and it refused the writes of the job queue.
+CLIPS_AT_ONCE = 2
+
+
 @dataclass
 class AppContext:
     """Configuration and clients shared by the requests."""
@@ -24,6 +30,7 @@ class AppContext:
     engine: AsyncEngine
     storage: Storage
     queue: Queue
+    sending_clips: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(CLIPS_AT_ONCE))
 
 
 def get_ctx(request: Request) -> AppContext:

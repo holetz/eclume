@@ -64,6 +64,10 @@ MAX_POSITION = 10_000
 MAX_TEMPLATES = 50
 # Rewrites the CPU worker runs together, outside the arq slots.
 REWRITE_CONCURRENCY = 4
+# A slow local model writes about this many characters a second: past 2,400 of them the setting's 60 s are
+# short, and five minutes of speech are 5,000 to 7,500. The ceiling is below the clients' own limit.
+REWRITE_CHARS_PER_S = 40
+REWRITE_MAX_S = 240.0
 # The worker gives up a little before the API stops waiting, so the failure arrives with its code.
 REPLY_MARGIN_S = 2.0
 # How long a stopping worker waits for the rewrites in flight.
@@ -157,7 +161,7 @@ def _asr_problem(error_code: str | None) -> ApiProblemError:
     if error_code == "audio_decode_failed":
         return unsupported_media_type("The audio does not open.")
     if error_code == "audio_too_long":
-        return ApiProblemError(422, "audio_too_long", "The clip is longer than 120 seconds.")
+        return ApiProblemError(422, "audio_too_long", "The clip is longer than 5 minutes.")
     return _dictation_unavailable()
 
 
@@ -192,7 +196,8 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
     """Ask the GPU worker for the text of the clip: its reply `{text, language, duration_ms}`.
 
     The wait covers a model that is loading and a worker that is restarting; one that is down fails at
-    once, and one that dies with the request, once its heartbeat expires.
+    once, and one that dies with the request, once its heartbeat expires or its next process says it does
+    not have the clip.
     """
     options = await asr_options(ctx, owner_id)
     redis = ctx.queue.pool
@@ -205,6 +210,7 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
             timeout=ctx.settings.dictation_asr_timeout_s,
             returning=functools.partial(_exists, redis, RESTARTING_KEY),
             alive=functools.partial(_exists, redis, GPU_HEALTH_KEY),
+            sending=ctx.sending_clips,
         )
     except (rpc.NoListenerError, rpc.ReplyTimeoutError) as exc:
         log.warning("dictation unavailable: %s", exc)
@@ -224,10 +230,10 @@ def _unused_warm_up_key(owner_id: UUID) -> str:
 
 
 async def warm_up(ctx: AppContext, owner_id: UUID) -> Literal["ready", "loading", "unavailable"]:
-    """Have the GPU worker load the model for the clip being recorded; return the model's state now.
+    """Have the GPU worker load the model for the clip being recorded, or keep it; return its state now.
 
     Refuses an account out of its GPU minutes, as the dictation would. An account whose last warm-up no
-    dictation followed is answered without another load, so it cannot keep the GPU busy.
+    dictation followed is answered without passing this one on, so it cannot keep the GPU busy.
     """
     options = await asr_options(ctx, owner_id, vocabulary=False)
     redis = ctx.queue.pool
@@ -236,11 +242,10 @@ async def warm_up(ctx: AppContext, owner_id: UUID) -> Literal["ready", "loading"
         return "unavailable"
     if options["engine"] != MODEL_ENGINE or (beat is not None and beat.get("engine") != MODEL_ENGINE):
         return "ready"
-    if any(model["kind"] == "asr" for model in models_json(beat)):
-        return "ready"
     if await redis.set(_unused_warm_up_key(owner_id), 1, nx=True, ex=UNUSED_WARM_UP_S):
+        # Also with the model loaded: idle now, it would be unloaded while the person speaks.
         await _pass_on_warm_up(redis, options)
-    return "loading"
+    return "ready" if any(model["kind"] == "asr" for model in models_json(beat)) else "loading"
 
 
 async def _pass_on_warm_up(redis: ArqRedis, options: dict[str, Any]) -> None:
@@ -254,6 +259,11 @@ async def _pass_on_warm_up(redis: ArqRedis, options: dict[str, Any]) -> None:
         await redis.delete(PENDING_WARM_UP_KEY)
 
 
+def rewrite_wait(setting: float, text: str) -> float:
+    """How long to wait for the rewrite of `text`: the setting, or more for a long one."""
+    return max(setting, min(len(text) / REWRITE_CHARS_PER_S, REWRITE_MAX_S))
+
+
 async def rewrite(ctx: AppContext, owner_id: UUID, instruction: str, text: str) -> str:
     """Rewrite `text` by the instruction, counting one agent request (refunded when it fails)."""
     redis = ctx.queue.pool
@@ -263,7 +273,7 @@ async def rewrite(ctx: AppContext, owner_id: UUID, instruction: str, text: str) 
         quota = await agent_limit(conn, owner_id)
     async with refunding(redis, owner_id) as charge:
         charge.token = await take_agent_request(redis, owner_id, quota)  # never inside the transaction
-        wait = ctx.settings.dictation_rewrite_timeout_s
+        wait = rewrite_wait(ctx.settings.dictation_rewrite_timeout_s, text)
         header = {"instruction": instruction, "timeout_s": max(wait - REPLY_MARGIN_S, wait / 2)}
         try:
             reply = await rpc.call(redis, REWRITE_CHANNEL, header, text.encode(), timeout=wait)

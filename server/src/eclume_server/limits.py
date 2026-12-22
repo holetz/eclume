@@ -17,9 +17,10 @@ _PART_PATH = re.compile(r"/api/v1/uploads/[^/]+/parts/[^/]+")
 # The Agent attachment: the file ceiling (`agent_files.MAX_INPUT_BYTES`) plus the multipart envelope.
 _AGENT_FILE_PATH = re.compile(r"/api/v1/agent/sessions/[^/]+/files")
 AGENT_FILE_LIMIT = 10 * 1024 * 1024 + 64 * 1024
-# The dictation clip, sent as the body.
+# The dictation clip, sent as the body: 300 s of 16 kHz mono 16-bit WAV are 9.6 MB. The edge's own ceiling
+# on this route is above it (`request_body` in deploy/docker-compose.prod.yml).
 _DICTATION_PATH = "/api/v1/dictation/transcriptions"
-DICTATION_AUDIO_LIMIT = 4 * 1024 * 1024
+DICTATION_AUDIO_LIMIT = 10 * 1024 * 1024
 
 
 class _BodyTooLargeError(Exception):
@@ -30,8 +31,9 @@ class BodyLimitMiddleware:
     """Refuse with 413 `payload_too_large` a body above the route's ceiling.
 
     Public credentials accept 64 KiB, the upload part up to `part_size` (the route checks the exact
-    size), the dictation clip 4 MiB and the rest 1 MiB. Refuses by `Content-Length` without reading and, without the header,
-    counts the received bytes: past the ceiling, discards what the app would answer and returns 413.
+    size), the dictation clip 10 MiB and the rest 1 MiB. Refuses by `Content-Length` without reading and,
+    without the header, counts the received bytes: past the ceiling, discards what the app would answer and
+    returns 413.
     """
 
     def __init__(self, app: ASGIApp, *, part_size: int) -> None:
