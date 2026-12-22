@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-22
+
 ### Corrigido
 
 - Dictating into OpenCode no longer ends in "The eclume server took too long to answer" with nothing
