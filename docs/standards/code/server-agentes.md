@@ -340,7 +340,8 @@ registry.
   `BodyLimitMiddleware` gives the attachment path 10 MB + 64 KB), 5 per question and 20 per conversation. The
   type comes from the extension and is checked against the content (415 `unsupported_media_type`); the extracted
   text is cut at 200 thousand characters. A PDF without a text layer comes in with empty text and the screen
-  warns "sem texto legível" (no readable text).
+  warns "sem texto legível" (no readable text). A PDF that `pypdf` cannot read, or that crosses one of its
+  limits (a crafted CMap, for example), is refused with the same 415.
 - **Tool registry** (`agents/agent_tools.py`): each `AgentTool` declares the action name, the
   usage line in the `system`, the validation, the execution `run(env, action, budget, state)`, the
   availability by credential (`available(Capabilities)`) and the nature: `read` queries,

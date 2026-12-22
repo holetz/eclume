@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import zipfile
+import zlib
 from io import BytesIO
 from uuid import UUID
 
 import pytest
 from docx import Document
+from pypdf import PdfWriter
+from pypdf.errors import LimitReachedError
 
 from eclume_server.agent_files import (
     MAX_TEXT_CHARS,
@@ -20,9 +23,10 @@ from eclume_server.agent_files import (
 )
 
 
-def _pdf(text: str) -> bytes:
-    """A minimal one-page PDF with `text` in Helvetica (ASCII)."""
-    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+def _pdf(text: str, to_unicode: bytes = b"") -> bytes:
+    """A minimal one-page PDF with `text` in Helvetica (WinAnsi), with a /ToUnicode CMap when given."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("cp1252")
+    cmap = zlib.compress(to_unicode)
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -31,7 +35,9 @@ def _pdf(text: str) -> bytes:
             b"/Resources << /Font << /F1 5 0 R >> >> >>"
         ),
         b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding"
+        + (b" /ToUnicode 6 0 R >>" if to_unicode else b" >>"),
+        b"<< /Filter /FlateDecode /Length " + str(len(cmap)).encode() + b" >>\nstream\n" + cmap + b"\nendstream",
     ]
     out = BytesIO()
     out.write(b"%PDF-1.4\n")
@@ -75,6 +81,31 @@ def test_pdf_extracts_the_page_text():
     extracted = extract_text("ata.pdf", _pdf("Prazo combinado: sexta"))
     assert "Prazo combinado: sexta" in extracted.text
     assert extracted.media_type == "application/pdf"
+
+
+def test_pdf_keeps_the_accents():
+    assert extract_text("ata.pdf", _pdf("Ação não é exceção")).text == "Ação não é exceção"
+    cmap = b"2 beginbfchar\n<41> <00C7>\n<42> <00E3>\nendbfchar\n"
+    assert extract_text("ata.pdf", _pdf("AB", cmap)).text == "Çã"
+
+
+def test_encrypted_pdf_is_refused():
+    writer = PdfWriter(clone_from=BytesIO(_pdf("segredo")))
+    writer.encrypt("senha", algorithm="AES-256")
+    buffer = BytesIO()
+    writer.write(buffer)
+    with pytest.raises(FileRejectedError, match="password-protected"):
+        extract_text("ata.pdf", buffer.getvalue())
+
+
+def test_pdf_with_an_oversized_cmap_is_refused():
+    # CVE-2026-150312: a few KB that expand to 300 thousand CMap entries (1.2 MB), three times pypdf's limit.
+    cmap = b"1 beginbfrange\n<0000> <ffff> [" + b"<41>" * 300_000 + b"]\nendbfrange\n"
+    data = _pdf("AAA", cmap)
+    assert len(data) < 10_000
+    with pytest.raises(FileRejectedError) as refusal:
+        extract_text("ata.pdf", data)
+    assert isinstance(refusal.value.__cause__, LimitReachedError)
 
 
 def test_docx_extracts_paragraphs_and_tables():
