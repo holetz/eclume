@@ -21,3 +21,5 @@ PYSEC-2026-2290 2026-12-31 transformers CVE-2026-5241/GHSA-fgcw-684q-jj6r: Light
 PYSEC-2026-3929 2026-12-31 transformers CVE-2026-9856/GHSA-xrqw-3rrv-vx5w: save_pretrained, the worker saves no models; pinned by whisperx (hub<1.0)
 PYSEC-2026-4174 2026-12-31 transformers CVE-2026-80047/GHSA-x9r9-c232-4q39: custom_generate, alignment is CTC without generate; no fix
 PYSEC-2026-3740 2026-12-31 nltk CVE-2026-81726/GHSA-8mgp-746c-j5xp: artifact APIs; only the punkt_tab at the image's fixed path; no fix
+CVE-2026-137940 2026-12-31 pillow GHSA-rr9w-vmjp-9cg9: ImageMath divide/modulo by -1; neither eclume nor any locked dependency calls ImageMath, and the worker takes no images; no fix released (merged for 13.1.0)
+CVE-2026-145808 2026-12-31 transformers GHSA-p9cj-vqc4-6qf6: `transformers serve`; the worker runs arq, never the serve CLI, and its image lacks the fastapi, uvicorn and openai it needs; pinned by whisperx (hub<1.0)
