@@ -4,7 +4,7 @@ title: Web app structure
 description: The eclume web app (web/) talks to the API through a client generated from the contract, on the same origin and with a cookie session and double-submit CSRF; the admin panel is a separate app, with its own login, session and frame; it is organized into a shell with grouped navigation, the Ask item highlighted at the top and a help drawer, features (library timeline with the Import modal, recording centered on the summary, people, search, collections, organize, rules with the view of automatic processing, grouped my settings, help center, admin) and an upload engine without React; and it is tested with vitest over the contract fixtures and with a Playwright E2E against the Prism mock.
 resource: web/src/**, web/e2e/**, web/playwright.config.ts, web/vite.config.ts, web/package.json
 tags: [code, web, react, api, upload, testes]
-timestamp: 2026-12-12
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#10, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#36, holetz/eclume#37, holetz/eclume#38, holetz/eclume#39, holetz/eclume#72, holetz/eclume#75, holetz/eclume#76, holetz/eclume#77, holetz/eclume#78, holetz/eclume#79, holetz/eclume#86, holetz/eclume#110, holetz/eclume#111, holetz/eclume#112, holetz/eclume#113, holetz/eclume#100, holetz/eclume#114, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#115, holetz/eclume#120, holetz/eclume#121, holetz/eclume#127, holetz/eclume#144, holetz/eclume#143, holetz/eclume#142, holetz/eclume#145, holetz/eclume#153, holetz/eclume#249, holetz/eclume#469, holetz/eclume#501
@@ -561,6 +561,12 @@ moves down; below 56rem, the fields too):
   (`parseAs: 'blob'`, name from `Content-Disposition`) and shows the `Problem` in an alert; a 401 on
   export ends the session like any other call; **Excluir** asks for confirmation, removes the recording from the cache, rereads the library and
   goes back with "Gravação excluída.".
+- **A press counts for the button pressed** (`steadyPress`, `app/steadyPress.ts`, the `onMouseDown` of the page's
+  root): the audio notice, the markers and the transcript come in above buttons already on screen. When one of
+  them moves or covers a button between the press and the release, the browser gives the `click` to the common
+  ancestor and the button does nothing, in silence. `steadyPress` then clicks the button, only if the release is where
+  the button was when pressed: sliding off still gives up, and a release on the button stays with the browser. The
+  smoke forces that order in the three engines, with the audio failing while "Copiar com título" is held.
 - **Pipeline** (`Pipeline.tsx`, labels in `steps.ts` through the vocabulary): the seven steps in the
   `ol.pipeline`, each with its state in words when it is not completed ("Resumo · pulada"), the
   "Motivos das etapas" list under the bar with the reason of each skipped, waiting or failed step, the worker's progress with the
