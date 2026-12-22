@@ -75,12 +75,14 @@ has to let it through, and an outer ceiling sits above the inner one, which answ
 | The binary's stdin (`--dictate-stdin`) | 10 MiB | `MAX_AUDIO_BYTES`, `desktop/src-tauri/src/dictate_cli.rs` |
 | Edge Caddy, this route only (9 MiB on the rest) | 11 MiB | `request_body`, `deploy/docker-compose.prod.yml` |
 | API body, this route only | 10 MiB | `DICTATION_AUDIO_LIMIT`, `server/src/eclume_server/limits.py` |
-| Clips handed to Redis at once | 2 per API process | `CLIPS_AT_ONCE`, `server/src/eclume_server/context.py` |
+| Clips in Redis that the worker has not read | 2 per API process | `CLIPS_AT_ONCE`, `server/src/eclume_server/context.py` |
 | Unread clips Redis keeps for a listener | 64 MB, no time limit | `client-output-buffer-limit pubsub`, `deploy/docker-compose.prod.yml` |
 | GPU worker | 300 s, plus 5 s of tolerance | `MAX_CLIP_S`, `TOLERANCE_S`, `worker-gpu/src/eclume_worker/dictation.py` |
 
-- **Why two at a time.** A clip on its way is in Redis's memory twice, and a dozen at once passed its
-  `maxmemory`: with `noeviction` it then refuses the writes of the job queue too.
+- **Why two at a time.** An unread clip is in Redis's memory, twice for a moment, and a dozen at once
+  passed its `maxmemory`: with `noeviction` it then refuses the writes of the job queue too. `PUBLISH`
+  returns before the listener reads, so a clip keeps its turn until the worker answers the question sent
+  right after it (`rpc.HOLDS`); the other clips wait in the API.
 - **Why no time limit in Redis.** The default drops a subscriber that has more than 8 MB unread for
   60 s: one clip, while the GPU worker imports its libraries for a cold load. The clip went with the
   subscription.

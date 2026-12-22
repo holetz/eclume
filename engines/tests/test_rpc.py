@@ -417,30 +417,55 @@ def test_the_request_is_not_sent_again_while_nobody_listens(monkeypatch: pytest.
     asyncio.run(scenario())
 
 
-def test_large_requests_go_out_a_few_at_a_time_and_a_hung_send_is_bounded(monkeypatch: pytest.MonkeyPatch):
+def test_large_requests_wait_for_the_listener_to_read_the_ones_before(monkeypatch: pytest.MonkeyPatch):
+    """A publish returns before anybody reads: a listener held by an import would leave them all in Redis."""
+
     async def scenario() -> None:
         redis, stop, sending = FakeRedis(), asyncio.Event(), asyncio.Semaphore(2)
-        going, most = 0, 0
+        sent: list[str] = []
         publish = redis.publish
 
-        async def slow(channel: str, message: bytes) -> int:
-            nonlocal going, most
-            if channel != "work":
-                return await publish(channel, message)
-            going += 1
-            most = max(most, going)
-            await asyncio.sleep(0.01)
-            going -= 1
+        async def recorded(channel: str, message: bytes) -> int:
+            if channel == "work" and rpc.HOLDS not in rpc.unpack(message)[0]:
+                sent.append(channel)
             return await publish(channel, message)
 
-        monkeypatch.setattr(redis, "publish", slow)
-        server = asyncio.create_task(rpc.serve(redis, "work", _echo, stop=stop, concurrency=8))
+        monkeypatch.setattr(redis, "publish", recorded)
+        release = asyncio.Event()
+
+        async def handler(header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            await release.wait()
+            return {"heard": header["say"]}
+
+        server = asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop))
         await _subscribed(redis, 1)
-        calls = [rpc.call(redis, "work", {"say": n}, timeout=5, sending=sending) for n in range(8)]
+        [listener] = redis.subscribers
+        reads = listener.get_message
+
+        async def reads_nothing(**_kwargs: Any) -> None:
+            await asyncio.sleep(0.01)
+
+        monkeypatch.setattr(listener, "get_message", reads_nothing)
+        await asyncio.sleep(0.05)
+        calls = [asyncio.create_task(rpc.call(redis, "work", {"say": n}, timeout=5, sending=sending)) for n in range(8)]
+        await asyncio.sleep(0.1)
+        assert len(sent) == 2, "nobody read the first two"
+        monkeypatch.setattr(listener, "get_message", reads)
+        await asyncio.sleep(0.3)
+        assert len(sent) == 8, "read is enough: none of them was answered yet"
+        release.set()
         assert await asyncio.gather(*calls) == [{"heard": n} for n in range(8)]
-        assert most == 2
         stop.set()
         await server
+
+    asyncio.run(scenario())
+
+
+def test_a_hung_send_ends_with_the_callers_time_and_gives_its_turn_back(monkeypatch: pytest.MonkeyPatch):
+    async def scenario() -> None:
+        redis, sending = FakeRedis(), asyncio.Semaphore(2)
+        with pytest.raises(rpc.NoListenerError):
+            await rpc.call(redis, "work", {}, timeout=1, sending=sending)
 
         async def hung(_channel: str, _message: bytes) -> int:
             await asyncio.sleep(30)
@@ -451,5 +476,8 @@ def test_large_requests_go_out_a_few_at_a_time_and_a_hung_send_is_bounded(monkey
         async with asyncio.timeout(2):
             results = await asyncio.gather(*calls, return_exceptions=True)
         assert [type(result) for result in results] == [rpc.ReplyTimeoutError] * 3
+        async with asyncio.timeout(1):
+            await sending.acquire()
+            await sending.acquire()
 
     asyncio.run(scenario())

@@ -20,7 +20,7 @@ import contextlib
 import json
 import logging
 import secrets
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -85,51 +85,97 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     process still exists: with it gone and nobody listening, the wait ends early. It also ends when every
     listener says it does not hold the request; one too busy to say anything is waited for.
 
-    `sending` bounds how many large requests go to Redis together: each is in its memory until the
-    listener reads it.
+    `sending` bounds how many large requests wait in Redis: each is in its memory until the listener reads
+    it, so the others wait for their turn here.
     """
     request_id = secrets.token_hex(16)
     reply_to = f"{channel}:reply:{request_id}"
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    async with redis.pubsub() as pubsub:
+    async with redis.pubsub() as pubsub, _Turn(sending) as turn:
         await pubsub.subscribe(reply_to)
 
         async def send() -> int:
-            async with sending or contextlib.nullcontext():
-                return await redis.publish(channel, pack({**header, "id": request_id}, body))
+            return await redis.publish(channel, pack({**header, "id": request_id}, body))
 
         try:
             async with asyncio.timeout_at(deadline):
+                await turn.take()
                 await _deliver(redis, channel, send, deadline, returning)
+                if sending is not None:
+                    # Read after the request: any answer to it says that Redis no longer holds the request.
+                    await redis.publish(channel, pack({"id": request_id, HOLDS: 0}))
         except TimeoutError as exc:
             msg = f"the request did not reach {channel} in {timeout:g} s"
             raise ReplyTimeoutError(msg) from exc
-        check_at = loop.time() + ALIVE_EVERY_S
-        asked = refused = listeners = 0
-        while (left := deadline - loop.time()) > 0:
-            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(left, _POLL_S))
-            if message is None and alive is not None and loop.time() >= check_at:
-                check_at = loop.time() + ALIVE_EVERY_S
-                asked, refused = asked + 1, 0
-                listeners = await redis.publish(channel, pack({"id": request_id, HOLDS: asked}))
-                if not listeners and not await alive():
-                    # A listener that answered and then left: its reply is already here.
-                    message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
-                    if message is None:
-                        msg = f"the listener on {channel} died"
-                        raise NoListenerError(msg)
-            if message is None:
-                continue
-            reply = unpack(message["data"])[0]
-            if HOLDS not in reply:
-                return reply
-            refused += reply[HOLDS] == [asked, False]
-            if 0 < listeners <= refused:
-                msg = f"the listener on {channel} lost the request"
-                raise NoListenerError(msg)
-    msg = f"no reply on {channel} in {timeout:g} s"
-    raise ReplyTimeoutError(msg)
+        reply = await _reply(redis, pubsub, channel, request_id, deadline=deadline, alive=alive, read=turn.give_back)
+    if reply is None:
+        msg = f"no reply on {channel} in {timeout:g} s"
+        raise ReplyTimeoutError(msg)
+    return reply
+
+
+async def _reply(  # noqa: PLR0913 — what `call` knows about its request
+    redis: Any,  # noqa: ANN401
+    pubsub: Any,  # noqa: ANN401
+    channel: str,
+    request_id: str,
+    *,
+    deadline: float,
+    alive: Check | None,
+    read: Callable[[], None],
+) -> dict[str, Any] | None:
+    """Wait for the reply until `deadline`; `read` is told that the listener has read the request."""
+    loop = asyncio.get_running_loop()
+    check_at = loop.time() + ALIVE_EVERY_S
+    asked = refused = listeners = 0
+    while (left := deadline - loop.time()) > 0:
+        message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(left, _POLL_S))
+        if message is None and alive is not None and loop.time() >= check_at:
+            check_at = loop.time() + ALIVE_EVERY_S
+            asked, refused = asked + 1, 0
+            listeners = await redis.publish(channel, pack({"id": request_id, HOLDS: asked}))
+            if not listeners and not await alive():
+                # A listener that answered and then left: its reply is already here.
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
+                if message is None:
+                    msg = f"the listener on {channel} died"
+                    raise NoListenerError(msg)
+        if message is None:
+            continue
+        read()
+        reply = unpack(message["data"])[0]
+        if HOLDS not in reply:
+            return reply
+        refused += reply[HOLDS] == [asked, False]
+        if 0 < listeners <= refused:
+            msg = f"the listener on {channel} lost the request"
+            raise NoListenerError(msg)
+    return None
+
+
+class _Turn:
+    """A place among the large requests that wait in Redis, given back once."""
+
+    def __init__(self, places: asyncio.Semaphore | None) -> None:
+        self._places = places
+        self._taken = False
+
+    async def take(self) -> None:
+        if self._places is not None:
+            await self._places.acquire()
+            self._taken = True
+
+    def give_back(self) -> None:
+        if self._places is not None and self._taken:
+            self._taken = False
+            self._places.release()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.give_back()
 
 
 async def _deliver(

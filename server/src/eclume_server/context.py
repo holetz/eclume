@@ -17,8 +17,9 @@ if TYPE_CHECKING:
     from eclume_server.storage import Storage
 
 
-# Dictation clips on their way to Redis together. One takes up to 10 MiB of its memory, twice for a
-# moment; a dozen at once passed its `maxmemory`, and it refused the writes of the job queue.
+# Dictation clips in Redis that the GPU worker has not read yet; the others wait here. One takes up to 10 MiB
+# of its memory, twice for a moment; a dozen at once passed its `maxmemory`, and it refused the writes of
+# the job queue.
 CLIPS_AT_ONCE = 2
 
 
