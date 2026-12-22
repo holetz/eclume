@@ -1,7 +1,7 @@
-// The plugin's pure logic, with no host service: what the binary is run with, how its answer reads,
-// the capture's ceiling and floor, the toggle/cancel state machine, the pill's look and a timeout
-// race. CommonJS with no Node API, so the same file loads in OpenCode Desktop's plugin runtime and
-// under `node --test`.
+// The plugin's pure logic, with no host service: what the binary is run with, how the clip is handed
+// to it, how its answer reads, the capture's ceiling and floor, the toggle/cancel state machine, the
+// pill's look and a timeout race. CommonJS with no Node API, so the same file loads in OpenCode
+// Desktop's plugin runtime and under `node --test`.
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
 
 // The server's dictation ceiling is a 4 MiB body: 120 s of 16 kHz mono 16-bit WAV is 3.84 MB.
@@ -20,6 +20,10 @@ const TIMEOUT_SECONDS = 70
 // stops in milliseconds, and the answer gets the host's timeout plus a margin.
 const STOP_TIMEOUT_SECONDS = 5
 const ANSWER_TIMEOUT_SECONDS = 75
+// `Process.Spawn` only queues the binary: until the host has started it, `WriteBytes` returns false
+// and drops the bytes, so the clip is offered again until the host takes it.
+const WRITE_RETRY_SECONDS = 0.05
+const WRITE_TIMEOUT_SECONDS = 5
 // An input level above this counts as sound; the pill shows it for `HEARD_SECONDS` after.
 const SOUND_LEVEL = 0.01
 const HEARD_SECONDS = 1
@@ -69,6 +73,7 @@ const MESSAGES = {
   too_short: "Too short: speak a little longer.",
   stop_timeout: "The microphone did not stop in time.",
   binary_missing: "The eclume app was not found: install or reopen it.",
+  clip_not_delivered: "OpenCode did not pass the recording to the eclume app: try again.",
   timeout: "The eclume server took too long to answer.",
   bad_answer: "The eclume app gave an answer the plugin cannot read.",
 }
@@ -228,6 +233,36 @@ function race(promise, seconds, delay, cancel, fallback) {
   })
 }
 
+/**
+ * Hands the clip to the binary: `write()` at once, then every `WRITE_RETRY_SECONDS` until it returns
+ * true, for `WRITE_TIMEOUT_SECONDS`. `isCurrent()` is asked before each try, and nothing is written
+ * once it is false. `delay` is the scheduler `race` takes. Always resolves, with the tries made and
+ * the `outcome`: `accepted`, `refused` (never taken), `failed` (`write` threw: from a timer, nobody
+ * else would hear it) or `stopped` (no longer current).
+ */
+function deliver(write, isCurrent, delay) {
+  const maxAttempts = 1 + Math.round(WRITE_TIMEOUT_SECONDS / WRITE_RETRY_SECONDS)
+  return new Promise((resolve) => {
+    const offer = (attempts) => {
+      if (!isCurrent()) {
+        resolve({ outcome: "stopped", attempts: attempts - 1 })
+        return
+      }
+      let accepted
+      try {
+        accepted = write()
+      } catch (_err) {
+        resolve({ outcome: "failed", attempts })
+        return
+      }
+      if (accepted) resolve({ outcome: "accepted", attempts })
+      else if (attempts === maxAttempts) resolve({ outcome: "refused", attempts })
+      else delay(WRITE_RETRY_SECONDS, () => offer(attempts + 1))
+    }
+    offer(1)
+  })
+}
+
 module.exports = {
   MAX_SECONDS,
   MIN_SECONDS,
@@ -236,6 +271,8 @@ module.exports = {
   TIMEOUT_SECONDS,
   STOP_TIMEOUT_SECONDS,
   ANSWER_TIMEOUT_SECONDS,
+  WRITE_RETRY_SECONDS,
+  WRITE_TIMEOUT_SECONDS,
   SOUND_LEVEL,
   FLAG,
   captureOptions,
@@ -244,6 +281,7 @@ module.exports = {
   clipSeconds,
   tooShort,
   messageFor,
+  failure,
   parseAnswer,
   next,
   formatElapsed,
@@ -251,4 +289,5 @@ module.exports = {
   heardRecently,
   pillView,
   race,
+  deliver,
 }

@@ -1,7 +1,8 @@
 // eclume dictation, the window half: a keybind or a click on the composer pill toggles recording;
 // the clip goes to the eclume desktop binary (`--dictate-stdin`), which sends it to the account's
 // eclume server, and the raw text lands at the prompt's caret, never sent. Every dictation ends:
-// the capture and the answer have the plugin's own limits, and a click on `Transcribing…` cancels.
+// the capture, the clip's hand-over and the answer have the plugin's own limits, and a click on
+// `Transcribing…` cancels.
 // Neither the audio nor the text is logged; the debug trail carries stages, durations and sizes
 // only (docs/standards/api/dictation.md §Privacy).
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
@@ -118,24 +119,36 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The binary answers once, on its last stdout line; stderr is never read, so nothing it may
   // print reaches the plugin. The plugin's own limit kills it if the host never reports its exit.
-  function transcribe(wav) {
+  // `child` is this dictation's own process: by the time a late callback runs, `proc` may already
+  // be the next dictation's.
+  function transcribe(wav, isCurrent) {
     const spawnedAt = Date.now()
+    const child = Process.Spawn(dictation.spawnSpec(config.binary))
+    proc = child
     const answered = new Promise((resolve) => {
       let stdout = ""
-      proc = Process.Spawn(dictation.spawnSpec(config.binary))
-      proc.Output.Connect((stream, chunk) => {
+      let exited = false
+      child.Output.Connect((stream, chunk) => {
         if (stream === "stdout") stdout += chunk.endsWith("\n") ? chunk : `${chunk}\n`
       })
-      proc.Exited.Once((exit) => {
+      child.Exited.Once((exit) => {
+        exited = true
         debug(`binary exited in ${Date.now() - spawnedAt} ms code=${exit.code} timedOut=${exit.timedOut}`)
         resolve(dictation.parseAnswer(stdout, exit))
       })
-      proc.WriteBytes(wav, true)
+      const write = () => child.WriteBytes(wav, true)
+      dictation.deliver(write, () => isCurrent() && !exited, delay).then(({ outcome, attempts }) => {
+        debug(`clip ${outcome} in ${Date.now() - spawnedAt} ms tries=${attempts}, ${wav.length} B`)
+        if (outcome !== "refused" && outcome !== "failed") return
+        // Answered before the kill, whose exit would otherwise answer first.
+        resolve(dictation.failure("clip_not_delivered"))
+        child.Kill()
+      })
     })
     return dictation.race(answered, dictation.ANSWER_TIMEOUT_SECONDS, delay, cancelTask, () => {
       debug(`no exit after ${dictation.ANSWER_TIMEOUT_SECONDS} s: killing the binary`)
-      if (proc) proc.Kill()
-      return { ok: false, code: "timeout", message: dictation.messageFor("timeout") }
+      child.Kill()
+      return dictation.failure("timeout")
     })
   }
 
@@ -168,7 +181,7 @@ module.exports = plugin.defineWindow((ctx) => {
         Toast.Info(TITLE, dictation.messageFor("too_short"))
         return
       }
-      const answer = await transcribe(wav)
+      const answer = await transcribe(wav, () => mine === run)
       if (mine !== run) return
       if (!answer.ok) {
         Toast.Error(TITLE, answer.message)
@@ -181,8 +194,10 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (_err) {
       if (mine === run) Toast.Error(TITLE, "Dictation failed.")
     } finally {
-      proc = null
-      if (mine === run) dispatch("done")
+      if (mine === run) {
+        proc = null
+        dispatch("done")
+      }
     }
   }
 

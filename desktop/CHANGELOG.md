@@ -8,6 +8,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Corrigido
+
+- Dictating into OpenCode no longer ends in "The eclume server took too long to answer" with nothing
+  sent: OpenCode dropped the recording when it arrived before the eclume app had started, so the
+  plugin now offers it again until OpenCode takes it. If OpenCode does not take it within 5 s, the
+  dictation ends and says so. After the update, OpenCode asks you to approve the plugin again
+  (spec 773).
+- Cancelling a dictation in OpenCode no longer interrupts the next one you start (spec 773).
+
 ## [0.11.1] - 2026-12-21
 
 ### Corrigido

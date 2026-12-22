@@ -211,8 +211,91 @@ test("race settles with the fallback when the promise never does", async () => {
   assert.equal(fellBack, 1)
 })
 
+// The host's `WriteBytes`: refuses the first `refusals` calls, then takes the clip.
+function stdinAfter(refusals) {
+  const stdin = { writes: 0, write: () => ++stdin.writes > refusals }
+  return stdin
+}
+
+test("a clip the host takes at once is written once, with no timer left", async () => {
+  const clock = manualClock()
+  const stdin = stdinAfter(0)
+  const delivered = dictation.deliver(stdin.write, () => true, clock.delay)
+  assert.equal(stdin.writes, 1)
+  assert.equal(clock.pending(), 0)
+  assert.deepEqual(await delivered, { outcome: "accepted", attempts: 1 })
+})
+
+test("a clip refused until the binary starts is offered again until the host takes it", async () => {
+  const clock = manualClock()
+  const waits = []
+  const stdin = stdinAfter(3)
+  const delivered = dictation.deliver(stdin.write, () => true, (seconds, fn) => {
+    waits.push(seconds)
+    return clock.delay(seconds, fn)
+  })
+  for (let tick = 0; tick < 3; tick += 1) {
+    assert.equal(clock.pending(), 1)
+    clock.fire()
+  }
+  assert.deepEqual(await delivered, { outcome: "accepted", attempts: 4 })
+  assert.equal(stdin.writes, 4)
+  assert.deepEqual(waits, [0.05, 0.05, 0.05])
+  assert.equal(clock.pending(), 0)
+})
+
+test("a clip the host never takes is given up after 5 s, without blaming the server", async () => {
+  const clock = manualClock()
+  const stdin = stdinAfter(Infinity)
+  const delivered = dictation.deliver(stdin.write, () => true, clock.delay)
+  let ticks = 0
+  while (clock.pending() > 0) {
+    clock.fire()
+    ticks += 1
+  }
+  assert.equal(ticks, dictation.WRITE_TIMEOUT_SECONDS / dictation.WRITE_RETRY_SECONDS)
+  assert.deepEqual(await delivered, { outcome: "refused", attempts: ticks + 1 })
+  assert.equal(stdin.writes, ticks + 1)
+
+  const failure = dictation.failure("clip_not_delivered")
+  assert.equal(failure.ok, false)
+  assert.match(failure.message, /did not pass the recording/)
+  assert.doesNotMatch(failure.message, /server/)
+})
+
+test("a dictation cancelled between two tries writes nothing more", async () => {
+  const clock = manualClock()
+  const stdin = stdinAfter(Infinity)
+  let current = true
+  const delivered = dictation.deliver(stdin.write, () => current, clock.delay)
+  clock.fire()
+  assert.equal(stdin.writes, 2)
+  current = false
+  clock.fire()
+  assert.deepEqual(await delivered, { outcome: "stopped", attempts: 2 })
+  assert.equal(stdin.writes, 2)
+  assert.equal(clock.pending(), 0)
+})
+
+test("a write that throws ends the hand-over, on the first try or a later one", async () => {
+  for (const refusals of [0, 1]) {
+    const clock = manualClock()
+    let writes = 0
+    const write = () => {
+      writes += 1
+      if (writes > refusals) throw new Error("the process is gone")
+      return false
+    }
+    const delivered = dictation.deliver(write, () => true, clock.delay)
+    clock.fire()
+    assert.deepEqual(await delivered, { outcome: "failed", attempts: refusals + 1 })
+    assert.equal(clock.pending(), 0)
+  }
+})
+
 test("the plugin's own limits sit above the host's", () => {
   assert.ok(dictation.ANSWER_TIMEOUT_SECONDS > dictation.TIMEOUT_SECONDS)
   assert.ok(dictation.STOP_TIMEOUT_SECONDS > 0)
+  assert.ok(dictation.WRITE_TIMEOUT_SECONDS < dictation.TIMEOUT_SECONDS)
   assert.equal(dictation.MIN_SECONDS, 0.3)
 })

@@ -77,9 +77,9 @@ const RIFF_HEADER_BYTES: usize = 12;
 
 /// Reads the clip, refusing above [`MAX_AUDIO_BYTES`] (`audio_too_large`) and an empty one
 /// (`empty_audio`) before anything reaches the network. A RIFF/WAVE clip is read up to the length
-/// its header declares and no further: OpenCode's `WriteBytes(bytes, true)` delivers the bytes but
-/// keeps stdin open, so waiting for EOF would block until the host kills the process. Anything else
-/// is read to EOF.
+/// its header declares and no further, so it does not depend on the caller closing stdin. OpenCode
+/// closes it once it takes the clip, but drops a `WriteBytes` made before this process has started:
+/// the plugin repeats it (`desktop/opencode-plugin/init.js`). Anything else is read to EOF.
 fn read_clip(mut reader: impl Read) -> Result<Vec<u8>, Failure> {
     let unreadable = |_| Failure::new("stdin_unreadable");
     let mut audio = Vec::new();
@@ -352,8 +352,8 @@ mod tests {
         bytes
     }
 
-    /// Stdin as OpenCode leaves it: the clip, then a pipe that never ends. Reading past the clip
-    /// fails the test instead of blocking it.
+    /// A stdin its caller never closes: the clip, then a pipe that never ends. Reading past the
+    /// clip fails the test instead of blocking it.
     struct OpenStdin {
         clip: io::Cursor<Vec<u8>>,
     }
