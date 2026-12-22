@@ -14,6 +14,7 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
+import yaml
 
 from eclume_engines import rpc
 from eclume_server.config import Settings
@@ -55,6 +56,10 @@ def _clip_seconds() -> dict[str, float]:
     }
 
 
+def _longest_taken() -> float:
+    return max(_clip_seconds().values()) + _number(f"{WORKER}/dictation.py", r"^TOLERANCE_S = ([\d.]+)$")
+
+
 def _production_bytes(pattern: str) -> float:
     return _number(PRODUCTION, pattern) * MIB
 
@@ -71,7 +76,7 @@ def test_every_client_and_the_worker_agree_on_five_minutes():
 @pytest.mark.parametrize("compose", [PRODUCTION, "deploy/docker-compose.e2e.yml"])
 def test_the_longest_clip_fits_every_ceiling_on_its_way(compose: str):
     """The worker takes a few seconds more than the clients record, and those have to get to it."""
-    longest = max(_clip_seconds().values()) + _number(f"{WORKER}/dictation.py", r"^TOLERANCE_S = ([\d.]+)$")
+    longest = _longest_taken()
     binary = _number(
         "desktop/src-tauri/src/dictate_cli.rs", r"^pub const MAX_AUDIO_BYTES: usize = (\d+) \* 1024 \* 1024;"
     )
@@ -97,6 +102,14 @@ def test_the_clips_the_api_holds_fit_its_container():
     """Reading a body and packing it for Redis each take a copy, one clip at a time or two."""
     container = _production_bytes(r"^\s*mem_limit: \$\{ECLUME_MEM_SERVER:-(\d+)m\}$")
     assert container > 2 * CLIPS_IN_MEMORY
+
+
+def test_the_clip_and_its_converted_copy_fit_the_workers_shared_memory():
+    """Docker gives a container 64 MB of /dev/shm unless the compose says otherwise."""
+    worker = yaml.safe_load((REPO / PRODUCTION).read_text(encoding="utf-8"))["services"]["worker-gpu"]
+    assert "shm_size" not in worker, "count with its value here"
+    converted = WAV_HEADER + (_longest_taken() + 1) * WAV_BYTES_PER_S
+    assert DICTATION_AUDIO_LIMIT + converted < 64 * MIB
 
 
 def test_the_worker_keeps_the_model_for_the_longest_clip_and_a_deploy_lets_it_finish():

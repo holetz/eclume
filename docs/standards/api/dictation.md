@@ -79,6 +79,7 @@ has to let it through, and an outer ceiling sits above the inner one, which answ
 | Clips in Redis that the worker has not read | 2 per API process | `CLIPS_AT_ONCE`, `server/src/eclume_server/context.py` |
 | Unread clips Redis keeps for a listener | 64 MB, no time limit | `client-output-buffer-limit pubsub`, `deploy/docker-compose.prod.yml` |
 | GPU worker | 300 s, plus 5 s of tolerance | `MAX_CLIP_S`, `TOLERANCE_S`, `worker-gpu/src/eclume_worker/dictation.py` |
+| The worker's `/dev/shm`: the clip and its converted copy, about 20 MB | 64 MB | Docker's default; one dictation at a time |
 
 - **Why two at a time.** An unread clip is in Redis's memory, twice for a moment, and a dozen at once
   passed its `maxmemory`: with `noeviction` it then refuses the writes of the job queue too. `PUBLISH`
