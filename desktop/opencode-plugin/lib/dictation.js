@@ -12,14 +12,18 @@ const WAV_HEADER_BYTES = 44
 const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * 2
 // Below this the server can only answer `empty_text`, after a full round trip.
 const MIN_SECONDS = 0.3
-// The host kills the binary at 70 s: the server answers a template-less clip within its 45 s ASR
-// wait, so this is the effective ceiling (the binary's own HTTP timeout, 110 s, also covers a
-// template's rewrite, which the plugin never asks for).
-const TIMEOUT_SECONDS = 70
+// The host kills the binary at 160 s, above the binary's own HTTP timeout (150 s) and the server's
+// wait for a model that is still loading (120 s): the innermost limit is the one that knows what
+// went wrong. `server/tests/test_dictation_limits.py` pins the order.
+const TIMEOUT_SECONDS = 160
+// The warm-up's own: the server answers it at once, and the binary gives it 10 s.
+const WARM_UP_TIMEOUT_SECONDS = 15
+// A loaded model answers in less than this; a longer wait gets the model load as its name.
+const LOADED_ANSWER_SECONDS = 2
 // The plugin's own limits, so a promise the host never settles cannot hold the pill: a capture
 // stops in milliseconds, and the answer gets the host's timeout plus a margin.
 const STOP_TIMEOUT_SECONDS = 5
-const ANSWER_TIMEOUT_SECONDS = 75
+const ANSWER_TIMEOUT_SECONDS = 165
 // `Process.Spawn` only queues the binary: until the host has started it, `WriteBytes` returns false
 // and drops the bytes, so the clip is offered again until the host takes it.
 const WRITE_RETRY_SECONDS = 0.05
@@ -28,6 +32,7 @@ const WRITE_TIMEOUT_SECONDS = 5
 const SOUND_LEVEL = 0.01
 const HEARD_SECONDS = 1
 const FLAG = "--dictate-stdin"
+const WARM_UP_FLAG = "--warm-up"
 
 /** `Audio.StartCaptureAsync` options: the WAV the server accepts, capped at `MAX_SECONDS`. */
 function captureOptions() {
@@ -40,6 +45,27 @@ function spawnSpec(binary) {
     throw new Error("the eclume binary is not configured")
   }
   return { program: binary, args: [FLAG], keepStdin: true, timeout: TIMEOUT_SECONDS }
+}
+
+/**
+ * `Process.Spawn` spec for the warm-up, run when a recording starts. Stdin is not kept: a binary
+ * from before the warm-up reads the first flag alone, finds no clip and exits without a request.
+ */
+function warmUpSpec(binary) {
+  return { program: binary, args: [FLAG, WARM_UP_FLAG], timeout: WARM_UP_TIMEOUT_SECONDS }
+}
+
+/**
+ * Whether the warm-up's answer (its last stdout line, `{"model": "<state>"}`) says the model is
+ * loading. Everything else, an error, an older binary's answer or a state this plugin does not
+ * know, is no news.
+ */
+function modelLoading(stdout) {
+  try {
+    return JSON.parse(String(stdout || "").trim().split(/\r?\n/).pop()).model === "loading"
+  } catch (_err) {
+    return false
+  }
 }
 
 /** Whether a capture started at `startedAt` (ms) reached the ceiling at `now` (ms). */
@@ -175,11 +201,12 @@ function heardRecently(lastSoundAt, now) {
 
 /**
  * The composer pill for a state: `{ label, icon, tone, title }`. `info` carries the recording's
- * `elapsedMs`, whether the mic `heard` sound lately and the toggle's `keys` as formatted.
+ * `elapsedMs`, whether the mic `heard` sound lately and the toggle's `keys` as formatted, and
+ * whether a sent clip waits for the model (`loadingModel`).
  */
 function pillView(state, info) {
   const name = state ? state.name : "idle"
-  const { elapsedMs = 0, heard = false, keys = "" } = info || {}
+  const { elapsedMs = 0, heard = false, keys = "", loadingModel = false } = info || {}
   if (name === "recording") {
     const hint = keys ? `${keys} to stop` : "click to stop"
     return {
@@ -187,6 +214,13 @@ function pillView(state, info) {
       icon: heard ? "waveform" : "dash",
       tone: heard ? "success" : "warning",
       title: heard ? "The mic hears you. Click to stop" : "No sound from the mic. Click to stop",
+    }
+  }
+  if (name === "transcribing" && loadingModel) {
+    return {
+      label: "Loading the model…",
+      icon: "pencil-line",
+      title: "The first dictation after a pause can take a minute or two. Click to cancel",
     }
   }
   if (name === "transcribing") {
@@ -269,6 +303,8 @@ module.exports = {
   SAMPLE_RATE,
   CHANNELS,
   TIMEOUT_SECONDS,
+  WARM_UP_TIMEOUT_SECONDS,
+  LOADED_ANSWER_SECONDS,
   STOP_TIMEOUT_SECONDS,
   ANSWER_TIMEOUT_SECONDS,
   WRITE_RETRY_SECONDS,
@@ -277,6 +313,8 @@ module.exports = {
   FLAG,
   captureOptions,
   spawnSpec,
+  warmUpSpec,
+  modelLoading,
   reachedLimit,
   clipSeconds,
   tooShort,

@@ -2,7 +2,8 @@
 // the clip goes to the eclume desktop binary (`--dictate-stdin`), which sends it to the account's
 // eclume server, and the raw text lands at the prompt's caret, never sent. Every dictation ends:
 // the capture, the clip's hand-over and the answer have the plugin's own limits, and a click on
-// `Transcribing…` cancels.
+// `Transcribing…` cancels. When a recording starts, a second run of the binary has the server load
+// the model meanwhile; no dictation waits for it.
 // Neither the audio nor the text is logged; the debug trail carries stages, durations and sizes
 // only (docs/standards/api/dictation.md §Privacy).
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
@@ -37,6 +38,10 @@ module.exports = plugin.defineWindow((ctx) => {
   let startedAt = 0
   let lastSoundAt = 0
   let proc = null
+  // The dictation whose model was loading when it started, and the one whose answer is taking longer
+  // than a loaded model's: the pill names the model load when both are the current one.
+  let coldRun = 0
+  let slowRun = 0
   let pill = null
 
   const refresh = () => {
@@ -70,6 +75,29 @@ module.exports = plugin.defineWindow((ctx) => {
     refresh()
   }
 
+  // Has the server load the model while the person speaks. The process stays in here: no cancel and
+  // no limit of a dictation reaches it (the host ends it at its own timeout), and a failure of it,
+  // whatever it is, changes nothing.
+  function warmUp(mine) {
+    const spawnedAt = Date.now()
+    try {
+      const child = Process.Spawn(dictation.warmUpSpec(config.binary))
+      let stdout = ""
+      child.Output.Connect((stream, chunk) => {
+        if (stream === "stdout") stdout += chunk.endsWith("\n") ? chunk : `${chunk}\n`
+      })
+      child.Exited.Once((exit) => {
+        const loading = dictation.modelLoading(stdout)
+        debug(`warm-up exited in ${Date.now() - spawnedAt} ms code=${exit.code} loading=${loading}`)
+        if (!loading || mine !== run) return
+        coldRun = mine
+        refresh()
+      })
+    } catch (_err) {
+      debug("warm-up not started")
+    }
+  }
+
   async function start() {
     const mine = ++run
     startedAt = Date.now()
@@ -77,7 +105,9 @@ module.exports = plugin.defineWindow((ctx) => {
     ticker = setInterval(refresh, TICK_MS)
     let handle = null
     try {
-      handle = await Audio.StartCaptureAsync(dictation.captureOptions())
+      const opening = Audio.StartCaptureAsync(dictation.captureOptions())
+      warmUp(mine)
+      handle = await opening
     } catch (_err) {
       handle = null
     }
@@ -123,8 +153,13 @@ module.exports = plugin.defineWindow((ctx) => {
   // be the next dictation's.
   function transcribe(wav, isCurrent) {
     const spawnedAt = Date.now()
+    const mine = run
     const child = Process.Spawn(dictation.spawnSpec(config.binary))
     proc = child
+    delay(dictation.LOADED_ANSWER_SECONDS, () => {
+      slowRun = mine
+      refresh()
+    })
     const answered = new Promise((resolve) => {
       let stdout = ""
       let exited = false
@@ -238,6 +273,7 @@ module.exports = plugin.defineWindow((ctx) => {
         elapsedMs: state.name === "recording" ? now - startedAt : 0,
         heard: dictation.heardRecently(lastSoundAt, now),
         keys: keys(),
+        loadingModel: coldRun === run && slowRun === run,
       })
     },
     run: () => {
