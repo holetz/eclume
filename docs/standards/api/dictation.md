@@ -75,7 +75,7 @@ has to let it through, and an outer ceiling sits above the inner one, which answ
 | The binary's stdin (`--dictate-stdin`) | 10 MiB | `MAX_AUDIO_BYTES`, `desktop/src-tauri/src/dictate_cli.rs` |
 | Edge Caddy, this route only (9 MiB on the rest) | 11 MiB | `request_body`, `deploy/docker-compose.prod.yml` |
 | API body, this route only | 10 MiB | `DICTATION_AUDIO_LIMIT`, `server/src/eclume_server/limits.py` |
-| Clips in the API's memory at once | 256 MiB, 26 of 5 minutes | `CLIPS_IN_MEMORY`, `server/src/eclume_server/dictation.py` |
+| Clips in the API's memory at once | 256 MiB, 27 of 5 minutes | `CLIPS_IN_MEMORY`, `server/src/eclume_server/dictation.py` |
 | Clips in Redis that the worker has not read | 2 per API process | `CLIPS_AT_ONCE`, `server/src/eclume_server/context.py` |
 | Unread clips Redis keeps for a listener | 64 MB, no time limit | `client-output-buffer-limit pubsub`, `deploy/docker-compose.prod.yml` |
 | GPU worker | 300 s, plus 5 s of tolerance | `MAX_CLIP_S`, `TOLERANCE_S`, `worker-gpu/src/eclume_worker/dictation.py` |

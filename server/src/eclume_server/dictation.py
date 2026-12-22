@@ -69,7 +69,7 @@ REWRITE_CONCURRENCY = 4
 # short, and five minutes of speech are 5,000 to 7,500. The ceiling is below the clients' own limit.
 REWRITE_CHARS_PER_S = 40
 REWRITE_MAX_S = 240.0
-# Clips this process holds at once: 26 of five minutes, or hundreds of short ones. One stays for up to 300 s,
+# Clips this process holds at once: 27 of five minutes, or hundreds of short ones. One stays for up to 300 s,
 # and without a ceiling the requests of a single account would pass the container's memory (768 MiB).
 CLIPS_IN_MEMORY = 256 * 1024 * 1024
 # The worker gives up a little before the API stops waiting, so the failure arrives with its code.
