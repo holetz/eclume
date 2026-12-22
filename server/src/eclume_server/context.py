@@ -32,6 +32,8 @@ class AppContext:
     storage: Storage
     queue: Queue
     sending_clips: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(CLIPS_AT_ONCE))
+    # Bytes of the dictation clips this process holds now (`dictation.clip_in_memory`).
+    clip_bytes: int = 0
 
 
 def get_ctx(request: Request) -> AppContext:

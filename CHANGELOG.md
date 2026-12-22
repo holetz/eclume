@@ -43,6 +43,8 @@ v1) has its own line and each entry cites it.
 - The Redis of the compose keeps up to 64 MB of dictations that the GPU worker has not read yet
   (`client-output-buffer-limit pubsub 64mb 0 0`), and the deploy recreates its container. A Redis of your
   own needs the same line; keep `ECLUME_REDIS_MAXMEMORY` (160 MB) well above it (spec 774).
+- The server holds at most 256 MiB of dictations at once (26 of 5 minutes) and answers 503 to the next
+  one: keep `ECLUME_MEM_SERVER` at 768 MiB or more (spec 774).
 - Contract 2.40.0. Deploy the server before the apps: an updated app records 5 minutes, and an older
   server refuses more than 2. Apps from before it keep dictating as before, with their own shorter
   limits: the desktop app gives up at 110 s and its OpenCode plugin at 70 s, until they are updated

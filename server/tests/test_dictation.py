@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
     from eclume_server.config import Settings
+    from eclume_server.context import AppContext
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
 
@@ -370,6 +371,58 @@ def test_requests_per_minute_are_limited(api: Api, services: Services, monkeypat
     monkeypatch.setattr(services.settings, "dictation_requests_per_minute", 2)
     statuses = [api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code for _ in range(3)]
     assert statuses == [503, 503, 429]
+
+
+def test_a_clip_that_would_not_fit_in_memory_is_refused_at_once(
+    api: Api, services: Services, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """A clip waits for up to 300 s in the API: without a ceiling, one account could fill its container."""
+    monkeypatch.setattr(dictation, "CLIPS_IN_MEMORY", len(CLIP) + 10)
+    ctx = client.app.state.ctx
+    arrived, release = threading.Event(), threading.Event()
+
+    class Slow(Gpu):
+        async def handle(self, header: dict[str, Any], body: bytes) -> dict[str, Any]:
+            arrived.set()
+            await asyncio.to_thread(release.wait, 10)
+            return await super().handle(header, body)
+
+    answers: list[Any] = []
+    with listening(services.settings, gpu=Slow()):
+        first = threading.Thread(
+            target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
+        )
+        first.start()
+        assert arrived.wait(5)
+        assert ctx.clip_bytes == len(CLIP)
+        second = api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)
+        assert (second.status_code, second.json()["code"]) == (503, "dictation_unavailable")
+        assert "Too many" in second.json()["detail"]
+        # Without a declared size, it counts as the largest.
+        chunked = api.post(TRANSCRIPTIONS, content=iter([b"OggS"]), headers=WAV)
+        assert chunked.status_code == 503
+        release.set()
+        first.join(5)
+        assert [answer.status_code for answer in answers] == [200]
+        assert ctx.clip_bytes == 0
+        assert api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 200
+
+
+def test_the_clip_leaves_the_memory_before_its_rewrite(
+    api: Api, services: Services, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    held: list[int] = []
+
+    async def rewrite(ctx: AppContext, *_args: object) -> str:
+        held.append(ctx.clip_bytes)
+        return "Pronto."
+
+    monkeypatch.setattr(dictation, "rewrite", rewrite)
+    template = api.get(TEMPLATES).json()["items"][0]["id"]
+    with listening(services.settings, gpu=Gpu()):
+        answer = api.post(f"{TRANSCRIPTIONS}?template_id={template}", content=CLIP, headers=WAV)
+    assert (answer.json()["rewritten_text"], held) == ("Pronto.", [0])
+    assert client.app.state.ctx.clip_bytes == 0
 
 
 # --- the model that is not loaded, and the worker that restarts ---------------------------------------

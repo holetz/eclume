@@ -18,7 +18,7 @@ import pytest
 from eclume_engines import rpc
 from eclume_server.config import Settings
 from eclume_server.context import CLIPS_AT_ONCE
-from eclume_server.dictation import REWRITE_MAX_S
+from eclume_server.dictation import CLIPS_IN_MEMORY, REWRITE_MAX_S
 from eclume_server.limits import DICTATION_AUDIO_LIMIT
 
 REPO = Path(__file__).resolve().parents[2]
@@ -55,7 +55,7 @@ def _clip_seconds() -> dict[str, float]:
     }
 
 
-def _redis_bytes(pattern: str) -> float:
+def _production_bytes(pattern: str) -> float:
     return _number(PRODUCTION, pattern) * MIB
 
 
@@ -86,11 +86,17 @@ def test_the_longest_clip_fits_every_ceiling_on_its_way(compose: str):
 
 def test_redis_holds_the_clips_nobody_read_yet_and_still_writes_the_queue():
     """By size alone: a cold load spends time, and the default's limit of 60 s dropped the worker's subscription."""
-    unread = _redis_bytes(r"^\s*client-output-buffer-limit pubsub (\d+)mb 0 0$")
-    memory = _redis_bytes(r"^\s*maxmemory \$\{ECLUME_REDIS_MAXMEMORY:-(\d+)mb\}$")
+    unread = _production_bytes(r"^\s*client-output-buffer-limit pubsub (\d+)mb 0 0$")
+    memory = _production_bytes(r"^\s*maxmemory \$\{ECLUME_REDIS_MAXMEMORY:-(\d+)mb\}$")
     assert unread > 6 * DICTATION_AUDIO_LIMIT
     # A clip on its way is in Redis twice, as the request it read and as the message it hands over.
     assert unread + 2 * CLIPS_AT_ONCE * DICTATION_AUDIO_LIMIT < memory
+
+
+def test_the_clips_the_api_holds_fit_its_container():
+    """Reading a body and packing it for Redis each take a copy, one clip at a time or two."""
+    container = _production_bytes(r"^\s*mem_limit: \$\{ECLUME_MEM_SERVER:-(\d+)m\}$")
+    assert container > 2 * CLIPS_IN_MEMORY
 
 
 def test_the_worker_keeps_the_model_for_the_longest_clip_and_a_deploy_lets_it_finish():

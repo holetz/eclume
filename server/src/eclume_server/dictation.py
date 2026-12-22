@@ -32,6 +32,7 @@ from eclume_server.recordings import account_language, account_vocabulary
 from eclume_server.summaries import load_provider, provider_config, provider_factory, provider_for
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from uuid import UUID
 
     from arq.connections import ArqRedis
@@ -68,6 +69,9 @@ REWRITE_CONCURRENCY = 4
 # short, and five minutes of speech are 5,000 to 7,500. The ceiling is below the clients' own limit.
 REWRITE_CHARS_PER_S = 40
 REWRITE_MAX_S = 240.0
+# Clips this process holds at once: 26 of five minutes, or hundreds of short ones. One stays for up to 300 s,
+# and without a ceiling the requests of a single account would pass the container's memory (768 MiB).
+CLIPS_IN_MEMORY = 256 * 1024 * 1024
 # The worker gives up a little before the API stops waiting, so the failure arrives with its code.
 REPLY_MARGIN_S = 2.0
 # How long a stopping worker waits for the rewrites in flight.
@@ -145,8 +149,21 @@ async def get_template(conn: AsyncConnection, template_id: UUID) -> Row:
     return row
 
 
-def _dictation_unavailable() -> ApiProblemError:
-    return ApiProblemError(503, "dictation_unavailable", "No GPU worker can transcribe right now; try again.")
+def _dictation_unavailable(detail: str = "No GPU worker can transcribe right now; try again.") -> ApiProblemError:
+    return ApiProblemError(503, "dictation_unavailable", detail)
+
+
+@contextlib.contextmanager
+def clip_in_memory(ctx: AppContext, size: int) -> Iterator[None]:
+    """Count a clip of `size` bytes while the block holds it; refuse the one that would pass the ceiling."""
+    if ctx.clip_bytes + size > CLIPS_IN_MEMORY:
+        log.warning("dictation refused: %d bytes of clips in memory", ctx.clip_bytes)
+        raise _dictation_unavailable("Too many dictations are waiting; try again.")
+    ctx.clip_bytes += size
+    try:
+        yield
+    finally:
+        ctx.clip_bytes -= size
 
 
 def _rewrite_unavailable() -> ApiProblemError:

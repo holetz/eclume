@@ -21,6 +21,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.limits import DICTATION_AUDIO_LIMIT
 from eclume_server.pagination import iso
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, unsupported_media_type
 from eclume_server.ratelimit import count_attempt
@@ -100,6 +101,19 @@ async def warm_up_dictation(principal: Writer, ctx: Ctx) -> dict[str, str]:
     return {"model": await dictation.warm_up(ctx, principal.user_id)}
 
 
+async def _transcribe_body(request: Request, ctx: AppContext, principal: Principal) -> tuple[dict[str, Any], int]:
+    """The worker's reply for the clip in the body and how long it took; the clip is gone when it returns."""
+    declared = request.headers.get("content-length", "")
+    with dictation.clip_in_memory(ctx, int(declared) if declared.isdigit() else DICTATION_AUDIO_LIMIT):
+        # Read into memory, never spooled to disk; `request.body()` would keep it until the answer.
+        audio = b"".join([chunk async for chunk in request.stream()])
+        if not audio:
+            raise unsupported_media_type("The audio is empty.")
+        started = time.monotonic()
+        reply = await dictation.transcribe(ctx, principal.user_id, audio)
+    return reply, round((time.monotonic() - started) * 1000)
+
+
 @router.post("/dictation/transcriptions")
 async def create_dictation_transcription(
     request: Request, principal: Writer, ctx: Ctx, template_id: UUID | None = None
@@ -112,13 +126,7 @@ async def create_dictation_transcription(
     if template_id is not None:
         async with user_tx(ctx.engine, principal.user_id) as conn:
             instruction = (await dictation.get_template(conn, template_id))["instruction"]
-    # Read into memory: the clip is never spooled to disk.
-    audio = await request.body()
-    if not audio:
-        raise unsupported_media_type("The audio is empty.")
-    started = time.monotonic()
-    reply = await dictation.transcribe(ctx, principal.user_id, audio)
-    processing_ms = round((time.monotonic() - started) * 1000)
+    reply, processing_ms = await _transcribe_body(request, ctx, principal)
     said = reply["text"].strip()
     rewritten, error = None, None
     if instruction is not None and said:
