@@ -5,9 +5,9 @@ the default branch.
 
 ## Before you start
 
-- Search the existing issues first; open one for anything larger than a small fix, so the approach
-  can be agreed before the work.
-- Questions and discussion go to GitHub Issues (https://github.com/holetz/eclume/issues).
+- The repository has no issue tracker: GitHub Issues are disabled. For anything larger than a small
+  fix, open a draft pull request describing the approach, so it can be agreed before the work.
+- Questions and discussion go to a pull request as well.
 
 ## Making a change
 
@@ -19,21 +19,21 @@ the default branch.
 
 ## Project rules
 
-- **English only.** Code, comments, identifiers, docs, commit messages, issues and pull requests
+- **English only.** Code, comments, identifiers, docs, commit messages and pull requests
   are written in English.
 - **Licence of contributions.** The project is GPL-3.0-or-later (`LICENSE`). By opening a pull
   request you license your contribution under GPL-3.0-or-later: inbound = outbound, with no
   sign-off or DCO. The desktop crates derived from Anarlog stay MIT, as `NOTICE.md` records.
-- **Specs workflow.** Work is tracked as issues that become specs, driven by `cq specs`. Propose
-  a change with the spec issue form; a maintainer turns an accepted proposal into a spec. See
-  `AGENTS.md`.
+- **Specs workflow.** Work is tracked as specs on the git backend (the `quenching` branch,
+  `specs/<id>.md`), driven by `cq specs`, with no GitHub issue mirror. Propose a change with a
+  pull request; a maintainer turns an accepted proposal into a spec. See `AGENTS.md`.
 - **Local proof.** Run `bash deploy/pillars.sh <pillar>` for every pillar you touched
   (`bash deploy/pillars.sh --list` shows them). Commands and layout are in `AGENTS.md` and
   `docs/standards/code/monorepo.md`. The host gate (`deploy/gate.sh`) is a maintainer tool.
 - **Commits.** An English, imperative subject without a trailing period; one cohesive change per
   commit. On a spec branch `plan/<id>-<handle>` the subject is
   `plan/<id>-<handle>: <task id> <what it does>`.
-- **Security.** Report vulnerabilities privately, as `SECURITY.md` describes, never in an issue.
+- **Security.** Report vulnerabilities privately, as `SECURITY.md` describes, never in a pull request.
 
 ## Code of conduct
 
