@@ -17,7 +17,7 @@ import pytest
 from eclume_engines import EngineError, EngineOptions
 from eclume_worker import dictation
 from eclume_worker.config import WorkerConfig
-from eclume_worker.jobs import EngineRegistry
+from eclume_worker.jobs import WARM_HOLD_S, EngineRegistry
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
 
@@ -42,6 +42,18 @@ class FakeEngine:
         self.meeting_started = threading.Event()
         self.meeting_release = threading.Event()
         self.dictation_hook: Any = None
+        self.warmed: list[EngineOptions] = []
+        self.warm_up_hook: Any = None
+
+    def loaded_models(self) -> list[dict[str, Any]]:
+        return [{"name": "large-v3-turbo", "kind": "asr"}] if self.warmed else []
+
+    def warm_up(self, options: EngineOptions) -> None:
+        if self.warm_up_hook:
+            self.warm_up_hook()
+        if self.error:
+            raise self.error
+        self.warmed.append(options)
 
     def dictate(self, path: Path, options: EngineOptions) -> Any:
         assert path.is_file()
@@ -59,6 +71,7 @@ class FakeEngine:
 
     def unload(self) -> None:
         self.unloads += 1
+        self.warmed = []
 
 
 type Setup = tuple[WorkerConfig, EngineRegistry, FakeEngine]
@@ -152,3 +165,95 @@ def test_an_engine_without_a_fast_path_transcribes_the_clip(setup: Setup):
 
     assert ask(config, registry, clip(1), engine="cpu")["text"] == "um dois"
     assert (asked[0].diarize, asked[0].embeddings) == (False, False)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(setup: Setup) -> Clock:
+    _, registry, _ = setup
+    registry.clock = clock = Clock()
+    return clock
+
+
+def test_a_warm_up_loads_the_model_once(setup: Setup):
+    _, registry, engine = setup
+
+    assert registry.warm_up("whisperx-local", EngineOptions()) is True
+    assert registry.warm_up("whisperx-local", EngineOptions()) is False
+    assert len(engine.warmed) == 1
+    assert registry.dictating is False
+
+
+def test_a_model_no_dictation_used_is_given_back_whatever_the_idle_setting(setup: Setup, clock: Clock):
+    _, registry, engine = setup
+    registry.warm_up("whisperx-local", EngineOptions())
+
+    clock.now += WARM_HOLD_S - 1
+    registry.warm_up("whisperx-local", EngineOptions())
+    assert registry.unload_if_idle(0) is False, "the person may still be speaking"
+    clock.now += 1
+    assert registry.unload_if_idle(3600) is True, "a repeated warm-up does not extend the hold"
+    assert engine.unloads == 1
+
+
+def test_a_dictation_puts_a_warmed_model_back_on_the_idle_clock(setup: Setup, clock: Clock):
+    config, registry, _ = setup
+    registry.warm_up("whisperx-local", EngineOptions())
+    ask(config, registry, clip(1))
+
+    clock.now += WARM_HOLD_S
+    assert registry.unload_if_idle(3600) is False
+    # Loaded and in use: a warm-up is a no-op and does not extend the idle clock either.
+    assert registry.warm_up("whisperx-local", EngineOptions()) is False
+    clock.now += 3600 - WARM_HOLD_S
+    assert registry.unload_if_idle(3600) is True
+
+
+def test_a_warm_up_in_progress_holds_the_idle_unload_and_the_recycle(setup: Setup):
+    _, registry, engine = setup
+    seen: list[bool] = []
+    engine.warm_up_hook = lambda: seen.extend((registry.dictating, registry.busy, registry.unload_if_idle(0)))
+
+    registry.warm_up("whisperx-local", EngineOptions())
+
+    assert seen == [True, False, False]
+
+
+def test_a_warm_up_is_refused_while_a_meeting_or_a_dictation_runs(setup: Setup):
+    config, registry, engine = setup
+    refused: list[bool] = []
+    engine.dictation_hook = lambda: refused.append(registry.warm_up("whisperx-local", EngineOptions()))
+    ask(config, registry, clip(1))
+    registry.current_job = "transcribe:r1:1"
+    refused.append(registry.warm_up("whisperx-local", EngineOptions()))
+
+    assert refused == [False, False]
+    assert engine.warmed == []
+
+
+def test_a_warm_up_does_nothing_on_an_engine_that_has_no_model_to_load(setup: Setup):
+    config, _, _ = setup
+    plain = SimpleNamespace(transcribe=None, unload=lambda: None)
+    registry = EngineRegistry(config, factory=lambda _name, **_kw: plain, hf_token=lambda: None)
+
+    assert registry.warm_up("cpu", EngineOptions()) is False
+
+
+def test_a_failed_warm_up_leaves_the_registry_free(setup: Setup, clock: Clock):
+    config, registry, engine = setup
+    engine.error = EngineError("out_of_memory", "no VRAM")
+    with pytest.raises(EngineError):
+        registry.warm_up("whisperx-local", EngineOptions())
+    assert registry.dictating is False
+
+    engine.error = None
+    assert ask(config, registry, clip(1))["ok"] is True
+    clock.now += WARM_HOLD_S
+    assert registry.unload_if_idle(3600) is False

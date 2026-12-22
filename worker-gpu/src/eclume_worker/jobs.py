@@ -61,6 +61,9 @@ CANCEL_POLL_S = 5.0
 ENGINE_BUSY = "engine_busy"
 # How long a dictation waits to switch the engine while a meeting holds another one.
 ENGINE_SWITCH_WAIT_S = 5.0
+# How long a model loaded for a recording waits for its dictation (a clip has at most 120 s) before the
+# idle unload takes it back, whatever `ECLUME_MODEL_IDLE_SECONDS` says.
+WARM_HOLD_S = 180.0
 
 
 class JobCancelledError(Exception):
@@ -133,6 +136,8 @@ class EngineRegistry:
         self._key: tuple[str, str | None] | None = None
         self._engine: Engine | None = None
         self._last_used = clock()
+        # Since when a loaded model waits for its first use; `None` once a job or a dictation used it.
+        self._warmed_at: float | None = None
         # The `_job_id` of the running `transcribe` (from download to enqueueing the return).
         self.current_job: str | None = None
         # The engine stays in the registry after the idle unload (it reloads on the next job); this
@@ -155,7 +160,7 @@ class EngineRegistry:
 
     @property
     def dictating(self) -> bool:
-        """There is a dictation in flight. Not part of `busy`: it takes seconds and holds no deploy."""
+        """There is a dictation or a warm-up in flight. Not part of `busy`: it takes seconds and holds no deploy."""
         return self._dictating > 0
 
     def loaded_models(self) -> list[dict[str, Any]]:
@@ -211,8 +216,12 @@ class EngineRegistry:
             try:
                 return self._get(name, base_url, hf_token).transcribe(audio_path, options, progress)
             finally:
-                self._last_used = self.clock()
-                self._unloaded = False
+                self._used()
+
+    def _used(self) -> None:
+        self._last_used = self.clock()
+        self._unloaded = False
+        self._warmed_at = None
 
     def _dictation_engine(self, name: str, base_url: str | None) -> Engine:
         """The resident engine, without the lock a running `transcribe` holds; switching engines needs it."""
@@ -243,13 +252,37 @@ class EngineRegistry:
             full = engine.transcribe(audio_path, dataclasses.replace(options, diarize=False, embeddings=False))
             return " ".join(filter(None, (s.text.strip() for s in full.segments))), full.language
         finally:
-            self._last_used = self.clock()
-            self._unloaded = False
+            self._used()
+            with self._counter_lock:
+                self._dictating -= 1
+
+    def warm_up(self, name: str, options: EngineOptions, *, base_url: str | None = None) -> bool:
+        """Load the model a recording that just started will need; return whether it had to.
+
+        Refused, with no effect on the idle clock, while a model is resident or a job or a dictation
+        runs: whatever may not load a model for a dictation that has not come yet is refused here.
+        """
+        with self._counter_lock:
+            if self.busy or self._dictating or any(model["kind"] == "asr" for model in self.loaded_models()):
+                return False
+            self._dictating += 1
+        try:
+            load = getattr(self._dictation_engine(name, base_url), "warm_up", None)
+            if load is None:
+                return False
+            self._warmed_at, self._unloaded = self.clock(), False
+            load(options)
+            if self._warmed_at is not None:
+                self._warmed_at = self.clock()
+            return True
+        finally:
             with self._counter_lock:
                 self._dictating -= 1
 
     def unload_if_idle(self, idle_seconds: float) -> bool:
         """Unload if no job has used the engine for `idle_seconds`; it does not block a running job.
+
+        A model no dictation used since its warm-up goes after `WARM_HOLD_S` instead.
 
         Return `True` only on an actual unload: once unloaded since the last use, there is nothing to
         unload again (nor to log on every round of the idle loop).
@@ -257,7 +290,9 @@ class EngineRegistry:
         if not self._lock.acquire(blocking=False):
             return False
         try:
-            idle = not self.dictating and self.clock() - self._last_used >= idle_seconds
+            warmed_at = self._warmed_at
+            since, limit = (self._last_used, idle_seconds) if warmed_at is None else (warmed_at, WARM_HOLD_S)
+            idle = not self.dictating and self.clock() - since >= limit
             if self._engine is None or self._unloaded or not idle:
                 return False
             self._engine.unload()
