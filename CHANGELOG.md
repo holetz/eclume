@@ -10,6 +10,11 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Removed
+
+- GitHub issue forms: Issues are disabled and specs live only on the git backend; contributors
+  propose changes and ask questions through pull requests (spec 769).
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

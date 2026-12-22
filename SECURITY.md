@@ -6,7 +6,7 @@ Report vulnerabilities **only** through GitHub private vulnerability reporting: 
 repository's Security tab and choose "Report a vulnerability", or go straight to
 https://github.com/holetz/eclume/security/advisories/new.
 
-Never open a public issue, pull request or discussion for a vulnerability. Include what is
+Never open a public pull request for a vulnerability. Include what is
 affected, the steps to reproduce it and the impact you expect.
 
 The only contact is Israel Holetz ([@holetz](https://github.com/holetz)), who receives the report
