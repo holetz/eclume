@@ -324,3 +324,94 @@ def test_notify_says_whether_somebody_listened_and_awaits_no_reply():
         assert heard == ["oi"]
 
     asyncio.run(scenario())
+
+
+def test_a_request_its_listener_lost_ends_the_wait_even_with_a_new_one_listening(monkeypatch: pytest.MonkeyPatch):
+    """The process died with the request and is back before anybody noticed: its sign of life says nothing."""
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.02)
+
+    async def scenario() -> None:
+        redis, entered, stop = FakeRedis(), asyncio.Event(), asyncio.Event()
+
+        async def handler(_header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            entered.set()
+            await asyncio.sleep(30)
+            return {}
+
+        first = asyncio.create_task(rpc.serve(redis, "work", handler))
+        await _subscribed(redis, 1)
+        call = asyncio.create_task(rpc.call(redis, "work", {}, timeout=30, alive=_yes))
+        await entered.wait()
+        await asyncio.sleep(0.1)
+        assert not call.done(), "it says it holds the request"
+        first.cancel()
+        second = asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop))
+        async with asyncio.timeout(2):
+            with pytest.raises(rpc.NoListenerError):
+                await call
+        stop.set()
+        await second
+
+    asyncio.run(scenario())
+
+
+def test_a_request_waiting_for_its_turn_is_held_and_one_of_two_listeners_is_enough(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.02)
+
+    async def scenario() -> None:
+        redis, stop, release = FakeRedis(), asyncio.Event(), asyncio.Event()
+
+        async def handler(header: dict[str, Any], _body: bytes) -> dict[str, Any]:
+            await release.wait()
+            return {"heard": header["say"]}
+
+        servers = [asyncio.create_task(rpc.serve(redis, "work", handler, stop=stop)) for _ in range(2)]
+        await _subscribed(redis, 2)
+        calls = [asyncio.create_task(rpc.call(redis, "work", {"say": n}, timeout=5, alive=_yes)) for n in range(4)]
+        await asyncio.sleep(0.2)
+        assert not any(call.done() for call in calls)
+        release.set()
+        assert [await call for call in calls] == [{"heard": n} for n in range(4)]
+        stop.set()
+        await asyncio.gather(*servers)
+
+    asyncio.run(scenario())
+
+
+def test_a_listener_too_busy_to_say_anything_is_waited_for(monkeypatch: pytest.MonkeyPatch):
+    """An import that holds the interpreter reads nothing; one from before the question ignores it."""
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.02)
+
+    async def scenario() -> None:
+        redis = FakeRedis()
+        async with redis.pubsub() as silent:
+            await silent.subscribe("work")
+            call = asyncio.create_task(rpc.call(redis, "work", {}, timeout=0.3, alive=_no))
+            with pytest.raises(rpc.ReplyTimeoutError):
+                await call
+
+    asyncio.run(scenario())
+
+
+def test_the_request_is_not_sent_again_while_nobody_listens(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rpc, "RETRY_S", 0.01)
+
+    async def scenario() -> None:
+        redis, stop, sent = FakeRedis(), asyncio.Event(), []
+        publish = redis.publish
+
+        async def counted(channel: str, message: bytes) -> int:
+            sent.append(channel)
+            return await publish(channel, message)
+
+        monkeypatch.setattr(redis, "publish", counted)
+        call = asyncio.create_task(rpc.call(redis, "work", {"say": "oi"}, timeout=5, returning=_yes))
+        await asyncio.sleep(0.2)
+        assert sent == ["work"]
+        server = asyncio.create_task(rpc.serve(redis, "work", _echo, stop=stop))
+        assert await call == {"heard": "oi"}
+        assert sent.count("work") == 2
+        stop.set()
+        await server
+
+    asyncio.run(scenario())

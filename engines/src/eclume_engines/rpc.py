@@ -6,6 +6,10 @@ and its reply to `<channel>:reply:<id>`; nobody subscribed means `NoListenerErro
 the caller knows the listener is on its way back (`returning`). With more than one listener on a
 channel, the `<channel>:claim:<id>` key (an id, no content) picks the one that answers.
 
+A caller that waits long asks, on the same channel, whether the listeners still hold its request
+(`HOLDS`). Messages arrive in the order they were published, so a listener that says no never
+received the request or lost it with the process that did.
+
 Both ends take a `redis.asyncio.Redis` (or arq's pool); this module does not import `redis`.
 """
 
@@ -25,14 +29,16 @@ logger = logging.getLogger(__name__)
 
 # A claim outlives the longest wait of a caller: a listener that reads the message late must still find
 # it, or the request is answered twice.
-CLAIM_TTL_S = 180
+CLAIM_TTL_S = 360
 # How long a broken subscription waits to be redone, and a caller to publish again to a listener on its way back.
 RETRY_S = 1.0
-# How often a waiting caller checks that somebody can still answer.
+# How often a waiting caller checks that somebody can still answer, and holds its request.
 ALIVE_EVERY_S = 5.0
 _POLL_S = 1.0
 _UNSUBSCRIBE_S = 5.0
 _LENGTH = 4
+# In a request's header, the question's round; in its reply, the round and the answer.
+HOLDS = "holds"
 
 type Handler = Callable[[dict[str, Any], bytes], Awaitable[dict[str, Any]]]
 """Answer one request: `(header, body)` to the reply header."""
@@ -74,8 +80,9 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     """Publish the request and return the reply header, `timeout` covering the whole call.
 
     With nobody listening, `returning` says whether the listener is restarting: while it is, the request
-    is offered again; otherwise it fails at once. While the reply is awaited, `alive` says whether the
-    process still exists: with it gone and nobody listening, the wait ends early.
+    waits for it; otherwise it fails at once. While the reply is awaited, `alive` says whether the
+    process still exists: with it gone and nobody listening, the wait ends early. It also ends when every
+    listener says it does not hold the request; one too busy to say anything is waited for.
     """
     request_id = secrets.token_hex(16)
     reply_to = f"{channel}:reply:{request_id}"
@@ -85,35 +92,57 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
         await pubsub.subscribe(reply_to)
         await _deliver(redis, channel, pack({**header, "id": request_id}, body), deadline, returning)
         check_at = loop.time() + ALIVE_EVERY_S
+        asked = refused = listeners = 0
         while (left := deadline - loop.time()) > 0:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(left, _POLL_S))
             if message is None and alive is not None and loop.time() >= check_at:
                 check_at = loop.time() + ALIVE_EVERY_S
-                if not await _listening(redis, channel) and not await alive():
+                asked, refused = asked + 1, 0
+                listeners = await redis.publish(channel, pack({"id": request_id, HOLDS: asked}))
+                if not listeners and not await alive():
                     # A listener that answered and then left: its reply is already here.
                     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
                     if message is None:
                         msg = f"the listener on {channel} died"
                         raise NoListenerError(msg)
-            if message is not None:
-                return unpack(message["data"])[0]
+            if message is None:
+                continue
+            reply = unpack(message["data"])[0]
+            if HOLDS not in reply:
+                return reply
+            refused += reply[HOLDS] == [asked, False]
+            if 0 < listeners <= refused:
+                msg = f"the listener on {channel} lost the request"
+                raise NoListenerError(msg)
     msg = f"no reply on {channel} in {timeout:g} s"
     raise ReplyTimeoutError(msg)
 
 
 async def _deliver(redis: Any, channel: str, message: bytes, deadline: float, returning: Check | None) -> None:  # noqa: ANN401
-    """Publish until somebody hears it; only a listener on its way back is worth another try."""
+    """Publish until somebody hears it; only a listener on its way back is worth another try.
+
+    The message may be megabytes: while nobody listens, it is not sent again just to find that out.
+    """
     loop = asyncio.get_running_loop()
     while not await redis.publish(channel, message):
         if returning is not None and loop.time() + RETRY_S < deadline:
             if await returning():
-                await asyncio.sleep(RETRY_S)
+                await _until_listening(redis, channel, deadline, returning)
                 continue
             # It may have subscribed, and withdrawn the sign it was coming, between the two questions.
             if await redis.publish(channel, message):
                 return
         msg = f"no listener on {channel}"
         raise NoListenerError(msg)
+
+
+async def _until_listening(redis: Any, channel: str, deadline: float, returning: Check) -> None:  # noqa: ANN401
+    """Return once somebody listens, nobody is coming any more or the time is almost over."""
+    while True:
+        await asyncio.sleep(RETRY_S)
+        almost_over = asyncio.get_running_loop().time() + RETRY_S >= deadline
+        if almost_over or await _listening(redis, channel) or not await returning():
+            return
 
 
 async def _listening(redis: Any, channel: str) -> bool:  # noqa: ANN401
@@ -142,11 +171,12 @@ async def serve(  # noqa: PLR0913 — the listener's knobs, all named
     stop = stop or asyncio.Event()
     slots = asyncio.Semaphore(concurrency)
     tasks: set[asyncio.Task[None]] = set()
+    held: set[str] = set()
 
     async def take(pubsub: Any) -> None:  # noqa: ANN401
         message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=_POLL_S)
         if message is not None:
-            task = asyncio.create_task(_answer(redis, channel, message["data"], handler, slots))
+            task = asyncio.create_task(_answer(redis, channel, message["data"], handler, slots=slots, held=held))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
@@ -174,14 +204,32 @@ async def serve(  # noqa: PLR0913 — the listener's knobs, all named
             task.cancel()
 
 
-async def _answer(redis: Any, channel: str, message: bytes, handler: Handler, slots: asyncio.Semaphore) -> None:  # noqa: ANN401
+async def _answer(  # noqa: PLR0913 — the listener's own state
+    redis: Any,  # noqa: ANN401
+    channel: str,
+    message: bytes,
+    handler: Handler,
+    *,
+    slots: asyncio.Semaphore,
+    held: set[str],
+) -> None:
     try:
         header, body = unpack(message)
         request_id = header["id"]
-        if not await redis.set(f"{channel}:claim:{request_id}", 1, nx=True, ex=CLAIM_TTL_S):
+        reply_to = f"{channel}:reply:{request_id}"
+        if HOLDS in header:
+            # Beside the slots: the question is about a request that may be waiting for one.
+            await redis.publish(reply_to, pack({HOLDS: [header[HOLDS], request_id in held]}))
             return
-        async with slots:
-            reply = await handler(header, body)
-        await redis.publish(f"{channel}:reply:{request_id}", pack(reply))
+        # Before anything is awaited: a question read right after this request finds it.
+        held.add(request_id)
+        try:
+            if not await redis.set(f"{channel}:claim:{request_id}", 1, nx=True, ex=CLAIM_TTL_S):
+                return
+            async with slots:
+                reply = await handler(header, body)
+            await redis.publish(reply_to, pack(reply))
+        finally:
+            held.discard(request_id)
     except Exception as exc:  # noqa: BLE001 — the message may carry user text: only the type goes to the log
         logger.error("request on %s failed: %s", channel, type(exc).__name__)  # noqa: TRY400
