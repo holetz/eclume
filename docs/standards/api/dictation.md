@@ -1,10 +1,10 @@
 ---
 type: standard
 title: Dictation (synchronous transcription and rewrite templates)
-description: The synchronous path of push-to-talk dictation — `/dictation/*` routes, their limits and errors, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
-resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs
-tags: [api, dictation, redis, pubsub, privacy, templates]
-timestamp: 2026-12-20
+description: The synchronous path of push-to-talk dictation — `/dictation/*` routes, their limits and errors, the warm-up that loads the model while the person speaks, the wait for a cold load or a restarting GPU worker and the order of the time limits, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
+resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs, server/tests/test_dictation_limits.py
+tags: [api, dictation, redis, pubsub, privacy, templates, warm-up, timeouts]
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760
@@ -25,7 +25,8 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
   keeps nothing of the first one and cannot tell it from any other.
 - Transport is request/reply over **Redis pub/sub** (`eclume_engines/rpc.py`): a published message
   lives only in memory. A key, a list or an arq job is forbidden for audio or text, because the
-  production Redis runs with `appendonly yes`.
+  production Redis runs with `appendonly yes`. What the warm-up leaves in keys is markers and ASR
+  options (engine, model, compute type, language, endpoint), never the vocabulary, which holds names.
 - The API reads the body into memory; the GPU worker keeps the clip in `/dev/shm` when it exists and
   deletes it before replying.
 - Errors from these paths log a code or an exception type, never a message that may carry the text.
@@ -41,6 +42,7 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 
 | Route | Scope | Answer |
 |---|---|---|
+| `POST /dictation/warm-up` | `recordings:write` | 202 at once with `model`: `ready`, `loading` or `unavailable` |
 | `POST /dictation/transcriptions[?template_id]` | `recordings:write` | the text, its language, `duration_ms`, `processing_ms` and the rewrite |
 | `POST /dictation/rewrite` | `recordings:write` | the text rewritten by a template |
 | `GET /dictation/templates` | `recordings:read` | every template, in `position` order |
@@ -53,8 +55,65 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
   and `rewrite_error` (`rewrite_unavailable`, `rewrite_failed` or `quota_exceeded`). A clip without
   speech is not rewritten.
 - Nobody subscribed to a channel is an immediate 503 (`dictation_unavailable`,
-  `rewrite_unavailable`); so is a reply that does not arrive in
-  `ECLUME_DICTATION_ASR_TIMEOUT_S` (45) or `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60).
+  `rewrite_unavailable`), except for a GPU worker that is restarting, which is waited for
+  ([below](#the-model-that-is-not-loaded)). A reply that does not arrive in
+  `ECLUME_DICTATION_ASR_TIMEOUT_S` (120) or `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60) is the same 503.
+
+## The model that is not loaded
+
+The GPU worker gives its memory back after `ECLUME_MODEL_IDLE_SECONDS` without use, so the first
+dictation after a pause meets a worker with no model, or one that is restarting. Loading took up to
+95 s in production (spec 774). Two things cover it, on both paths (the desktop app and the OpenCode
+plugin): the model starts loading when the recording starts, and the dictation waits for what is left.
+A model kept resident is **not** the answer: the GPU is shared.
+
+- **Warm-up.** A client sends `POST /dictation/warm-up` when a recording starts, with no body, and
+  waits for nothing: any failure of it (a server from before 2.40.0 answers 404) is dropped and the
+  dictation goes on as without it. The server reads the heartbeat
+  ([jobs-transcricao.md](jobs-transcricao.md#gpu-worker-heartbeat)), publishes on
+  `eclume:gpu:dictation:warm-up` when no ASR model is resident, and answers without waiting for the load.
+- **The state is the answer's `model`**: `ready` (loaded, or an engine that loads nothing), `loading`
+  or `unavailable` (no worker, and none coming back). There is no polling. The enum may grow: a client
+  treats a value it does not know as no news.
+- **What the person reads.** With `loading` at the start, a client that has waited 2 s for the text
+  says that the model is loading instead of that it is transcribing: a loaded model answers in less,
+  so a load that ended while the person spoke is never mentioned.
+- **The worker decides.** It ignores a warm-up while a model is resident or a job or a dictation runs
+  (`EngineRegistry.warm_up`): whatever may not load a model for a dictation that has not come yet is
+  refused there. A failed warm-up is a log line; the dictation loads the model itself.
+- **An account cannot hold the GPU without dictating.** Warm-ups count against
+  `ECLUME_DICTATION_REQUESTS_PER_MINUTE` in a counter of their own, so one never takes the slot of a
+  dictation, and an account out of its GPU minutes gets the same 403. A model no dictation used within
+  180 s of its warm-up is unloaded (`WARM_HOLD_S`), whatever `ECLUME_MODEL_IDLE_SECONDS` says, and a
+  warm-up of a loaded model does not move the idle clock. After a warm-up reached a cold worker, the
+  account's next one is not passed on for 15 min (`eclume:dictation:warmed:<user>`) unless a dictation
+  was transcribed in between; it still answers `loading`.
+- **Restarting is not down.** A worker that ends to be started again (idle recycle, lost GPU device)
+  leaves `eclume:gpu:restarting` for 120 s
+  ([jobs-transcricao.md](jobs-transcricao.md#gpu-worker-heartbeat)). With nobody subscribed and that
+  key present, the server offers the clip again every second, inside the same 120 s; without it the
+  503 is immediate. A warm-up that meets the gap leaves its options in
+  `eclume:gpu:dictation:warm-up:pending` (120 s) for the new process.
+- **A worker that dies with the clip** ends the wait early: every 5 s the server looks for a
+  subscriber or the heartbeat, and neither means it is gone. So a crash fails when the heartbeat
+  expires (45 s), not at 120 s.
+
+### Time limits
+
+Each limit is longer than the one inside it, so the one that knows what happened answers first.
+`server/tests/test_dictation_limits.py` reads the four files and fails when the order breaks.
+
+| Limit | Seconds | Where |
+|---|---|---|
+| The server's wait for the text, restart included | 120 | `ECLUME_DICTATION_ASR_TIMEOUT_S` |
+| The desktop client's request | 150 | `DICTATION_TIMEOUT`, `desktop/crates/sync/src/protocol.rs` |
+| The OpenCode host's kill of the binary | 160 | `TIMEOUT_SECONDS`, `desktop/opencode-plugin/lib/dictation.js` |
+| The plugin's wait for the binary | 165 | `ANSWER_TIMEOUT_SECONDS`, the same file |
+
+The reverse proxy sets no response timeout. Beside the chain: a claim lives 180 s
+(`eclume_engines.rpc.CLAIM_TTL_S`), above the longest wait, or a late listener would answer a clip
+twice; and a worker that stops finishes the dictation in flight for up to 120 s. A client's warm-up
+gives up at 10 s.
 
 ## Limits
 
@@ -68,8 +127,10 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 - The GPU worker listens on `eclume:gpu:dictation` beside its arq worker and calls the resident ASR
   from a second thread: no queue, no lock shared with the meeting job, no alignment, diarization or
   embeddings; one dictation at a time. CTranslate2 serializes the two callers between batches, so a
-  dictation never waits for a whole meeting job. The idle unload and recycle wait for a dictation in
-  flight; after a recycle the first dictation pays the cold load.
+  dictation never waits for a whole meeting job. The idle unload and recycle wait for a dictation or a
+  warm-up in flight.
+- A cold load is logged as `cold load: imports in <n> ms` and `loaded asr <model> in <n> ms`:
+  durations only, never the audio or the text.
 - Request header `{options: {engine, language, model, compute_type, endpoint_url, vocabulary}}`,
   body the audio. Reply `{ok, text, language, duration_ms}` or `{ok: false, error_code}`
   (`audio_decode_failed`, `audio_too_long`, `engine_busy`, `out_of_memory`, `asr_failed`,
@@ -101,6 +162,8 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 
 ## Tests
 
+- `server/tests/test_dictation_limits.py` pins the order of the time limits across the server, the
+  desktop client and the plugin.
 - `server/tests/test_dictation.py` runs end to end over the real Redis with a fake GPU worker and the
   real rewrite listener with fake agents; the suite's burst workers (`run_cpu`) leave the listener out.
 - `worker-gpu/tests/test_dictation.py` needs ffmpeg; `deploy/test_redis_aof_reload.py` proves the

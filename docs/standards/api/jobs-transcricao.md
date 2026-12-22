@@ -4,7 +4,7 @@ title: Transcription job contract (server ↔ GPU worker)
 description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
 resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
 tags: [api, jobs, arq, redis, worker, transcricao]
-timestamp: 2026-10-05
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
@@ -332,6 +332,12 @@ Missing hash = worker stopped for more than 45 s. Fields, all text:
 | `job_id` | the `_job_id` of the `transcribe` in progress (`transcribe:{recording_id}:{revision}`); absent when idle and on an old worker |
 | `models` | JSON `[{name, kind, loaded_at, vram_mb}]` of the resident model (`kind` in `asr`, `alignment`, `diarization`); `[]` with no model |
 | `gpu_name`, `vram_total_mb`, `vram_used_mb`, `utilization_pct` | NVML reading of the whole device; absent without NVML (`cpu` engine) |
+
+**Restarting.** A worker that ends to be started again (idle recycle, lost GPU device) writes
+`eclume:gpu:restarting` (TTL 120 s; the longest gap measured is 69 s) before it stops listening for
+dictations, and the new process deletes it once it listens. Any other clean stop deletes it, so a
+missing key with no heartbeat is a worker that is down. Only dictation reads it
+([dictation.md](dictation.md#the-model-that-is-not-loaded)): a queued job waits in Redis either way.
 
 A model's `vram_mb` is the device's usage after loading it minus the usage before. The server reads
 the hash for `GET /api/v1/admin/health` ([server-admin.md](../code/server-admin.md)).
