@@ -3,7 +3,8 @@
 Nothing becomes a recording and neither the audio nor the text is stored or logged. Both calls are
 request/reply over Redis pub/sub (`eclume_engines.rpc`), which keeps them in memory: the API asks
 the GPU worker for the transcription and the CPU worker for the rewrite (it holds the providers'
-credentials and egress). Contract in docs/standards/api/dictation.md.
+credentials and egress). A warm-up, sent when a recording starts, has the GPU worker load the model
+ahead of the clip. Contract in docs/standards/api/dictation.md.
 """
 
 from __future__ import annotations
@@ -11,8 +12,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import func, insert, select, update
 
@@ -22,8 +24,9 @@ from eclume_server.agents.prompting import REWRITE_SYSTEM, rewrite_prompt
 from eclume_server.crypto import SecretDecryptError
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
+from eclume_server.health import models_json
 from eclume_server.problems import ApiProblemError, unsupported_media_type
-from eclume_server.queue import transcribe_options
+from eclume_server.queue import GPU_HEALTH_KEY, transcribe_options
 from eclume_server.quotas import agent_limit, effective, gpu_minutes_used, quota_exceeded, refunding, take_agent_request
 from eclume_server.recordings import account_language, account_vocabulary
 from eclume_server.summaries import load_provider, provider_config, provider_factory, provider_for
@@ -31,6 +34,7 @@ from eclume_server.summaries import load_provider, provider_config, provider_fac
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.context import AppContext
@@ -39,9 +43,19 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# The GPU worker's channel (its Redis user is granted this one only) and the CPU worker's.
+# The GPU worker's channels (its Redis user is granted `eclume:gpu:dictation*` only) and the CPU worker's.
 ASR_CHANNEL = "eclume:gpu:dictation"
+WARM_UP_CHANNEL = "eclume:gpu:dictation:warm-up"
 REWRITE_CHANNEL = "eclume:rewrite"
+# The GPU worker writes it before a restart of its own; with nobody listening and no such key, it is down.
+RESTARTING_KEY = "eclume:gpu:restarting"
+# A warm-up that met the restart, for the new process: the ASR options alone, no name nor text.
+PENDING_WARM_UP_KEY = "eclume:gpu:dictation:warm-up:pending"
+PENDING_WARM_UP_TTL_S = 120
+# After a warm-up no dictation followed, how long the account's next one is not passed on.
+UNUSED_WARM_UP_S = 15 * 60
+# The engine that holds a model on the GPU; the others have nothing to load ahead.
+MODEL_ENGINE = "whisperx-local"
 PURPOSE = "dictation"
 MAX_TEXT = 20_000
 MAX_NAME = 80
@@ -147,8 +161,8 @@ def _asr_problem(error_code: str | None) -> ApiProblemError:
     return _dictation_unavailable()
 
 
-async def asr_options(ctx: AppContext, owner_id: UUID) -> dict[str, Any]:
-    """The GPU request options: the platform's ASR, the account's language and its vocabulary."""
+async def asr_options(ctx: AppContext, owner_id: UUID, *, vocabulary: bool = True) -> dict[str, Any]:
+    """The GPU request options: the platform's ASR, the account's language and, for a clip, its vocabulary."""
     async with user_tx(ctx.engine, owner_id) as conn:
         limit = (await effective(conn, owner_id))["gpu_minutes_24h"]
         if limit is not None:
@@ -170,22 +184,74 @@ async def asr_options(ctx: AppContext, owner_id: UUID) -> dict[str, Any]:
             .one()
         )
         options = transcribe_options(platform, await account_language(conn, owner_id))
-        vocabulary = await account_vocabulary(conn, owner_id)
-    return {key: options[key] for key in _ASR_OPTIONS} | {"vocabulary": vocabulary}
+        extra = {"vocabulary": await account_vocabulary(conn, owner_id)} if vocabulary else {}
+    return {key: options[key] for key in _ASR_OPTIONS} | extra
 
 
-async def transcribe(ctx: AppContext, options: dict[str, Any], audio: bytes) -> dict[str, Any]:
-    """Ask the GPU worker for the text of the clip: its reply `{text, language, duration_ms}`."""
+async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str, Any]:
+    """Ask the GPU worker for the text of the clip: its reply `{text, language, duration_ms}`.
+
+    The wait covers a model that is loading and a worker that is restarting; one that is down fails at
+    once, and one that dies with the request, once its heartbeat expires.
+    """
+    options = await asr_options(ctx, owner_id)
+    redis = ctx.queue.pool
     try:
         reply = await rpc.call(
-            ctx.queue.pool, ASR_CHANNEL, {"options": options}, audio, timeout=ctx.settings.dictation_asr_timeout_s
+            redis,
+            ASR_CHANNEL,
+            {"options": options},
+            audio,
+            timeout=ctx.settings.dictation_asr_timeout_s,
+            returning=functools.partial(_exists, redis, RESTARTING_KEY),
+            alive=functools.partial(_exists, redis, GPU_HEALTH_KEY),
         )
     except (rpc.NoListenerError, rpc.ReplyTimeoutError) as exc:
         log.warning("dictation unavailable: %s", exc)
         raise _dictation_unavailable() from exc
     if not reply.get("ok"):
         raise _asr_problem(reply.get("error_code"))
+    await redis.delete(_unused_warm_up_key(owner_id))
     return reply
+
+
+async def _exists(redis: ArqRedis, key: str) -> bool:
+    return bool(await redis.exists(key))
+
+
+def _unused_warm_up_key(owner_id: UUID) -> str:
+    return f"eclume:dictation:warmed:{owner_id}"
+
+
+async def warm_up(ctx: AppContext, owner_id: UUID) -> Literal["ready", "loading", "unavailable"]:
+    """Have the GPU worker load the model for the clip being recorded; return the model's state now.
+
+    Refuses an account out of its GPU minutes, as the dictation would. An account whose last warm-up no
+    dictation followed is answered without another load, so it cannot keep the GPU busy.
+    """
+    options = await asr_options(ctx, owner_id, vocabulary=False)
+    redis = ctx.queue.pool
+    beat = await ctx.queue.gpu_health()
+    if beat is None and not await _exists(redis, RESTARTING_KEY):
+        return "unavailable"
+    if options["engine"] != MODEL_ENGINE or (beat is not None and beat.get("engine") != MODEL_ENGINE):
+        return "ready"
+    if any(model["kind"] == "asr" for model in models_json(beat)):
+        return "ready"
+    if await redis.set(_unused_warm_up_key(owner_id), 1, nx=True, ex=UNUSED_WARM_UP_S):
+        await _pass_on_warm_up(redis, options)
+    return "loading"
+
+
+async def _pass_on_warm_up(redis: ArqRedis, options: dict[str, Any]) -> None:
+    header = {"options": options}
+    if await rpc.notify(redis, WARM_UP_CHANNEL, header) or not await _exists(redis, RESTARTING_KEY):
+        # Heard, or a worker from before the warm-up: the dictation loads the model itself.
+        return
+    await redis.set(PENDING_WARM_UP_KEY, json.dumps(options), ex=PENDING_WARM_UP_TTL_S)
+    if await rpc.notify(redis, WARM_UP_CHANNEL, header):
+        # The new process looked for the key before it was there, and heard this instead.
+        await redis.delete(PENDING_WARM_UP_KEY)
 
 
 async def rewrite(ctx: AppContext, owner_id: UUID, instruction: str, text: str) -> str:

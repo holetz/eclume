@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import redis as redis_sync
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -26,6 +29,7 @@ from eclume_server.agents.prompting import REWRITE_SYSTEM
 from eclume_server.db.migrate import migrate
 from eclume_server.db.session import make_engine
 from eclume_server.limits import DICTATION_AUDIO_LIMIT
+from eclume_server.queue import GPU_HEALTH_KEY
 from eclume_server_testing.api import override_quotas
 from eclume_server_testing.fakes import FakeAgents
 from eclume_server_testing.harness import DATABASE_URL, run
@@ -42,6 +46,7 @@ if TYPE_CHECKING:
 TRANSCRIPTIONS = "/api/v1/dictation/transcriptions"
 TEMPLATES = "/api/v1/dictation/templates"
 REWRITE = "/api/v1/dictation/rewrite"
+WARM_UP = "/api/v1/dictation/warm-up"
 CLIP = b"OggS" + b"\x01" * 2000
 WAV = {"content-type": "audio/wav"}
 SAID = "manda pro time que a reunião mudou"
@@ -56,6 +61,13 @@ class Gpu:
         default_factory=lambda: {"ok": True, "text": SAID, "language": "pt", "duration_ms": 4200}
     )
     calls: list[tuple[dict[str, Any], bytes]] = field(default_factory=list)
+    warmed: list[dict[str, Any]] = field(default_factory=list)
+
+    async def warm_up(self, header: dict[str, Any], body: bytes) -> dict[str, Any]:
+        """Take a warm-up."""
+        assert body == b""
+        self.warmed.append(header["options"])
+        return {}
 
     async def handle(self, header: dict[str, Any], body: bytes) -> dict[str, Any]:
         """Answer a GPU request."""
@@ -77,8 +89,10 @@ def listening(settings: Settings, *, gpu: Gpu | None = None, agents: FakeAgents 
         rewrites = None
         try:
             if gpu is not None:
-                tasks.append(asyncio.create_task(rpc.serve(redis, dictation.ASR_CHANNEL, gpu.handle, stop=done)))
-                channels.append(dictation.ASR_CHANNEL)
+                served = {dictation.ASR_CHANNEL: gpu.handle, dictation.WARM_UP_CHANNEL: gpu.warm_up}
+                for channel, handler in served.items():
+                    tasks.append(asyncio.create_task(rpc.serve(redis, channel, handler, stop=done)))
+                    channels.append(channel)
             if agents is not None:
                 ctx = {"redis": redis, "engine": engine, "settings": settings, "provider_factory": agents}
                 rewrites = dictation.RewriteListener(ctx)
@@ -354,6 +368,153 @@ def test_requests_per_minute_are_limited(api: Api, services: Services, monkeypat
     monkeypatch.setattr(services.settings, "dictation_requests_per_minute", 2)
     statuses = [api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code for _ in range(3)]
     assert statuses == [503, 503, 429]
+
+
+# --- the model that is not loaded, and the worker that restarts ---------------------------------------
+
+BEAT = {"engine": "whisperx-local", "models": "[]", "busy": "0"}
+ASR = {"name": "large-v3-turbo", "kind": "asr", "loaded_at": "2026-12-22T12:00:00Z", "vram_mb": 2210}
+
+
+@pytest.fixture
+def keys(services: Services) -> Iterator[redis_sync.Redis]:
+    """The worker's keys, gone before and after the test."""
+    client = redis_sync.Redis.from_url(services.settings.redis_url, decode_responses=True)
+    names = (GPU_HEALTH_KEY, dictation.RESTARTING_KEY, dictation.PENDING_WARM_UP_KEY)
+    client.delete(*names)
+    yield client
+    client.delete(*names)
+    client.close()
+
+
+def _warm_up(api: Api) -> str:
+    response = api.post(WARM_UP)
+    assert response.status_code == 202, response.text
+    return response.json()["model"]
+
+
+def _settled(seen: list[Any], count: int) -> list[Any]:
+    """`seen` once it holds `count` items, and nothing more came right after."""
+    deadline = time.monotonic() + 5
+    while len(seen) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    return seen
+
+
+def test_a_warm_up_loads_the_model_without_a_name_and_only_once_until_a_dictation(
+    api: Api, services: Services, keys: redis_sync.Redis
+):
+    assert api.post("/api/v1/people", json={"name": "Fulana Teste"}).status_code == 201
+    api.patch("/api/v1/me/transcription", json={"language": "pt-BR"})
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    gpu = Gpu()
+    with listening(services.settings, gpu=gpu):
+        assert [_warm_up(api), _warm_up(api)] == ["loading", "loading"]
+        assert len(_settled(gpu.warmed, 1)) == 1, "the first one was followed by no dictation"
+        assert api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 200
+        assert _warm_up(api) == "loading"
+        assert len(_settled(gpu.warmed, 2)) == 2
+    assert gpu.warmed[0]["language"] == "pt"
+    assert set(gpu.warmed[0]) == {"engine", "language", "model", "compute_type", "endpoint_url"}
+    assert gpu.warmed[0] == {key: value for key, value in gpu.calls[0][0].items() if key != "vocabulary"}
+
+
+def test_a_failed_dictation_does_not_pay_for_a_warm_up(api: Api, services: Services, keys: redis_sync.Redis):
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    gpu = Gpu(reply={"ok": False, "error_code": "audio_decode_failed"})
+    with listening(services.settings, gpu=gpu):
+        _warm_up(api)
+        assert api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 415
+        _warm_up(api)
+        assert len(_settled(gpu.warmed, 1)) == 1
+
+
+def test_a_warm_up_of_a_loaded_model_or_of_an_engine_without_one_does_nothing(
+    api: Api, services: Services, keys: redis_sync.Redis
+):
+    gpu = Gpu()
+    with listening(services.settings, gpu=gpu):
+        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"models": json.dumps([ASR])})
+        assert _warm_up(api) == "ready"
+        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"models": json.dumps([ASR | {"kind": "alignment"}])})
+        assert _warm_up(api) == "loading"
+        keys.hset(GPU_HEALTH_KEY, mapping=BEAT | {"engine": "cpu"})
+        assert _warm_up(api) == "ready"
+        assert len(_settled(gpu.warmed, 1)) == 1
+
+
+def test_a_warm_up_without_a_worker_says_so_and_waits_for_nothing(api: Api, keys: redis_sync.Redis):
+    assert _warm_up(api) == "unavailable"
+    assert not keys.exists(dictation.PENDING_WARM_UP_KEY)
+
+
+def test_a_worker_from_before_the_warm_up_is_left_alone(api: Api, keys: redis_sync.Redis):
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    assert _warm_up(api) == "loading"
+    assert not keys.exists(dictation.PENDING_WARM_UP_KEY)
+
+
+def test_a_warm_up_during_a_restart_waits_for_the_new_process_without_a_name(api: Api, keys: redis_sync.Redis):
+    assert api.post("/api/v1/people", json={"name": "Fulana Teste"}).status_code == 201
+    keys.set(dictation.RESTARTING_KEY, 1, ex=60)
+    assert _warm_up(api) == "loading"
+    pending = keys.get(dictation.PENDING_WARM_UP_KEY)
+    assert "Fulana" not in pending
+    assert set(json.loads(pending)) == {"engine", "language", "model", "compute_type", "endpoint_url"}
+    assert 0 < keys.ttl(dictation.PENDING_WARM_UP_KEY) <= dictation.PENDING_WARM_UP_TTL_S
+
+
+def test_warm_ups_have_the_dictation_limits_and_never_take_its_slot(
+    api: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(services.settings, "dictation_requests_per_minute", 2)
+    assert [api.post(WARM_UP).status_code for _ in range(3)] == [202, 202, 429]
+    assert api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV).status_code == 503, "not 429"
+    assert api.pat("recordings:read").post(WARM_UP).status_code == 403
+
+
+def test_a_warm_up_out_of_gpu_minutes_is_403(api: Api, services: Services, keys: redis_sync.Redis):
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    override_quotas(services, api, {"gpu_minutes_24h": 0})
+    response = api.post(WARM_UP)
+    assert (response.status_code, response.json()["quota"]) == (403, "gpu_minutes_24h")
+
+
+def test_a_dictation_waits_for_a_worker_that_is_restarting(api: Api, services: Services, keys: redis_sync.Redis):
+    keys.set(dictation.RESTARTING_KEY, 1, ex=60)
+    answers: list[Any] = []
+    request = threading.Thread(
+        target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
+    )
+    request.start()
+    request.join(1.5)
+    assert request.is_alive(), "nobody listens yet, and it did not fail"
+    with listening(services.settings, gpu=Gpu()):
+        request.join(15)
+    assert [(a.status_code, a.json().get("text")) for a in answers] == [(200, SAID)]
+
+
+def test_a_worker_that_dies_with_the_clip_fails_before_the_whole_wait(
+    api: Api, keys: redis_sync.Redis, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.2)
+    keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
+    listener = keys.pubsub()
+    listener.subscribe(dictation.ASR_CHANNEL)
+    assert listener.get_message(timeout=5)["type"] == "subscribe"
+    answers: list[Any] = []
+    request = threading.Thread(
+        target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
+    )
+    request.start()
+    time.sleep(0.5)
+    listener.close()
+    request.join(1)
+    assert request.is_alive(), "its heartbeat has not expired yet"
+    keys.delete(GPU_HEALTH_KEY)
+    request.join(10)
+    assert [(a.status_code, a.json()["code"]) for a in answers] == [(503, "dictation_unavailable")]
 
 
 def test_the_agent_worker_answers_rewrites_while_it_runs(services: Services):

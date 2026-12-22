@@ -77,9 +77,10 @@ class Settings(BaseSettings):
     agent_max_jobs: int = 4
 
     # Dictation: requests per minute per account, and how long the API waits for the GPU worker's text
-    # (a cold model load takes ~15 s) and for the CPU worker's rewrite.
+    # (a cold model load took up to 95 s) and for the CPU worker's rewrite. The clients' own limits are
+    # longer than the first one, in the order server/tests/test_dictation_limits.py pins.
     dictation_requests_per_minute: int = 30
-    dictation_asr_timeout_s: float = 45
+    dictation_asr_timeout_s: float = 120
     dictation_rewrite_timeout_s: float = 60
 
     upload_part_size: int = 8 * 1024 * 1024

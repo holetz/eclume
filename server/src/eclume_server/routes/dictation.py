@@ -1,4 +1,4 @@
-"""Dictation: `POST /dictation/transcriptions`, `POST /dictation/rewrite` and the user's templates.
+"""Dictation: `POST /dictation/transcriptions`, its warm-up, `POST /dictation/rewrite` and the user's templates.
 
 Contract in docs/standards/api/dictation.md.
 """
@@ -88,8 +88,16 @@ def _stripped(values: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
-async def _count(ctx: AppContext, principal: Principal) -> None:
-    await count_attempt(ctx, f"dictation:{principal.user_id}", ctx.settings.dictation_requests_per_minute)
+async def _count(ctx: AppContext, principal: Principal, counter: str = "dictation") -> None:
+    await count_attempt(ctx, f"{counter}:{principal.user_id}", ctx.settings.dictation_requests_per_minute)
+
+
+@router.post("/dictation/warm-up", status_code=202)
+async def warm_up_dictation(principal: Writer, ctx: Ctx) -> dict[str, str]:
+    """Has the model loaded while the person records; answers at once with its state."""
+    # Its own counter: a warm-up never takes the slot of the dictation it comes ahead of.
+    await _count(ctx, principal, "dictation_warm_up")
+    return {"model": await dictation.warm_up(ctx, principal.user_id)}
 
 
 @router.post("/dictation/transcriptions")
@@ -109,7 +117,7 @@ async def create_dictation_transcription(
     if not audio:
         raise unsupported_media_type("The audio is empty.")
     started = time.monotonic()
-    reply = await dictation.transcribe(ctx, await dictation.asr_options(ctx, principal.user_id), audio)
+    reply = await dictation.transcribe(ctx, principal.user_id, audio)
     processing_ms = round((time.monotonic() - started) * 1000)
     said = reply["text"].strip()
     rewritten, error = None, None
