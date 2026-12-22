@@ -1,6 +1,9 @@
 {
   "backend": "git",
   "specs": {
+    "card": {
+      "provider": "none"
+    },
     "workItemTypes": {
       "epic": {
         "description": "Groups specs into dependency waves; the record of one round of work."

@@ -21,6 +21,11 @@ v1) has its own line and each entry cites it.
 - The first dictation after a pause no longer fails while the GPU worker loads the model or restarts:
   the server waits up to 120 s for it. A worker that is down still fails at once (spec 774).
 
+### Removed
+
+- GitHub issue forms: Issues are disabled and specs live only on the git backend; contributors
+  propose changes and ask questions through pull requests (spec 769).
+
 ### For those who host
 
 - `ECLUME_DICTATION_ASR_TIMEOUT_S` defaults to 120 (it was 45). An environment that sets it keeps its

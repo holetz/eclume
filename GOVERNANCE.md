@@ -2,8 +2,8 @@
 
 ## Roles
 
-- **Maintainers** review and merge changes, triage issues, and cut releases: Israel Holetz (@holetz).
-- **Contributors** are everyone who opens an issue or a pull request.
+- **Maintainers** review and merge changes, triage specs, and cut releases: Israel Holetz (@holetz).
+- **Contributors** are everyone who opens a pull request.
 
 ## Decisions
 
