@@ -934,8 +934,11 @@ After a reload, the import starts over from the conversion.
   calls it in `beforeAll`, where `hookTimeout` applies, and not in the time of the first `findBy`. A test that
   depends on a date fixes the clock only where it matters (`vi.useFakeTimers({ toFake: ['Date',
   'performance'] })` with `vi.setSystemTime`, like the App móvel validity), with real
-  timers for React Query and Testing Library. The suite passes three times in a row on the workstation and on the
-  host.
+  timers for React Query and Testing Library. A `findBy` returns when the DOM is committed, which may be
+  before the component's effects run, and `useSyncExternalStore` subscribes in one of them: a test that
+  changes such a store (`onlineManager`) right after the mount awaits the first change on screen with
+  `findBy`, and only then asserts the next ones in the same tick (`ConnectionBanner.test.tsx`). The
+  suite passes three times in a row on the workstation and on the host.
 - **Fixed time zone**: the unit tests run in `America/Sao_Paulo` (`process.env.TZ` in `vite.config.ts`)
   and Playwright too (`timezoneId`), the fixtures' time zone; the library positions by local time.
 - **E2E** (`npm run test:e2e`, Playwright): the `webServer` brings up Vite dev with the proxy pointing

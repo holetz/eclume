@@ -19,6 +19,8 @@ export default defineConfig({
     // Telas inteiras (gravação, biblioteca) sobre jsdom passam de 5 s com a suíte toda em paralelo.
     // No GitHub Actions runner (CI=true) the load is not ours: wider budget, fewer workers.
     testTimeout: process.env.CI ? 45_000 : 15_000,
+    // `preloadRoute` loads a whole page in `beforeAll`: with slow file reads it passes vitest's 10 s default.
+    hookTimeout: process.env.CI ? 45_000 : 15_000,
     ...(process.env.CI ? { maxWorkers: 2 } : {}),
     // Os testes de navegador rodam só por `npm run test:browser` (vitest.browser.config.ts).
     exclude: [...configDefaults.exclude, '**/*.browser.test.{ts,tsx}', 'e2e/**', 'e2e-real/**', 'e2e-prod/**'],
