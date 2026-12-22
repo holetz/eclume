@@ -27,10 +27,10 @@ use crate::transport::{HttpRequest, HttpResponse, Transport};
 pub const PAT_PREFIX: &str = "eclp_";
 /// The contract limits URL requests to 1000 parts.
 const MAX_PART_URLS: usize = 1000;
-/// The dictation client's total timeout: the server waits up to 120 s for a transcription whose
-/// model is still loading, and the rest sends the clip over a slow link. The rewrite, a call of its
-/// own here, takes up to 60 s. `server/tests/test_dictation_limits.py` pins the order of the limits.
-const DICTATION_TIMEOUT: Duration = Duration::from_secs(150);
+/// The dictation client's total timeout: the server waits up to 300 s for a transcription whose
+/// model is still loading, and the rest sends the clip (9.6 MB at most) over a slow link. The rewrite,
+/// a call of its own here, takes up to 240 s. `server/tests/test_dictation_limits.py` pins the order.
+const DICTATION_TIMEOUT: Duration = Duration::from_secs(390);
 /// The warm-up's total timeout: the server answers at once, and a late answer helps nobody.
 const WARM_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap for a `Retry-After` sent by the server.

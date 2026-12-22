@@ -31,7 +31,7 @@ pub const FLAG: &str = "--dictate-stdin";
 const WARM_UP_FLAG: &str = "--warm-up";
 
 /// The server's body ceiling on the dictation path (`server/src/eclume_server/limits.py`).
-pub const MAX_AUDIO_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_AUDIO_BYTES: usize = 10 * 1024 * 1024;
 
 /// The format the plugin captures: 16 kHz mono WAV.
 const CONTENT_TYPE: &str = "audio/wav";
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_over_four_mib_is_refused() {
+    fn a_clip_over_the_servers_ceiling_is_refused() {
         let over = vec![0u8; MAX_AUDIO_BYTES + 1];
         assert_eq!(
             read_clip(over.as_slice()).unwrap_err().code,
@@ -444,7 +444,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wav_header_over_four_mib_is_refused_before_its_body() {
+    fn five_minutes_are_read_whole() {
+        let clip = wav(300 * 32_000);
+        assert_eq!(clip.len(), 9_600_044);
+        let read = read_clip(OpenStdin {
+            clip: io::Cursor::new(clip.clone()),
+        })
+        .unwrap();
+        assert!(read == clip);
+    }
+
+    #[test]
+    fn a_wav_header_over_the_ceiling_is_refused_before_its_body() {
         let mut header = wav(0);
         header[4..8].copy_from_slice(&(MAX_AUDIO_BYTES as u32).to_le_bytes());
         assert_eq!(

@@ -1,5 +1,5 @@
-//! The clip as the server receives it: WAV, 16 kHz, mono, 16-bit. At 32 kB/s a 100 s clip is 3.2 MB,
-//! under the 4 MiB ceiling of `POST /dictation/transcriptions`, and needs no encoder state.
+//! The clip as the server receives it: WAV, 16 kHz, mono, 16-bit. At 32 kB/s a 300 s clip is 9.6 MB,
+//! under the 10 MiB ceiling of `POST /dictation/transcriptions`, and needs no encoder state.
 
 /// The rate the clip is sent at.
 pub const RATE: u32 = 16_000;

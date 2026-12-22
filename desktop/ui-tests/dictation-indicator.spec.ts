@@ -1,7 +1,7 @@
 import { test, expect, calls } from './fixtures'
 import type { Page } from '@playwright/test'
 
-const MAX_MS = 100000
+const MAX_MS = 300000
 const idle = { phase: 'idle', slot: null, hold: false, stage: null, listening_since_ms: null, max_ms: MAX_MS, template: null }
 const recording = { phase: 'recording', slot: 2, hold: true, listening_since_ms: null, max_ms: MAX_MS, template: 'E-mail' }
 
