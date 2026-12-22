@@ -10,6 +10,9 @@ Each round also checks that the container still reaches its GPU device nodes: a 
 NVML's already-open handle keeps answering), and the next job would meet "no CUDA-capable device".
 Idle and lost, the worker exits so `restart: unless-stopped` recreates the container and the NVIDIA
 hook grants the devices again.
+
+`eclume:gpu:restarting` tells a worker on its way back from one that is down: only a process that
+ends to be started again leaves it, and the new one deletes it once it listens for dictations.
 """
 
 from __future__ import annotations
@@ -40,6 +43,9 @@ logger = logging.getLogger(__name__)
 HEALTH_KEY = "eclume:gpu:health"
 HEARTBEAT_SECONDS = 15.0
 HEALTH_TTL_SECONDS = 45
+RESTARTING_KEY = "eclume:gpu:restarting"
+# The longest gap measured between the exit and the new process listening is 69 s; past the TTL the worker is down.
+RESTARTING_TTL_SECONDS = 120
 GPU_CONTROL_DEVICE = "/dev/nvidiactl"
 
 
@@ -143,6 +149,18 @@ async def withdraw(redis: Any) -> None:  # noqa: ANN401 — ArqRedis
     """Delete the heartbeat on shutdown, so health shows the worker stopped right away."""
     with contextlib.suppress(Exception):
         await redis.delete(HEALTH_KEY)
+
+
+async def mark_restarting(redis: Any) -> None:  # noqa: ANN401 — ArqRedis
+    """Say that this process ends to be started again, so a dictation waits instead of failing."""
+    with contextlib.suppress(Exception):
+        await redis.set(RESTARTING_KEY, 1, ex=RESTARTING_TTL_SECONDS)
+
+
+async def clear_restarting(redis: Any) -> None:  # noqa: ANN401 — ArqRedis
+    """The worker listens again, or stops for good: nothing to wait for."""
+    with contextlib.suppress(Exception):
+        await redis.delete(RESTARTING_KEY)
 
 
 async def alive(redis_url: str) -> bool:

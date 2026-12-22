@@ -28,7 +28,7 @@ from eclume_engines.queue_codec import deserialize
 from eclume_engines.vram import VramMonitor
 from eclume_worker.config import GPU_QUEUE, WorkerConfig
 from eclume_worker.dictation import serve_dictations
-from eclume_worker.health import GpuDeviceProbe, heartbeat_loop, withdraw
+from eclume_worker.health import GpuDeviceProbe, clear_restarting, heartbeat_loop, mark_restarting, withdraw
 from eclume_worker.jobs import EngineRegistry, send_cancelled, transcribe
 from eclume_worker.running import reap_loop
 from eclume_worker.storage import ArtifactStore
@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 
 CONFIG = WorkerConfig.from_env()
 IDLE_CHECK_SECONDS = 30.0
-# How long the shutdown waits for the dictation in flight.
-DICTATION_DRAIN_S = 60.0
+# How long the shutdown waits for the dictation in flight: as long as the server waits for its text.
+DICTATION_DRAIN_S = 120.0
 
 
 def _rss_mb() -> float:
@@ -78,7 +78,7 @@ async def idle_unloader(
     while True:
         await asyncio.sleep(every)
         if await asyncio.to_thread(registry.unload_if_idle, idle_seconds):
-            logger.info("models unloaded after %.0f s idle", idle_seconds)
+            logger.info("idle models unloaded")
             if recycle and "torch" in sys.modules and not (registry.busy or registry.dictating):
                 logger.info("recycling the process to give the memory back (RSS %.0f MiB)", _rss_mb())
                 terminate()
@@ -101,13 +101,16 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["config"] = CONFIG
     ctx["store"] = ArtifactStore.from_config(CONFIG)
     ctx["engines"] = registry = EngineRegistry(CONFIG)
+
+    def recycle() -> None:
+        ctx["recycling"] = True
+        _terminate_process()
+
     ctx["idle_task"] = asyncio.create_task(
-        idle_unloader(registry, CONFIG.model_idle_seconds, recycle=CONFIG.recycle_on_idle)
+        idle_unloader(registry, CONFIG.model_idle_seconds, recycle=CONFIG.recycle_on_idle, terminate=recycle)
     )
     ctx["heartbeat_task"] = asyncio.create_task(
-        heartbeat_loop(
-            ctx["redis"], CONFIG, registry, VramMonitor(), device=GpuDeviceProbe(), terminate=_terminate_process
-        )
+        heartbeat_loop(ctx["redis"], CONFIG, registry, VramMonitor(), device=GpuDeviceProbe(), terminate=recycle)
     )
     # Jobs a dead process left in Redis (a recreated container has no work directories to sweep); this also keeps
     # this process's `alive` key fresh.
@@ -117,7 +120,14 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
-    """Drain the dictations, stop the idle unload and the heartbeat, withdraw it and free the GPU."""
+    """Drain the dictations, stop the idle unload and the heartbeat, withdraw it and free the GPU.
+
+    A process that ends to be started again says so before it stops listening, and once more after the
+    drain: a dictation that finds nobody waits for the new one. Any other shutdown leaves no such sign.
+    """
+    announce = mark_restarting if ctx.get("recycling") else clear_restarting
+    if "redis" in ctx:
+        await announce(ctx["redis"])
     if "dictation_task" in ctx:
         ctx["dictation_stop"].set()
         with contextlib.suppress(TimeoutError):
@@ -129,6 +139,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
     if "redis" in ctx:
+        await announce(ctx["redis"])
         await withdraw(ctx["redis"])
     registry = ctx.get("engines")
     if registry is not None:

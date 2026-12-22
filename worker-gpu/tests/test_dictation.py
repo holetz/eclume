@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import shutil
 import threading
@@ -17,6 +18,7 @@ import pytest
 from eclume_engines import EngineError, EngineOptions
 from eclume_worker import dictation
 from eclume_worker.config import WorkerConfig
+from eclume_worker.health import RESTARTING_KEY
 from eclume_worker.jobs import WARM_HOLD_S, EngineRegistry
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
@@ -257,3 +259,61 @@ def test_a_failed_warm_up_leaves_the_registry_free(setup: Setup, clock: Clock):
     assert ask(config, registry, clip(1))["ok"] is True
     clock.now += WARM_HOLD_S
     assert registry.unload_if_idle(3600) is False
+
+
+def warm(registry: EngineRegistry, **options: Any) -> dict:
+    return asyncio.run(dictation.handle_warm_up(registry, {"options": options}))
+
+
+def test_a_warm_up_asks_for_the_model_its_dictation_will_use(setup: Setup, caplog: pytest.LogCaptureFixture):
+    config, registry, engine = setup
+    caplog.set_level(logging.INFO)
+
+    assert warm(registry, language="pt-BR", model="large-v3-turbo", compute_type="int8") == {}
+    ask(config, registry, clip(1), language="pt-BR", model="large-v3-turbo", compute_type="int8")
+
+    assert engine.warmed == [engine.calls[0][1]]
+    assert "model loaded ahead of a dictation" in caplog.text
+
+
+def test_a_failed_warm_up_only_goes_to_the_log(setup: Setup, caplog: pytest.LogCaptureFixture):
+    _, registry, engine = setup
+    engine.error = RuntimeError("segredo")
+
+    assert warm(registry) == {}
+    assert "warm-up failed: RuntimeError" in caplog.text
+    assert "segredo" not in caplog.text
+
+
+class Keys:
+    def __init__(self, **keys: Any) -> None:
+        self.keys: dict[str, Any] = keys
+
+    async def getdel(self, key: str) -> Any:
+        return self.keys.pop(key, None)
+
+    async def delete(self, key: str) -> None:
+        self.keys.pop(key, None)
+
+
+def test_a_new_process_ends_the_restart_and_takes_the_warm_up_that_waited(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+):
+    config, registry, engine = setup
+    listening: list[str] = []
+
+    async def serve(redis: Keys, channel: str, _handler: Any, *, stop: asyncio.Event, ready: Any) -> None:
+        assert not stop.is_set()
+        listening.append(channel)
+        await ready()
+
+    monkeypatch.setattr(dictation.rpc, "serve", serve)
+    redis = Keys()
+    redis.keys = {RESTARTING_KEY: 1, dictation.PENDING_WARM_UP_KEY: json.dumps({"language": "pt"}).encode()}
+
+    for _ in range(2):
+        asyncio.run(dictation.serve_dictations(redis, config, registry, asyncio.Event()))
+
+    assert set(listening) == {"eclume:gpu:dictation", "eclume:gpu:dictation:warm-up"}
+    assert redis.keys == {}
+    assert [options.language for options in engine.warmed] == ["pt"]
