@@ -175,6 +175,40 @@ def test_the_acl_covers_the_warm_up_and_the_restart(redis: tuple[str, str]) -> N
     assert _cli(name, cli, *gpu, "DEL", restarting).strip() == "1"
 
 
+def test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk(
+    redis: tuple[str, str],
+) -> None:
+    """Unread bytes of four clips stay, where Redis's default limit drops the subscriber (spec 774).
+
+    One message carries them: how much of several unread messages the server counts varies between runs.
+    """
+    name, cli = redis
+    _wait_ready(name, cli)
+    channel = "eclume:gpu:dictation"
+    gpu = f"{cli} --no-auth-warning --user eclume-gpu --pass {VARIABLES['${ECLUME_REDIS_GPU_PASSWORD}']}"
+    # Frozen once subscribed, as an interpreter held by an import: its socket is never read again.
+    freeze = f"{gpu} SUBSCRIBE {channel} & sleep 1; kill -STOP $!; echo frozen > /tmp/frozen; sleep 600"
+    stalled = _docker("exec", "-d", name, "sh", "-c", freeze)
+    assert stalled.returncode == 0, stalled.stderr
+    deadline = time.monotonic() + 10
+    while _docker("exec", name, "test", "-f", "/tmp/frozen").returncode:  # noqa: S108 — inside the container
+        assert time.monotonic() < deadline, "the listener did not start"
+        time.sleep(0.1)
+
+    marker = f"clip-{uuid.uuid4().hex}"
+    clips = marker.encode() + os.urandom(4 * 10 * 1024 * 1024 - len(marker))
+    server = ("--no-auth-warning", "--user", "eclume-server", "--pass", PASSWORD)
+    heard = _docker("exec", "-i", name, cli, *server, "-x", "PUBLISH", channel, stdin=clips)
+    assert heard.stdout.strip() == "1", heard.stdout + heard.stderr
+    # The server closes a client over its limit a moment later, not inside the PUBLISH.
+    time.sleep(1)
+    assert _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == [channel, "1"]
+    assert _as_server(name, cli, "SET beside the-clips\n").strip() == "OK", "the queue still writes"
+    time.sleep(1.5)  # `appendfsync everysec`
+    assert _docker("exec", name, "grep", "-r", "the-clips", "/data").returncode == 0
+    assert _docker("exec", name, "grep", "-r", marker, "/data").returncode == 1
+
+
 def _assert_dictation_channels(name: str, cli: str) -> None:
     """`eclume-gpu` publishes and subscribes on the dictation channels only, and nothing published is on disk."""
     gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
