@@ -76,6 +76,7 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     timeout: float,  # noqa: ASYNC109 — the reply is awaited by polling the subscription
     returning: Check | None = None,
     alive: Check | None = None,
+    sending: asyncio.Semaphore | None = None,
 ) -> dict[str, Any]:
     """Publish the request and return the reply header, `timeout` covering the whole call.
 
@@ -83,6 +84,9 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     waits for it; otherwise it fails at once. While the reply is awaited, `alive` says whether the
     process still exists: with it gone and nobody listening, the wait ends early. It also ends when every
     listener says it does not hold the request; one too busy to say anything is waited for.
+
+    `sending` bounds how many large requests go to Redis together: each is in its memory until the
+    listener reads it.
     """
     request_id = secrets.token_hex(16)
     reply_to = f"{channel}:reply:{request_id}"
@@ -90,7 +94,17 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     deadline = loop.time() + timeout
     async with redis.pubsub() as pubsub:
         await pubsub.subscribe(reply_to)
-        await _deliver(redis, channel, pack({**header, "id": request_id}, body), deadline, returning)
+
+        async def send() -> int:
+            async with sending or contextlib.nullcontext():
+                return await redis.publish(channel, pack({**header, "id": request_id}, body))
+
+        try:
+            async with asyncio.timeout_at(deadline):
+                await _deliver(redis, channel, send, deadline, returning)
+        except TimeoutError as exc:
+            msg = f"the request did not reach {channel} in {timeout:g} s"
+            raise ReplyTimeoutError(msg) from exc
         check_at = loop.time() + ALIVE_EVERY_S
         asked = refused = listeners = 0
         while (left := deadline - loop.time()) > 0:
@@ -118,19 +132,25 @@ async def call(  # noqa: PLR0913 — the request and what the caller knows about
     raise ReplyTimeoutError(msg)
 
 
-async def _deliver(redis: Any, channel: str, message: bytes, deadline: float, returning: Check | None) -> None:  # noqa: ANN401
-    """Publish until somebody hears it; only a listener on its way back is worth another try.
+async def _deliver(
+    redis: Any,  # noqa: ANN401
+    channel: str,
+    send: Callable[[], Awaitable[int]],
+    deadline: float,
+    returning: Check | None,
+) -> None:
+    """Send until somebody hears it; only a listener on its way back is worth another try.
 
     The message may be megabytes: while nobody listens, it is not sent again just to find that out.
     """
     loop = asyncio.get_running_loop()
-    while not await redis.publish(channel, message):
+    while not await send():
         if returning is not None and loop.time() + RETRY_S < deadline:
             if await returning():
                 await _until_listening(redis, channel, deadline, returning)
                 continue
             # It may have subscribed, and withdrawn the sign it was coming, between the two questions.
-            if await redis.publish(channel, message):
+            if await send():
                 return
         msg = f"no listener on {channel}"
         raise NoListenerError(msg)
