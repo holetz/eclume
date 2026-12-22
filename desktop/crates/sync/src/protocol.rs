@@ -27,9 +27,12 @@ use crate::transport::{HttpRequest, HttpResponse, Transport};
 pub const PAT_PREFIX: &str = "eclp_";
 /// The contract limits URL requests to 1000 parts.
 const MAX_PART_URLS: usize = 1000;
-/// The dictation client's total timeout: the server waits up to 45 s for the transcription and
-/// 60 s for the rewrite.
-const DICTATION_TIMEOUT: Duration = Duration::from_secs(110);
+/// The dictation client's total timeout: the server waits up to 120 s for a transcription whose
+/// model is still loading, and the rest sends the clip over a slow link. The rewrite, a call of its
+/// own here, takes up to 60 s. `server/tests/test_dictation_limits.py` pins the order of the limits.
+const DICTATION_TIMEOUT: Duration = Duration::from_secs(150);
+/// The warm-up's total timeout: the server answers at once, and a late answer helps nobody.
+const WARM_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap for a `Retry-After` sent by the server.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -254,10 +257,19 @@ impl Client {
     /// The client for dictation: one attempt per call (a 503 means nobody is serving it, and a
     /// retry would only delay the answer) and the longest server wait plus margin as timeout.
     pub fn for_dictation(config: &crate::uploader::UploaderConfig) -> Result<Self> {
+        Self::single_attempt(config, DICTATION_TIMEOUT)
+    }
+
+    /// The client for [`Client::warm_up_dictation`]: one attempt and a short timeout.
+    pub fn for_warm_up(config: &crate::uploader::UploaderConfig) -> Result<Self> {
+        Self::single_attempt(config, WARM_UP_TIMEOUT)
+    }
+
+    fn single_attempt(config: &crate::uploader::UploaderConfig, timeout: Duration) -> Result<Self> {
         let transport = crate::transport::UreqTransport::with_trust(
             &config.trust,
             &config.client_version,
-            DICTATION_TIMEOUT,
+            timeout,
         )?;
         Self::new(
             Arc::new(transport),
@@ -268,6 +280,14 @@ impl Client {
                 ..RetryPolicy::default()
             },
         )
+    }
+
+    /// Has the server load the dictation model while the person speaks: `POST
+    /// /api/v1/dictation/warm-up` (contract 2.40.0). No audio goes with it, and a dictation needs
+    /// no answer from it: a server from before it answers 404.
+    pub fn warm_up_dictation(&self) -> Result<api::DictationWarmUp> {
+        let request = HttpRequest::new("POST", self.endpoint("/dictation/warm-up"));
+        self.call_json("falha ao preparar o ditado", request)
     }
 
     /// Sends a short clip: `POST /api/v1/dictation/transcriptions[?template_id]`, the audio as the
@@ -1666,6 +1686,39 @@ mod tests {
         assert!(seen[0]
             .headers
             .contains(&("Content-Type".into(), "audio/wav".into())));
+    }
+
+    #[test]
+    fn dictation_warm_up_sends_nothing_and_reads_the_state_of_the_model() {
+        for (model, loading) in [
+            ("loading", true),
+            ("ready", false),
+            ("unavailable", false),
+            ("held_by_a_game", false),
+        ] {
+            let script = Script::default().expect(
+                "POST /api/v1/dictation/warm-up",
+                json(202, serde_json::json!({ "model": model, "later": 1 })),
+            );
+            let script = Arc::new(script);
+            let client = Client::new(script.clone(), BASE, PAT, RetryPolicy::default()).unwrap();
+            let warm_up = client.warm_up_dictation().unwrap();
+            assert_eq!(warm_up.is_loading(), loading, "{model}");
+            assert!(script.seen()[0].body.is_empty());
+        }
+    }
+
+    #[test]
+    fn dictation_warm_up_of_an_older_server_is_an_error_the_caller_drops() {
+        let script = Script::default().expect(
+            "POST /api/v1/dictation/warm-up",
+            json(
+                404,
+                serde_json::json!({"code": "not_found", "title": "Not Found"}),
+            ),
+        );
+        let client = Client::new(Arc::new(script), BASE, PAT, RetryPolicy::default()).unwrap();
+        assert!(client.warm_up_dictation().is_err());
     }
 
     #[test]
