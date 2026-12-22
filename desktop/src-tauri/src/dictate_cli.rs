@@ -3,6 +3,12 @@
 //! `POST /api/v1/dictation/transcriptions` with the app's device credential and pinned trust, and the
 //! transcription is printed as JSON on stdout (exit 0), or `{"error": "<code>"}` (exit 1).
 //!
+//! `--dictate-stdin --warm-up`: no audio at all. The caller runs it when a recording starts, so the
+//! server loads the model meanwhile (`POST /api/v1/dictation/warm-up`), and gets `{"model":
+//! "<state>"}` or the same `{"error": …}`. It is a second flag because a binary from before it reads
+//! only the first: with stdin closed that one answers `empty_audio` and never reaches the network,
+//! while an unknown flag alone would open the app's window.
+//!
 //! It runs before the Tauri builder and the single-instance hand-off, so it never reaches the open
 //! app nor opens a window. It starts no logger and writes nothing of the audio or the text anywhere
 //! but stdout (`docs/standards/api/dictation.md` §Privacy). Contract:
@@ -11,7 +17,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use eclume_sync::api::DictationTranscription;
+use eclume_sync::api::{DictationTranscription, DictationWarmUp};
 use eclume_sync::{Client, PatStore, TrustMode, UploaderConfig};
 
 use crate::account;
@@ -20,6 +26,9 @@ use crate::state::CLIENT_VERSION;
 
 /// The flag that selects this mode.
 pub const FLAG: &str = "--dictate-stdin";
+
+/// With [`FLAG`], the flag that warms the model instead of sending a clip; stdin is not read.
+const WARM_UP_FLAG: &str = "--warm-up";
 
 /// The server's body ceiling on the dictation path (`server/src/eclume_server/limits.py`).
 pub const MAX_AUDIO_BYTES: usize = 4 * 1024 * 1024;
@@ -35,17 +44,28 @@ pub fn requested(args: &[String]) -> bool {
     args.iter().skip(1).any(|arg| arg == FLAG)
 }
 
-/// Runs the dictation over the process's stdin and stdout; returns the exit code.
+fn warm_up_requested(args: &[String]) -> bool {
+    args.iter().skip(1).any(|arg| arg == WARM_UP_FLAG)
+}
+
+/// Runs the dictation over the process's stdin and stdout, or the warm-up; returns the exit code.
 pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
     let outcome = config_dir()
         .ok_or_else(|| Failure::new("no_config_dir"))
         .and_then(|dir| {
+            if warm_up_requested(&args) {
+                let (uploader, _) = load_uploader_config(&dir)?;
+                let client = Client::for_warm_up(&uploader)
+                    .map_err(|_| Failure::new("client_unavailable"))?;
+                return warm_up(&client).map(|state| warm_up_json(&state));
+            }
             let audio = read_clip(io::stdin().lock())?;
             let (uploader, web_url) = load_uploader_config(&dir)?;
-            transcribe(&uploader, &web_url, audio)
+            transcribe(&uploader, &web_url, audio).map(|text| success_json(&text))
         });
     let (line, code) = match outcome {
-        Ok(transcription) => (success_json(&transcription), 0),
+        Ok(line) => (line, 0),
         Err(failure) => (failure.json(), 1),
     };
     let mut stdout = io::stdout().lock();
@@ -207,6 +227,16 @@ fn transcribe(
     })
 }
 
+fn warm_up(client: &Client) -> Result<DictationWarmUp, Failure> {
+    client
+        .warm_up_dictation()
+        .map_err(|err| Failure::new(error_code(&err)))
+}
+
+fn warm_up_json(state: &DictationWarmUp) -> String {
+    serde_json::json!({ "model": state.model }).to_string()
+}
+
 fn dictate(client: &Client, audio: Vec<u8>) -> Result<DictationTranscription, Failure> {
     client
         .dictate(audio, CONTENT_TYPE, None)
@@ -321,6 +351,33 @@ mod tests {
         assert!(!requested(&args(&["--dictate-stdin"])));
         assert!(!requested(&args(&["eclume", "--dictate-toggle"])));
         assert!(!requested(&args(&["eclume"])));
+    }
+
+    #[test]
+    fn a_warm_up_still_selects_the_headless_mode_of_an_older_binary() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let warm = args(&["eclume", "--dictate-stdin", "--warm-up"]);
+        assert!(requested(&warm) && warm_up_requested(&warm));
+        assert!(!warm_up_requested(&args(&["eclume", "--dictate-stdin"])));
+        assert!(!requested(&args(&["eclume", "--warm-up"])));
+        // That binary, with stdin closed: an error before any request.
+        assert_eq!(read_clip(io::empty()).unwrap_err().code, "empty_audio");
+    }
+
+    #[test]
+    fn a_warm_up_prints_the_state_of_the_model() {
+        let (client, transport) = scripted_client(answer(202, r#"{"model":"loading"}"#));
+        let state = warm_up(&client).unwrap();
+        assert_eq!(warm_up_json(&state), r#"{"model":"loading"}"#);
+        let sent = transport.sent.lock().unwrap();
+        assert!(sent[0].url.ends_with("/api/v1/dictation/warm-up"));
+        assert!(sent[0].body.is_empty());
+    }
+
+    #[test]
+    fn a_warm_up_of_an_older_server_is_an_error_code() {
+        let (client, _) = scripted_client(answer(404, r#"{"code":"not_found"}"#));
+        assert_eq!(warm_up(&client).unwrap_err().code, "not_found");
     }
 
     #[test]
