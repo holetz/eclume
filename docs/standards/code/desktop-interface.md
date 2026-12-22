@@ -4,7 +4,7 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
-timestamp: 2026-12-20
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760
@@ -323,23 +323,34 @@ app's pinned transport.
   icon starts; `Dictating 0:03 · Ctrl+Shift+E to stop` (the effective keybind from
   `Commands.Keybind`, else "click to stop") stops, its icon `waveform` in `success` tone while the
   capture's `Level` passed 0.01 in the last second, else `dash` in `warning` tone titled "No sound
-  from the mic"; `Transcribing…` with a `pencil-line` icon cancels. "eclume: Cancel dictation"
+  from the mic"; `Transcribing…` with a `pencil-line` icon cancels, and reads `Loading the model…`
+  after 2 s when the warm-up said the model was loading. "eclume: Cancel dictation"
   (palette, no keybind) cancels too: a recording is discarded, a running binary is killed and its
   answer ignored, and nothing is inserted. There is no hold-to-talk: a pill takes a click or a
   popover, not both, and a command fires on keydown only. Nothing starts without a prompt on
   screen; a recording stops by itself at 120 s (16 kHz mono WAV, under the server's 4 MiB body),
   and a clip under 0.3 s is refused with "Too short" without running the binary.
-- **Every dictation ends.** On top of the host's 70 s process timeout the plugin keeps its own
+- **Warm-up.** When a recording starts, the plugin also spawns `<binary> --dictate-stdin --warm-up`,
+  so the server loads the model while the person speaks
+  ([dictation.md](../api/dictation.md#the-model-that-is-not-loaded)). Nothing waits for it and any
+  failure of it is dropped; its answer only names a long wait. The process belongs to no dictation: it
+  is kept out of the variable a cancel kills, no limit of a dictation reaches it, and the host ends it
+  at 15 s. `tests/dictation.test.js` runs `init.js` over a fake host to prove that a cancel, a clip the
+  host never takes and the answer limit kill the dictation's process and never the warm-up's, and the
+  reverse.
+- **Every dictation ends.** On top of the host's 160 s process timeout the plugin keeps its own
   limits: 5 s for `StopAsync` (then `Cancel`, "The microphone did not stop in time"), 5 s for the
   host to take the clip (then `Kill`, "OpenCode did not pass the recording to the eclume app: try
-  again.": the server was never asked, so the message does not blame it) and 75 s for the binary's
-  exit (then `Kill`, "The eclume server took too long to answer"); the pill returns to `Dictate` in
+  again.": the server was never asked, so the message does not blame it) and 165 s for the binary's
+  exit (then `Kill`, "The eclume server took too long to answer"). The last two follow the server's
+  wait for a cold load, in the [order](../api/dictation.md#time-limits) a test pins. The pill returns to `Dictate` in
   a `finally`, whatever happened. A dictation kills and clears only its own process, so a cancelled
   one that ends late never touches the next. Each step writes a `console.debug` line to the
   plugin console (`[eclume-dictation] stop requested`, `capture stopped in <ms> ms, <bytes> B`,
   `clip <accepted|refused|failed|stopped> in <ms> ms tries=<n>, <bytes> B`,
-  `binary exited in <ms> ms code=<n>`, the cancels and timeouts), never the audio or the text.
-- **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 70 s timeout),
+  `binary exited in <ms> ms code=<n>`, `warm-up exited in <ms> ms code=<n> loading=<bool>`, the
+  cancels and timeouts), never the audio or the text.
+- **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 160 s timeout),
   and writes the WAV to its stdin with `WriteBytes(wav, true)`. **A write before the process has
   started is dropped**: `Process.Spawn` only queues it, and until the host starts it `WriteBytes`
   returns `false`, keeps no byte and leaves a stdin nobody writes to or closes (OpenCode 2.6.6 and
@@ -359,6 +370,11 @@ app's pinned transport.
   `credential_unreadable`, `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
   `unreachable`, the server problem's own `code` (`rate_limited`, `quota_exceeded`,
   `audio_too_long`, `dictation_unavailable`, …), else `http_<status>`. It starts no logger.
+- **`--dictate-stdin --warm-up`.** The same mode with no clip: it never reads stdin, sends
+  `POST /api/v1/dictation/warm-up` with a 10 s timeout and no retry (`Client::for_warm_up`), and prints
+  `{"model": "<state>"}` with exit 0, or the same `{"error": "<code>"}` with exit 1. It is a second
+  flag because a binary from before it reads only the first: spawned without a stdin it answers
+  `empty_audio` and never reaches the network, while an unknown flag alone would open the app's window.
 - **What lands.** The plugin reads only the last stdout line and never stderr, inserts `text`
   (never `rewritten_text`; a `rewrite_error` is ignored) with `Composer.InsertText` and gives the
   prompt the focus. Every failure is a toast; a missing binary reads "The eclume app was not
