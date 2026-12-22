@@ -48,13 +48,19 @@ def test_listed_skip_that_did_not_happen_fails() -> None:
 
 
 def test_repo_lists_differ_only_in_the_real_claude_and_docker() -> None:
-    """CI lacks the real claude; the gate's pillar container lacks Docker (the AOF reload proof)."""
+    """CI lacks the real claude; the gate's pillar container lacks Docker (the proofs on the real images)."""
+    aof = "deploy/test_redis_aof_reload.py"
+    edge = "deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone"
     ci = skips.read_list((ROOT / "expected-skips-ci.txt").read_text())
     gate = skips.read_list((ROOT / "expected-skips-gate.txt").read_text())
     assert ci - gate == {c for c in ci if "test_agents_real" in c}
     assert gate - ci == {
-        "deploy/test_redis_aof_reload.py::test_aof_transaction_survives_restart_under_the_acl",
-        "deploy/test_redis_aof_reload.py::test_deploy_probe_is_granted_by_the_acl",
+        f"{aof}::test_aof_transaction_survives_restart_under_the_acl",
+        f"{aof}::test_deploy_probe_is_granted_by_the_acl",
+        f"{aof}::test_the_acl_covers_the_warm_up_and_the_restart",
+        f"{aof}::test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk",
+        f"{edge}[docker-compose.prod.yml]",
+        f"{edge}[docker-compose.e2e.yml]",
     }
 
 
