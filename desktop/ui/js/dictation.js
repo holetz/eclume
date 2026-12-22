@@ -30,6 +30,7 @@ function stageText() {
     opening: t("dictation.window.opening"),
     listening,
     transcribing: t("dictation.window.transcribing"),
+    loading_model: t("dictation.window.loadingModel"),
     rewriting: t("dictation.window.rewriting", { name: status.template ?? "" }),
     pasting: t("dictation.window.pasting"),
   };

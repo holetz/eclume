@@ -84,6 +84,8 @@ test("the window names the stage and keeps Cancel visible while working", async 
   await expect(state).toHaveAttribute('data-stage', 'transcribing')
   await expect(state).toContainText(/Transcrevendo|Transcribing/)
   await expect(page.locator('#dictation-cancel')).toBeVisible()
+  await emit({ ...base, phase: 'working', stage: 'loading_model' })
+  await expect(state).toHaveText(/^(Carregando o modelo|Loading the model)…$/)
   await emit({ ...base, phase: 'working', stage: 'rewriting', template: 'E-mail' })
   await expect(state).toContainText(/Aplicando «E-mail»|Applying “E-mail”/)
   await expect(page.locator('#dictation-cancel')).toBeVisible()
