@@ -26,6 +26,14 @@ describe('connection banner', () => {
     await screen.findByRole('navigation', { name: 'Principal' })
     expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
 
+    // The shell is on screen before its effects run, and the banner subscribes to the network state in one of them:
+    // this drop may come first, and the banner then shows as soon as it subscribes.
+    act(() => onlineManager.setOnline(false))
+    expect(await screen.findByText(BANNER)).toHaveAttribute('role', 'status')
+    act(() => onlineManager.setOnline(true))
+    expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
+
+    // Subscribed by now: a new drop shows at once.
     act(() => onlineManager.setOnline(false))
     expect(screen.getByText(BANNER)).toHaveAttribute('role', 'status')
     act(() => onlineManager.setOnline(true))
