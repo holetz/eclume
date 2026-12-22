@@ -4,18 +4,20 @@
 // Desktop's plugin runtime and under `node --test`.
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
 
-// The server's dictation ceiling is a 4 MiB body: 120 s of 16 kHz mono 16-bit WAV is 3.84 MB.
-const MAX_SECONDS = 120
+// Five minutes, 9.6 MB of 16 kHz mono 16-bit WAV: the server takes a little more, 305 s and 10 MiB.
+// The host captures up to 600 s.
+const MAX_SECONDS = 300
 const SAMPLE_RATE = 16000
 const CHANNELS = 1
 const WAV_HEADER_BYTES = 44
 const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * 2
 // Below this the server can only answer `empty_text`, after a full round trip.
 const MIN_SECONDS = 0.3
-// The host kills the binary at 160 s, above the binary's own HTTP timeout (150 s) and the server's
-// wait for a model that is still loading (120 s): the innermost limit is the one that knows what
-// went wrong. `server/tests/test_dictation_limits.py` pins the order.
-const TIMEOUT_SECONDS = 160
+// The host kills the binary at 400 s, above the binary's own HTTP timeout (390 s, which sends the clip
+// over a slow link too) and the server's wait for the text, a model still loading included (300 s):
+// the innermost limit is the one that knows what went wrong.
+// `server/tests/test_dictation_limits.py` pins the order.
+const TIMEOUT_SECONDS = 400
 // The warm-up's own: the server answers it at once, and the binary gives it 10 s.
 const WARM_UP_TIMEOUT_SECONDS = 15
 // A loaded model answers in less than this; a longer wait gets the model load as its name.
@@ -23,9 +25,10 @@ const LOADED_ANSWER_SECONDS = 2
 // The plugin's own limits, so a promise the host never settles cannot hold the pill: a capture
 // stops in milliseconds, and the answer gets the host's timeout plus a margin.
 const STOP_TIMEOUT_SECONDS = 5
-const ANSWER_TIMEOUT_SECONDS = 165
+const ANSWER_TIMEOUT_SECONDS = 405
 // `Process.Spawn` only queues the binary: until the host has started it, `WriteBytes` returns false
-// and drops the bytes, so the clip is offered again until the host takes it.
+// and drops the bytes, so the clip is offered again until the host takes it. It takes a whole clip at
+// once and writes it from a thread of its own: the wait is for the start, whatever the clip's size.
 const WRITE_RETRY_SECONDS = 0.05
 const WRITE_TIMEOUT_SECONDS = 5
 // An input level above this counts as sound; the pill shows it for `HEARD_SECONDS` after.
@@ -91,6 +94,8 @@ const MESSAGES = {
   quota_exceeded: "The eclume account's transcription quota is used up.",
   audio_too_long: "The dictation is longer than the server accepts.",
   audio_too_large: "The dictation is longer than the server accepts.",
+  payload_too_large: "The dictation is longer than the server accepts.",
+  http_413: "The dictation is longer than the server accepts.",
   rate_limited: "Too many dictations in a minute: wait a moment and try again.",
   dictation_unavailable: "The eclume server cannot transcribe right now.",
   unreachable: "The eclume server could not be reached.",

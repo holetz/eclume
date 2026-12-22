@@ -10,7 +10,7 @@ test("the binary runs alone with its fixed flag and stdin kept for the clip", ()
     program: "/opt/eclume/eclume",
     args: ["--dictate-stdin"],
     keepStdin: true,
-    timeout: 160,
+    timeout: 400,
   })
   assert.throws(() => dictation.spawnSpec(""))
   assert.throws(() => dictation.spawnSpec(undefined))
@@ -33,18 +33,19 @@ test("only a model that is loading is news", () => {
   }
 })
 
-test("the capture is the WAV the server accepts, capped at 120 s", () => {
+test("the capture is the WAV the server accepts, capped at 5 minutes", () => {
   assert.deepEqual(dictation.captureOptions(), {
     format: "wav",
     sampleRate: 16000,
     channels: 1,
-    maxSeconds: 120,
+    maxSeconds: 300,
   })
-  // 120 s of 16 kHz mono 16-bit WAV fits under the server's 4 MiB ceiling.
+  // It fits under the server's 10 MiB ceiling, and under the 600 s the host clamps a capture to.
   const bytes = 44 + dictation.MAX_SECONDS * dictation.SAMPLE_RATE * dictation.CHANNELS * 2
-  assert.ok(bytes <= 4 * 1024 * 1024)
-  assert.equal(dictation.reachedLimit(0, 119_999), false)
-  assert.equal(dictation.reachedLimit(0, 120_000), true)
+  assert.equal(bytes, 9_600_044)
+  assert.ok(bytes <= 10 * 1024 * 1024 && dictation.MAX_SECONDS <= 600)
+  assert.equal(dictation.reachedLimit(0, 299_999), false)
+  assert.equal(dictation.reachedLimit(0, 300_000), true)
 })
 
 test("a transcription answer gives the raw text", () => {
@@ -71,6 +72,11 @@ test("an error answer gives its code and a message", () => {
   assert.equal(signedOut.ok, false)
   assert.equal(signedOut.code, "not_signed_in")
   assert.match(signedOut.message, /Sign in to the eclume app/)
+
+  // An older server refuses a long clip by its size (the edge without a body to read a code from).
+  for (const code of ["audio_too_long", "audio_too_large", "payload_too_large", "http_413"]) {
+    assert.match(dictation.parseAnswer(`{"error":"${code}"}`, { code: 1 }).message, /longer than the server accepts/)
+  }
 
   const unknown = dictation.parseAnswer('{"error":"http_502"}', { code: 1 })
   assert.equal(unknown.code, "http_502")
@@ -325,7 +331,7 @@ test("the plugin's own limits sit above the host's", () => {
 // --- the window half (init.js) over a fake host -------------------------------------------------
 
 /** Loads init.js with the host's services, its scheduler on a virtual clock and its processes kept. */
-function openWindow({ takesClip = true, spawnWarmUp = () => {} } = {}) {
+function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 + 32000 } = {}) {
   const host = { now: 0, timers: [], spawned: [], toasts: [], inserted: [], commands: {}, captures: 0 }
   const signal = () => {
     const listeners = []
@@ -337,9 +343,10 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {} } = {}) {
   }
   const services = {
     Audio: {
-      StartCaptureAsync: async () => {
+      StartCaptureAsync: async (options) => {
         host.captures += 1
-        return { Level: signal(), StopAsync: async () => new Uint8Array(44 + 32000), Cancel() {} }
+        host.captureOptions = options
+        return { Level: signal(), StopAsync: async () => new Uint8Array(clipBytes), Cancel() {} }
       },
     },
     Process: {
@@ -347,8 +354,9 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {} } = {}) {
         const warm = spec.args.includes("--warm-up")
         if (warm) spawnWarmUp()
         const child = { spec, warm, kills: 0, writes: 0, Output: signal(), Exited: signal() }
-        child.WriteBytes = () => {
+        child.WriteBytes = (bytes) => {
           child.writes += 1
+          child.written = bytes.length
           return takesClip
         }
         child.exit = (exit) => {
@@ -540,9 +548,25 @@ test("the plugin's own answer limit kills the dictation alone, and a warm-up's e
   host.warm()[0].exit({ code: null, timedOut: true })
   await host.settle()
   assert.equal(host.dictations()[0].kills, 0)
-  await host.pass(64)
+  await host.pass(304)
   assert.deepEqual(host.toasts, [])
   await host.pass(2)
   assert.deepEqual(host.toasts, [dictation.messageFor("timeout")])
   assert.deepEqual([host.warm()[0].kills, host.dictations()[0].kills], [0, 1])
+})
+
+test("five minutes are recorded, handed over whole and waited for as long as the server does", async () => {
+  const host = openWindow({ clipBytes: 9_600_044 })
+  await host.press()
+  assert.equal(host.captureOptions.maxSeconds, 300)
+  await host.pass(299)
+  assert.match(host.label(), /^Dictating /)
+  assert.equal(host.dictations().length, 0, "it records until the ceiling")
+  await host.pass(1.5)
+  const [child] = host.dictations()
+  assert.deepEqual([child.writes, child.written], [1, 9_600_044])
+  await host.pass(299)
+  child.answer('{"text":"five minutes of speech"}')
+  await host.settle()
+  assert.deepEqual([host.inserted, host.toasts], [["five minutes of speech"], []])
 })
