@@ -1,7 +1,7 @@
 """Engine `whisperx-local`: ASR, alignment, diarization and embeddings with WhisperX on the GPU.
 
-WhisperX (and with it torch and pyannote) is imported only inside `transcribe`, so the worker and
-the tests can import this module without the heavy dependencies. The calls follow the WhisperX
+WhisperX (and with it torch and pyannote) is imported only when a model is needed, so the worker
+and the tests can import this module without the heavy dependencies. The calls follow the WhisperX
 3.8.6 API, pinned in the `whisperx` extra.
 
 On the GTX 1660 (6 GB, Turing, no tensor cores) there are two slots for models: the ASR one and
@@ -13,7 +13,8 @@ stays, until the worker's idle unload. `keep_asr_resident=False` goes back to th
 (loading a stage model unloads the previous one). Plain `fp16` is refused (NaN on the 16xx series).
 
 `dictate` runs a short clip on that resident ASR from a second thread, beside a running
-`transcribe`: CTranslate2 interleaves the two callers between batches.
+`transcribe`: CTranslate2 interleaves the two callers between batches. `warm_up` loads that ASR
+ahead of the clip. A cold load leaves two durations in the log: the imports and the model.
 
 `decoding="sequential"` decodes a meeting with faster-whisper's own `transcribe` on that same
 resident model (`pipeline.model`), with temperature fallback and the compression-ratio, log-prob
@@ -34,6 +35,7 @@ import re
 import statistics
 import sys
 import threading
+import time
 import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -260,7 +262,9 @@ class WhisperXLocalEngine:
                 logger.info("Free VRAM below %d MB: unloading the resident ASR", self.resident_min_free_mb)
                 self._unload_role("asr")
             before = self.vram.used_mb()
+            started = time.perf_counter()
             model = loader()
+            logger.info("loaded %s %s in %d ms", _KINDS[key[0]], name, _elapsed_ms(started))
             after = self.vram.used_mb()
             vram_mb = max(0, after - before) if before is not None and after is not None else None
             loaded_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -329,12 +333,17 @@ class WhisperXLocalEngine:
                 )
             return pipeline
 
+    def warm_up(self, options: EngineOptions) -> None:
+        """Load the ASR a dictation with these options uses, and nothing else; no-op when it is resident."""
+        if self._resident_asr(options.model or DEFAULT_MODEL) is None:
+            self._dictation_asr(_import_whisperx(), options)
+
     def dictate(self, audio_path: Path, options: EngineOptions) -> DictationResult:
         """Text of a short clip on the resident ASR: no alignment, diarization or embeddings.
 
         Safe beside a `transcribe` running in another thread. `options.language=None` detects it.
         """
-        whisperx = importlib.import_module("whisperx")
+        whisperx = _import_whisperx()
         audio = _load_audio(whisperx, audio_path)
         try:
             segments, info = self._dictation_asr(whisperx, options).model.transcribe(
@@ -362,7 +371,7 @@ class WhisperXLocalEngine:
     ) -> EngineResult:
         """Run ASR → alignment → diarization/embeddings over the file."""
         progress = progress or _noop
-        whisperx = importlib.import_module("whisperx")
+        whisperx = _import_whisperx()
         warnings: list[str] = []
 
         audio = _load_audio(whisperx, audio_path)
@@ -711,6 +720,24 @@ def _is_access_denied(exc: BaseException) -> bool:
         if _ACCESS_STATUS_TOKEN.search(message) or any(marker in message for marker in _ACCESS_MARKERS):
             return True
     return False
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+
+def _import_whisperx() -> Any:  # noqa: ANN401 — the module
+    """`whisperx` with its ASR submodule, the first import logged with its duration.
+
+    WhisperX imports the submodule, and torch with it, only on the first `load_model`: left to it, the
+    imports would count as model load.
+    """
+    cold = "whisperx.asr" not in sys.modules
+    started = time.perf_counter()
+    importlib.import_module("whisperx.asr")
+    if cold:
+        logger.info("cold load: imports in %d ms", _elapsed_ms(started))
+    return importlib.import_module("whisperx")
 
 
 def _load_audio(whisperx: Any, audio_path: Path) -> Any:  # noqa: ANN401

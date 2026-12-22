@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
+import re
 import subprocess
 import sys
+import threading
 import types
 import weakref
 from contextlib import contextmanager
@@ -13,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from eclume_engines import EngineOptions, Turn, get_engine
+from eclume_engines import EngineOptions, Turn, get_engine, whisperx_local
 from eclume_engines.base import EngineError
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.vram import PeakVram, initial_batch_size
@@ -254,6 +257,7 @@ def install(monkeypatch: pytest.MonkeyPatch, fake: FakeWhisperX) -> None:
     alignment = types.ModuleType("whisperx.alignment")
     alignment.DEFAULT_ALIGN_MODELS_HF = {"pt": "jonatasgrosman/wav2vec2-large-xlsr-53-portuguese"}
     monkeypatch.setitem(sys.modules, "whisperx", fake.module())
+    monkeypatch.setitem(sys.modules, "whisperx.asr", types.ModuleType("whisperx.asr"))
     monkeypatch.setitem(sys.modules, "whisperx.diarize", fake.diarize_module())
     monkeypatch.setitem(sys.modules, "whisperx.alignment", alignment)
 
@@ -1031,6 +1035,64 @@ def test_dictation_loading_the_asr_leaves_the_stage_in_use_alone(fake: FakeWhisp
     whisper.dictate(AUDIO, EngineOptions())
 
     assert sorted(m["kind"] for m in whisper.loaded_models()) == ["alignment", "asr"]
+
+
+def test_a_warm_up_loads_the_asr_the_next_dictation_uses(fake: FakeWhisperX):
+    whisper = engine()
+
+    whisper.warm_up(EngineOptions(language="pt"))
+    assert fake.names() == ["load_model"], "no clip, no transcription"
+    assert [m["kind"] for m in whisper.loaded_models()] == ["asr"]
+
+    whisper.dictate(AUDIO, EngineOptions(language="en"))
+    whisper.warm_up(EngineOptions(language="en"))
+    assert fake.names().count("load_model") == 1
+
+
+def test_a_dictation_during_a_warm_up_waits_for_the_same_load(fake: FakeWhisperX, monkeypatch: pytest.MonkeyPatch):
+    whisper = engine()
+    loading, finish = threading.Event(), threading.Event()
+    load_model = sys.modules["whisperx"].load_model
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        loading.set()
+        assert finish.wait(5)
+        return load_model(*args, **kwargs)
+
+    monkeypatch.setattr(sys.modules["whisperx"], "load_model", slow)
+    results: list[str] = []
+    warm = threading.Thread(target=whisper.warm_up, args=(EngineOptions(),))
+    dictation = threading.Thread(target=lambda: results.append(whisper.dictate(AUDIO, EngineOptions()).text))
+    warm.start()
+    assert loading.wait(5)
+    dictation.start()
+    dictation.join(0.1)
+    assert dictation.is_alive(), "it waits for the load in progress"
+    finish.set()
+    warm.join(5)
+    dictation.join(5)
+    assert results == ["Olá, tudo bem?"]
+    assert fake.names().count("load_model") == 1
+
+
+def test_a_cold_load_is_logged_as_imports_and_model_load(
+    fake: FakeWhisperX, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    def importing(name: str) -> types.ModuleType:
+        return sys.modules.setdefault(name, types.ModuleType(name))
+
+    monkeypatch.delitem(sys.modules, "whisperx.asr")
+    monkeypatch.setattr(whisperx_local.importlib, "import_module", importing)
+    whisper = engine()
+
+    with caplog.at_level(logging.INFO, logger=whisperx_local.__name__):
+        whisper.dictate(AUDIO, EngineOptions(vocabulary=("Holetz",)))
+        whisper.dictate(AUDIO, EngineOptions(vocabulary=("Holetz",)))
+
+    assert [re.sub(r"\d+ ms", "N ms", message) for message in caplog.messages] == [
+        "cold load: imports in N ms",
+        "loaded asr large-v3-turbo in N ms",
+    ]
 
 
 def test_dictation_out_of_memory_is_an_engine_error(fake: FakeWhisperX):
