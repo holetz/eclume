@@ -154,7 +154,7 @@ def test_deploy_probe_is_granted_by_the_acl(redis: tuple[str, str]) -> None:
 
 
 def test_the_acl_covers_the_warm_up_and_the_restart(redis: tuple[str, str]) -> None:
-    """The warm-up, the one that waits for a new process and the restart marker need no new grant (#774)."""
+    """The warm-up, the one that waits for a new process and the restart marker need no new grant (spec 774)."""
     name, cli = redis
     _wait_ready(name, cli)
     gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
