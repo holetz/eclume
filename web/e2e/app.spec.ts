@@ -147,6 +147,33 @@ test('smoke: sign in, library, recording with copy and player, and small import 
   await partPut
 })
 
+// The order that loses the click, forced: the audio fails between the press and the release, and its notice pushes the
+// button from under the pointer. The browser then gives the `click` to neither side.
+test('a press on copy still answers when the audio notice moves the button before the release @smoke', async ({ page }) => {
+  await login(page)
+  await expect(page.getByRole('heading', { level: 1, name: 'Biblioteca' })).toBeVisible()
+  let failAudio = () => {}
+  const pressed = new Promise<void>((resolve) => (failAudio = resolve))
+  await page.route('**/api/v1/recordings/*/audio*', async (route) => {
+    await pressed
+    await route.abort()
+  })
+  await page.goto('/gravacoes/01928f3a-1c00-7a00-8000-000000000401')
+  // Everything else that comes in above the summary is already there: only the notice moves it.
+  await expect(page.getByRole('group', { name: 'Marcadores' })).toBeVisible()
+  await expect(page.getByText(/abra para conferir ou corrigir/)).toBeVisible()
+  const summary = page.getByRole('region', { name: 'Resumo', exact: true })
+  const copy = summary.getByRole('button', { name: 'Copiar com título' })
+  await copy.hover()
+  const before = (await copy.boundingBox())!
+  await page.mouse.down()
+  failAudio()
+  await expect(page.getByRole('alert').filter({ hasText: /áudio/ })).toBeVisible()
+  expect((await copy.boundingBox())!.y).toBeGreaterThan(before.y + before.height)
+  await page.mouse.up()
+  await expect(summary.getByText(/^(Copiado|Não deu para copiar)/)).toBeVisible()
+})
+
 test('library in the week, the month and the list, with the filter in the request', async ({ page }) => {
   await login(page, '1-login')
   // The mock neither filters nor paginates: the week of 2026-09-21 is the first example of GET /recordings.

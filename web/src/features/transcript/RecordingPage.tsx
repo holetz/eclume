@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { errorMessage } from '../../api/problem'
 import { isOnShow } from '../../app/lateWrites'
 import { refusalOf } from '../../app/polling'
+import { steadyPress } from '../../app/steadyPress'
 import { useHelpTopic } from '../../app/help'
 import { usePageTitle } from '../../app/usePageTitle'
 import { ChatPanel } from './ChatPanel'
@@ -111,7 +112,8 @@ function RecordingPageOf() {
     )
   }
   return (
-    <div className={`bleed ${styles.layout}`}>
+    // The audio notice, the markers and the transcript come in above the summary after it is on screen.
+    <div className={`bleed ${styles.layout}`} onMouseDown={steadyPress}>
       <div className={styles.content}>
         {back}
         <RecordingHeader

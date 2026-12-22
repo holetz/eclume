@@ -10,16 +10,21 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- The first dictation after a pause no longer fails while the server loads its transcription model: the
+  model starts loading when you start to speak, in the app and in OpenCode, and the dictation waits
+  for what is left. While it waits, you read "Loading the model…". It needs a server with contract
+  2.40.0; with an older one, dictation works as before (spec 774).
+
+## [0.11.2] - 2026-12-22
+
+### Corrigido
+
 - Dictating into OpenCode no longer ends in "The eclume server took too long to answer" with nothing
   sent: OpenCode dropped the recording when it arrived before the eclume app had started, so the
   plugin now offers it again until OpenCode takes it. If OpenCode does not take it within 5 s, the
   dictation ends and says so. After the update, OpenCode asks you to approve the plugin again
   (spec 773).
 - Cancelling a dictation in OpenCode no longer interrupts the next one you start (spec 773).
-- The first dictation after a pause no longer fails while the server loads its transcription model: the
-  model starts loading when you start to speak, in the app and in OpenCode, and the dictation waits
-  for what is left. While it waits, you read "Loading the model…". It needs a server with contract
-  2.40.0; with an older one, dictation works as before (spec 774).
 
 ## [0.11.1] - 2026-12-21
 
