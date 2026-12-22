@@ -153,6 +153,28 @@ def test_deploy_probe_is_granted_by_the_acl(redis: tuple[str, str]) -> None:
     assert "subscribe" in output, output
 
 
+def test_the_acl_covers_the_warm_up_and_the_restart(redis: tuple[str, str]) -> None:
+    """The warm-up, the one that waits for a new process and the restart marker need no new grant (#774)."""
+    name, cli = redis
+    _wait_ready(name, cli)
+    gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
+    warm_up, pending, restarting = (
+        "eclume:gpu:dictation:warm-up",
+        "eclume:gpu:dictation:warm-up:pending",
+        "eclume:gpu:restarting",
+    )
+    listening = _docker("exec", name, "timeout", "2", cli, *gpu, "SUBSCRIBE", warm_up)
+    assert "NOPERM" not in listening.stdout + listening.stderr
+    assert "subscribe" in listening.stdout
+
+    assert _cli(name, cli, *gpu, "SET", restarting, "1", "EX", "120").strip() == "OK"
+    assert _cli(name, cli, *gpu, "SET", f"{warm_up}:claim:1", "1", "NX", "EX", "180").strip() == "OK"
+    server = f"EXISTS {restarting}\nPUBSUB NUMSUB {warm_up}\nPUBLISH {warm_up} x\nSET {pending} options EX 120\n"
+    assert _as_server(name, cli, server).split() == ["1", warm_up, "0", "0", "OK"]
+    assert _cli(name, cli, *gpu, "GETDEL", pending).strip() == "options"
+    assert _cli(name, cli, *gpu, "DEL", restarting).strip() == "1"
+
+
 def _assert_dictation_channels(name: str, cli: str) -> None:
     """`eclume-gpu` publishes and subscribes on the dictation channels only, and nothing published is on disk."""
     gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
