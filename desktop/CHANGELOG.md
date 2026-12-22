@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-21
+
 ### Corrigido
 
 - Dictating into OpenCode works: the app no longer waits for OpenCode to close the audio stream,
