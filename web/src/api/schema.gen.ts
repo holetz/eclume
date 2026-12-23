@@ -2345,7 +2345,8 @@ export interface paths {
          *     the model itself and answers the same, only later.
          *
          *     Limits: the per-minute dictation number, counted apart from the dictations (429
-         *     `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. A model
+         *     `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. While a
+         *     game holds the processor, nothing is loaded and the state is `on_hold` (2.41.0). A model
          *     loaded here and not used by a dictation is unloaded within minutes, and an account whose last
          *     warm-up was followed by no dictation gets no other for 15 min: the answer is still 202.
          */
@@ -2381,7 +2382,8 @@ export interface paths {
          *     its 24 h GPU minutes gets 403 `quota_exceeded` (dictation does not add to them); with
          *     `template_id`, the request counts toward the 24 h quota of Agent requests. A clip that does
          *     not open is 415 `unsupported_media_type`; a longer one, 422 `audio_too_long`; without a GPU
-         *     worker to answer, 503 `dictation_unavailable`.
+         *     worker to answer, 503 `dictation_unavailable`; while a game holds the processor, 503
+         *     `host_in_use` (2.41.0), at once.
          */
         post: operations["createDictationTranscription"];
         delete?: never;
@@ -2797,6 +2799,8 @@ export interface components {
          *       account (403)
          *     - `transcript_changed` (2.37.0): a segment split over a transcript `revision` that is
          *       no longer the current one
+         *     - `host_in_use` (2.41.0): a dictation while a game holds the transcription processor (503);
+         *       the same request works after the game
          *     - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the
          *       route does not accept), `error` (any other HTTP error with no specific code),
          *       `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),
@@ -2806,7 +2810,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "host_in_use" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -3429,7 +3433,7 @@ export interface components {
              * Format: date-time
              * @description Start forecast, from the real duration of the latest transcriptions; it is an estimate, and
              *     clients label it as such. `null` without enough history, with the processor
-             *     down or outside `processor_queue`.
+             *     down or on hold, or outside `processor_queue`.
              */
             estimated_start_at: string | null;
             /**
@@ -3448,6 +3452,35 @@ export interface components {
              *     never a heartbeat.
              */
             offline_since: string | null;
+            /**
+             * @description Since 2.41.0, and only while a game holds the processor: no transcription starts, and the
+             *     one that was running is back in the queue, in its place. Clients say it before `online`:
+             *     the processor may restart when a hold begins.
+             */
+            hold?: components["schemas"]["ProcessorHold"];
+        };
+        /**
+         * @description Since 2.41.0. The host of the transcription processor lent its GPU to a game. It ends by itself,
+         *     a few minutes after the game closes.
+         */
+        ProcessorHold: {
+            /**
+             * Format: date-time
+             * @description When the hold began; `null` if it is not known.
+             */
+            since: string | null;
+            /**
+             * Format: date-time
+             * @description When the transcriptions resume, once the game closed; `null` while it runs. A new game
+             *     before that instant puts it back to `null`.
+             */
+            resumes_at: string | null;
+            /**
+             * @description `game` (seen on the host) or `manual` (asked by whoever runs the host). Open enum: clients
+             *     tolerate a new value.
+             * @enum {string}
+             */
+            source: "game" | "manual";
         };
         /**
          * @description `meeting` (meeting, the default) or `note` (voice note).
@@ -5002,10 +5035,10 @@ export interface components {
         /** @description Since 2.40.0. Whether the next dictation will wait for the model. */
         DictationWarmUp: {
             /**
-             * @description `ready`: loaded, or a transcription engine with nothing to load. `loading`: a dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. New values may come; a client that does not know one treats it as no information.
+             * @description `ready`: loaded, or a transcription engine with nothing to load. `loading`: a dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. `on_hold` (2.41.0): a game holds the processor, and a dictation sent now is refused with `host_in_use`. New values may come; a client that does not know one treats it as no information.
              * @enum {string}
              */
-            model: "ready" | "loading" | "unavailable";
+            model: "ready" | "loading" | "unavailable" | "on_hold";
         };
         /** @description Since 2.32.0. The text of a clip, and its rewrite when a template was asked. */
         DictationTranscription: {
@@ -5175,6 +5208,11 @@ export interface components {
                 queued: number;
                 running: number;
             }[];
+            /**
+             * @description Since 2.41.0, and only while a game holds the GPU: the queue waits, and the worker is not
+             *     at fault.
+             */
+            hold?: components["schemas"]["ProcessorHold"];
             /** @description Since 2.15.0: transcription jobs held in the database, outside the GPU queue — those waiting for the account's turn (it already has one on the GPU) and those waiting for the 24 h minutes window. Numbers only. */
             held_jobs?: {
                 account_turn: number;
@@ -9414,7 +9452,7 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["TooManyRequests"];
-            /** @description No GPU worker answered in time (`code: dictation_unavailable`). */
+            /** @description No GPU worker answered in time (`code: dictation_unavailable`), or a game holds the processor (`code: host_in_use`, 2.41.0). */
             503: {
                 headers: {
                     [name: string]: unknown;

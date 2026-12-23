@@ -65,6 +65,7 @@ CODES: dict[str, str] = {
     "rewrite_failed": "Rewrite failed",
     "shortcut_taken": "Shortcut already taken",
     "transcript_changed": "Transcript changed",
+    "host_in_use": "Transcription processor in use by a game",
     "error": "HTTP error",
 }
 

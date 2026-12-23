@@ -42,6 +42,7 @@ const errors: Catalog<typeof en> = {
     action_cancelled: 'Esta ação foi cancelada.',
     audio_too_long: 'O áudio é mais longo do que o ditado aceita (5 minutos).',
     dictation_unavailable: 'O ditado está indisponível agora. Tente de novo em instantes.',
+    host_in_use: 'A máquina que transcreve está sendo usada por um jogo. O ditado volta poucos minutos depois que ele terminar.',
     rewrite_unavailable: 'A reescrita está indisponível. Peça à administração que configure o provedor.',
     rewrite_failed: 'A reescrita falhou. Tente de novo.',
     shortcut_taken: 'Outro modelo já usa este atalho.',
