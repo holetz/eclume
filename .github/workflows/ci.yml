@@ -337,8 +337,8 @@ jobs:
       - run: bash deploy/pillars.sh docs
 
   # The desktop's Windows-only code, cross-compiled with the packages and the cargo-xwin of
-  # desktop/build-windows.Dockerfile. cargo-xwin downloads the Microsoft CRT and SDK, which took 10 of the 13
-  # minutes of the job for its two default architectures: here only the one compiled, from a cache.
+  # desktop/build-windows.Dockerfile. cargo-xwin downloads the Microsoft CRT and SDK: here only for the
+  # architecture compiled, from a cache.
   windows:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
@@ -346,19 +346,14 @@ jobs:
     timeout-minutes: 25
     env:
       CARGO_XWIN: "0.23.1"
-      CARGO_XWIN_SHA256: c492c6dfb7e5ac0eee586b796e0fc950ba13077e7f0bbb046f445d71790d5360
       XWIN_ARCH: x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: LLVM 18, Ninja and cargo-xwin
+      - name: LLVM 18 and Ninja
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 cmake ninja-build
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          archive="$RUNNER_TEMP/cargo-xwin.tar.gz"
-          curl -fsSLo "$archive" "https://github.com/rust-cross/cargo-xwin/releases/download/v$CARGO_XWIN/cargo-xwin-v$CARGO_XWIN.x86_64-unknown-linux-musl.tar.gz"
-          echo "$CARGO_XWIN_SHA256  $archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-xwin
       - name: Rust from desktop/rust-toolchain.toml, with the Windows target
         working-directory: desktop
         run: |
@@ -368,6 +363,11 @@ jobs:
         with:
           workspaces: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Compiled, as in the image, or found in the cache above. The release binary is static musl, whose
+      # allocator took more than 10 minutes to unpack the SDK.
+      - name: cargo-xwin
+        working-directory: desktop
+        run: cargo install --locked cargo-xwin --version "$CARGO_XWIN"
       - id: xwin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

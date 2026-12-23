@@ -221,9 +221,10 @@ def test_ci_uses_the_tool_versions_of_the_gate_image() -> None:
     assert f"cargo-xwin --version {jobs['windows']['env']['CARGO_XWIN']} " in windows_image
     [pip_audit] = re.findall(r"pip-audit==[\d.]+", commands(jobs["audit"]))
     assert pip_audit in image
-    for job, tool in (("audit", "CARGO_DENY"), ("windows", "CARGO_XWIN")):
-        assert re.fullmatch(r"[0-9a-f]{64}", jobs[job]["env"][f"{tool}_SHA256"])
-        assert f'echo "${tool}_SHA256  $archive" | sha256sum -c -' in commands(jobs[job])
+    assert re.fullmatch(r"[0-9a-f]{64}", jobs["audit"]["env"]["CARGO_DENY_SHA256"])
+    assert 'echo "$CARGO_DENY_SHA256  $archive" | sha256sum -c -' in commands(jobs["audit"])
+    # Compiled on both sides: the release binary is static musl and takes 10 minutes to unpack the Windows SDK.
+    assert 'cargo install --locked cargo-xwin --version "$CARGO_XWIN"' in commands(jobs["windows"])
     assert "bash mobile/scripts/android-sdk.sh --build-only" in commands(jobs["android"])
 
 
