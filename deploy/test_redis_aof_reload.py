@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 COMPOSE: dict[str, Any] = yaml.safe_load(
     Path(__file__).with_name("docker-compose.prod.yml").read_text(encoding="utf-8")
@@ -186,14 +186,13 @@ def test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_
     _wait_ready(name, cli)
     channel = "eclume:gpu:dictation"
     gpu = f"{cli} --no-auth-warning --user eclume-gpu --pass {VARIABLES['${ECLUME_REDIS_GPU_PASSWORD}']}"
+    subscribed = [channel, "1"]
+    listen = _docker("exec", "-d", name, "sh", "-c", f"{gpu} SUBSCRIBE {channel} & echo $! > /tmp/listener; wait")
+    assert listen.returncode == 0, listen.stderr
+    _wait_until(lambda: _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == subscribed, "no listener")
     # Frozen once subscribed, as an interpreter held by an import: its socket is never read again.
-    freeze = f"{gpu} SUBSCRIBE {channel} & sleep 1; kill -STOP $!; echo frozen > /tmp/frozen; sleep 600"
-    stalled = _docker("exec", "-d", name, "sh", "-c", freeze)
-    assert stalled.returncode == 0, stalled.stderr
-    deadline = time.monotonic() + 10
-    while _docker("exec", name, "test", "-f", "/tmp/frozen").returncode:  # noqa: S108 — inside the container
-        assert time.monotonic() < deadline, "the listener did not start"
-        time.sleep(0.1)
+    frozen = _docker("exec", name, "sh", "-c", "kill -STOP $(cat /tmp/listener)")
+    assert frozen.returncode == 0, frozen.stderr
 
     marker = f"clip-{uuid.uuid4().hex}"
     clips = marker.encode() + os.urandom(4 * 10 * 1024 * 1024 - len(marker))
@@ -202,11 +201,17 @@ def test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_
     assert heard.stdout.strip() == "1", heard.stdout + heard.stderr
     # The server closes a client over its limit a moment later, not inside the PUBLISH.
     time.sleep(1)
-    assert _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == [channel, "1"]
+    assert _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == subscribed
     assert _as_server(name, cli, "SET beside the-clips\n").strip() == "OK", "the queue still writes"
-    time.sleep(1.5)  # `appendfsync everysec`
-    assert _docker("exec", name, "grep", "-r", "the-clips", "/data").returncode == 0
+    _wait_until(lambda: _docker("exec", name, "grep", "-r", "the-clips", "/data").returncode == 0, "not in the AOF")
     assert _docker("exec", name, "grep", "-r", marker, "/data").returncode == 1
+
+
+def _wait_until(condition: Callable[[], bool], otherwise: str) -> None:
+    deadline = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < deadline, otherwise
+        time.sleep(0.1)
 
 
 def _assert_dictation_channels(name: str, cli: str) -> None:

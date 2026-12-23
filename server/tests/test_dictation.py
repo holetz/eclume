@@ -555,21 +555,32 @@ def test_a_dictation_waits_for_a_worker_that_is_restarting(api: Api, services: S
     assert [(a.status_code, a.json().get("text")) for a in answers] == [(200, SAID)]
 
 
+@contextlib.contextmanager
+def _dies_with_the_clip(settings: Settings) -> Iterator[None]:
+    """A worker that listens from here on; the block ends when it has read a clip, and it dies with it."""
+    client = redis_sync.Redis.from_url(settings.redis_url)
+    listener = client.pubsub()
+    listener.subscribe(dictation.ASR_CHANNEL)
+    assert listener.get_message(timeout=5)["type"] == "subscribe"
+    yield
+    message = listener.get_message(timeout=30)
+    assert message is not None, "the clip did not get to the worker"
+    assert rpc.unpack(message["data"])[1] == CLIP
+    listener.close()
+    client.close()
+
+
 def test_a_worker_that_dies_with_the_clip_fails_before_the_whole_wait(
-    api: Api, keys: redis_sync.Redis, monkeypatch: pytest.MonkeyPatch
+    api: Api, services: Services, keys: redis_sync.Redis, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.2)
     keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
-    listener = keys.pubsub()
-    listener.subscribe(dictation.ASR_CHANNEL)
-    assert listener.get_message(timeout=5)["type"] == "subscribe"
     answers: list[Any] = []
     request = threading.Thread(
         target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
     )
-    request.start()
-    time.sleep(0.5)
-    listener.close()
+    with _dies_with_the_clip(services.settings):
+        request.start()
     request.join(1)
     assert request.is_alive(), "its heartbeat has not expired yet"
     keys.delete(GPU_HEALTH_KEY)
@@ -583,16 +594,12 @@ def test_a_worker_that_died_with_the_clip_and_is_back_fails_at_once(
     """Its heartbeat never expired, so only the new process can say that it does not have the clip."""
     monkeypatch.setattr(rpc, "ALIVE_EVERY_S", 0.2)
     keys.hset(GPU_HEALTH_KEY, mapping=BEAT)
-    dead = keys.pubsub()
-    dead.subscribe(dictation.ASR_CHANNEL)
-    assert dead.get_message(timeout=5)["type"] == "subscribe"
     answers: list[Any] = []
     request = threading.Thread(
         target=lambda: answers.append(api.post(TRANSCRIPTIONS, content=CLIP, headers=WAV)), daemon=True
     )
-    request.start()
-    time.sleep(0.5)
-    dead.close()
+    with _dies_with_the_clip(services.settings):
+        request.start()
     with listening(services.settings, gpu=Gpu()):
         request.join(5)
     assert [(a.status_code, a.json()["code"]) for a in answers] == [(503, "dictation_unavailable")]
