@@ -53,12 +53,18 @@ function etaLabel(iso: string, now: Date): string {
 /**
  * The wait of a recording in the transcription queue (`Job.queue`), the same rule as the desktop's
  * and the phone's (`fraseDaEspera` in lib/vocabulario.js); `null` with no wait. The start forecast is
- * always labeled as an estimate.
+ * always labeled as an estimate. A game on the machine that transcribes comes before the processor being
+ * down, because it restarts when the hold begins.
  */
 export function waitingPhrase(queue: FilaDaEspera | null | undefined, now = new Date()): string | null {
   if (activeLocale() === 'pt-BR') return fraseDaEspera(queue, now)
   if (!queue) return null
   const processor = queue.processor
+  if (processor?.hold) {
+    return processor.hold.resumes_at
+      ? t('vocabulary.queue.heldUntil', { time: instantLabel(processor.hold.resumes_at, now) })
+      : t('vocabulary.queue.held')
+  }
   if (processor && !processor.online) {
     return processor.offline_since
       ? t('vocabulary.queue.offlineSince', { time: instantLabel(processor.offline_since, now) })

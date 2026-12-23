@@ -228,6 +228,8 @@ const en = {
       failed: 'Upload failed',
     },
     queue: {
+      held: 'The machine that transcribes is being used by a game; your recording is saved and the queue resumes a few minutes after it ends.',
+      heldUntil: 'The game on the machine that transcribes has ended; your recording is saved and the queue resumes at {time}.',
       offline: 'The processor is down; your recording is saved and goes in when it is back.',
       offlineSince: 'The processor has been down since {time}; your recording is saved and goes in when it is back.',
       accountNext: 'Your account\'s turn: this is your next recording to enter the queue.',

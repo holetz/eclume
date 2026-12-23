@@ -231,6 +231,8 @@ const ptBR: Catalog<typeof en> = {
       failed: 'Falhou o envio',
     },
     queue: {
+      held: 'A máquina que transcreve está sendo usada por um jogo; sua gravação está guardada e a fila volta poucos minutos depois que ele terminar.',
+      heldUntil: 'O jogo na máquina que transcreve terminou; sua gravação está guardada e a fila volta às {time}.',
       offline: 'O processador está fora do ar; sua gravação está guardada e entra quando ele voltar.',
       offlineSince: 'O processador está fora do ar desde {time}; sua gravação está guardada e entra quando ele voltar.',
       accountNext: 'Na vez da sua conta: é a próxima gravação sua a entrar na fila.',

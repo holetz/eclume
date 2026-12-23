@@ -21,6 +21,6 @@ export interface FilaDaEspera {
   account_ahead?: number | null
   estimated_start_at?: string | null
   resumes_at?: string | null
-  processor?: { online: boolean; offline_since?: string | null }
+  processor?: { online: boolean; offline_since?: string | null; hold?: { resumes_at: string | null } | null }
 }
 export function fraseDaEspera(fila: FilaDaEspera | null | undefined, agora?: Date): string | null

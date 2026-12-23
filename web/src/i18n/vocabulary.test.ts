@@ -49,6 +49,9 @@ describe('the pipeline vocabulary', () => {
       { reason: 'gpu', processor: { online: false } },
       { reason: 'gpu', processor: { online: false, offline_since: at(13, 5) } },
       { reason: 'gpu', processor: { online: false, offline_since: at(9, 30, 1) } },
+      { reason: 'gpu', ahead: 2, processor: { online: true, hold: { resumes_at: null } } },
+      { reason: 'account_turn', account_ahead: 1, processor: { online: false, hold: { resumes_at: at(14, 4) } } },
+      { reason: 'gpu', ahead: 0, processor: { online: true, hold: null } },
       { reason: 'account_turn', account_ahead: 0 },
       { reason: 'account_turn' },
       { reason: 'account_turn', account_ahead: 1 },
@@ -71,6 +74,27 @@ describe('the pipeline vocabulary', () => {
     expect(waitingPhrase({ reason: 'account_turn', account_ahead: 3 }, now)).toBe('Behind 3 recordings of yours that arrived earlier.')
     expect(waitingPhrase({ reason: 'quota_window', resumes_at: at(8, 0, 3) }, now)).toBe(
       'Your transcription minutes for the last 24 h are used up; the recording goes in at 10/03 at 08:00.',
+    )
+  })
+
+  it('says that a game holds the queue, before the processor being down and the position', async () => {
+    const now = new Date(2026, 9, 2, 14, 0)
+    const at = (hours: number, minutes: number) => new Date(2026, 9, 2, hours, minutes).toISOString()
+    // The processor restarts when a hold begins, so it can be offline for some seconds of it.
+    const playing = { reason: 'gpu', ahead: 2, processor: { online: false, offline_since: at(13, 5), hold: { resumes_at: null } } }
+    const closed = { reason: 'account_turn', account_ahead: 1, processor: { online: true, hold: { resumes_at: at(14, 4) } } }
+    expect(waitingPhrase(playing, now)).toBe(
+      'A máquina que transcreve está sendo usada por um jogo; sua gravação está guardada e a fila volta poucos minutos depois que ele terminar.',
+    )
+    expect(waitingPhrase(closed, now)).toBe(
+      'O jogo na máquina que transcreve terminou; sua gravação está guardada e a fila volta às 14:04.',
+    )
+    await setLocale('en')
+    expect(waitingPhrase(playing, now)).toBe(
+      'The machine that transcribes is being used by a game; your recording is saved and the queue resumes a few minutes after it ends.',
+    )
+    expect(waitingPhrase(closed, now)).toBe(
+      'The game on the machine that transcribes has ended; your recording is saved and the queue resumes at 14:04.',
     )
   })
 })

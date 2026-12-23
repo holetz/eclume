@@ -121,6 +121,14 @@ describe('pipeline vocabulary', () => {
     expect(waitingPhrase({ reason: 'unknown' })).toBe(vocabulary.queue.waiting)
     expect(waitingPhrase({ reason: 'quota_window' })).toBe(vocabulary.queue.quotaLater)
     expect(waitingPhrase({ reason: 'unknown', processor: { online: false } })).toBe(vocabulary.queue.offline)
+    // A game on the host comes before the processor being down: it restarts when the hold begins.
+    expect(waitingPhrase({ reason: 'unknown', ahead: 2, processor: { online: false, hold: { resumes_at: null } } }))
+      .toBe(vocabulary.queue.held)
+    const now = new Date(2026, 9, 2, 14, 0)
+    const resumesAt = new Date(2026, 9, 2, 14, 4).toISOString()
+    expect(waitingPhrase({ reason: 'account_turn', processor: { online: true, hold: { resumes_at: resumesAt } } }, now))
+      .toBe(vocabulary.queue.heldUntil.replace('{time}', '14:04'))
+    expect(waitingPhrase({ reason: 'unknown', processor: { online: true, hold: null } })).toBe(vocabulary.queue.waiting)
   })
 
   it('formats English queue times, positions, estimates, and offline precedence', () => {
