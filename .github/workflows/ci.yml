@@ -247,9 +247,12 @@ jobs:
       - name: Rust from desktop/rust-toolchain.toml
         working-directory: desktop
         run: rustup toolchain install
+      # Only `main` saves: a copy saved by a PR is read by that PR alone and pushes the others out of the
+      # repository's 10 GB. The nightly refreshes it when the push had nothing to run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The window UI (desktop/ui) runs in a Chromium: its system dependencies come from here.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -295,6 +298,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: mobile
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The pillar compiles the core for Android with the NDK pinned above (ECLUME_ANDROID_NDK).
       - run: bash deploy/pillars.sh mobile
 
