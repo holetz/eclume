@@ -634,7 +634,7 @@ pub struct DictationTemplateInput {
 /// The reply of `POST /api/v1/dictation/warm-up` (contract 2.40.0).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DictationWarmUp {
-    /// `ready`, `loading` or `unavailable`; a newer server may say more, so it stays a text.
+    /// `ready`, `loading`, `unavailable` or `on_hold`; a newer server may say more, so it stays a text.
     pub model: String,
 }
 

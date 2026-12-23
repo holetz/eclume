@@ -98,6 +98,7 @@ const MESSAGES = {
   http_413: "The dictation is longer than the server accepts.",
   rate_limited: "Too many dictations in a minute: wait a moment and try again.",
   dictation_unavailable: "The eclume server cannot transcribe right now.",
+  host_in_use: "The machine that transcribes is being used by a game: dictation returns a few minutes after it ends.",
   unreachable: "The eclume server could not be reached.",
   empty_audio: "Nothing was recorded.",
   empty_text: "No speech was recognised.",

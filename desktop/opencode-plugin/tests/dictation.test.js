@@ -78,6 +78,9 @@ test("an error answer gives its code and a message", () => {
     assert.match(dictation.parseAnswer(`{"error":"${code}"}`, { code: 1 }).message, /longer than the server accepts/)
   }
 
+  const game = dictation.parseAnswer('{"error":"host_in_use"}', { code: 1 })
+  assert.equal(game.message, "The machine that transcribes is being used by a game: dictation returns a few minutes after it ends.")
+
   const unknown = dictation.parseAnswer('{"error":"http_502"}', { code: 1 })
   assert.equal(unknown.code, "http_502")
   assert.match(unknown.message, /http_502/)

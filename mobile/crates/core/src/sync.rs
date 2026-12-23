@@ -408,6 +408,16 @@ pub struct Processor {
     pub online: bool,
     #[serde(default)]
     pub offline_since: Option<String>,
+    #[serde(default)]
+    pub hold: Option<Hold>,
+}
+
+/// A game holds the machine that transcribes (`ProcessorHold`, contract 2.41.0): the queue waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    /// When the queue resumes; `None` while the game runs.
+    #[serde(default)]
+    pub resumes_at: Option<String>,
 }
 
 /// What the detail reads from the recording on the server: the steps, the queue wait and the
