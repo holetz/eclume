@@ -9,6 +9,7 @@ Two sessions may share the services: the workers of pytest-xdist, or the runs of
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import secrets
 import socket
@@ -22,10 +23,12 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server.config import Settings
-from eclume_server.db.migrate import RUNTIME_ROLE, enable_runtime_login, migrate
+from eclume_server.db import migrate as migrations
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 DATABASE_URL = os.environ.get("ECLUME_TEST_DATABASE_URL", "postgresql+asyncpg://eclume:eclume@127.0.0.1:55532/eclume")
 REDIS_URL = os.environ.get("ECLUME_TEST_REDIS_URL", "redis://127.0.0.1:56479")
@@ -34,6 +37,7 @@ S3_ACCESS_KEY = os.environ.get("ECLUME_TEST_S3_ACCESS_KEY", "eclume")
 S3_SECRET_KEY = os.environ.get("ECLUME_TEST_S3_SECRET_KEY", "eclume-test-secret")
 REQUIRE_SERVICES = os.environ.get("ECLUME_TEST_REQUIRE_SERVICES") == "1"
 RUNTIME_PASSWORD = "eclume-test-runtime"  # test password of the connection role
+CLUSTER_LOCK_KEY = 0x65636C75  # advisory lock of the maintenance database (`eclu`)
 REDIS_DATABASES = 15  # Redis has 16; number 0 keeps the claims and no session flushes it
 REDIS_CLAIM_KEY = "eclume-test:redis-database:{}"
 
@@ -174,21 +178,48 @@ async def _admin(statement: str) -> None:
         await admin.dispose()
 
 
+@contextlib.asynccontextmanager
+async def cluster_lock() -> AsyncIterator[None]:
+    """Turn of this session to write what belongs to the whole Postgres cluster: the roles of the migrations.
+
+    Taken in the maintenance database, because an advisory lock is only seen from its own database.
+    """
+    admin = create_async_engine(DATABASE_URL, isolation_level="AUTOCOMMIT")
+    try:
+        async with admin.connect() as conn:
+            await conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": CLUSTER_LOCK_KEY})
+            try:
+                yield
+            finally:
+                await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": CLUSTER_LOCK_KEY})
+    finally:
+        await admin.dispose()
+
+
+async def migrate(engine: AsyncEngine, until: str | None = None) -> list[str]:
+    """The product's `migrate`, one test session at a time: every migration test goes through here."""
+    async with cluster_lock():
+        return await migrations.migrate(engine, until=until)
+
+
 def provision() -> Services:
     """Creates the database (with the migrations) and the bucket, and claims the Redis database of this session."""
     suffix = secrets.token_hex(4)
     database = f"eclume_test_{suffix}"
     owner_url = DATABASE_URL.rsplit("/", 1)[0] + f"/{database}"
     runtime_url = (
-        make_url(owner_url).set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD).render_as_string(hide_password=False)
+        make_url(owner_url)
+        .set(username=migrations.RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+        .render_as_string(hide_password=False)
     )
 
     async def create_database() -> None:
         await _admin(f'CREATE DATABASE "{database}"')
         engine = create_async_engine(owner_url)
         try:
-            await migrate(engine)
-            await enable_runtime_login(engine, RUNTIME_PASSWORD)
+            async with cluster_lock():
+                await migrations.migrate(engine)
+                await migrations.enable_runtime_login(engine, RUNTIME_PASSWORD)
         finally:
             await engine.dispose()
 

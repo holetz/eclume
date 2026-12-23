@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import redis
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server_testing import harness
 
@@ -67,3 +71,33 @@ def test_the_session_holds_the_database_it_uses(services: Services):
     assert int(database) == services.redis_claim.database
     with redis.Redis.from_url(harness.REDIS_URL) as client:
         assert client.get(harness.REDIS_CLAIM_KEY.format(database)) == str(services.redis_claim.client_id).encode()
+
+
+def test_migrations_of_two_sessions_take_turns(services: Services):
+    """The roles belong to the cluster, and Postgres refuses two sessions writing the same one at once."""
+
+    async def go() -> list[str]:
+        engine = create_async_engine(services.settings.database_url)
+        try:
+            async with harness.cluster_lock():
+                waiting = asyncio.create_task(harness.migrate(engine))
+                done, _ = await asyncio.wait({waiting}, timeout=1)
+                assert not done
+            return await waiting
+        finally:
+            await engine.dispose()
+
+    assert harness.run(go()) == []
+
+
+def test_no_test_calls_the_products_migrate_directly():
+    """It would write the roles of the cluster outside the turn of `harness.migrate`."""
+    direct = [
+        path.name
+        for path in sorted(Path(__file__).parent.glob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ImportFrom)
+        and node.module == "eclume_server.db.migrate"
+        and {"migrate", "enable_runtime_login"} & {alias.name for alias in node.names}
+    ]
+    assert direct == []

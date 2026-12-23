@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import eclume_engines
 import eclume_server
-from eclume_server.db.migrate import migrate, migration_files
-from eclume_server_testing.harness import run
+from eclume_server.db.migrate import migration_files
+from eclume_server_testing.harness import migrate, run
 
 if TYPE_CHECKING:
     from eclume_server_testing.harness import Services
