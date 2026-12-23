@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Alterado
 
 - Dictate for up to 5 minutes at a time, in the app (it was 100 s) and in OpenCode (it was 2 minutes).
