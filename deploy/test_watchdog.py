@@ -3,13 +3,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 WATCHDOG = Path(__file__).with_name("watchdog.sh")
 
@@ -36,6 +43,11 @@ class Host:
         self.nvidia_ok = True
         self.docker_up = True
         self.extra_env: dict[str, str] = {}
+        # A home and a runtime folder of its own: the machine that runs this may have the game watcher.
+        self.home = tmp_path / "home"
+        self.runtime = tmp_path / "run"
+        for folder in (self.home, self.runtime):
+            folder.mkdir()
         self.backup_ok("state")
 
     def backup_ok(self, where: str, hours: float = 1) -> None:
@@ -77,10 +89,37 @@ esac
             **os.environ,
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "ECLUME_DATA_DIR": str(self.data),
+            "HOME": str(self.home),
+            "XDG_RUNTIME_DIR": str(self.runtime),
             **self.extra_env,
         }
         result = subprocess.run(["bash", str(WATCHDOG), *args], env=env, capture_output=True, text=True, check=True)
         return result.stdout
+
+    @property
+    def enabled(self) -> Path:
+        """The link `systemctl --user enable` makes."""
+        return self.home / ".config/systemd/user/default.target.wants/eclume-game-hold.service"
+
+    def install_game_watcher(self) -> None:
+        """As the deploy leaves it, and not running."""
+        (self.data / "bin").mkdir()
+        shutil.copy(WATCHDOG.with_name("game-hold.py"), self.data / "bin/game-hold.py")
+        self.enabled.parent.mkdir(parents=True)
+        self.enabled.symlink_to("../eclume-game-hold.service")
+
+    @contextlib.contextmanager
+    def game_watcher(self, *, polled_ago: float = 0, trouble: str | None = None) -> Iterator[None]:
+        """One that runs: its lock is held, and its last poll was `polled_ago` seconds ago."""
+        import fcntl  # noqa: PLC0415 — POSIX only, like the watcher
+
+        folder = self.runtime / "eclume-game-hold"
+        folder.mkdir(exist_ok=True)
+        state = {"polled": time.monotonic() - polled_ago, "trouble": trouble, "lease": None}
+        (folder / "state.json").write_text(json.dumps(state))
+        with (folder / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def alerts(self) -> list[str]:
         log = self.data / "estado" / "vigia" / "alertas.log"
@@ -226,3 +265,70 @@ def test_unreachable_docker_daemon_alerts_instead_of_exiting_silently(host: Host
     host.docker_up = True
     host.run()
     assert "normal docker" in host.alerts()[-1]
+
+
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="the game watcher runs on the Linux host")
+
+
+@linux_only
+def test_a_host_without_the_game_watcher_hears_nothing_of_it(host: Host) -> None:
+    """Never installed, or turned off by hand as the runbook says."""
+    host.run()
+    host.run()
+    assert "game" not in host.run("--simulate")
+    host.install_game_watcher()
+    host.enabled.unlink()
+    host.run()
+    host.run()
+    assert host.alerts() == []
+
+
+@linux_only
+def test_a_game_watcher_that_died_alerts_on_the_second_run_and_notices_the_return(host: Host) -> None:
+    """One run may meet the restart of a deploy."""
+    host.install_game_watcher()
+    with host.game_watcher():
+        host.run()
+        host.run()
+    host.run()
+    assert host.alerts() == []
+    host.run()
+    host.run()
+    [alert] = host.alerts()
+    assert "ALERT game-hold" in alert
+    assert "not running" in alert
+    with host.game_watcher():
+        host.run()
+    assert "normal game-hold" in host.alerts()[-1]
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("polled_ago", "trouble", "reason"),
+    [(3600, None, "has not looked for 360"), (0, "NOPERM", "Redis does not answer: NOPERM")],
+)
+def test_a_game_watcher_that_runs_and_does_no_good_alerts(
+    host: Host, polled_ago: float, trouble: str | None, reason: str
+) -> None:
+    """Hung, or refused by Redis: its process is alive in both."""
+    host.install_game_watcher()
+    with host.game_watcher(polled_ago=polled_ago, trouble=trouble):
+        assert reason in host.run("--simulate")
+
+
+@linux_only
+def test_a_dead_game_watcher_alerts_with_docker_down_too(host: Host) -> None:
+    """The run ends at the Docker alert; this one does not depend on Docker."""
+    host.install_game_watcher()
+    host.docker_up = False
+    output = host.run("--simulate")
+    assert "ALERT game-hold" in output
+    assert "ALERT docker" in output
+
+
+@linux_only
+def test_a_game_watcher_whose_script_is_gone_alerts(host: Host) -> None:
+    """Enabled, and nothing to run."""
+    host.install_game_watcher()
+    (host.data / "bin/game-hold.py").unlink()
+    assert "ALERT game-hold" in host.run("--simulate")

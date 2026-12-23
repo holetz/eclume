@@ -16,10 +16,12 @@
 #              warns only once
 #   gpu        nvidia-smi failing or the GPU worker heartbeat missing in two runs in a row (the
 #              clean restart of the idle recycle, #149, deletes the heartbeat for a few seconds)
+#   game-hold  the game watcher (game-hold.py) not running, without a poll for a minute or without Redis,
+#              in two runs in a row (a deploy restarts it); only where its service is enabled
 #   saude      `eclume-server saude --json` without an answer (server down)
 #   docker     the Docker daemon unreachable (`docker info` failing): the container and application
 #              checks need it, so the run ends after this alert
-# The keys, the state folder (estado/vigia/) and its files keep their pt-BR names: they are host
+# The older keys, the state folder (estado/vigia/) and its files keep their pt-BR names: they are host
 # data, and an active alert's marker must survive the English rename.
 # Each alert goes out once, repeats every WATCHDOG_REPEAT_HOURS (6) h while it lasts and sends a
 # back-to-normal notice. --simulate prints what it would send, without sending or writing state.
@@ -102,6 +104,19 @@ for stage in backup fora ensaio; do
     *) condition "$stage" "$(( age > BACKUP_HOURS ))" "last $stage with ok ${age} h ago" ;;
   esac
 done
+
+# --- game watcher: two runs in a row ---------------------------------------------------------------
+# The link is the one `systemctl --user enable` makes: a host that never had the watcher, or that turned it
+# off (`disable`), has none. The watcher's own `status` says what is wrong, without Docker nor systemd.
+wrong=""
+unwell=0
+if [[ -L "$HOME/.config/systemd/user/default.target.wants/eclume-game-hold.service" ]] \
+  && ! wrong="$(python3 "$DATA_DIR/bin/game-hold.py" status 2>&1 > /dev/null)"; then
+  unwell=$(( $(cat "$WATCH/game-hold.rodadas" 2>/dev/null || echo 0) + 1 ))
+fi
+[[ -n "$SIMULATE" ]] || echo "$unwell" > "$WATCH/game-hold.rodadas"
+[[ -n "$SIMULATE" && "$unwell" -gt 0 ]] && unwell=2
+condition game-hold "$(( unwell >= 2 ))" "the transcription will not yield to games: ${wrong##*$'\n'}"
 
 # --- Docker daemon: everything below talks to it -------------------------------------------------------
 # A stopped daemon (or a cron user without the socket) must alert, not end the script under errexit
