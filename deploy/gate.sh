@@ -102,7 +102,8 @@ fi
 DIR="$(host 'echo "$HOME"')/eclume-gate/src-$SHA-$(date +%s)"
 echo "Sending the code of $SHA to $SSH:$DIR…" >&2
 # Without the workstation's line-ending conversion (core.autocrlf): the host gets the commit's bytes.
-git -c core.autocrlf=false archive --format=tar "$SHA" | host "mkdir -p '$DIR' && tar -x -C '$DIR'"
+# `tar -m` dates them now: with the commit's date, cargo takes code newer than its target/ for built (#791).
+git -c core.autocrlf=false archive --format=tar "$SHA" | host "mkdir -p '$DIR' && tar -xm -C '$DIR'"
 
 # The workstation's ECLUME_DISK_LIMIT goes on to the host, to raise the disk limit for a one-off gate.
 gpu_wait="${ECLUME_GPU_E2E_WAIT:-${ECLUME_GPU_E2E_ESPERA:-}}"
