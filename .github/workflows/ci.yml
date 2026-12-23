@@ -7,13 +7,15 @@
 # between pillars (the server and the web read the contract, the desktop reads the web CSS and help
 # articles, the mobile compiles `desktop/crates`). Touching this file or `deploy/pillars.sh` runs everything;
 # so does `workflow_dispatch`, and the nightly (`schedule`) runs everything only if `main` changed since
-# the last green nightly.
+# the last green nightly. A push to `main` leaves out the jobs that passed on its same tree in the pull
+# request it merges (`deploy/ci_proof.py`, which finds the tested commit at the end of the run's title).
 #
 # Each pillar's commands come from `deploy/pillars.sh`, the same source as the host gate
 # (`deploy/gate.sh`, status `eclume/gate`); each job here only prepares the environment and calls its pillar.
 # The gate-only pillars (`windows`, `audit`, `android`, `gpu-e2e`) stay out. `deploy/test_gate.py` fails if a
 # job stops calling its pillar or if a pytest `testpaths` folder falls outside the `python` filter.
 name: ci
+run-name: ${{ github.event_name == 'pull_request' && format('{0} · {1}', github.event.pull_request.title, github.sha) || '' }}
 
 on:
   push:
@@ -49,13 +51,13 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      python: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.python == 'true') }}
-      contracts: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.contracts == 'true') }}
-      web: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web == 'true') }}
-      web-browser: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web-browser == 'true') }}
-      desktop: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.desktop == 'true') }}
-      mobile: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.mobile == 'true') }}
-      docs: ${{ steps.nightly.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.docs == 'true') }}
+      python: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'python') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.python == 'true') }}
+      contracts: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'contracts') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.contracts == 'true') }}
+      web: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'web') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web == 'true') }}
+      web-browser: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'web-browser') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web-browser == 'true') }}
+      desktop: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'desktop') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.desktop == 'true') }}
+      mobile: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'mobile') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.mobile == 'true') }}
+      docs: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'docs') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.docs == 'true') }}
     steps:
       # On a PR the file list comes from the API; on a push to main the filter compares with the
       # commit before the push and needs the checkout.
@@ -69,6 +71,13 @@ jobs:
         run: |
           last="$(gh run list -R "$GITHUB_REPOSITORY" -w ci -e schedule -s success -L 1 --json headSha --jq '.[0].headSha // ""')"
           if [ "$last" = "$GITHUB_SHA" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      # What the pull request already proved on this tree does not run again on the merge.
+      - if: github.event_name == 'push'
+        id: proof
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/ci_proof.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -238,9 +247,12 @@ jobs:
       - name: Rust from desktop/rust-toolchain.toml
         working-directory: desktop
         run: rustup toolchain install
+      # Only `main` saves: a copy saved by a PR is read by that PR alone and pushes the others out of the
+      # repository's 10 GB. The nightly refreshes it when the push had nothing to run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The window UI (desktop/ui) runs in a Chromium: its system dependencies come from here.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -286,6 +298,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: mobile
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The pillar compiles the core for Android with the NDK pinned above (ECLUME_ANDROID_NDK).
       - run: bash deploy/pillars.sh mobile
 

@@ -110,6 +110,7 @@ jobs:
         with:
           workspaces: desktop
           key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The Tauri CLI from desktop/package-lock.json, installed without scripts and without the secrets in the step.
       - name: Tauri CLI
         run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund

@@ -10,8 +10,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from eclume_server.db.migrate import MIGRATIONS, migrate
-from eclume_server_testing.harness import DATABASE_URL, run
+from eclume_server.db.migrate import MIGRATIONS
+from eclume_server_testing.harness import DATABASE_URL, migrate, run
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

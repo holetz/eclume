@@ -19,6 +19,8 @@ members = ["engines", "server", "worker-gpu"]
 dev = [
   "ruff>=0.6",
   "pytest>=8.0",
+  # `-n` of the python pillar (deploy/pillars.sh); without it pytest stays in one process
+  "pytest-xdist>=3.9",
   # testes de contrato (contracts/tests)
   "jsonschema[format-nongpl]>=4.23",
   "openapi-spec-validator>=0.7",
