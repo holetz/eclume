@@ -337,7 +337,8 @@ jobs:
       - run: bash deploy/pillars.sh docs
 
   # The desktop's Windows-only code, cross-compiled with the packages and the cargo-xwin of
-  # desktop/build-windows.Dockerfile; cargo-xwin downloads the Microsoft CRT and SDK.
+  # desktop/build-windows.Dockerfile. cargo-xwin downloads the Microsoft CRT and SDK, which took 10 of the 13
+  # minutes of the job for its two default architectures: here only the one compiled, from a cache.
   windows:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
@@ -346,6 +347,7 @@ jobs:
     env:
       CARGO_XWIN: "0.23.1"
       CARGO_XWIN_SHA256: c492c6dfb7e5ac0eee586b796e0fc950ba13077e7f0bbb046f445d71790d5360
+      XWIN_ARCH: x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: LLVM 18, Ninja and cargo-xwin
@@ -366,7 +368,17 @@ jobs:
         with:
           workspaces: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: xwin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-${{ env.CARGO_XWIN }}-${{ env.XWIN_ARCH }}
       - run: bash deploy/pillars.sh windows
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.xwin.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-${{ env.CARGO_XWIN }}-${{ env.XWIN_ARCH }}
 
   # Known vulnerabilities in the production dependencies, with the tools of deploy/gate.Dockerfile. The one
   # job whose result depends on the day: its green holds for the UTC day it ran.
