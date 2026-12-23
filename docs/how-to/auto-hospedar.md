@@ -4,7 +4,7 @@ title: Self-host eclume
 description: How to bring up eclume on your own server, with or without an NVIDIA GPU — requirements, the no-GPU path, the generated deploy/.env.prod, deploy through any Docker context, the first admin, the summary provider, the local-network premise (mDNS and own CA), what changes when exposing to the internet, how to close signup, and the backup.
 resource: deploy/deploy.sh, deploy/docker-compose.prod.yml, deploy/docker-compose.cpu.yml, deploy/.env.prod.example, deploy/bootstrap-admin.sh, deploy/backup.sh
 tags: [deploy, auto-hospedagem, gpu, cpu, instalacao]
-timestamp: 2026-11-05
+timestamp: 2026-12-23
 audience: both
 source: holetz/eclume#126, holetz/eclume#151
 maintainer: holetz
@@ -175,3 +175,11 @@ database, the objects and the secrets in `<ECLUME_DATA_DIR>/backups/restic`. A b
 disk does not survive the disk: configure the off-server repository
 (`<ECLUME_DATA_DIR>/secrets/restic-fora.env`) and test the restore, as in
 [deploy-producao.md](../project/deploy-producao.md#backup-and-restore).
+
+## 10. A server that is also used to play
+
+With a GPU, the deploy also installs a user service, `eclume-game-hold`, for the SSH user: while a Steam or
+GameMode game runs on the server, the transcription gives it the GPU and resumes 5 minutes after it. On a
+server where nobody plays, it does nothing. It needs `loginctl enable-linger <user>` to run outside a
+session, and it is turned off with `systemctl --user disable --now eclume-game-hold`, again after each
+deploy ([deploy-producao.md](../project/deploy-producao.md#lending-the-gpu-to-a-game)).
