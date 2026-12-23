@@ -1,0 +1,34 @@
+{
+  "id": "0b6f1a52-6b0e-4f0e-9a1d-5a1c2f7d8e90",
+  "platform": "teams",
+  "title": "Project weekly",
+  "started_at": "2026-01-15T13:00:00Z",
+  "ended_at": "2026-01-15T13:42:00Z",
+  "state": "closed",
+  "parts": [
+    1
+  ],
+  "turn_count": 2,
+  "recording_id": "7d444840-9dc0-41d1-9b8e-4f3b2a1c0d9e",
+  "title_applied": true,
+  "speakers": [
+    {
+      "speaker_id": "S1",
+      "name": "Alex Example",
+      "outcome": "linked",
+      "person_id": "3f2b8c1d-2a4e-4b7a-9c5d-1e6f7a8b9c0d",
+      "candidate_ids": [],
+      "share": 0.92
+    },
+    {
+      "speaker_id": "S2",
+      "name": "Sam Sample",
+      "outcome": "suggested",
+      "person_id": null,
+      "candidate_ids": [],
+      "share": 0.81
+    }
+  ],
+  "split_at_ms": null,
+  "expires_at": null
+}

@@ -162,6 +162,10 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `ProblemCode` gains `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`,
   `rewrite_failed` and `shortcut_taken`, and `Problem.quota` gains `gpu_minutes_24h`
   ([dictation.md](dictation.md)). All additive. Minor.
+- **Meeting track (2.41.0, `meeting-tracks`):** what the call page knows (platform `teams` or
+  `meet`, title, start, end and caption turns), for a browser extension or any other client. The
+  endpoints, limits, authentication and resend rules are in §Meeting track below. `ProblemCode`
+  gains `track_closed`, `parts_missing` and `track_limit`. All additive. Minor.
 - **Dictation warm-up (2.40.0, `dictation`):** `POST /dictation/warm-up` (no body, 202 with
   `DictationWarmUp`, scope `recordings:write`) loads the model when a recording starts
   ([dictation.md](dictation.md) §The model that is not loaded), and `POST /dictation/transcriptions`
@@ -316,6 +320,38 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   each edit. A voice suggestion is never identity until someone confirms it: accepting is the
   speaker's `PATCH` with `person_id`, refusing is the `DELETE` of the suggestion
   ([identificacao-por-voz.md](../code/identificacao-por-voz.md)).
+
+## Meeting track
+
+A track is named by the client with a UUID, unique within the account. Three calls send it, in
+this order:
+
+| Call | Body | Answer |
+|---|---|---|
+| `PUT /meeting-tracks/{track_id}` | `platform`, `title` (or `null`), `started_at` | 201 opened, 200 already there |
+| `PUT /meeting-tracks/{track_id}/parts/{n}` | `turns[]`: `name`, `start_ms`, `end_ms`, `text` (offsets from `started_at`) | 200 |
+| `POST /meeting-tracks/{track_id}/complete` | `ended_at`, `parts` (how many were sent) | 200, `state: closed` |
+
+`GET /meeting-tracks/{track_id}` says which parts arrived and what was done with the track,
+`DELETE /meeting-tracks/{track_id}` removes it (what it filled stays), and
+`GET /recordings/{recording_id}/meeting-tracks` lists the tracks matched to a recording.
+
+- **Authentication.** A user session (with the CSRF header on `PUT`, `POST` and `DELETE`) or a
+  token: `recordings:write` to send and delete, `recordings:read` to read. A device credential has
+  both. Another account's track is 404.
+- **Limits.** Parts are numbered 1 to 200; 1,000 turns a part and 20,000 a track; `name` up to
+  200 characters, `text` up to 2,000, `title` up to 300; offsets and the call's length up to 24
+  hours; 1 MiB a request (413, so a client sizes its parts by bytes too). At most 100 tracks with
+  no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422.
+- **Resend.** Every call may be repeated after a lost answer. While the track is open, `PUT`
+  replaces its platform, title and start, and a part `PUT` replaces that part. Once closed, the
+  same content answers 200 and different content 409 `track_closed`. `complete` with a part
+  missing is 409 `parts_missing`; `parts: 0` closes a track that has a title and limits and no
+  captions. A client that finds no captions says so to the user instead of dropping the track.
+- **After closing.** The server matches the track to the account's recording of the same period,
+  whichever arrives first, and fills what the person did not write: the title, the speaker names
+  and the split point (`server-nucleo.md` §Meeting tracks). A track with no recording is deleted 7
+  days after its last change; a matched one, with its recording or account.
 
 ## Browsable reference
 

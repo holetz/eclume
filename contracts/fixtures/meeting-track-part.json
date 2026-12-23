@@ -1,0 +1,16 @@
+{
+  "turns": [
+    {
+      "name": "Alex Example",
+      "start_ms": 4000,
+      "end_ms": 9500,
+      "text": "Let us start with the schedule."
+    },
+    {
+      "name": "Sam Sample",
+      "start_ms": 10000,
+      "end_ms": 14200,
+      "text": "The first item is done."
+    }
+  ]
+}
