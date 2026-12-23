@@ -48,13 +48,25 @@ def test_listed_skip_that_did_not_happen_fails() -> None:
     assert "stale" in out[0]
 
 
-def test_repo_lists_differ_only_in_the_real_claude_and_docker() -> None:
-    """CI lacks the real claude; the gate's pillar container lacks Docker (the proofs on the real images)."""
-    aof = "deploy/test_redis_aof_reload.py"
-    edge = "deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone"
+REAL_CLAUDE = "server/tests/test_agents_real.py"
+
+
+def _tests_of(path: str) -> set[str]:
+    source = (ROOT.parent / path).read_text(encoding="utf-8")
+    return {f"{path}::{name}" for name in re.findall(r"^def (test_\w+)", source, re.MULTILINE)}
+
+
+def test_what_the_python_pillar_skips_runs_in_a_pillar_of_the_host() -> None:
+    """No side runs the GPU and the real claude in `python`: their own pillars do, where a skip is a failure."""
     ci = skips.read_list((ROOT / "expected-skips-ci.txt").read_text())
     gate = skips.read_list((ROOT / "expected-skips-gate.txt").read_text())
-    assert ci - gate == {c for c in ci if "test_agents_real" in c}
+    assert ci == _tests_of(REAL_CLAUDE) | _tests_of("worker-gpu/tests/test_gpu_e2e.py")
+    for pillar in ("claude", "gpu-e2e"):
+        assert skips.read_list((ROOT / f"expected-skips-{pillar}.txt").read_text()) == set()
+    # The gate's pillar container lacks Docker (the proofs on the production Redis and Caddy images).
+    aof = "deploy/test_redis_aof_reload.py"
+    edge = "deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone"
+    assert ci < gate
     assert gate - ci == {
         f"{aof}::test_aof_transaction_survives_restart_under_the_acl",
         f"{aof}::test_deploy_probe_is_granted_by_the_acl",
@@ -133,27 +145,36 @@ def test_parallel_report_carries_the_same_skips_as_a_serial_one(tmp_path: Path) 
     assert problems(parallel_xml, listing) == []
 
 
-def _pillar_python(tmp_path: Path, env: dict[str, str]) -> list[str]:
-    """The arguments `pillars.sh python` gives to pytest, with `uv` and `python3` replaced on the PATH."""
+def _pillar(pillar: str, tmp_path: Path, env: dict[str, str]) -> tuple[list[str], str]:
+    """The arguments a pillar gives to pytest and its list of skips, with `uv` and `python3` replaced on the PATH."""
     calls = tmp_path / "calls"
     for name in ("uv", "python3"):
         stub = tmp_path / name
-        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n', encoding="utf-8")
+        stub.write_text(f'#!/bin/sh\necho "{name} $*$ECLUME_TEST_CLAUDE" >> "{calls}"\n', encoding="utf-8")
         stub.chmod(0o755)
     subprocess.run(
-        ["bash", str(ROOT / "pillars.sh"), "python"],
+        ["bash", str(ROOT / "pillars.sh"), pillar],
         env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), **env},
         check=True,
         capture_output=True,
     )
     lines = calls.read_text(encoding="utf-8").splitlines()
-    assert lines[-1].startswith(f"python3 deploy/skips.py {tmp_path}/")
+    checked, listing = lines[-1].removeprefix("python3 deploy/skips.py ").split()
     [suite] = [line.split() for line in lines if line.startswith("uv run pytest")]
-    return suite[3:]
+    assert f"--junitxml={checked}" in suite[-1]
+    return suite[3:], listing
 
 
 @pytest.mark.parametrize(("env", "workers"), [({}, "4"), ({"ECLUME_PYTEST_WORKERS": "3"}, "3")])
 def test_python_pillar_runs_the_suite_in_parallel(tmp_path: Path, env: dict[str, str], workers: str) -> None:
     """Four processes unless the caller says how many CPUs it reserved; one junit report for the skip check."""
     junit = f"--junitxml={tmp_path}/eclume-pytest-junit.xml"
-    assert _pillar_python(tmp_path, env) == ["-n", workers, "--dist", "worksteal", junit]
+    listing = "deploy/expected-skips-ci.txt"
+    assert _pillar("python", tmp_path, env) == (["-n", workers, "--dist", "worksteal", junit], listing)
+
+
+def test_claude_pillar_turns_the_real_tests_on_and_accepts_no_skip(tmp_path: Path) -> None:
+    """Only that file, with the variable that lets it run (the `1` the stub adds) and the empty list."""
+    junit = f"--junitxml={tmp_path}/eclume-claude-junit.xml1"
+    listing = "deploy/expected-skips-claude.txt"
+    assert _pillar("claude", tmp_path, {"ECLUME_SKIPS": "gate"}) == ([REAL_CLAUDE, junit], listing)

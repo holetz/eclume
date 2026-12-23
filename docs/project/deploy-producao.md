@@ -4,7 +4,7 @@ title: Production deploy on the GPU host
 description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation and coexistence with lumea.
 resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh, deploy/test_redis_aof_reload.py, deploy/test_restore_runbook.py
 tags: [deploy, producao, host, caddy, backup, runbook]
-timestamp: 2026-12-12
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451
@@ -240,8 +240,11 @@ protocol, arq, the ACL users and every key stay the same.
 ### Gate and waiver
 
 A push to `main` fires the gate on the host by itself (hook `.githooks/pre-push`); check with
-`bash deploy/gate.sh --status` before the deploy. A test branch needs the gate on its own SHA:
-publish the branch and run `bash deploy/gate.sh` on it (about 40 minutes on the host), or waive.
+`bash deploy/gate.sh --status` before the deploy. The gate waits for the GitHub CI of the commit and then runs
+the real Claude and the GPU tests on the host. A test branch needs the gate on its own SHA:
+publish the branch, run CI on it (its PR does, or `gh workflow run ci.yml --ref <branch>`) and run
+`bash deploy/gate.sh` on it, or waive. With GitHub Actions down, `bash deploy/gate.sh --host` proves everything
+on the host, in 13 to 29 minutes.
 The waiver is `bash deploy/deploy.sh --context gpu-host --skip-gate "<reason>"`: it holds only for that
 invocation, waives only the status (clean tree and commit on GitHub are still required) and leaves on the
 commit the status `eclume/gate-dispensa` with the reason. Use it only in an emergency — a production

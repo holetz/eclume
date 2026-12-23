@@ -5,7 +5,7 @@ Reads the folder with the artifacts the `desktop-release.yml` matrix produced (i
 packages and their `.sig` signatures) and writes into it:
 
 - `latest.json` — the Tauri updater manifest, with absolute URLs under the public base
-  (the eclume server, because the GitHub assets are private);
+  (the eclume server, the only place the clients download from);
 - `instaladores.json` — the list the download page reads;
 - `SHA256SUMS` — the hash of every file in the folder, verified on publication on the host.
 

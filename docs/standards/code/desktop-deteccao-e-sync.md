@@ -4,7 +4,7 @@ title: Meeting detection and sync in the desktop app
 description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, notices when the meeting changes (title or rejoin) and splits, asks or only marks, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
 resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
-timestamp: 2026-12-02
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400, holetz/eclume#401
@@ -505,6 +505,6 @@ remote-run . 'ECLUME_MOCK_URL=http://127.0.0.1:4010 cargo test --manifest-path d
 remote-run . 'docker compose -p eclume-13-mock -f deploy/docker-compose.mock.yml down -v'
 ```
 
-- Windows: verification through the manual `desktop-platforms.yml` workflow (macOS is out until
-  the repository is public, see [monorepo.md](monorepo.md)); the field test (ConsentStore, toasts
+- Windows: verification through the manual `desktop-platforms.yml` workflow (macOS is out,
+  see [desktop-distribuicao.md](desktop-distribuicao.md)); the field test (ConsentStore, toasts
   with buttons) belongs to `holetz/eclume#16` and `holetz/eclume#28`.

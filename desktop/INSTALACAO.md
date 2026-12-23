@@ -1,8 +1,8 @@
 # Instalar o app desktop do eclume
 
 O app desktop grava as reuniões (microfone e áudio do computador) e as envia para transcrição no
-eclume. Ele fica na bandeja do sistema. O release sai para Windows e Linux; o macOS fica fora
-enquanto o repositório for privado.
+eclume. Ele fica na bandeja do sistema. O release sai para Windows e Linux; ainda não há
+versão para macOS.
 
 Os instaladores ficam na página de download deste servidor eclume, em
 `https://<endereço-do-servidor>:8443/downloads/` (a pasta em que você leu este guia). Escolha o arquivo da sua plataforma:

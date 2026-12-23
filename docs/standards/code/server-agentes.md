@@ -4,7 +4,7 @@ title: Agents — providers per purpose, agenda types, summaries, adjustment cha
 description: How the server talks to agents — four providers behind one interface (the server's claude -p with no tools, the Anthropic API, OpenAI-compatible and Ollama only with the GPU queue empty), encrypted API keys, platform providers with one purpose each (summaries, fields, chat, type detection, dictation rewrite), summaries versioned per transcript (generated from the agenda type's instructions in the summarize job, hand-edited with optimistic concurrency, adjusted by the chat) with typed errors and retries, map-reduce for long transcripts the adjustment chat (a JSON tool protocol over the transcript, in the summary_chat job) and the Agent (conversations stored under RLS, attachments with extracted text, generated files to download and an extensible tool registry, in the agent_turn job), the user's skills and the environment actions the agent proposes and the person confirms (agent_action job, through the same operations as the MCP); the matrix of what each provider requires and the optional claude CLI in the image.
 resource: server/src/eclume_server/agents/**, server/src/eclume_server/summaries.py, server/src/eclume_server/crypto.py, server/src/eclume_server/routes/summaries.py, server/src/eclume_server/routes/agent_providers.py, server/src/eclume_server/db/migrations/002_agentes.sql, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/011_plataforma_de_processamento.sql, server/src/eclume_server/db/migrations/014_gravacao_resumo.sql, server/src/eclume_server/summary_chat.py, server/src/eclume_server/routes/summary_chat.py, server/src/eclume_server/resume.py, server/src/eclume_server/privacy.py, server/src/eclume_server/routes/privacy.py, server/src/eclume_server/agent_sessions.py, server/src/eclume_server/agent_files.py, server/src/eclume_server/routes/agent.py, server/src/eclume_server/db/migrations/031_agente_conversas.sql, server/src/eclume_server/agent_skills.py, server/src/eclume_server/agent_actions.py, server/src/eclume_server/operations.py, server/src/eclume_server/routes/agent_skills.py, server/src/eclume_server/db/migrations/032_agente_habilidades_e_acoes.sql
 tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, claude, agente, arquivos, habilidades, acoes]
-timestamp: 2026-10-05
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#9, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#34, holetz/eclume#96, holetz/eclume#129, holetz/eclume#99, holetz/eclume#98, holetz/eclume#116, holetz/eclume#142, holetz/eclume#145
@@ -518,7 +518,8 @@ kind, and registers none.
   one reply per call (queries and the final reply).
 - The chat protocol is proven without a database (`test_chat_protocol.py`), with a scripted provider.
 - The real test, marked `slow`, runs the host's `claude -p` over the fixture transcript: the
-  summary, a request that requires the transcript (at least one query) and a form request (none):
+  summary, a request that requires the transcript (at least one query) and a form request (none). In the gate
+  they are the `claude` pillar ([monorepo.md](monorepo.md)), the only one with the credential; by hand:
 
 ```bash
 remote-run . 'ECLUME_TEST_CLAUDE=1 PATH=$HOME/.local/bin:$PATH uv run pytest server/tests/test_agents_real.py -m slow -s'

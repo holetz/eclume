@@ -40,22 +40,24 @@ the operator's shell. [operator.env.example](operator.env.example) lists them wi
 The gate that clears deploys and releases (status `eclume/gate` on the commit), with the rule in
 [monorepo.md](../docs/standards/code/monorepo.md):
 
-- `pillars.sh`: each pillar's proof commands (`--list`), the single source for CI and the gate.
+- `pillars.sh`: each pillar's proof commands (`--list`), the single source for CI and the host.
 - `gate.sh`: on the workstation, sends the commit's `git archive` to the host and runs the gate
-  (`--pillars`, `--background`, `--status`, `--plan`); `gate-host.sh` is the host side and
+  (`--host`, `--pillars`, `--background`, `--status`, `--plan`); `gate-host.sh` is the host side, which takes the
+  pillars GitHub CI proved and runs `claude` and `gpu-e2e`, and
   `gate.Dockerfile` the pillars' `eclume-gate:<Rust version>` image.
 - `gate.py` (tests in `test_gate.py`): the decision on the status, the description, the proof record of
   a tree and the pre-push hook's targets (`.githooks/pre-push`). `test_gate_host.py` runs `gate-host.sh`
   for real, with `docker` and `gh` replaced.
-- `ci_proof.py` (tests in `test_ci_proof.py`): the CI jobs a push to `main` leaves out because the pull
-  request passed them on the same tree.
+- `ci_proof.py` (tests in `test_ci_proof.py`): what a CI run proves of a commit, for the gate and for the push
+  to `main`, which leaves out the jobs the pull request passed on the same tree.
 
 ```bash
 git config core.hooksPath .githooks       # once per clone: pushing main fires the gate
 bash deploy/gate.sh                       # gate on HEAD (published), in the foreground: reuses the proof of
-                                          # the same tree, or runs what the diff requires
-bash deploy/gate.sh --all                 # runs every pillar, whatever was proved before
-bash deploy/gate.sh --pillars python,web  # some of the pillars, unpublished
+                                          # the same tree, or waits for CI and runs what needs the host
+bash deploy/gate.sh --all                 # requires every pillar, whatever another commit proved
+bash deploy/gate.sh --all --host          # every pillar on the host, for when GitHub Actions is down
+bash deploy/gate.sh --pillars python,web  # some of the pillars on the host, unpublished
 bash deploy/gate.sh --status              # status and log tail on the host
 ```
 
