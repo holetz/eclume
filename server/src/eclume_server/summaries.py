@@ -260,15 +260,11 @@ async def touch_recording(conn: AsyncConnection, transcript_id: UUID) -> None:
     synced folder needs a new summary; without this a redone summary would go unnoticed.
     """
     now = func.now()
-    recording_id = (
-        update(t.transcripts)
-        .where(t.transcripts.c.id == transcript_id)
-        .values(updated_at=now)
-        .returning(t.transcripts.c.recording_id)
-    )
-    row = (await conn.execute(recording_id)).first()
-    if row is not None:
-        await conn.execute(update(t.recordings).where(t.recordings.c.id == row[0]).values(updated_at=now))
+    tr = t.transcripts.c
+    # The recording first, then the transcript: the order of every write to both.
+    recording_id = select(tr.recording_id).where(tr.id == transcript_id).scalar_subquery()
+    await conn.execute(update(t.recordings).where(t.recordings.c.id == recording_id).values(updated_at=now))
+    await conn.execute(update(t.transcripts).where(tr.id == transcript_id).values(updated_at=now))
 
 
 async def add_version(  # noqa: PLR0913 — the version is born from the transcript, the content and who made it

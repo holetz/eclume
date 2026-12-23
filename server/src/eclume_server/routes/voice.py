@@ -23,7 +23,7 @@ from eclume_server.people import get_person
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.routes.transcripts import SPEAKER_ID, speaker_response
 from eclume_server.serialize import user_ref
-from eclume_server.transcripts import bump_revision, editable_transcript
+from eclume_server.transcripts import bump_revision, editable_transcript, lock_recordings
 from eclume_server.voice import (
     MAX_AUTO_THRESHOLD,
     MIN_AUTO_THRESHOLD,
@@ -59,6 +59,7 @@ async def reject_speaker_suggestion(
 ) -> dict[str, Any]:
     """Decline the suggestion: it disappears from the speaker and does not come back."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_recordings(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
         if not await reject(conn, principal, SpeakerKey(transcript_id, speaker_id), person_id):
             raise not_found("Suggestion does not exist or was already decided.")

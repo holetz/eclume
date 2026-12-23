@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.40.0
+  version: 2.41.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -71,6 +71,8 @@ tags:
     description: Resumable multipart upload (S3 multipart) with hash deduplication.
   - name: recordings
     description: Recordings and job state.
+  - name: meeting-tracks
+    description: "What the call page knows about a meeting: title, limits and who spoke when."
   - name: transcripts
     description: Transcripts, export and editing of speakers and segments.
   - name: people
@@ -1846,6 +1848,261 @@ paths:
               examples:
                 concluida:
                   $ref: "#/components/examples/RecordingSplitDone"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/meeting-tracks/{track_id}:
+    parameters:
+      - name: track_id
+        in: path
+        required: true
+        description: Chosen by the client (a UUID), unique within the account.
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [meeting-tracks]
+      operationId: putMeetingTrack
+      summary: Open a meeting track, or update an open one
+      description: |
+        Since 2.41.0. A meeting track is what the call page knows: platform, title, start, end and who
+        spoke when. Send this first, then the parts, then `complete`. Safe to resend: on an open track
+        the platform, title and start are replaced; on a closed one the same values answer 200 and
+        different ones 409 `track_closed`. An account keeps at most 100 tracks with no recording
+        (409 `track_limit`).
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:write"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeetingTrackStart"
+            examples:
+              exemplo:
+                $ref: "#/components/examples/MeetingTrackStart"
+      responses:
+        "200":
+          description: The track already existed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrack"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrack"
+        "201":
+          description: Track opened.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrack"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+    get:
+      tags: [meeting-tracks]
+      operationId: getMeetingTrack
+      summary: State of a meeting track
+      description: |
+        Since 2.41.0. The parts received, the matched recording and what was filled from the track.
+        Another account's track is 404.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:read"]
+      responses:
+        "200":
+          description: The track.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrack"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [meeting-tracks]
+      operationId: deleteMeetingTrack
+      summary: Delete a meeting track
+      description: |
+        Since 2.41.0. Removes the track and its turns. What it already filled in the recording stays.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:write"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/meeting-tracks/{track_id}/parts/{part_number}:
+    parameters:
+      - name: track_id
+        in: path
+        required: true
+        description: Chosen by the client (a UUID), unique within the account.
+        schema:
+          type: string
+          format: uuid
+      - name: part_number
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+    put:
+      tags: [meeting-tracks]
+      operationId: putMeetingTrackPart
+      summary: Send a part of the caption turns
+      description: |
+        Since 2.41.0. Writes part `part_number`, replacing what it held. At most 1,000 turns a part,
+        200 parts and 20,000 turns a track (409 `track_limit`), 1 MiB a request (413). On a closed
+        track the same turns answer 200 and different ones 409 `track_closed`.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:write"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeetingTrackPart"
+            examples:
+              exemplo:
+                $ref: "#/components/examples/MeetingTrackPart"
+      responses:
+        "200":
+          description: Part stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrack"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /api/v1/meeting-tracks/{track_id}/complete:
+    parameters:
+      - name: track_id
+        in: path
+        required: true
+        description: Chosen by the client (a UUID), unique within the account.
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [meeting-tracks]
+      operationId: completeMeetingTrack
+      summary: Close a meeting track
+      description: |
+        Since 2.41.0. Closes the track with the end of the call and the number of parts sent (0 when the
+        page had no captions). Parts `1..parts` must all be there, or 409 `parts_missing`; `GET` the
+        track to see which arrived. The end is at or after the start and at most 24 h later. Resending
+        the same values answers 200; different ones, 409 `track_closed`. A closed track is matched to
+        the recording of the same period, whichever of the two arrives first.
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:write"]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeetingTrackComplete"
+            examples:
+              exemplo:
+                $ref: "#/components/examples/MeetingTrackComplete"
+      responses:
+        "200":
+          description: Track closed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrack"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /api/v1/recordings/{recording_id}/meeting-tracks:
+    parameters:
+      - $ref: "#/components/parameters/RecordingId"
+    get:
+      tags: [meeting-tracks]
+      operationId: listRecordingMeetingTracks
+      summary: Meeting tracks matched to a recording
+      description: |
+        Since 2.41.0. In order of start. `speakers` says which names the track linked or suggests, and
+        `split_at_ms` where a second call begins inside the recording (offered to the user, who splits
+        with `POST /recordings/{recording_id}/split`).
+      security:
+        - sessionCookie: []
+        - pat: ["recordings:read"]
+      responses:
+        "200":
+          description: The tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeetingTrackList"
+              examples:
+                exemplo:
+                  $ref: "#/components/examples/MeetingTrackList"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -5907,6 +6164,9 @@ components:
         - audio_deleted
         - recording_busy
         - split_in_progress
+        - track_closed
+        - parts_missing
+        - track_limit
         - tag_exists
         - skill_exists
         - builtin_field
@@ -7448,6 +7708,158 @@ components:
           type: integer
           minimum: 1
           maximum: 30
+
+    MeetingPlatform:
+      description: The call product the track was read from.
+      type: string
+      enum: [teams, meet]
+
+    MeetingTrackStart:
+      type: object
+      required: [platform, started_at]
+      properties:
+        platform:
+          $ref: "#/components/schemas/MeetingPlatform"
+        title:
+          type: [string, "null"]
+          maxLength: 300
+        started_at:
+          type: string
+          format: date-time
+
+    MeetingTurn:
+      type: object
+      required: [name, start_ms, end_ms]
+      properties:
+        name:
+          description: The speaker's name as the caption shows it.
+          type: string
+          minLength: 1
+          maxLength: 200
+        start_ms:
+          description: From the start of the track.
+          type: integer
+          minimum: 0
+          maximum: 86400000
+        end_ms:
+          type: integer
+          minimum: 0
+          maximum: 86400000
+        text:
+          type: string
+          maxLength: 2000
+          default: ""
+
+    MeetingTrackPart:
+      type: object
+      required: [turns]
+      properties:
+        turns:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/MeetingTurn"
+
+    MeetingTrackComplete:
+      type: object
+      required: [ended_at, parts]
+      properties:
+        ended_at:
+          type: string
+          format: date-time
+        parts:
+          type: integer
+          minimum: 0
+          maximum: 200
+
+    MeetingSpeaker:
+      description: A name the track gave to a speaker of the recording's transcript.
+      type: object
+      required: [speaker_id, name, outcome, person_id, candidate_ids, share]
+      properties:
+        speaker_id:
+          type: string
+        name:
+          type: string
+        outcome:
+          description: >-
+            `linked`: the speaker was linked to the only person with that name; `suggested`: nothing
+            was changed. A track applied after a person edited who speaks in the recording reports
+            `suggested`; a report stored before the edit keeps `linked` until the track is applied again.
+          type: string
+          enum: [linked, suggested]
+        person_id:
+          type: [string, "null"]
+          format: uuid
+        candidate_ids:
+          description: People with that name, when the name was only suggested.
+          type: array
+          items:
+            type: string
+            format: uuid
+        share:
+          description: Part of the speaker's speech inside the call that the name's captions cover.
+          type: number
+          minimum: 0
+          maximum: 1
+
+    MeetingTrack:
+      type: object
+      required:
+        [id, platform, title, started_at, ended_at, state, parts, turn_count, recording_id, title_applied,
+         speakers, split_at_ms, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        platform:
+          $ref: "#/components/schemas/MeetingPlatform"
+        title:
+          type: [string, "null"]
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: [string, "null"]
+          format: date-time
+        state:
+          type: string
+          enum: [open, closed]
+        parts:
+          description: Numbers of the parts received.
+          type: array
+          items:
+            type: integer
+        turn_count:
+          type: integer
+        recording_id:
+          type: [string, "null"]
+          format: uuid
+        title_applied:
+          description: The track's title became the recording's.
+          type: boolean
+        speakers:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeetingSpeaker"
+        split_at_ms:
+          description: >-
+            On a recording with more than one track, where this call begins (the middle of the gap
+            after the previous one); `null` for the first and when a split there is not possible.
+          type: [integer, "null"]
+        expires_at:
+          description: When a track with no recording is deleted; `null` once matched.
+          type: [string, "null"]
+          format: date-time
+
+    MeetingTrackList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeetingTrack"
 
     RecordingSplitRequest:
       description: Since 2.31.0. Where to split the recording, and whether to keep the part after the cut.
@@ -10817,6 +11229,16 @@ components:
     RecordingTranscribed:
       summary: Transcribed recording
       externalValue: ./fixtures/recording-transcribed.json
+    MeetingTrackStart:
+      externalValue: ./fixtures/meeting-track-start.json
+    MeetingTrackPart:
+      externalValue: ./fixtures/meeting-track-part.json
+    MeetingTrackComplete:
+      externalValue: ./fixtures/meeting-track-complete.json
+    MeetingTrack:
+      externalValue: ./fixtures/meeting-track.json
+    MeetingTrackList:
+      externalValue: ./fixtures/meeting-track-list.json
     RecordingSplitRequest:
       summary: Split at the "possible meeting change" marker
       externalValue: ./fixtures/recording-split-request.json

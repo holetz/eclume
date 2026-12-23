@@ -168,6 +168,8 @@ recordings = Table(
     Column("recorded_at_source", Text, server_default=FetchedValue()),
     Column("collections_origin", Text),
     Column("auto_collection_ids", ARRAY(UUID(as_uuid=True))),
+    # 048_meeting_tracks: a person edited who speaks; a track only suggests names from then on.
+    Column("speakers_edited", Boolean, server_default=FetchedValue()),
     _ts("created_at"),
     _ts("updated_at"),
 )
@@ -470,6 +472,35 @@ recording_splits = Table(
     _ts("created_at", server_default=FetchedValue()),
     _ts("started_at"),
     _ts("finished_at"),
+)
+
+meeting_tracks = Table(
+    "meeting_tracks",
+    metadata,
+    _uuid("owner_id", primary_key=True),
+    _uuid("id", primary_key=True),
+    Column("platform", Text),
+    Column("title", Text),
+    _ts("started_at"),
+    _ts("ended_at"),
+    Column("declared_parts", Integer),
+    _uuid("recording_id"),
+    Column("title_applied", Boolean, server_default=FetchedValue()),
+    Column("applied_revision", Integer),
+    Column("speakers", JSONB, server_default=FetchedValue()),
+    Column("delay_ms", Integer, server_default=FetchedValue()),
+    _ts("created_at", server_default=FetchedValue()),
+    _ts("updated_at", server_default=FetchedValue()),
+)
+
+meeting_track_parts = Table(
+    "meeting_track_parts",
+    metadata,
+    _uuid("owner_id", primary_key=True),
+    _uuid("track_id", primary_key=True),
+    Column("number", Integer, primary_key=True),
+    Column("turns", JSONB),
+    Column("turn_count", Integer),
 )
 
 # --- people, collections and voiceprints (003_pessoas_e_busca) -----------------------------------

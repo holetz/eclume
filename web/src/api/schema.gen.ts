@@ -933,6 +933,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/meeting-tracks/{track_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * State of a meeting track
+         * @description Since 2.41.0. The parts received, the matched recording and what was filled from the track.
+         *     Another account's track is 404.
+         */
+        get: operations["getMeetingTrack"];
+        /**
+         * Open a meeting track, or update an open one
+         * @description Since 2.41.0. A meeting track is what the call page knows: platform, title, start, end and who
+         *     spoke when. Send this first, then the parts, then `complete`. Safe to resend: on an open track
+         *     the platform, title and start are replaced; on a closed one the same values answer 200 and
+         *     different ones 409 `track_closed`. An account keeps at most 100 tracks with no recording
+         *     (409 `track_limit`).
+         */
+        put: operations["putMeetingTrack"];
+        post?: never;
+        /**
+         * Delete a meeting track
+         * @description Since 2.41.0. Removes the track and its turns. What it already filled in the recording stays.
+         */
+        delete: operations["deleteMeetingTrack"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/meeting-tracks/{track_id}/parts/{part_number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+                part_number: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Send a part of the caption turns
+         * @description Since 2.41.0. Writes part `part_number`, replacing what it held. At most 1,000 turns a part,
+         *     200 parts and 20,000 turns a track (409 `track_limit`), 1 MiB a request (413). On a closed
+         *     track the same turns answer 200 and different ones 409 `track_closed`.
+         */
+        put: operations["putMeetingTrackPart"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/meeting-tracks/{track_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a meeting track
+         * @description Since 2.41.0. Closes the track with the end of the call and the number of parts sent (0 when the
+         *     page had no captions). Parts `1..parts` must all be there, or 409 `parts_missing`; `GET` the
+         *     track to see which arrived. The end is at or after the start and at most 24 h later. Resending
+         *     the same values answers 200; different ones, 409 `track_closed`. A closed track is matched to
+         *     the recording of the same period, whichever of the two arrives first.
+         */
+        post: operations["completeMeetingTrack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recordings/{recording_id}/meeting-tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Meeting tracks matched to a recording
+         * @description Since 2.41.0. In order of start. `speakers` says which names the track linked or suggests, and
+         *     `split_at_ms` where a second call begins inside the recording (offered to the user, who splits
+         *     with `POST /recordings/{recording_id}/split`).
+         */
+        get: operations["listRecordingMeetingTracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/recordings/{recording_id}/summary": {
         parameters: {
             query?: never;
@@ -2806,7 +2919,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "track_closed" | "parts_missing" | "track_limit" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -3613,6 +3726,80 @@ export interface components {
              *     `min_speakers`). A voice note (`kind: note`) without this field uses 1 speaker.
              */
             max_speakers?: number;
+        };
+        /**
+         * @description The call product the track was read from.
+         * @enum {string}
+         */
+        MeetingPlatform: "teams" | "meet";
+        MeetingTrackStart: {
+            platform: components["schemas"]["MeetingPlatform"];
+            title?: string | null;
+            /** Format: date-time */
+            started_at: string;
+        };
+        MeetingTurn: {
+            /** @description The speaker's name as the caption shows it. */
+            name: string;
+            /** @description From the start of the track. */
+            start_ms: number;
+            end_ms: number;
+            /** @default  */
+            text: string;
+        };
+        MeetingTrackPart: {
+            turns: components["schemas"]["MeetingTurn"][];
+        };
+        MeetingTrackComplete: {
+            /** Format: date-time */
+            ended_at: string;
+            parts: number;
+        };
+        /** @description A name the track gave to a speaker of the recording's transcript. */
+        MeetingSpeaker: {
+            speaker_id: string;
+            name: string;
+            /**
+             * @description `linked`: the speaker was linked to the only person with that name; `suggested`: nothing was changed. A track applied after a person edited who speaks in the recording reports `suggested`; a report stored before the edit keeps `linked` until the track is applied again.
+             * @enum {string}
+             */
+            outcome: "linked" | "suggested";
+            /** Format: uuid */
+            person_id: string | null;
+            /** @description People with that name, when the name was only suggested. */
+            candidate_ids: string[];
+            /** @description Part of the speaker's speech inside the call that the name's captions cover. */
+            share: number;
+        };
+        MeetingTrack: {
+            /** Format: uuid */
+            id: string;
+            platform: components["schemas"]["MeetingPlatform"];
+            title: string | null;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            ended_at: string | null;
+            /** @enum {string} */
+            state: "open" | "closed";
+            /** @description Numbers of the parts received. */
+            parts: number[];
+            turn_count: number;
+            /** Format: uuid */
+            recording_id: string | null;
+            /** @description The track's title became the recording's. */
+            title_applied: boolean;
+            speakers: components["schemas"]["MeetingSpeaker"][];
+            /** @description On a recording with more than one track, where this call begins (the middle of the gap after the previous one); `null` for the first and when a split there is not possible. */
+            split_at_ms: number | null;
+            /**
+             * Format: date-time
+             * @description When a track with no recording is deleted; `null` once matched.
+             */
+            expires_at: string | null;
+        };
+        MeetingTrackList: {
+            items: components["schemas"]["MeetingTrack"][];
         };
         /** @description Since 2.31.0. Where to split the recording, and whether to keep the part after the cut. */
         RecordingSplitRequest: {
@@ -6881,6 +7068,200 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordingSplit"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getMeetingTrack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The track. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrack"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    putMeetingTrack: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingTrackStart"];
+            };
+        };
+        responses: {
+            /** @description The track already existed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrack"];
+                };
+            };
+            /** @description Track opened. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrack"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    deleteMeetingTrack: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    putMeetingTrackPart: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+                part_number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingTrackPart"];
+            };
+        };
+        responses: {
+            /** @description Part stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrack"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    completeMeetingTrack: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                /** @description Chosen by the client (a UUID), unique within the account. */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingTrackComplete"];
+            };
+        };
+        responses: {
+            /** @description Track closed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrack"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listRecordingMeetingTracks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tracks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrackList"];
                 };
             };
             401: components["responses"]["Unauthorized"];

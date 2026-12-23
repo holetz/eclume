@@ -32,6 +32,7 @@ from eclume_server.fields import (
     validate_value,
 )
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
+from eclume_server.pipeline import lock_recording_rows
 from eclume_server.previews import MAX_RECORDINGS, create_preview
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.quotas import agent_limit
@@ -197,6 +198,7 @@ async def put_recording_field(
 
 
 async def _accept(conn: AsyncConnection, recording_id: UUID, field_id: UUID | None = None) -> int:
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     fv = t.field_values.c
     query = update(t.field_values).where(fv.recording_id == recording_id, fv.origin == "auto")
     if field_id is not None:

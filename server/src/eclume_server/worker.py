@@ -46,6 +46,7 @@ from eclume_server.dictation import RewriteListener
 from eclume_server.dispatch import dispatch_waiting, next_for_recording
 from eclume_server.fields import run_fill_fields
 from eclume_server.glossary import correct_recording, record_correction
+from eclume_server.meeting_tracks import purge_unmatched
 from eclume_server.pipeline import GONE, STALE, current_revision, set_step
 from eclume_server.previews import run_preview
 from eclume_server.queue import (
@@ -485,6 +486,7 @@ async def purge_stale_rows(conn: AsyncConnection, now: datetime | None = None) -
         delete(t.uploads).where(uploads.status.in_(TERMINAL_UPLOADS), uploads.created_at < now - UPLOAD_RETENTION)
     )
     removed["uploads"] = result.rowcount
+    removed["meeting_tracks"] = await purge_unmatched(conn, now)
     return removed
 
 
