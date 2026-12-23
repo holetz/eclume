@@ -79,4 +79,4 @@ RUN python -c "import nltk; nltk.download('punkt_tab', download_dir='/usr/share/
 USER 1000:1000
 VOLUME ["/models"]
 
-CMD ["arq", "eclume_worker.worker.WorkerSettings"]
+CMD ["python", "-m", "eclume_worker"]
