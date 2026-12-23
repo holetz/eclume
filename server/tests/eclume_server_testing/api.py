@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import zlib
 from dataclasses import dataclass
+from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, update
@@ -23,6 +25,8 @@ if TYPE_CHECKING:
 
 PASSWORD = "senha-de-teste-123"
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+# CVE-2026-150312: a few KB that expand to 300 thousand CMap entries (1.2 MB), three times pypdf's limit.
+OVERSIZED_CMAP = b"1 beginbfrange\n<0000> <ffff> [" + b"<41>" * 300_000 + b"]\nendbfrange\n"
 
 
 @dataclass
@@ -145,6 +149,39 @@ def audio_bytes(size: int, seed: str = "") -> bytes:
     """Deterministic content, unique per `seed` (the hash changes with it)."""
     block = hashlib.sha256(f"eclume-audio-{seed}-{secrets.token_hex(8)}".encode()).digest()
     return (block * (size // len(block) + 1))[:size]
+
+
+def pdf_bytes(text: str, to_unicode: bytes = b"", declared_length: int | None = None) -> bytes:
+    """A minimal one-page PDF with `text` in Helvetica (WinAnsi).
+
+    `to_unicode` adds a /ToUnicode CMap; `declared_length` lies about the size of the page's content.
+    """
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("cp1252")
+    cmap = zlib.compress(to_unicode)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+        b"<< /Length " + str(declared_length or len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding"
+        + (b" /ToUnicode 6 0 R >>" if to_unicode else b" >>"),
+        b"<< /Filter /FlateDecode /Length " + str(len(cmap)).encode() + b" >>\nstream\n" + cmap + b"\nendstream",
+    ]
+    out = BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(out.tell())
+        out.write(f"{number} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref = out.tell()
+    out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        out.write(f"{offset:010d} 00000 n \n".encode())
+    out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return out.getvalue()
 
 
 def put_parts(api: Api, upload: dict[str, Any], data: bytes, *, only: set[int] | None = None) -> list[dict[str, Any]]:

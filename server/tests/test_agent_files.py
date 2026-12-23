@@ -8,6 +8,8 @@ from uuid import UUID
 
 import pytest
 from docx import Document
+from pypdf import PdfWriter
+from pypdf.errors import LimitReachedError
 
 from eclume_server.agent_files import (
     MAX_TEXT_CHARS,
@@ -18,33 +20,7 @@ from eclume_server.agent_files import (
     output_name,
     render_output,
 )
-
-
-def _pdf(text: str) -> bytes:
-    """A minimal one-page PDF with `text` in Helvetica (ASCII)."""
-    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
-            b"/Resources << /Font << /F1 5 0 R >> >> >>"
-        ),
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ]
-    out = BytesIO()
-    out.write(b"%PDF-1.4\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(out.tell())
-        out.write(f"{number} 0 obj\n".encode() + body + b"\nendobj\n")
-    xref = out.tell()
-    out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
-    for offset in offsets:
-        out.write(f"{offset:010d} 00000 n \n".encode())
-    out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
-    return out.getvalue()
+from eclume_server_testing.api import OVERSIZED_CMAP, pdf_bytes
 
 
 def _docx(*paragraphs: str) -> bytes:
@@ -72,9 +48,32 @@ def test_csv_becomes_text_with_the_type():
 
 
 def test_pdf_extracts_the_page_text():
-    extracted = extract_text("ata.pdf", _pdf("Prazo combinado: sexta"))
+    extracted = extract_text("ata.pdf", pdf_bytes("Prazo combinado: sexta"))
     assert "Prazo combinado: sexta" in extracted.text
     assert extracted.media_type == "application/pdf"
+
+
+def test_pdf_keeps_the_accents():
+    assert extract_text("ata.pdf", pdf_bytes("Ação não é exceção")).text == "Ação não é exceção"
+    cmap = b"2 beginbfchar\n<41> <00C7>\n<42> <00E3>\nendbfchar\n"
+    assert extract_text("ata.pdf", pdf_bytes("AB", cmap)).text == "Çã"
+
+
+def test_encrypted_pdf_is_refused():
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes("segredo")))
+    writer.encrypt("senha", algorithm="AES-256")
+    buffer = BytesIO()
+    writer.write(buffer)
+    with pytest.raises(FileRejectedError, match="password-protected"):
+        extract_text("ata.pdf", buffer.getvalue())
+
+
+def test_pdf_with_an_oversized_cmap_is_refused():
+    data = pdf_bytes("AAA", OVERSIZED_CMAP)
+    assert len(data) < 10_000
+    with pytest.raises(FileRejectedError) as refusal:
+        extract_text("ata.pdf", data)
+    assert isinstance(refusal.value.__cause__, LimitReachedError)
 
 
 def test_docx_extracts_paragraphs_and_tables():

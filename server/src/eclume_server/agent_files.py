@@ -99,7 +99,7 @@ def _decode(data: bytes) -> str:
 
 def _pdf_text(data: bytes) -> str:
     from pypdf import PdfReader  # noqa: PLC0415 — only who attaches a PDF pays for the import
-    from pypdf.errors import PdfReadError  # noqa: PLC0415
+    from pypdf.errors import PyPdfError  # noqa: PLC0415 — the base: a crossed pypdf limit is no PdfReadError
 
     if not data.startswith(b"%PDF"):
         raise FileRejectedError("The file is not a PDF.")
@@ -112,7 +112,7 @@ def _pdf_text(data: bytes) -> str:
             pages.append(page.extract_text() or "")
             if sum(len(text) for text in pages) > MAX_TEXT_CHARS:
                 break
-    except (PdfReadError, ValueError, KeyError, TypeError) as exc:
+    except (PyPdfError, ValueError, KeyError, TypeError) as exc:
         raise FileRejectedError("The PDF could not be read.") from exc
     return "\n\n".join(pages)
 

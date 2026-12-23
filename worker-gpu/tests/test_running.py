@@ -97,17 +97,21 @@ def test_the_startup_of_a_recreated_container_sends_for_the_jobs_the_killed_one_
 
 
 def test_a_failure_of_redis_in_the_reaping_does_not_end_the_loop():
+    second_round = asyncio.Event()
+
     class Broken(Redis):
         calls = 0
 
         async def hgetall(self, key: str) -> dict:
             Broken.calls += 1
+            if Broken.calls > 1:
+                second_round.set()
             msg = "redis down"
             raise ConnectionError(msg)
 
     async def go() -> None:
         task = asyncio.create_task(running.reap_loop(Broken(), send_cancelled, every=0.01))
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(second_round.wait(), timeout=10)
         assert not task.done()
         task.cancel()
 

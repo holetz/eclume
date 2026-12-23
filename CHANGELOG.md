@@ -32,6 +32,12 @@ v1) has its own line and each entry cites it.
 - GitHub issue forms: Issues are disabled and specs live only on the git backend; contributors
   propose changes and ask questions through pull requests (spec 769).
 
+### Security
+
+- pypdf 7.4.2 closes CVE-2026-150312: a small crafted PDF attached to the Agent could take hundreds of
+  MB of the server's memory. A PDF that crosses one of pypdf's limits is now refused as unreadable, and
+  the text extracted from some PDFs, mostly those made with TeX, has more accurate spacing (spec 783).
+
 ### For those who host
 
 - `ECLUME_DICTATION_ASR_TIMEOUT_S` defaults to 300 (it was 45). An environment that sets it keeps its
