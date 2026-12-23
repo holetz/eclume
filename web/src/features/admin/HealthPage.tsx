@@ -46,9 +46,27 @@ export function HealthPage() {
   )
 }
 
+/** What the host lent its GPU to, and when the queue resumes; `null` without a hold. */
+function useHold(hold: Health['hold']): { value: string; sub: string } | null {
+  const { t } = useTranslation('admin')
+  if (!hold) return null
+  const resumes = hold.resumes_at
+    ? t('health.holdOver', { time: formatDateTime(hold.resumes_at) })
+    : hold.source === 'manual'
+      ? t('health.holdUntilReleased')
+      : t('health.holdUntilOver')
+  const since = hold.since && !hold.resumes_at ? `${t('health.holdSince', { time: formatDateTime(hold.since) })} · ` : ''
+  const sub = since + resumes
+  return {
+    value: hold.source === 'manual' ? t('health.heldByHand') : t('health.held'),
+    sub: sub.charAt(0).toUpperCase() + sub.slice(1),
+  }
+}
+
 function HealthView({ health }: { health: Health }) {
   const { t } = useTranslation('admin')
   const { worker, gpu, queue } = health
+  const hold = useHold(health.hold)
   const asr = health.models_loaded.find((model) => model.kind === 'asr')
   const steps = STEP_ORDER.map(
     (step) => health.steps.find((item) => item.step === step) ?? { step, runs: 0, median_ms: null, failures: 0 },
@@ -61,9 +79,10 @@ function HealthView({ health }: { health: Health }) {
       <div className={`stats ${styles.healthStats}`}>
         <Stat
           kicker={t('health.gpuWorker')}
-          value={worker ? (worker.busy ? t('health.transcribing') : t('health.idle')) : t('health.noSignal')}
+          // Without a signal the queue will not resume by itself, hold or no hold.
+          value={worker ? (hold?.value ?? (worker.busy ? t('health.transcribing') : t('health.idle'))) : t('health.noSignal')}
           danger={!worker}
-          sub={gpu ? t('health.gpu', { name: gpu.name, total: gb(gpu.vram_total_mb) }) : t('health.noGpu')}
+          sub={hold?.sub ?? (gpu ? t('health.gpu', { name: gpu.name, total: gb(gpu.vram_total_mb) }) : t('health.noGpu'))}
         />
         <Stat
           kicker={t('health.model')}
