@@ -1,9 +1,9 @@
 # On-demand check of the desktop app on Windows: the workspace's `cargo check` and the tests of the
 # pure-logic crates (`eclume-mirror`, `eclume-sync`: file names, paths and the client), fired by hand
-# (`gh workflow run desktop-platforms.yml`). It runs on neither PR nor push: with the repository
-# private, a Windows minute costs 2x, and macOS (10x) stays out until the repository is public.
-# The Linux job of `ci.yml` remains the proof of each PR, and the Windows-only code already compiles
-# (clippy -D warnings, cross-compilation) on every host gate (the `windows` pillar of
+# (`gh workflow run desktop-platforms.yml`). It runs on neither PR nor push, and macOS is out: that was the
+# cost of their minutes in a private repository, which a public one does not pay; using them is an open decision.
+# The Linux jobs of `ci.yml` remain the proof of each PR, and the Windows-only code already compiles
+# there (clippy -D warnings, cross-compilation: the `windows` pillar of
 # deploy/pillars.sh); this only adds the proof of running on a real Windows. The installers come
 # from `deploy/release-desktop.sh` or `desktop-release.yml`.
 name: desktop-platforms

@@ -1,14 +1,14 @@
 # Release of the eclume desktop app through GitHub Actions: builds the Linux installers and, when
 # asked, the Windows ones, signs the updater packages with the minisign key (TAURI_SIGNING_* secrets),
-# assembles latest.json, instaladores.json and SHA256SUMS and publishes a GitHub Release (private,
+# assembles latest.json, instaladores.json and SHA256SUMS and publishes a GitHub Release (public,
 # like the repo). Clients download from the eclume server, not from GitHub: deploy/publish-desktop.sh
 # copies the release to /srv/eclume/downloads on the host. Contract: docs/standards/code/desktop-distribuicao.md.
 #
-# The main path is the release on the host (deploy/release-desktop.sh), which spends no Actions
-# minutes. This workflow is the alternative and only runs by hand: the desktop-v* tag that the host
-# release creates does not fire it. With the repo private, a Windows minute costs 2x (the `windows`
-# input) and macOS stays out until the repository is public. On dispatch, `publish: false` is a
-# dry run (the artifacts stay on the run).
+# The main path is the release on the host (deploy/release-desktop.sh), where the updater key and the
+# configuration of the Windows signature are. This workflow is the alternative and only runs by hand: the
+# desktop-v* tag that the host release creates does not fire it. macOS is out; the reason, the cost of
+# its minutes, ended when the repository became public, and bringing it in is an open decision. On dispatch,
+# `publish: false` is a dry run (the artifacts stay on the run).
 name: desktop-release
 
 on:
@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       windows:
-        description: "Include Windows (2x the cost of Linux; untick for Linux only)"
+        description: "Include Windows (untick for Linux only)"
         type: boolean
         default: true
       notes:

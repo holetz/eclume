@@ -1,10 +1,10 @@
 ---
 type: standard
 title: Desktop app distribution
-description: How the eclume desktop app becomes installers and updates itself — version in tauri.conf.json, tag desktop-v<versão>, release on the host through deploy/release-desktop.sh (Linux; Windows optional by cross-compilation; macOS out while the repository is private) and the desktop-release workflow as the manual alternative, the server address and fingerprint embedded in the build, updater packages signed with the project's own minisign key, latest.json and instaladores.json with eclume server URLs, publication to /srv/eclume/downloads through deploy/publish-desktop.sh and the "Atualizado para X" notice.
+description: How the eclume desktop app becomes installers and updates itself — version in tauri.conf.json, tag desktop-v<versão>, release on the host through deploy/release-desktop.sh (Linux; Windows optional by cross-compilation; macOS out) and the desktop-release workflow as the manual alternative, the server address and fingerprint embedded in the build, updater packages signed with the project's own minisign key, latest.json and instaladores.json with eclume server URLs, publication to /srv/eclume/downloads through deploy/publish-desktop.sh and the "Atualizado para X" notice.
 resource: desktop/scripts/sign-windows.sh, desktop/src-tauri/tauri.conf.json, desktop/src-tauri/build.rs, desktop/src-tauri/icons/**, desktop/src-tauri/Info.plist, desktop/src-tauri/src/updater.rs, desktop/src-tauri/src/config.rs, desktop/scripts/release_manifests.py, desktop/scripts/tray_icons.py, desktop/INSTALACAO.md, desktop/build.Dockerfile, desktop/build-windows.Dockerfile, .github/workflows/desktop-release.yml, .github/workflows/desktop-platforms.yml, deploy/release-desktop.sh, deploy/publish-desktop.sh
 tags: [code, desktop, release, updater, tauri, ci, instaladores]
-timestamp: 2026-10-01
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#16, holetz/eclume#26, holetz/eclume#40, holetz/eclume#57, holetz/eclume#60, holetz/eclume#88, holetz/eclume#89, holetz/eclume#90, holetz/eclume#109, holetz/eclume#126, holetz/eclume#102, holetz/eclume#101, holetz/eclume#128
@@ -17,24 +17,24 @@ The desktop app ships as installers that update themselves through the Tauri upd
 package is signed with the project's **own minisign key**. The Windows installer ships with an
 **Authenticode code signature** (with a timestamp) whenever the host has the vendor configuration
 (§Windows code signing); without it, it ships unsigned, and publishing it that way requires
-`--unsigned`. Linux has no code signing. Because the repository is private, clients never download from GitHub:
+`--unsigned`. Linux has no code signing. Clients never download from GitHub, though the releases there are public like the repository:
 they download from the eclume server itself, at `https://<servidor>:8443/downloads/` (the
-release's `ECLUME_DOWNLOADS_URL`).
+release's `ECLUME_DOWNLOADS_URL`), the address they already use and whose CA they pin.
 
-While the repository is private, GitHub Actions minutes have a quota, and the release ships **from
-the host**, without Actions. Platforms:
+The release ships **from the host**, where the updater key and the configuration of the Windows signature
+are, without Actions. Platforms:
 
 | Platform | State |
 |---|---|
 | Linux | ships in every release (AppImage and deb) |
 | Windows | ships in every release (NSIS), Authenticode-signed when the host has the configuration; `--no-windows` on the host or `windows: false` in the workflow leave it out; `publish-desktop.sh` then refuses to swap the root manifests (a platform of the current `latest.json` would vanish and installed Windows apps would stop updating) unless `FORCE=1` |
-| macOS | **out** until the repository goes public (a macOS minute costs 10×) |
+| macOS | **out**. The reason was the 10× cost of a macOS minute in a private repository. This one is public and the minutes are free, so bringing macOS in is an open decision |
 
 A platform left out of the release disappears from `latest.json`, and its clients stay on the
 version they have.
 
 ```
-deploy/release-desktop.sh (na estação) ──► host: contêiner --cpus 2 ──► GitHub Release (privado)
+deploy/release-desktop.sh (na estação) ──► host: contêiner --cpus 2 ──► GitHub Release (público)
    git archive do commit                   │ build Linux (+ Windows)          │ desktop-v<versão>
                                            │ assina com a chave do host (.sig) │ gh release download
                                            └ latest.json, instaladores.json,   ▼
@@ -112,7 +112,7 @@ the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.md)), and 
 
 - It triggers **only** on `workflow_dispatch`: the tag the host release creates does not trigger
   it. It makes the same release on GitHub Actions — Linux always; Windows (`nsis,msi`, on
-  `windows-2025`) with the `windows` input, on by default (the minute costs 2×; uncheck it for
+  `windows-2025`) with the `windows` input, on by default (uncheck it for
   Linux only). `publish: false` (default) is a dry run — the artifacts stay in the run. To
   publish, the `plan` job checks `eclume/gate` = `success` on the commit (permission
   `statuses: read`, `deploy/gate.py decide`) and fails without it; there is no waiver here —
@@ -120,8 +120,8 @@ the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.md)), and 
 - The Tauri CLI is the one from `desktop/package-lock.json` (exact version, the same as mobile),
   installed by `npm --prefix desktop ci --ignore-scripts` in a step without the secrets and run by
   `npx --no-install tauri build --ci --bundles <lista>`, without `tauri-action`: its `latest.json`
-  would point at private GitHub URLs.
-- The Windows-only code compiles and passes `clippy -D warnings` on every host gate, by
+  would point at GitHub and not at the eclume server.
+- The Windows-only code compiles and passes `clippy -D warnings` in CI, by
   cross-compilation (`windows` pillar). The proof of **execution** on a real Windows stays manual:
   `desktop-platforms.yml` (by hand) runs the workspace `cargo check` and the tests of
   `eclume-mirror` and `eclume-sync` on `windows-2025`.

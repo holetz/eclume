@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes a desktop app release on the host: downloads the GitHub Release assets (private) into
+# Publishes a desktop app release on the host: downloads the GitHub Release assets into
 # /srv/eclume/downloads/<version>/, checks SHA256SUMS and only then swaps latest.json,
 # instaladores.json and INSTALACAO.md at the root, which eclume's Caddy serves at /downloads/.
 # Contract: docs/standards/code/desktop-distribuicao.md.

@@ -16,7 +16,7 @@
 # and touching nothing in production.
 #
 # Usage: bash deploy/gpu-e2e.sh
-# Variables: ECLUME_GPU_E2E_WAIT (minutes of waiting for the GPU, 20), ECLUME_GPU_E2E_INTERVAL
+# Variables: ECLUME_GPU_E2E_WAIT (minutes of waiting for the GPU, 20; a published gate asks for 75), ECLUME_GPU_E2E_INTERVAL
 #            (seconds between checks, 30), ECLUME_GPU_E2E_VRAM_MIN_MIB (minimum free VRAM, 4096),
 #            ECLUME_GATE_IMAGE (pytest image; default eclume-gate:<Rust>), ECLUME_GATE_CACHE_HOME
 #            (uv cache, default ~/eclume-gate/cache/home). ECLUME_GPU_E2E_ESPERA and
@@ -54,7 +54,7 @@ gpu_free() {
   fi
   free="$(free_vram)"
   if [[ -n "$free" ]] && (( free < VRAM_MIN )); then
-    reason="free VRAM ${free} MiB, below the minimum of ${VRAM_MIN} MiB"
+    reason="free VRAM ${free} MiB, below the minimum of ${VRAM_MIN} MiB: the production worker-gpu may still hold its model"
     return 1
   fi
   return 0

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -106,6 +107,17 @@ def test_describe_error_when_a_pillar_is_missing() -> None:
     assert "no proof: mobile" in text
 
 
+def test_describe_says_when_the_missing_proof_is_the_one_of_ci() -> None:
+    """The host runs nothing then, so its own pillars are not named: what to look at is the CI run."""
+    in_ci = {p: 0 for p in gate.PILLARS if p not in (*gate.GATE_ONLY, "mobile", "android")}
+    state, text = gate.describe(in_ci, 0, LOG)
+    assert state == "error"
+    assert text.startswith("no proof: mobile, android (not proved in CI) · 0s")
+    assert gate.describe(in_ci | {"mobile": 1}, 0, LOG) == ("failure", f"failed: mobile · 0s · log {LOG}")
+    proved = in_ci | {"mobile": 0, "android": 0}
+    assert gate.describe(proved, 0, LOG)[1].startswith("no proof: claude, gpu-e2e · 0s")
+
+
 def test_describe_fits_in_140_characters() -> None:
     """GitHub refuses a description longer than 140 characters."""
     state, text = gate.describe(every(1), 3600 * 2, "~/" + "x" * 200)
@@ -175,16 +187,66 @@ def test_each_ci_job_calls_its_pillar() -> None:
         assert f"pillars.sh {pillar}" not in (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
 
-def test_android_is_a_gate_only_pillar() -> None:
-    """The verified APK (host SDK, about 15 min) runs only on the gate, after the others."""
-    assert gate.PILLARS[-2] == "android"
-    assert "android" in gate.GATE_ONLY
-
-
-def test_gpu_e2e_is_the_last_pillar_and_gate_only() -> None:
-    """The CUDA proof needs the host GPU: it comes last and stays out of CI."""
+def test_only_what_needs_the_host_is_gate_only() -> None:
+    """Every other pillar has its CI job, whose green the gate accepts; the CUDA proof comes last."""
+    assert gate.GATE_ONLY == ("claude", "gpu-e2e")
     assert gate.PILLARS[-1] == "gpu-e2e"
-    assert "gpu-e2e" in gate.GATE_ONLY
+
+
+def test_the_real_claude_is_required_whenever_python_is() -> None:
+    """Its tests left the `python` pillar of the gate: nothing that ran them there may pass without them."""
+    assert gate.FILTERS["claude"] == gate.FILTERS["python"]
+
+
+@pytest.mark.parametrize("name", sorted(set(gate.PILLARS) - set(gate.GATE_ONLY)))
+def test_a_ci_job_is_green_only_if_its_pillar_is(name: str) -> None:
+    """The green of the job clears a deploy: its pillar runs in one plain step, and nothing forgives a failure."""
+    job = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"][name]
+    assert job["needs"] == "changes"
+    assert job["if"] == f"needs.changes.outputs.{name} == 'true'"
+    assert job["timeout-minutes"] <= 30  # noqa: PLR2004 — the gate waits 45 minutes for the whole run
+    assert "strategy" not in job
+    assert not [part for part in (job, *job["steps"]) if "continue-on-error" in part]
+    assert [step for step in job["steps"] if "pillars.sh" in str(step.get("run"))] == [
+        {"run": f"bash deploy/pillars.sh {name}"}
+    ]
+
+
+def test_ci_uses_the_tool_versions_of_the_gate_image() -> None:
+    """The two sides prove the same thing with the same tools; what CI downloads has its sum checked."""
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    image = (ROOT / "deploy/gate.Dockerfile").read_text(encoding="utf-8")
+    windows_image = (ROOT / "desktop/build-windows.Dockerfile").read_text(encoding="utf-8")
+    assert f"cargo-deny --version {jobs['audit']['env']['CARGO_DENY']} " in image
+    assert f"cargo-xwin --version {jobs['windows']['env']['CARGO_XWIN']} " in windows_image
+    [pip_audit] = re.findall(r"pip-audit==[\d.]+", commands(jobs["audit"]))
+    assert pip_audit in image
+    assert re.fullmatch(r"[0-9a-f]{64}", jobs["audit"]["env"]["CARGO_DENY_SHA256"])
+    assert 'echo "$CARGO_DENY_SHA256  $archive" | sha256sum -c -' in commands(jobs["audit"])
+    # Compiled on both sides: the release binary is static musl and takes 10 minutes to unpack the Windows SDK.
+    assert 'cargo install --locked cargo-xwin --version "$CARGO_XWIN"' in commands(jobs["windows"])
+    assert "bash mobile/scripts/android-sdk.sh --build-only" in commands(jobs["android"])
+
+
+@pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.yml")), ids=lambda path: path.name)
+def test_no_workflow_can_publish_the_gate_or_run_on_our_machines(path: Path) -> None:
+    """Only the host publishes `eclume/gate`, and the code of a fork never reaches the host or a write token."""
+    text = path.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "pull_request_target" not in text
+    assert "workflow_run" not in text
+    assert "self-hosted" not in text
+    granted = [job.get("permissions") or {} for job in workflow["jobs"].values()]
+    assert not [scopes for scopes in granted if not isinstance(scopes, dict) or scopes.get("statuses") == "write"]
+
+
+def test_ci_has_no_secret_and_only_reads() -> None:
+    """A pull request of a fork runs this workflow with the changes it wants."""
+    text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "secrets." not in text
+    granted = [job.get("permissions") or {} for job in yaml.safe_load(text)["jobs"].values()]
+    assert {access for scopes in granted for access in scopes.values()} == {"read"}
 
 
 @pytest.mark.parametrize(
@@ -270,11 +332,11 @@ def _ci_filters() -> dict[str, set[str]]:
 
 
 def test_gate_path_map_is_the_ci_filter_map() -> None:
-    """The seven CI pillars have, in the gate, exactly the paths of the `ci.yml` filters."""
+    """CI runs exactly the pillars the gate will ask it about: the paths of each one and the triggers of all."""
     from_ci = _ci_filters()
     assert set(from_ci) == set(gate.PILLARS) - set(gate.GATE_ONLY)
     for pillar, globs in from_ci.items():
-        assert set(gate.FILTERS[pillar]) == globs, pillar
+        assert set(gate.FILTERS[pillar]) | set(gate.TRIGGERS_OF_ALL) == globs, pillar
     assert set(gate.FILTERS) == set(gate.PILLARS)
 
 
@@ -294,8 +356,8 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
         (["web/src/App.jsx"], ["web", "web-browser"]),
         (["docs/index.md"], ["docs"]),
         (["README.md"], ["docs"]),
-        (["server/eclume_server/app.py"], ["python"]),
-        (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser"]),
+        (["server/eclume_server/app.py"], ["python", "claude"]),
+        (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser", "claude"]),
         (["desktop/src-tauri/src/main.rs"], ["desktop", "windows"]),
         (["mobile/src-tauri/src/lib.rs"], ["mobile", "android"]),
         (["desktop/crates/core/src/lib.rs"], ["desktop", "mobile", "windows", "android"]),
@@ -325,7 +387,7 @@ def test_required_pillars_by_the_path_map(files: list[str], expected: list[str])
     ],
 )
 def test_deploy_lock_and_toolchain_run_everything(path: str) -> None:
-    """A change in `deploy/`, a lock or the toolchain runs the eleven pillars, with any other file."""
+    """A change in `deploy/`, a lock or the toolchain runs every pillar, with any other file."""
     assert gate.required_pillars([path]) == list(gate.PILLARS)
     assert gate.required_pillars(["docs/index.md", path]) == list(gate.PILLARS)
 
@@ -333,6 +395,13 @@ def test_deploy_lock_and_toolchain_run_everything(path: str) -> None:
 def test_unknown_diff_runs_everything() -> None:
     """Without a diff (first run, rewritten history), every pillar."""
     assert gate.required_pillars(None) == list(gate.PILLARS)
+
+
+def test_gate_only_pillars_from_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What `gate-host.sh` runs itself, one per line."""
+    assert run(["pillars", "--gate-only"], "", monkeypatch, capsys) == (0, "claude\ngpu-e2e\n")
 
 
 def test_pillars_from_the_command_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -381,7 +450,7 @@ def test_describe_with_skipped_counts_only_the_required() -> None:
     skipped = tuple(p for p in gate.PILLARS if p not in ("web", "docs"))
     state, text = gate.describe({"web": 0, "docs": 0}, 90, LOG, skipped, "b" * 40)
     assert state == "success"
-    assert text.startswith("2 green (web, docs); 9 skipped since bbbbbbb · 1min30s")
+    assert text.startswith("2 green (web, docs); 10 skipped since bbbbbbb · 1min30s")
     assert len(text) <= gate.DESCRIPTION_LIMIT
 
 
@@ -397,7 +466,7 @@ def test_describe_with_no_required_pillar_is_success() -> None:
     """A diff that touches no pillar (only `.design/`) is `success` and says nothing was required."""
     state, text = gate.describe({}, 0, LOG, gate.PILLARS, "b" * 40)
     assert state == "success"
-    assert text.startswith("no pillar required; 11 skipped")
+    assert text.startswith("no pillar required; 12 skipped")
 
 
 def test_describe_with_skipped_from_the_command_line(
@@ -408,7 +477,7 @@ def test_describe_with_skipped_from_the_command_line(
     argv = ["describe", "--log", LOG, "--skipped", skipped, "--since", "c" * 40]
     _, out = run(argv, "docs 0\n", monkeypatch, capsys)
     assert out.splitlines()[0] == "success"
-    assert "10 skipped since ccccccc" in out
+    assert "11 skipped since ccccccc" in out
 
 
 # --- proof of a tree ------------------------------------------------------------------------------
@@ -419,9 +488,14 @@ BASE = "e" * 40
 TODAY = "2026-12-22"
 
 
+def proof(sha: str, at: str = f"{TODAY}T10:00:00Z", where: str = "host") -> dict[str, str]:
+    """Where and when a pillar ran, and the commit whose gate took it."""
+    return {"sha": sha, "at": at, "where": where}
+
+
 def record(**changes: object) -> dict[str, object]:
-    """The record of a tree whose eleven pillars ran today, on the commit that proved it."""
-    pillars = {p: {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"} for p in gate.PILLARS}
+    """The record of a tree whose pillars all ran today, on the commit that proved it."""
+    pillars = {p: proof(PROVED) for p in gate.PILLARS}
     return {"tree": TREE, "sha": PROVED, "pillars": pillars} | changes
 
 
@@ -440,14 +514,14 @@ def test_a_complete_record_of_the_tree_is_a_proof() -> None:
 
 def test_a_proof_names_every_commit_it_rests_on() -> None:
     """A run reduced by the diff rests on the commits where the waived pillars ran: each must still be green."""
-    pillars = pillars_with(web={"sha": BASE, "at": "2026-12-01T10:00:00Z"})
+    pillars = pillars_with(web=proof(BASE, "2026-12-01T10:00:00Z"))
     assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, [], [PROVED, BASE])
 
 
 @pytest.mark.parametrize("at", ["2026-12-21T23:59:59Z", "2026-12-23T00:00:01Z"])
 def test_audit_of_another_day_runs_again_alone(at: str) -> None:
     """The deadlines of the exceptions count in UTC days: audit proves its tree only on the day it ran."""
-    pillars = pillars_with(audit={"sha": BASE, "at": at})
+    pillars = pillars_with(audit=proof(BASE, at))
     assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, ["audit"], [PROVED])
 
 
@@ -457,9 +531,11 @@ def test_audit_of_another_day_runs_again_alone(at: str) -> None:
         (record(tree="f" * 40), "another tree"),
         (record(sha=SHA), "this same commit"),
         (record(pillars=pillars_with(gpu_e2e=None)), "gpu-e2e"),
-        (record(pillars=pillars_with(web={"sha": "short", "at": f"{TODAY}T10:00:00Z"})), "web"),
-        (record(pillars=pillars_with(web={"sha": PROVED, "at": "yesterday"})), "web"),
-        (record(pillars=pillars_with() | {"new-pillar": {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"}}), "new-pillar"),
+        (record(pillars=pillars_with(web=proof("short"))), "web"),
+        (record(pillars=pillars_with(web=proof(PROVED, "yesterday"))), "web"),
+        (record(pillars=pillars_with(web=proof(PROVED, where="somewhere"))), "web"),
+        (record(pillars=pillars_with(web={"sha": PROVED, "at": f"{TODAY}T10:00:00Z"})), "web"),
+        (record(pillars=pillars_with() | {"new-pillar": proof(PROVED)}), "new-pillar"),
         (record(sha=None), "unreadable"),
         ({}, "another tree"),
         ([], "unreadable"),
@@ -482,16 +558,33 @@ def test_proof_from_the_command_line(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert "unreadable" in out
 
 
+CI_RUN = "https://github.com/holetz/eclume/actions/runs/51216437795"
+
+
+def ran(*pillars: str, where: str = "host") -> list[tuple[str, str, str]]:
+    """What the gate says of the pillars it took a proof of: name, start and where."""
+    return [(p, f"{TODAY}T10:00:00Z", where) for p in pillars]
+
+
 def test_a_full_run_records_every_pillar_on_its_commit() -> None:
-    """Each pillar with the commit and the time where it ran, and nothing inherited."""
-    started = dict.fromkeys(gate.PILLARS, f"{TODAY}T10:00:00Z")
-    assert gate.new_record(TREE, PROVED, started, {}) == record()
+    """Each pillar with the commit, the time and the place where it ran, and nothing inherited."""
+    assert gate.new_record(TREE, PROVED, ran(*gate.PILLARS), {}) == record()
+
+
+def test_a_record_says_which_pillars_ran_in_ci() -> None:
+    """The address of the run is the proof to look at; the record of such a gate proves the tree like any other."""
+    in_ci = [p for p in gate.PILLARS if p not in gate.GATE_ONLY]
+    written = gate.new_record(TREE, PROVED, ran(*gate.GATE_ONLY) + ran(*in_ci, where=CI_RUN), {})
+    assert written is not None
+    where = {p: entry["where"] for p, entry in written["pillars"].items()}
+    assert where == dict.fromkeys(in_ci, CI_RUN) | {"claude": "host", "gpu-e2e": "host"}
+    assert gate.read_proof(written, TREE, SHA, TODAY) == (PROVED, [], [PROVED])
 
 
 def test_a_reduced_run_takes_the_waived_pillars_from_its_base() -> None:
     """The waived pillars keep the commit where they really ran; the base's own web is replaced."""
-    base = {p: {"sha": BASE, "at": "2026-12-01T10:00:00Z"} for p in gate.PILLARS}
-    written = gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, base)
+    base = {p: proof(BASE, "2026-12-01T10:00:00Z") for p in gate.PILLARS}
+    written = gate.new_record(TREE, PROVED, ran("web"), base)
     assert written is not None
     assert written["sha"] == PROVED
     assert {p: e["sha"] for p, e in written["pillars"].items()} == dict.fromkeys(gate.PILLARS, BASE) | {"web": PROVED}
@@ -499,7 +592,7 @@ def test_a_reduced_run_takes_the_waived_pillars_from_its_base() -> None:
 
 def test_a_reduced_run_without_a_base_is_not_recorded() -> None:
     """Without the record of the base there is no way to say where the waived pillars ran."""
-    assert gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, {}) is None
+    assert gate.new_record(TREE, PROVED, ran("web"), {}) is None
 
 
 def test_record_from_the_command_line(
@@ -508,7 +601,7 @@ def test_record_from_the_command_line(
     """`--base` is the record file of the base tree; one of another tree, or missing, is no base."""
     base = tmp_path / f"{'f' * 40}.json"
     argv = ["record", "--tree", TREE, "--sha", PROVED, "--base", str(base)]
-    started = f"web {TODAY}T10:00:00Z\n"
+    started = f"web {TODAY}T10:00:00Z host\n"
     assert run(argv, started, monkeypatch, capsys) == (1, "")
     base.write_text(json.dumps(record(tree="9" * 40)), encoding="utf-8")
     assert run(argv, started, monkeypatch, capsys) == (1, "")
@@ -520,10 +613,10 @@ def test_record_from_the_command_line(
 def test_describe_names_the_commit_whose_tree_was_already_proved() -> None:
     """Reused is neither skipped nor missing, and a failure of what ran again is still a failure."""
     state, text = gate.describe({}, 9, LOG, gate.PILLARS, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 11 pillars reused")
+    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 12 pillars reused")
     others = tuple(p for p in gate.PILLARS if p != "audit")
     state, text = gate.describe({"audit": 0}, 9, LOG, others, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 10 reused from ddddddd, same tree")
+    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 11 reused from ddddddd, same tree")
     assert gate.describe({"audit": 1}, 9, LOG, others, reused_from=PROVED)[0] == "failure"
     assert gate.describe({}, 9, LOG, others, reused_from=PROVED)[0] == "error"
 
@@ -534,6 +627,8 @@ def test_gate_sh_exposes_all_and_the_host_decides_the_diff() -> None:
     host = (ROOT / "deploy" / "gate-host.sh").read_text(encoding="utf-8")
     assert "args+=(--all)" in sh
     assert "--all) FORCE_ALL=1" in host
+    assert "args+=(--host)" in sh
+    assert "--host) HOST=1" in host
     assert "gate.py pillars --stdin" in host
     assert "--skipped" in host
 
