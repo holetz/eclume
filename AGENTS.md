@@ -20,6 +20,10 @@ npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run build
 npm --prefix web run test:e2e
+npm --prefix extension run lint
+npm --prefix extension test
+npm --prefix extension run build
+npm --prefix extension run test:e2e
 docker compose -f deploy/docker-compose.dev.yml up -d
 docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
 ECLUME_TEST_REQUIRE_SERVICES=1 uv run pytest server/tests

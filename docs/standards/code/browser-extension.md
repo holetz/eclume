@@ -1,0 +1,160 @@
+---
+type: standard
+title: The browser extension that reads meeting pages
+description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, and the package at a stable path.
+resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json
+tags: [code, extension, chrome, edge, teams, meeting-track, security]
+timestamp: 2026-12-23
+audience: both
+authority: current
+source: quenching:specs/806.md
+maintainer: holetz
+---
+
+# The browser extension that reads meeting pages
+
+The extension in `extension/` reads, on the page of a web call, what the page already shows: the title,
+the start and the end, and who said what in the captions. It sends that as a meeting track
+([contrato-v1.md](../api/contrato-v1.md#meeting-track)) to the eclume server of the person, and to nothing
+else. It records no audio. How to install and use it is in
+[browser-extension.md](../../how-to/browser-extension.md).
+
+## Three layers
+
+| Folder | What it does | What it must not know |
+|---|---|---|
+| `src/core/` | turns out of caption snapshots, packing within the contract's limits, storage, sending | any site, and the browser API (lint fails on both) |
+| `src/sites/` | one adapter per site: page to snapshot; `registry.ts` is the only list of sites | the server, the storage |
+| `src/background/` | the worker: every decision, all storage, every request | how a page looks |
+| `src/content/` | the page script and the sign on the page: reports what the adapter sees | the server address and the token |
+| `src/ui/` | popup, settings page and the texts of `_locales/` | storage: it asks the worker |
+
+The page script decides nothing. Each message to the worker is answered with what is wanted now (on, off,
+turn captions on), so a choice made anywhere takes effect at the next message, and the worker asks for one
+at once.
+
+## A person's choice wins
+
+`src/core/calls.ts` holds the rules, and `extension/test/background/person.test.ts` has a test for each choice before a
+call, in it, with the tab closed, with the worker restarted and while sending.
+
+- Site off, call off, permission withdrawn or disconnected: reading stops at once. What was read before stays
+  and is sent when the call ends, unless the person deletes it. A track ends at the moment it was turned off.
+- What was said while it was off is never read, even if it is still on the page when it is turned on again.
+- Off for a call lasts for that call, through a new worker, a new page script and the site turned off and on.
+- Captions are turned on only if the person allowed it for the site, at most once per call, and never after
+  they were seen on. The person who turned them off is not contradicted.
+- A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
+  the connection has both. A new token of the same account sends it; another account or server never does.
+- Deleting removes the track here and, if a request may have reached the server, there too.
+
+## Loses nothing
+
+Turns are stored as they are read and **sent only after the call ends**: until then a person can delete them
+and nothing has left the browser. Everything is in the extension's IndexedDB, and the worker may be stopped
+between any two steps, so each step is one transaction and starts from the disk:
+
+1. a call becomes one or more tracks, with their parts, in the transaction that deletes the call;
+2. a track is marked as started before its first request, so a deletion knows it may exist at the server;
+3. a part counts only after the server's answer names the track, and the track is removed only after `complete`.
+
+A call whose tab, browser or computer went away ends at the last moment it was read. A call over 24 hours,
+20,000 turns or 200 parts goes as consecutive tracks. Text over 2,000 characters becomes consecutive turns.
+
+| Answer | What happens |
+|---|---|
+| none, a redirect, 408, 429, 5xx, or a 200 that is not the API's | tried again after 30 s, doubling up to 30 min, or after `Retry-After` |
+| 401, 403 | the connection is marked as refused; the tracks wait for a new one |
+| 404, 409 `parts_missing` | sent again from the start |
+| 409 `track_limit` | shown, tried again after 6 hours |
+| 409 `track_closed` | stopped and shown; trying again sends it as a new track |
+| 413 | the same turns in parts of half the size; stopped and shown when one turn alone does not fit |
+| 422 and the rest | stopped and shown |
+
+A track that is not sent is listed in the popup and in the settings with its reason, and can be retried or
+deleted. It is never dropped. A call with a title and no captions is sent with `parts: 0`, and the popup says no
+captions were read; with no title either, nothing is sent and the popup says so.
+
+The limit of this promise: a caption that was on the page for less than 200 ms when the tab closed, with the
+worker stopped at that moment, may be lost.
+
+## A new site
+
+1. Write `src/sites/<site>.ts`: an `Adapter` (`src/sites/adapter.ts`) and its `Site`, with **every selector in
+   one constant** of the file and exact https hosts in `origins`. The `platform` must exist in the contract.
+2. Add it to `SITES` in `src/sites/registry.ts`. That one line puts it in the popup, in the settings, in the
+   permission request and in the page script.
+3. Write its synthetic page in `extension/test/pages/<site>.ts`, a class that implements `SyntheticPage`
+   (`extension/test/pages/page.ts`) with invented people, and add it to `extension/test/pages/index.ts`.
+
+`extension/test/sites/sites.test.ts` then runs the behaviour suite (`extension/test/sites/behaviour.ts`) over the site, with
+the real page script, worker and sender: growing and corrected captions, people alternating, a list drawn again,
+a title that changes, two calls without a reload, captions or names absent. What only that page has goes in a
+test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state and returns `null` for a title it is not
+sure of. Real meeting content never enters the repository, not even as a fixture.
+
+The markers of Teams came from public projects that read the same page, not from a recorded call.
+
+## Permissions
+
+| Manifest | Why |
+|---|---|
+| `alarms` | wakes the worker to send what is waiting |
+| `scripting` | runs the page script only on the sites turned on |
+| `unlimitedStorage` | a call not sent yet is not evicted by the browser |
+| `optional_host_permissions` `https://*/*`, `http://localhost/*`, `http://127.0.0.1/*` | the ceiling of what may be asked: the address of a self-hosted server is unknown to the package |
+
+**No host is granted on install.** The settings page asks for one exact set of origins at a person's click: the
+server on connecting, the site on turning it on. The permission of a server no longer used is given back.
+There is no `storage` permission, because `chrome.storage` is open to page scripts of the extension by default and
+IndexedDB is not reachable by them. `extension/test/package.test.ts` compares the manifest with this list: a new permission
+goes in with its reason here.
+
+## Security
+
+- The token is only in IndexedDB and in the `Authorization` header to the configured origin. No message to a
+  page or to the popup carries it. Requests go with `redirect: 'manual'`, no cookies and no referrer.
+- The sender of a message comes from the browser (`src/background/messages.ts`): a page script counts only from
+  the top frame of a registered site, and only for the call of its own tab and document. The shape and size of
+  every message are checked. Pages cannot message the extension at all.
+- The sign on the page is in a closed shadow root and ignores presses made by a script.
+- Page text enters the interface as text. Lint refuses `innerHTML` and its kin and `eval`; the policy is
+  `default-src 'none'; script-src 'self'`.
+- `http://` is accepted only for this computer.
+- Private windows are not read (`incognito: not_allowed`), because the unsent calls are on the disk.
+
+## Connecting
+
+`src/background/service.ts` (`connect`), from the form of the settings page, which opens on install:
+
+1. the person gives the server address, or the whole pairing link `https://<server>/parear?codigo=<code>&ca=<sha>`,
+   which fills the code too; an access token with `recordings:write` serves instead of a code;
+2. the browser asks for permission for that one origin;
+3. `GET /server` must answer with contract 2.41 or newer;
+4. `POST /devices/pair` turns the code into a device credential, named "Browser extension";
+5. `GET /me` gives the account and the scopes.
+
+A failed attempt leaves the previous connection as it was. Disconnecting deletes the token here; the person
+revokes the device in eclume. When no connection opens, the browser does not tell an extension why, so the message
+names both causes, server out of reach and **certificate authority not trusted**, and offers to open the server in a
+tab, where the browser says which it is.
+
+## The package
+
+`npm --prefix extension run build` writes, at paths that do not change:
+
+- `extension/dist/eclume-extension/` — the folder to load by hand;
+- `extension/dist/eclume-extension.zip` — the same files, the same bytes for the same source.
+
+The manifest has a fixed public `key`, so the id is always `heljcedokljpmmcfhjelipidkehldlci` and a newer package
+loaded from another folder keeps the connection and the calls not sent. The version is the one of
+`extension/package.json`, a line of its own: the extension is not published yet. It has no runtime dependency.
+
+## Tests
+
+`npm --prefix extension test` covers the core, the worker, the page script and the package, with a fake server that
+applies the rules of the contract. `npm --prefix extension run test:e2e` loads the built package in a clean Chromium
+with a temporary profile, serves the synthetic page at the address of the site and stops the worker, closes the
+browser and breaks the server. It adds the test hosts to a copy of the manifest, because a test cannot press the
+browser's permission prompt. **No test joins a real call**: the live call, the prompt and the installed web app are
+proved by a person, with the steps of the how-to.

@@ -4,6 +4,7 @@
 and the build, lint and test commands that specs cite in `verify:`.
 
 * [monorepo.md](monorepo.md) — pillars at the root, uv workspace, npm in `web/`, cargo workspace in `desktop/`, the mobile app in `mobile/`, and the commands of each one
+* [browser-extension.md](browser-extension.md) — the Chrome and Edge extension that reads meeting pages: the core that knows no site, a new site by adapter and synthetic page, the person's choice first, storage and sending, the permissions and their reasons, the connect flow and the package
 * [formato-audio-upload.md](formato-audio-upload.md) — the Opus mono 16 kHz in Ogg format the browser produces before upload, the engines (WebCodecs/Mediabunny and ffmpeg.wasm) and the API of `web/src/lib/media-convert`
 * [desktop-gravacao.md](desktop-gravacao.md) — how the desktop app records (mic + system in Ogg/Opus mono 16 kHz), the voice note with silence stop, the markers, the SQLite v4 queue and the sync and detection traits
 * [desktop-distribuicao.md](desktop-distribuicao.md) — how the desktop app becomes installers (tag `desktop-v*`, release on the host through `deploy/release-desktop.sh` or the `desktop-release` workflow, server embedded in the build), updates itself through the updater with its own minisign key, announces "Atualizado para X" (Updated to X) and is published in `/srv/eclume/downloads`
