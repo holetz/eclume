@@ -1,0 +1,32 @@
+{
+  "name": "eclume-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": "22"
+  },
+  "description": "Chrome and Edge extension that reads who speaks, the title and the limits of a web call and sends them to the user's own eclume server.",
+  "scripts": {
+    "lint": "eslint . && tsc --noEmit",
+    "test": "vitest run",
+    "build": "node scripts/build.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.63.0",
+    "@types/chrome": "^0.3.10",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^24.13.6",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.11.0",
+    "fake-indexeddb": "^6.2.9",
+    "fflate": "^0.8.4",
+    "globals": "^17.12.0",
+    "jsdom": "^30.1.1",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.70.1",
+    "vitest": "^5.1.0"
+  }
+}
