@@ -140,6 +140,15 @@ def test_anything_short_of_that_proves_nothing(tmp_path: Path, changes: dict[str
     assert proved(tmp_path, answers(**changes)) == []
 
 
+def test_only_the_commit_ci_yml_puts_at_the_end_of_the_title_counts(tmp_path: Path) -> None:
+    """The author of the pull request writes what comes before it: a commit there, with the right tree, was not tested."""
+    really = "e" * 40
+    github = answers(runs=runs(pr_run(display_title=f"Cut the CI time · {TESTED} · {really}")))
+    path = f"repos/{REPO}/git/commits/{really}"
+    assert proved(tmp_path, github | {path: commit(OTHER_TREE, MAIN, HEAD)}) == []
+    assert proved(tmp_path, github | {path: commit(TREE, MAIN, HEAD)}) == ["docs", "python"]
+
+
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule"])
 def test_a_run_of_the_commit_itself_proves_it(tmp_path: Path, event: str) -> None:
     """It tested the head as it is, whatever its title says; with a pull request run beside it, the two add up."""
