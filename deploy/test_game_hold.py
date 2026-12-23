@@ -35,7 +35,7 @@ _spec.loader.exec_module(game_hold)
 
 START = datetime(2026, 12, 23, 20, 10, tzinfo=UTC)
 STEAM = frozenset({"steam:570"})
-GAMEMODE = frozenset({"gamemode"})
+GAMEMODE = frozenset({"gamemode:app-prism-7.scope"})
 NOTHING: frozenset[str] = frozenset()
 
 
@@ -122,6 +122,17 @@ def test_the_lease_is_renewed_well_before_it_expires(host: Host) -> None:
     renewals = host.lease.writes - before
     assert 600 / renewals <= game_hold.LEASE_S / 3
     assert renewals <= 600 / 10
+
+
+def test_a_clock_set_back_leaves_no_more_than_the_five_minutes(host: Host) -> None:
+    host.after(2, STEAM)
+    host.after(100, NOTHING)
+    host.now -= timedelta(hours=3)
+    closing = host.after(2, NOTHING)
+    assert closing is not None
+    assert datetime.fromisoformat(closing["until"]) - host.now == timedelta(minutes=5)
+    assert host.after(296, NOTHING) == closing
+    assert host.after(6, NOTHING) is None
 
 
 def test_a_watcher_that_restarts_goes_on_from_the_lease(host: Host, tmp_path: Path) -> None:
@@ -250,6 +261,46 @@ def test_a_process_that_ends_while_the_list_is_read_is_no_error(tmp_path: Path) 
     assert game_hold.steam_games(tmp_path) == set()
 
 
+def test_the_processes_of_one_gamemode_game_are_one_signal_and_another_game_is_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One game registers several processes, all in the systemd scope the desktop started it in."""
+    for pid, scope in ((50, "app-prism-7.scope"), (51, "app-prism-7.scope"), (60, "app-heroic-9.scope")):
+        _in_scope(tmp_path, pid, scope)
+    reply = _clients(50, 51, 60, 61)  # 61 ended before GameMode noticed
+    monkeypatch.setattr(
+        game_hold.subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, reply.encode())
+    )
+    assert game_hold.gamemode_games(tmp_path) == {"gamemode:app-prism-7.scope", "gamemode:app-heroic-9.scope"}
+
+
+def test_a_gamemode_that_stops_answering_keeps_its_last_games_for_a_bounded_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: list[set[str] | None] = [None]
+    monkeypatch.setattr(game_hold, "gamemode_games", lambda _proc: answers[0])
+    games = game_hold.GameMode({}).games
+    # It never answered: there is nothing to keep.
+    assert games(10) == set()
+    answers[0] = set(GAMEMODE)
+    assert games(12) == GAMEMODE
+    answers[0] = None
+    assert games(12 + game_hold.SILENCE_S) == GAMEMODE
+    assert games(14 + game_hold.SILENCE_S) == set()
+    answers[0] = set(GAMEMODE)
+    assert games(200) == GAMEMODE
+    # "None registered" is an answer, and counts at once.
+    answers[0] = set()
+    assert games(202) == set()
+
+
+def test_a_new_watcher_keeps_what_the_last_one_knew_of_a_silent_gamemode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(game_hold, "gamemode_games", lambda _proc: None)
+    state = {"signals": ["steam:570", *GAMEMODE], "polled": 100.0}
+    assert game_hold.GameMode(state).games(110) == GAMEMODE
+    assert game_hold.GameMode(state).games(102 + game_hold.SILENCE_S) == set()
+
+
 FAKE_BUSCTL = """#!/usr/bin/env bash
 echo "$*" >> "$FAKES/busctl.calls"
 cat "$FAKES/clients" 2>/dev/null || { echo "Call failed: The name is not activatable" >&2; exit 1; }
@@ -341,33 +392,59 @@ def _until(condition: Callable[[], Any], what: str) -> None:
         time.sleep(0.02)
 
 
-def _clients(count: int) -> str:
-    return json.dumps({"type": "v", "data": [{"type": "i", "data": count}]})
+def _clients(*pids: int) -> str:
+    """What `busctl` prints for `ListGames`, `a(io)`."""
+    games = [[pid, f"/com/feralinteractive/GameMode/Games/{pid}"] for pid in pids]
+    return json.dumps({"type": "a(io)", "data": [games]})
+
+
+def _in_scope(root: Path, pid: int, scope: str) -> None:
+    unit = f"/user.slice/user-1000.slice/user@1000.service/app.slice/{scope}"
+    (_proc(root, pid, "game") / "cgroup").write_text(f"0::{unit}\n")
 
 
 def test_the_process_sees_gamemode_and_lets_go_after_the_wait(process: Process) -> None:
-    process.clients(_clients(0))
+    _in_scope(process.proc, 50, "app-prism-7.scope")
+    process.clients(_clients())
     process.start()
     _until((process.fakes / "busctl.calls").exists, "the first poll")
     time.sleep(0.3)
     # Idle, it looks for a lease left by an earlier process and leaves Redis alone.
     assert (process.fakes / "redis.calls").read_text().split() == ["GET"]
-    process.clients(_clients(1))
+    process.clients(_clients(50))
     _until(process.lease, "the hold")
     lease = process.lease()
     assert lease is not None
     assert (lease["until"], lease["source"]) == (None, "game")
-    process.clients(_clients(0))
+    process.clients(_clients())
     _until(lambda: (process.lease() or {}).get("until"), "the wait")
     _until(lambda: process.lease() is None, "the release")
     call = (process.fakes / "busctl.calls").read_text().splitlines()[0]
     # Never starts GameMode, and never waits for it for long.
     assert "--auto-start=no" in call
     assert "--timeout=2" in call
-    assert "ClientCount" in call
+    assert call.endswith("com.feralinteractive.GameMode ListGames")
 
 
-@pytest.mark.parametrize("reply", [None, "", "not json", '{"data": []}', '{"data": [{"data": "many"}]}'])
+def test_a_release_ignores_the_game_open_then_and_no_other(process: Process) -> None:
+    """Even with GameMode silent for a moment, and with the ignored game registering one more process."""
+    _in_scope(process.proc, 50, "app-prism-7.scope")
+    process.clients(_clients(50))
+    process.start()
+    _until(process.lease, "the hold")
+    assert process.run("release").returncode == 0
+    _until(lambda: process.lease() is None, "the release")
+    _in_scope(process.proc, 51, "app-prism-7.scope")
+    for reply in (None, _clients(50, 51), None, _clients(51)):
+        process.clients(reply)
+        time.sleep(0.3)
+        assert process.lease() is None
+    _in_scope(process.proc, 60, "app-heroic-9.scope")
+    process.clients(_clients(51, 60))
+    _until(process.lease, "the hold for the second game")
+
+
+@pytest.mark.parametrize("reply", [None, "", "not json", '{"data": []}', '{"data": [[["many", "/x"]]]}'])
 def test_a_gamemode_that_does_not_answer_leaves_steam_to_be_seen(process: Process, reply: str | None) -> None:
     process.clients(reply)
     process.start()
@@ -386,7 +463,8 @@ def test_without_busctl_the_watcher_still_runs(process: Process, tmp_path: Path)
 
 
 def test_a_stop_leaves_the_lease_to_the_next_process(process: Process) -> None:
-    process.clients(_clients(1))
+    _in_scope(process.proc, 50, "app-prism-7.scope")
+    process.clients(_clients(50))
     process.start()
     _until(process.lease, "the hold")
     before = process.lease()
@@ -405,7 +483,7 @@ def test_the_commands_of_whoever_runs_the_host(process: Process) -> None:
     assert refused.returncode == 1
     assert "not running" in refused.stderr
 
-    process.clients(_clients(0))
+    process.clients(_clients())
     process.start()
     _until(lambda: process.run("status").returncode == 0, "the watcher says what it sees")
     assert "no hold" in process.run("status").stdout

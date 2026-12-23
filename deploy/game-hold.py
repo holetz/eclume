@@ -3,7 +3,7 @@
 """Lends the GPU to a game: while one runs on this host, eclume's transcription waits.
 
 Runs on the production host as the user service `eclume-game-hold` (deploy/deploy.sh installs it). It looks
-at two signals every 2 s: GameMode's `ClientCount` on the user bus and a process Steam launched
+at two signals every 2 s: the games registered in GameMode, on the user bus, and a process Steam launched
 (`SteamLaunch AppId=`). An open Steam or Sunshine is neither. While one of them is on, and for 5 minutes
 after, it keeps the key `eclume:gpu:hold` in eclume's Redis, which expires by itself 90 s after the last
 renewal: a watcher that died never leaves the transcription paused. It writes as the Redis user
@@ -44,12 +44,13 @@ PROC = Path(os.environ.get("ECLUME_GAME_HOLD_PROC", "/proc"))
 # Of this boot: a manual hold nobody remembers ends with it.
 FOLDER = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "eclume-game-hold"
 ANSWER_S = 10.0
+# How long the last answer of a GameMode that went silent still counts.
+SILENCE_S = 60.0
 
 GAMEMODE = "com.feralinteractive.GameMode"
-GAMEMODE_COUNT = [
+GAMEMODE_GAMES = [
     *("busctl", "--user", "--auto-start=no", "--json=short", "--timeout=2", "call"),
-    *(GAMEMODE, "/com/feralinteractive/GameMode", "org.freedesktop.DBus.Properties", "Get", "ss"),
-    *(GAMEMODE, "ClientCount"),
+    *(GAMEMODE, "/com/feralinteractive/GameMode", GAMEMODE, "ListGames"),
 ]
 FIND_REDIS = [
     *("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=eclume"),
@@ -71,13 +72,40 @@ class LeaseError(Exception):
 # --- the signals -----------------------------------------------------------------------------------
 
 
-def gamemode_clients() -> int:
-    """The games registered in GameMode; 0 when it is absent or its bus does not answer."""
+def gamemode_games(proc: Path) -> set[str] | None:
+    """`gamemode:<systemd scope>` of each game registered in GameMode; `None` when it does not answer.
+
+    A game registers several processes, and new ones while it runs, so neither their number nor their ids
+    tell a second game from the first. The scope the desktop started each one in does.
+    """
     try:
-        reply = subprocess.run(GAMEMODE_COUNT, capture_output=True, timeout=5, check=True)
-        return int(json.loads(reply.stdout)["data"][0]["data"])
+        reply = subprocess.run(GAMEMODE_GAMES, capture_output=True, timeout=5, check=True)
+        pids = [int(pid) for pid, _path in json.loads(reply.stdout)["data"][0]]
     except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError):
-        return 0
+        return None
+    found = set()
+    for pid in pids:
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            found.add("gamemode:" + (proc / str(pid) / "cgroup").read_text().strip().rpartition("/")[2])
+    return found
+
+
+class GameMode:
+    """Its games, and the last ones it told for a while after it stops answering: silence is not "no game"."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        """Go on from the last poll of an earlier process."""
+        self._last = {signal for signal in state.get("signals", []) if signal.startswith("gamemode:")}
+        self._told_at: float = state.get("polled", 0.0)
+
+    def games(self, at: float) -> set[str]:
+        """The games now, `at` on the monotonic clock."""
+        found = gamemode_games(PROC)
+        if found is not None:
+            self._last, self._told_at = found, at
+        elif at - self._told_at > SILENCE_S:
+            self._last = set()
+        return self._last
 
 
 def steam_games(proc: Path) -> set[str]:
@@ -94,11 +122,6 @@ def steam_games(proc: Path) -> set[str]:
             if command == b"SteamLaunch" and app.startswith(b"AppId="):
                 found.add(f"steam:{app.removeprefix(b'AppId=').decode(errors='replace')}")
     return found
-
-
-def signals() -> set[str]:
-    """What says that a game runs, now."""
-    return steam_games(PROC) | ({"gamemode"} if gamemode_clients() > 0 else set())
 
 
 # --- the lease ---------------------------------------------------------------------------------------
@@ -204,7 +227,7 @@ class Watcher:
         else:
             self._trouble = None
         self._say(games, manual=manual)
-        self._keep_state(now, seen, manual=manual)
+        self._keep_state(seen, manual=manual)
 
     def _take_release(self) -> bool:
         try:
@@ -231,7 +254,8 @@ class Watcher:
         if games or manual:
             self.lease = {"since": since, "until": None, "source": "game" if games else "manual"}
         elif self.lease is not None:
-            until = _moment(self.lease.get("until")) or now + COOLDOWN
+            # Never more than the wait: a clock set back would lengthen it.
+            until = min(_moment(self.lease.get("until")) or now + COOLDOWN, now + COOLDOWN)
             source = "manual" if self.lease.get("source") == "manual" else "game"
             self.lease = {"since": since, "until": _iso(until), "source": source} if now < until else None
 
@@ -256,10 +280,10 @@ class Watcher:
             print(text, flush=True)
             self._said = text
 
-    def _keep_state(self, now: datetime, seen: AbstractSet[str], *, manual: bool) -> None:
+    def _keep_state(self, seen: AbstractSet[str], *, manual: bool) -> None:
         """What `status` prints, and what the next process ignores."""
         state = {
-            "seen_at": _iso(now),
+            "polled": time.monotonic(),
             "signals": sorted(seen),
             "ignored": sorted(self.ignored),
             "manual": manual,
@@ -301,9 +325,10 @@ def watch() -> int:
         print("another watcher is running", file=sys.stderr)
         return 1
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    gamemode = GameMode(read_state(FOLDER))
     watcher = Watcher(Redis(), FOLDER)
     while True:
-        watcher.poll(datetime.now(UTC), signals())
+        watcher.poll(datetime.now(UTC), steam_games(PROC) | gamemode.games(time.monotonic()))
         time.sleep(POLL_S)
 
 
