@@ -11,6 +11,7 @@ export class TeamsPage implements SyntheticPage {
   private said: Said[] = []
   private title = ''
   private on = false
+  private parked: HTMLElement | null = null
 
   constructor(doc: Document) {
     this.doc = doc
@@ -59,6 +60,15 @@ export class TeamsPage implements SyntheticPage {
   leave(): void {
     this.on = false
     this.prejoin()
+  }
+
+  loseControls(): void {
+    this.parked = this.doc.getElementById('toolbar')
+    this.parked?.remove()
+  }
+
+  findControls(): void {
+    if (this.parked) this.doc.getElementById('app')?.prepend(this.parked)
   }
 
   rename(title: string): void {

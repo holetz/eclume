@@ -53,7 +53,9 @@ export class Tab {
           if (!parsed) throw new Error('refused')
           const from = { kind: 'page', site: this.h.site, tabId: this.id, documentId: this.documentId } as Extract<From, { kind: 'page' }>
           if (this.h.workerFails) throw new Error('worker failed')
-          return JSON.parse(JSON.stringify(await this.h.service.page(parsed, from))) as CallReply
+          const reply = await this.h.service.page(parsed, from)
+          if (this.h.slow) await this.h.slow
+          return JSON.parse(JSON.stringify(reply)) as CallReply
         } finally {
           this.h.busy -= 1
         }
@@ -72,6 +74,8 @@ export class Harness {
   now = START
   busy = 0
   workerFails = false
+  /** While set, the worker's answers do not arrive. */
+  slow: Promise<void> | null = null
   readonly server = new FakeServer()
   readonly site: Site
   readonly granted = new Set<string>()

@@ -144,6 +144,20 @@ describe('this call turned off', () => {
 })
 
 describe('turned on again', () => {
+  test('a report from before the choice brings nothing said while it was off', async () => {
+    await inCall()
+    const id = await callId()
+    await turn('off')
+    h.now += 5_000
+    const late = { seq: 9, name: 'Sam Sample', text: secret, startAt: h.now - 10, endAt: h.now }
+    h.now += 5_000
+    await h.service.ui({ type: 'ui/call', call: id, action: 'on' })
+    const page = { kind: 'page' as const, site: h.site, tabId: tab.id, documentId: tab.documentId }
+    await h.service.page({ type: 'call/report', call: id, epoch: 1, turns: [late], title: null, reading: 'reading', captionsSeen: true }, page)
+    await h.leave(tab)
+    expect(h.sent()).toEqual(['Alex Example: Said before.'])
+  })
+
   test('the same track goes on, and what was said meanwhile is never read, even if still on the page', async () => {
     await inCall()
     await turn('off')
@@ -355,6 +369,40 @@ describe('deleted', () => {
     await h.tick()
     expect((await h.state()).tracks).toEqual([])
     expect(h.server.tracks.size).toBe(0)
+  })
+
+  test('at the very moment the server confirms the end: gone there too', async () => {
+    await inCall()
+    let id = ''
+    h.server.fault = (hit) => {
+      if (hit.step === 'part') void h.state().then(({ tracks }) => (id = tracks[0]?.id ?? ''))
+      // Stored before the answer arrives: this request is held until the choice is on the disk.
+      return null
+    }
+    const real = h.server.fetch([ORIGIN])
+    h.server.fetch = () => async (url, init) => {
+      const answer = await real(url, init)
+      if (url.endsWith('/complete')) await h.service.ui({ type: 'ui/track', track: id, action: 'delete' })
+      else await new Promise((resolve) => setTimeout(resolve, 20))
+      return answer
+    }
+    await h.leave(tab)
+    await h.tick()
+    expect(id).not.toBe('')
+    expect(h.server.tracks.size).toBe(0)
+    expect((await h.state()).tracks).toEqual([])
+  })
+
+  test('when the server no longer has it: gone here', async () => {
+    h.server.fault = (hit) => (hit.step === 'part' ? 'down' : null)
+    await inCall()
+    await h.leave(tab)
+    h.server.fault = null
+    h.server.tracks.clear()
+    await h.ui({ type: 'ui/track', track: (await h.state()).tracks[0]?.id, action: 'delete' })
+    await h.tick(3_600_000)
+    expect((await h.state()).tracks).toEqual([])
+    expect(h.server.steps().filter((step) => step === 'delete')).toHaveLength(1)
   })
 
   test('half sent and the server away: deleted there when it is back', async () => {

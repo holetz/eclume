@@ -12,6 +12,9 @@ export interface SyntheticPage {
   /** Enters a call from the join screen, without a reload. Captions are off unless asked for. */
   join(title: string, options?: { captions?: boolean }): void
   leave(): void
+  /** The controls of the call vanish for a moment while the site draws them again. */
+  loseControls(): void
+  findControls(): void
   rename(title: string): void
   /** The person uses the site's own control. */
   setCaptions(on: boolean): void

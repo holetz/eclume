@@ -102,6 +102,31 @@ export function siteBehaviour(site: Site): void {
       expect(h.server.closed.map((t) => t.title)).toEqual(['Weekly, second half'])
     })
 
+    test('the title the site shows while the call is ending is not the one sent', async () => {
+      tab.page.join('Weekly', { captions: true })
+      tab.page.say('Alex Example', 'Hello.')
+      await h.wait(5_000)
+      tab.page.rename('Calendar')
+      await h.wait(2_000)
+      await h.leave(tab)
+      expect(h.server.closed.map((t) => t.title)).toEqual(['Weekly'])
+    })
+
+    test('controls that vanish for a moment do not end the call', async () => {
+      tab.page.join('Weekly', { captions: true })
+      tab.page.say('Alex Example', 'Hello.')
+      await h.wait(5_000)
+      tab.page.loseControls()
+      await h.wait(2_000)
+      tab.page.findControls()
+      await h.wait(2_000)
+      tab.page.say('Sam Sample', 'Hello to you.')
+      await h.wait(2_000)
+      await h.leave(tab)
+      expect(h.server.closed).toHaveLength(1)
+      expect(h.sent()).toHaveLength(2)
+    })
+
     test('another part of the site never becomes the title', async () => {
       tab.page.join('Weekly', { captions: true })
       tab.page.say('Alex Example', 'Hello.')
@@ -171,6 +196,17 @@ export function siteBehaviour(site: Site): void {
       await h.wait(2_000)
       tab.page.setCaptions(false)
       await h.wait(15_000)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(tab.page.captionsOn()).toBe(false)
+    })
+
+    test('captions the person turned off stay off when turning them on is allowed later', async () => {
+      tab.page.join('Weekly', { captions: true })
+      await h.wait(2_000)
+      tab.page.setCaptions(false)
+      await h.wait(2_000)
+      await h.allowSite({ captions: true })
+      await h.wait(12_000)
       await new Promise((resolve) => setTimeout(resolve, 300))
       expect(tab.page.captionsOn()).toBe(false)
     })

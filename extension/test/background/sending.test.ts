@@ -144,6 +144,49 @@ describe('the worker is stopped', () => {
   })
 })
 
+describe('the worker answers late', () => {
+  let answer: () => void
+  beforeEach(() => {
+    h.slow = null
+  })
+  const hold = () => (h.slow = new Promise((resolve) => (answer = resolve)))
+  const look = (tab: ReturnType<Harness['open']>, ms: number) => {
+    h.now += ms
+    tab.recorder.tick()
+  }
+
+  test('a caption that grows while it is being stored is stored again', async () => {
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    hold()
+    const caption = tab.page.say('Alex Example', 'It was')
+    look(tab, 1_000)
+    await rested()
+    caption.becomes('It was still growing.')
+    look(tab, 1_000)
+    h.slow = null
+    answer()
+    await h.leave(tab)
+    expect(said()).toEqual(['It was still growing.'])
+  })
+
+  test('a call left before the first answer ends too', async () => {
+    const tab = h.open()
+    hold()
+    tab.page.join('Weekly', { captions: true })
+    look(tab, 1_000)
+    await rested()
+    tab.page.leave()
+    look(tab, 1_000)
+    look(tab, 6_000)
+    h.slow = null
+    answer()
+    await h.settled()
+    expect((await h.state(tab)).call).toBeNull()
+  })
+})
+
 describe('the worker cannot save', () => {
   test('the page keeps the captions, says so, and hands them over when it can', async () => {
     const tab = h.open()
@@ -181,6 +224,28 @@ test('two workers at once, as while the extension is updated: one track', async 
   expect(h.server.steps().filter((step) => step === 'complete').length).toBeGreaterThan(1)
   expect(h.server.tracks.size).toBe(1)
   expect(said()).toHaveLength(1_500)
+})
+
+test('disconnected in one worker while another is sending: nothing more goes out', async () => {
+  h.server.fault = () => 'down'
+  await call(turns(1_500))
+  h.now += 3_600_000
+  const updated = h.worker()
+  let left: Promise<unknown> | null = null
+  h.server.fault = (hit) => {
+    if (hit.step === 'open') left = updated.ui({ type: 'ui/disconnect' })
+    return null
+  }
+  const real = h.server.fetch([ORIGIN])
+  h.server.fetch = () => async (url, init) => {
+    const answer = await real(url, init)
+    await left
+    return answer
+  }
+  h.server.hits.length = 0
+  await h.service.idle()
+  expect(h.server.steps()).toEqual(['open'])
+  expect(await tracks()).toHaveLength(1)
 })
 
 describe('the server refuses', () => {
@@ -319,11 +384,14 @@ describe('the server refuses', () => {
     ['a page of the network that answers 200', { status: 200, body: { login: true } }],
     ['a redirect', { status: 302 }],
   ])('%s: tried again, and nothing is taken as confirmed', async (_, reply) => {
-    once('complete', reply)
-    await call(turns(3))
-    expect(await tracks()).toHaveLength(1)
-    await h.tick()
-    expect(said()).toHaveLength(3)
+    for (const step of ['open', 'part', 'complete'] as const) {
+      h.server.tracks.clear()
+      once(step, reply)
+      await call(turns(3))
+      expect(await tracks(), step).toMatchObject([{ stopped: false }])
+      await h.tick()
+      expect(said(), step).toHaveLength(3)
+    }
   })
 })
 

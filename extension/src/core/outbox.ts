@@ -83,7 +83,8 @@ export class Outbox {
       const step = await this.o.db.run('readwrite', async (tx) => {
         const track = await tx.get('tracks', id)
         const current = await tx.setting('connection')
-        if (!track || track.stopped || current?.key !== track.key || current.token !== connection.token) return null
+        // The connection may have changed since, here or in the worker of an updated extension.
+        if (!track || track.stopped || current?.token !== connection.token) return null
         if (!track.started) tx.put('tracks', { ...track, started: true })
         const number = track.confirmed + 1
         const part = track.opened && number <= track.parts ? await tx.get('parts', [id, number]) : undefined
@@ -116,7 +117,7 @@ export class Outbox {
       if (signal.aborted) return 'stop'
       const closing = track.opened && !part
       // Only the API's own answer counts: a login page of the network also answers 200.
-      const confirmed = answer.kind === 'ok' && answer.body['id'] === track.uuid && (!closing || answer.body['state'] === 'closed')
+      const confirmed = answer.kind === 'ok' && answer.body['id'] === track.uuid
       if (!confirmed) {
         const next = await this.failed(connection, track, answer)
         if (next !== 'again') return next
