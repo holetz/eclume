@@ -1,4 +1,4 @@
-# ruff: noqa: INP001, S101, S603, D102, D103, D107, PLR2004  # loose tests of the deploy scripts; deploy/ is not a Python package
+# ruff: noqa: INP001, S101, S603, S607, D102, D103, D107, PLR2004  # loose tests of the deploy scripts; deploy/ is not a Python package
 """The host's game watcher: its decisions on a clock of the test, and the real process with fake commands.
 
 `busctl` and `docker` are scripts on PATH, and the process list is a folder: no bus, no game and no Redis.
@@ -339,8 +339,11 @@ class Process:
             "ECLUME_GAME_HOLD_PROC": str(self.proc),
             "ECLUME_GAME_HOLD_POLL_SECONDS": "0.05",
             "ECLUME_GAME_HOLD_COOLDOWN_SECONDS": "1",
+            "ECLUME_GAME_HOLD_SETTLED_SECONDS": "1",
+            "ECLUME_GAME_HOLD_CHECK_SECONDS": "4",
         }
         (tmp_path / "run").mkdir()
+        self.folder = tmp_path / "run/eclume-game-hold"
         self.running: subprocess.Popen[str] | None = None
 
     def start(self) -> None:
@@ -495,6 +498,81 @@ def test_the_commands_of_whoever_runs_the_host(process: Process) -> None:
     _until(lambda: process.lease() is None, "the release")
     process.stop(signal.SIGKILL)
     _until(lambda: process.run("status").returncode == 1, "the status of a dead watcher")
+
+
+def test_the_check_of_the_deploy_waits_for_a_watcher_that_stays_up(process: Process) -> None:
+    process.clients(_clients())
+    process.start()
+    began = time.monotonic()
+    result = process.run("check")
+    assert (result.returncode, result.stderr) == (0, "")
+    assert time.monotonic() - began >= 1
+
+
+def test_the_check_refuses_a_watcher_that_is_not_there(process: Process) -> None:
+    result = process.run("check")
+    assert result.returncode == 1
+    assert "not running" in result.stderr
+
+
+def test_the_check_refuses_a_watcher_that_systemd_starts_over_and_over(process: Process, tmp_path: Path) -> None:
+    """Each life polls and dies: any single look could find it well."""
+    process.clients(_clients())
+    loop = tmp_path / "loop.sh"
+    loop.write_text(f'while :; do timeout 0.4 "{sys.executable}" "{SCRIPT}" watch; sleep 0.3; done\n')
+    service = subprocess.Popen(["bash", str(loop)], env=process.env, start_new_session=True, stdout=subprocess.DEVNULL)
+    try:
+        _until((process.folder / "state.json").exists, "the first poll")
+        assert process.run("check").returncode == 1
+    finally:
+        os.killpg(service.pid, signal.SIGKILL)
+        service.wait()
+
+
+def test_a_watcher_that_does_not_reach_redis_is_not_well(process: Process) -> None:
+    process.clients(_clients())
+    (process.fakes / "redis-down").touch()
+    process.start()
+    _until(lambda: "Redis does not answer" in process.run("status").stderr, "the status names Redis")
+    assert process.run("status").returncode == 1
+    check = process.run("check")
+    assert check.returncode == 1
+    assert "Redis does not answer: Error: down" in check.stderr
+
+
+def test_a_watcher_that_hangs_is_not_well(process: Process) -> None:
+    """Alive, with its lock held, and looking at nothing."""
+    process.clients(_clients())
+    process.start()
+    _until(lambda: process.run("status").returncode == 0, "the first poll")
+    assert process.running is not None
+    process.running.send_signal(signal.SIGSTOP)
+    # What it wrote before it hung is not enough for the deploy, although it is recent.
+    assert process.run("check").returncode == 1
+    state = process.folder / "state.json"
+    long_ago = json.loads(state.read_text()) | {"polled": time.monotonic() - game_hold.STALE_S - 1}
+    state.write_text(json.dumps(long_ago))
+    status = process.run("status")
+    assert status.returncode == 1
+    assert "has not looked" in status.stderr
+
+
+def test_without_a_session_nor_lingering_the_commands_say_that_it_does_not_run(process: Process) -> None:
+    process.env["XDG_RUNTIME_DIR"] = "/nonexistent"
+    status = process.run("status")
+    assert status.returncode == 1
+    assert "not running" in status.stderr
+    assert "Traceback" not in status.stderr
+
+
+def test_the_check_outlasts_a_restart_of_the_service() -> None:
+    """A watcher that dies at its start is back `RestartSec` later: the check must see further than that."""
+    unit = SCRIPT.with_name("eclume-game-hold.service").read_text()
+    [restart_s] = [
+        int(line.removeprefix("RestartSec=")) for line in unit.splitlines() if line.startswith("RestartSec=")
+    ]
+    assert restart_s + 1 < game_hold.SETTLED_S
+    assert 3 * game_hold.SETTLED_S < game_hold.CHECK_S
 
 
 def test_the_service_restarts_the_watcher_forever() -> None:

@@ -2,19 +2,28 @@
 """`deploy.sh` run to the end, for what it does with the host's game watcher.
 
 The host is a folder: `ssh` runs each command here, with `docker`, `crontab`, `systemctl` and `loginctl`
-swapped for stubs. It asserts the files on that host, the calls to systemd and the exit code.
+swapped for stubs. `systemctl restart` starts the watcher the deploy installed, for real, and does not say
+whether it stays up, like the real one. It asserts the files on that host, the calls to systemd, the
+warnings and the exit code.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 DEPLOY = Path(__file__).parent
 BASH = shutil.which("bash")
@@ -52,6 +61,8 @@ case "$1 $2" in
   "exec cid")
     case "$*" in
       *psql*) echo 001_base ;;
+      *"--user eclume-hold"*)
+        if [[ -e "$STUB_DIR/redis-refuses" ]]; then echo "NOPERM no such user" >&2; exit 1; fi ;;
       *"exists eclume:gpu:hold"*) if [[ -e "$STUB_DIR/held" ]]; then echo 1; else echo 0; fi ;;
       *) echo 0 ;;
     esac ;;
@@ -61,7 +72,22 @@ exit 0""",
     "gh": "exit 0",
     "crontab": 'if [[ "$1" == -l ]]; then exit 1; fi; cat > /dev/null',
     "df": "echo 42",
-    "systemctl": 'echo "systemctl $*" >> "$STUB_DIR/calls"; [[ ! -e "$STUB_DIR/no-user-systemd" ]]',
+    "busctl": "exit 1",
+    "systemctl": """
+echo "systemctl $*" >> "$STUB_DIR/calls"
+[[ ! -e "$STUB_DIR/no-user-systemd" ]] || exit 1
+pid="$(cat "$STUB_DIR/watcher.pid" 2>/dev/null || true)"
+case "$*" in
+  *restart*|*"disable --now"*)
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do sleep 0.02; done; fi ;;
+  *is-active*) kill -0 "$pid" ;;
+esac
+if [[ "$*" == *restart* ]]; then
+  start="$(sed -n 's/^ExecStart=//p' "$HOME/.config/systemd/user/eclume-game-hold.service")"
+  # As systemd starts it: without the lock file of the deploy, which a child would keep locked.
+  $start < /dev/null > "$STUB_DIR/watcher.log" 2>&1 9>&- &
+  echo "$!" > "$STUB_DIR/watcher.pid"
+fi""",
     "loginctl": 'cat "$STUB_DIR/linger"',
     "curl": """
 if [[ "$1" == -V ]]; then exit 0; fi
@@ -113,7 +139,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def case(tmp_path: Path) -> Case:
+def case(tmp_path: Path) -> Iterator[Case]:
     """A first commit from before the watcher, already deployed, and the current one, with it, on origin/main."""
     repo, stubs, data = tmp_path / "repo", tmp_path / "stubs", tmp_path / "srv"
     migrations = repo / "server/src/eclume_server/db/migrations"
@@ -150,8 +176,22 @@ def case(tmp_path: Path) -> Case:
     for name, body in STUBS.items():
         (stubs / name).write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
         (stubs / name).chmod(0o755)
-    environment = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_DIR": str(stubs)}
-    return Case(repo=repo, stubs=stubs, data=data, env=environment, before=before)
+    # A runtime folder of its own: the machine that runs this may have a watcher of its own.
+    for folder in ("run", "proc"):
+        (tmp_path / folder).mkdir()
+    environment = {
+        "PATH": f"{stubs}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "STUB_DIR": str(stubs),
+        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+        "ECLUME_GAME_HOLD_PROC": str(tmp_path / "proc"),
+        "ECLUME_GAME_HOLD_POLL_SECONDS": "0.05",
+        "ECLUME_GAME_HOLD_SETTLED_SECONDS": "0.5",
+        "ECLUME_GAME_HOLD_CHECK_SECONDS": "3",
+    }
+    yield Case(repo=repo, stubs=stubs, data=data, env=environment, before=before)
+    with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+        os.kill(int((stubs / "watcher.pid").read_text()), signal.SIGKILL)
 
 
 def test_the_deploy_installs_and_restarts_the_watcher_once_redis_knows_its_user(case: Case) -> None:
@@ -164,7 +204,9 @@ def test_the_deploy_installs_and_restarts_the_watcher_once_redis_knows_its_user(
         "--user daemon-reload",
         f"--user enable {UNIT}",
         f"--user restart {UNIT}",
+        f"--user is-active --quiet {UNIT}",
     ]
+    assert "Warning: the game watcher" not in result.stderr
     # The password was not there: the deploy made one, and the host keeps it with the others.
     [password] = [line for line in case.repo.joinpath("deploy/.env.prod").read_text().splitlines() if "HOLD" in line]
     assert len(password.removeprefix("ECLUME_REDIS_HOLD_PASSWORD=")) == len("x" * 48)
@@ -207,6 +249,54 @@ def test_a_host_that_cannot_run_it_gets_a_warning_and_its_deploy(case: Case, tro
     assert result.returncode == 0, result.stderr
     assert "Deploy finished" in result.stderr
     assert warning in result.stderr
+
+
+def _push(case: Case, name: str, text: str) -> None:
+    (case.repo / "deploy" / name).write_text(text, encoding="utf-8")
+    git(case.repo, "commit", "-q", "-am", "another")
+    git(case.repo, "push", "-q", "origin", "main")
+
+
+@pytest.mark.parametrize(
+    ("trouble", "reason"),
+    [
+        ("not even python", "SyntaxError"),
+        ("dies when it starts", "not running"),
+        ("Redis refuses it", "Redis does not answer: NOPERM no such user"),
+    ],
+)
+def test_a_watcher_that_was_installed_and_does_not_work_is_a_warning_by_name(
+    case: Case, trouble: str, reason: str
+) -> None:
+    """`systemctl restart` succeeds in all of them."""
+    script = (DEPLOY / "game-hold.py").read_text(encoding="utf-8")
+    if trouble == "not even python":
+        _push(case, "game-hold.py", "this is no python\n")
+    elif trouble == "dies when it starts":
+        _push(case, "game-hold.py", script.replace("def watch() -> int:\n", "def watch() -> int:\n    sys.exit(3)\n"))
+    else:
+        (case.stubs / "redis-refuses").touch()
+    result = case.deploy("--no-build")
+    assert result.returncode == 0, result.stderr
+    assert "Deploy finished" in result.stderr
+    assert f"Warning: the game watcher ({UNIT}) is installed and does not work" in result.stderr
+    assert reason in result.stderr
+
+
+def test_a_watcher_that_could_not_be_copied_is_not_started(case: Case) -> None:
+    """The service of an earlier deploy would come back with a script cut short."""
+    case.script.mkdir(parents=True)
+    result = case.deploy("--no-build")
+    assert result.returncode == 0, result.stderr
+    assert "Warning: the game watcher was not installed" in result.stderr
+    assert case.calls("systemctl") == []
+
+
+def test_another_script_that_cannot_be_copied_stops_the_deploy(case: Case) -> None:
+    (case.data / "bin/backup.sh").mkdir(parents=True)
+    result = case.deploy("--no-build")
+    assert result.returncode != 0
+    assert not any(" up " in line for line in case.calls("docker"))
 
 
 def test_the_plan_says_that_a_game_holds_the_gpu_and_does_not_call_it_busy(case: Case) -> None:

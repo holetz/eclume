@@ -9,10 +9,11 @@ after, it keeps the key `eclume:gpu:hold` in eclume's Redis, which expires by it
 renewal: a watcher that died never leaves the transcription paused. It writes as the Redis user
 `eclume-hold`, from inside the `redis` container, where the password already is.
 
-    game-hold.py status     # what it sees, and until when it holds
+    game-hold.py status     # what it sees, and until when it holds; exit 1 when it does no good
     game-hold.py hold       # holds for a game neither signal sees, until `release` or a reboot
     game-hold.py release    # lets go now, without the 5 minutes; the games open now no longer count
     game-hold.py watch      # the service
+    game-hold.py check      # for the deploy: waits until the service proves that it works
 
 Contract: docs/standards/api/jobs-transcricao.md, "The game hold". Standard library only.
 """
@@ -46,6 +47,12 @@ FOLDER = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "
 ANSWER_S = 10.0
 # How long the last answer of a GameMode that went silent still counts.
 SILENCE_S = 60.0
+# A watcher this long without a poll hangs: the slowest one, with every command timing out, takes under 50 s.
+STALE_S = 60.0
+# How long one process must work before `check` believes it, longer than systemd takes to start a dead one
+# again (`RestartSec`), and how long it has to get there.
+SETTLED_S = float(os.environ.get("ECLUME_GAME_HOLD_SETTLED_SECONDS", "8"))
+CHECK_S = float(os.environ.get("ECLUME_GAME_HOLD_CHECK_SECONDS", "45"))
 
 GAMEMODE = "com.feralinteractive.GameMode"
 GAMEMODE_GAMES = [
@@ -283,6 +290,7 @@ class Watcher:
     def _keep_state(self, seen: AbstractSet[str], *, manual: bool) -> None:
         """What `status` prints, and what the next process ignores."""
         state = {
+            "pid": os.getpid(),
             "polled": time.monotonic(),
             "signals": sorted(seen),
             "ignored": sorted(self.ignored),
@@ -332,13 +340,25 @@ def watch() -> int:
         time.sleep(POLL_S)
 
 
-def _running() -> bool:
-    held = lock(FOLDER)
-    if held is None:
-        return True
-    held.close()
-    print("the watcher is not running: systemctl --user status eclume-game-hold", file=sys.stderr)
-    return False
+NOT_RUNNING = "the watcher is not running: systemctl --user status eclume-game-hold"
+
+
+def trouble() -> str | None:
+    """Why the watcher does no good now, or `None`."""
+    try:
+        held = lock(FOLDER)
+    except OSError:
+        return NOT_RUNNING  # neither a session nor lingering: there is no runtime folder
+    if held is not None:
+        held.close()
+        return NOT_RUNNING
+    state = read_state(FOLDER)
+    if "polled" not in state:
+        return "the watcher runs and has not looked yet"
+    age = time.monotonic() - state["polled"]
+    if age > STALE_S:
+        return f"the watcher runs and has not looked for {age:.0f} s"
+    return f"Redis does not answer: {state['trouble']}" if state["trouble"] else None
 
 
 def _local(moment: str) -> str:
@@ -346,8 +366,11 @@ def _local(moment: str) -> str:
 
 
 def status() -> int:
-    """Print what the watcher sees; exit 1 when it does not run."""
-    if not _running():
+    """Print what the watcher sees; exit 1, saying why, when it does not run, hangs or does not reach Redis."""
+    wrong = trouble()
+    if wrong:
+        print(wrong, file=sys.stderr)
+    if wrong == NOT_RUNNING:
         return 1
     state = read_state(FOLDER)
     lease = state.get("lease")
@@ -360,14 +383,32 @@ def status() -> int:
     print(f"signals: {', '.join(state.get('signals', [])) or 'none'}")
     if state.get("ignored"):
         print(f"ignored until they close: {', '.join(state['ignored'])}")
-    if state.get("trouble"):
-        print(f"Redis does not answer: {state['trouble']}")
-    return 0
+    return 1 if wrong else 0
+
+
+def check() -> int:
+    """Exit 0 once one process of the watcher worked for `SETTLED_S`; 1, saying why, if none does.
+
+    `systemctl restart` answers before the watcher has done anything, and one that dies is started again.
+    """
+    began = well_since = time.monotonic()
+    pid = wrong = None
+    while time.monotonic() - began < CHECK_S:
+        time.sleep(0.2)
+        wrong = trouble()
+        state = read_state(FOLDER)
+        if wrong or state.get("pid") != pid:
+            pid, well_since = state.get("pid"), time.monotonic()
+        elif state["polled"] - well_since >= SETTLED_S:
+            return 0
+    print(wrong or "the watcher does not stay up, looking", file=sys.stderr)
+    return 1
 
 
 def ask(request: str) -> int:
     """Leave the request and wait for the watcher to take it."""
-    if not _running():
+    if trouble() == NOT_RUNNING:
+        print(NOT_RUNNING, file=sys.stderr)
         return 1
     manual = FOLDER / "manual"
     if request == "hold":
@@ -386,12 +427,14 @@ def ask(request: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    """`game-hold.py watch|hold|release|status`."""
+    """`game-hold.py watch|hold|release|status|check`."""
     match argv:
         case ["watch"]:
             return watch()
         case ["status"]:
             return status()
+        case ["check"]:
+            return check()
         case ["hold" | "release" as request]:
             return ask(request)
     print(__doc__, file=sys.stderr)

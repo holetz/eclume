@@ -482,10 +482,11 @@ if [[ -n "$env_diverge" ]]; then
 fi
 host "umask 077; cat > '$DATA_DIR/secrets/env.prod'" < "$ENV_FILE"
 # Each host script goes under the name its tree has (the pt-BR one before the English rename); the
-# counterpart under the other name is removed, so bin/ holds exactly one of them.
+# counterpart under the other name is removed, so bin/ holds exactly one of them. The `|| return` is for a
+# caller in a condition, where errexit is off and a failed copy would count as done.
 install_script() {
   local found="$1" other="$2"
-  host "cat > '$DATA_DIR/bin/$found' && chmod 755 '$DATA_DIR/bin/$found'" < "$TREE/deploy/$found"
+  host "cat > '$DATA_DIR/bin/$found' && chmod 755 '$DATA_DIR/bin/$found'" < "$TREE/deploy/$found" || return
   [[ "$found" == "$other" ]] || host "rm -f '$DATA_DIR/bin/$other'"
 }
 install_script backup.sh backup.sh
@@ -664,6 +665,10 @@ if [[ -f "$TREE/deploy/$hold_unit" && "$NO_GPU" -eq 0 ]]; then
     && sed "s|@DATA_DIR@|$DATA_DIR|g" "$TREE/deploy/$hold_unit" \
       | host "$user_bus; mkdir -p \"\$units\" && cat > \"\$units/$hold_unit\"" \
     && host "$user_bus; systemctl --user daemon-reload && systemctl --user enable $hold_unit && systemctl --user restart $hold_unit"; then
+    # `restart` answers before the watcher does anything, and systemd starts a dead one again every 5 s:
+    # `check` waits for one process to look and reach Redis for longer than that, and says what is wrong.
+    host "$user_bus; python3 '$DATA_DIR/bin/game-hold.py' check && systemctl --user is-active --quiet $hold_unit" \
+      || echo "Warning: the game watcher ($hold_unit) is installed and does not work; the transcription will not yield to games (systemctl --user status $hold_unit on the host)." >&2
     [[ "$(host 'loginctl show-user "$(id -un)" --property=Linger --value' || true)" == yes ]] \
       || echo "Warning: lingering is off for the host user: the game watcher runs only during a session (loginctl enable-linger)." >&2
   else
