@@ -400,7 +400,7 @@ elif [[ -n "$TREE" && "${out[0]}" == success && ( -z "$REUSED_FROM" || ${#PILLAR
   base=""
   [[ -z "$REUSED_FROM" ]] || base="$TREE"
   [[ -z "$SINCE" ]] || base="$(tree_of "$SINCE")"
-  if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]}"; done \
+  if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]} host"; done \
       | python3 deploy/gate.py record --tree "$TREE" --sha "$SHA" --base "$PROOFS/$base.json" > "$PROOFS/.new-$SLOT"; then
     mv "$PROOFS/.new-$SLOT" "$PROOFS/$TREE.json"
     echo "Proof of the tree $TREE recorded."

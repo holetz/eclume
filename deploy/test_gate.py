@@ -107,6 +107,17 @@ def test_describe_error_when_a_pillar_is_missing() -> None:
     assert "no proof: mobile" in text
 
 
+def test_describe_says_when_the_missing_proof_is_the_one_of_ci() -> None:
+    """The host runs nothing then, so its own pillars are not named: what to look at is the CI run."""
+    in_ci = {p: 0 for p in gate.PILLARS if p not in (*gate.GATE_ONLY, "mobile", "android")}
+    state, text = gate.describe(in_ci, 0, LOG)
+    assert state == "error"
+    assert text.startswith("no proof: mobile, android (not proved in CI) · 0s")
+    assert gate.describe(in_ci | {"mobile": 1}, 0, LOG) == ("failure", f"failed: mobile · 0s · log {LOG}")
+    proved = in_ci | {"mobile": 0, "android": 0}
+    assert gate.describe(proved, 0, LOG)[1].startswith("no proof: claude, gpu-e2e · 0s")
+
+
 def test_describe_fits_in_140_characters() -> None:
     """GitHub refuses a description longer than 140 characters."""
     state, text = gate.describe(every(1), 3600 * 2, "~/" + "x" * 200)
@@ -469,9 +480,14 @@ BASE = "e" * 40
 TODAY = "2026-12-22"
 
 
+def proof(sha: str, at: str = f"{TODAY}T10:00:00Z", where: str = "host") -> dict[str, str]:
+    """Where and when a pillar ran, and the commit whose gate took it."""
+    return {"sha": sha, "at": at, "where": where}
+
+
 def record(**changes: object) -> dict[str, object]:
     """The record of a tree whose pillars all ran today, on the commit that proved it."""
-    pillars = {p: {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"} for p in gate.PILLARS}
+    pillars = {p: proof(PROVED) for p in gate.PILLARS}
     return {"tree": TREE, "sha": PROVED, "pillars": pillars} | changes
 
 
@@ -490,14 +506,14 @@ def test_a_complete_record_of_the_tree_is_a_proof() -> None:
 
 def test_a_proof_names_every_commit_it_rests_on() -> None:
     """A run reduced by the diff rests on the commits where the waived pillars ran: each must still be green."""
-    pillars = pillars_with(web={"sha": BASE, "at": "2026-12-01T10:00:00Z"})
+    pillars = pillars_with(web=proof(BASE, "2026-12-01T10:00:00Z"))
     assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, [], [PROVED, BASE])
 
 
 @pytest.mark.parametrize("at", ["2026-12-21T23:59:59Z", "2026-12-23T00:00:01Z"])
 def test_audit_of_another_day_runs_again_alone(at: str) -> None:
     """The deadlines of the exceptions count in UTC days: audit proves its tree only on the day it ran."""
-    pillars = pillars_with(audit={"sha": BASE, "at": at})
+    pillars = pillars_with(audit=proof(BASE, at))
     assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, ["audit"], [PROVED])
 
 
@@ -507,9 +523,11 @@ def test_audit_of_another_day_runs_again_alone(at: str) -> None:
         (record(tree="f" * 40), "another tree"),
         (record(sha=SHA), "this same commit"),
         (record(pillars=pillars_with(gpu_e2e=None)), "gpu-e2e"),
-        (record(pillars=pillars_with(web={"sha": "short", "at": f"{TODAY}T10:00:00Z"})), "web"),
-        (record(pillars=pillars_with(web={"sha": PROVED, "at": "yesterday"})), "web"),
-        (record(pillars=pillars_with() | {"new-pillar": {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"}}), "new-pillar"),
+        (record(pillars=pillars_with(web=proof("short"))), "web"),
+        (record(pillars=pillars_with(web=proof(PROVED, "yesterday"))), "web"),
+        (record(pillars=pillars_with(web=proof(PROVED, where="somewhere"))), "web"),
+        (record(pillars=pillars_with(web={"sha": PROVED, "at": f"{TODAY}T10:00:00Z"})), "web"),
+        (record(pillars=pillars_with() | {"new-pillar": proof(PROVED)}), "new-pillar"),
         (record(sha=None), "unreadable"),
         ({}, "another tree"),
         ([], "unreadable"),
@@ -532,16 +550,33 @@ def test_proof_from_the_command_line(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert "unreadable" in out
 
 
+CI_RUN = "https://github.com/holetz/eclume/actions/runs/51216437795"
+
+
+def ran(*pillars: str, where: str = "host") -> list[tuple[str, str, str]]:
+    """What the gate says of the pillars it took a proof of: name, start and where."""
+    return [(p, f"{TODAY}T10:00:00Z", where) for p in pillars]
+
+
 def test_a_full_run_records_every_pillar_on_its_commit() -> None:
-    """Each pillar with the commit and the time where it ran, and nothing inherited."""
-    started = dict.fromkeys(gate.PILLARS, f"{TODAY}T10:00:00Z")
-    assert gate.new_record(TREE, PROVED, started, {}) == record()
+    """Each pillar with the commit, the time and the place where it ran, and nothing inherited."""
+    assert gate.new_record(TREE, PROVED, ran(*gate.PILLARS), {}) == record()
+
+
+def test_a_record_says_which_pillars_ran_in_ci() -> None:
+    """The address of the run is the proof to look at; the record of such a gate proves the tree like any other."""
+    in_ci = [p for p in gate.PILLARS if p not in gate.GATE_ONLY]
+    written = gate.new_record(TREE, PROVED, ran(*gate.GATE_ONLY) + ran(*in_ci, where=CI_RUN), {})
+    assert written is not None
+    where = {p: entry["where"] for p, entry in written["pillars"].items()}
+    assert where == dict.fromkeys(in_ci, CI_RUN) | {"claude": "host", "gpu-e2e": "host"}
+    assert gate.read_proof(written, TREE, SHA, TODAY) == (PROVED, [], [PROVED])
 
 
 def test_a_reduced_run_takes_the_waived_pillars_from_its_base() -> None:
     """The waived pillars keep the commit where they really ran; the base's own web is replaced."""
-    base = {p: {"sha": BASE, "at": "2026-12-01T10:00:00Z"} for p in gate.PILLARS}
-    written = gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, base)
+    base = {p: proof(BASE, "2026-12-01T10:00:00Z") for p in gate.PILLARS}
+    written = gate.new_record(TREE, PROVED, ran("web"), base)
     assert written is not None
     assert written["sha"] == PROVED
     assert {p: e["sha"] for p, e in written["pillars"].items()} == dict.fromkeys(gate.PILLARS, BASE) | {"web": PROVED}
@@ -549,7 +584,7 @@ def test_a_reduced_run_takes_the_waived_pillars_from_its_base() -> None:
 
 def test_a_reduced_run_without_a_base_is_not_recorded() -> None:
     """Without the record of the base there is no way to say where the waived pillars ran."""
-    assert gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, {}) is None
+    assert gate.new_record(TREE, PROVED, ran("web"), {}) is None
 
 
 def test_record_from_the_command_line(
@@ -558,7 +593,7 @@ def test_record_from_the_command_line(
     """`--base` is the record file of the base tree; one of another tree, or missing, is no base."""
     base = tmp_path / f"{'f' * 40}.json"
     argv = ["record", "--tree", TREE, "--sha", PROVED, "--base", str(base)]
-    started = f"web {TODAY}T10:00:00Z\n"
+    started = f"web {TODAY}T10:00:00Z host\n"
     assert run(argv, started, monkeypatch, capsys) == (1, "")
     base.write_text(json.dumps(record(tree="9" * 40)), encoding="utf-8")
     assert run(argv, started, monkeypatch, capsys) == (1, "")

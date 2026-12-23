@@ -1,8 +1,9 @@
 # ruff: noqa: INP001  # loose script, called by the deploy scripts and the workflows; deploy/ is not a package
 """Logic of the eclume quality gate (the `eclume/gate` status on the commit), stdlib only.
 
-A proof record says, for one git tree, on which commit and when each pillar really ran and passed. The
-host keeps one file per tree and, through it, does not run the same content twice.
+A proof record says, for one git tree, when and where each pillar really ran and passed (`host`, or the
+address of the CI run) and the commit whose gate took that proof. The host keeps one file per tree and,
+through it, does not run the same content twice.
 
 Subcommands, all reading stdin:
 
@@ -17,9 +18,9 @@ Subcommands, all reading stdin:
   commit that proved the tree, the pillars to run again (comma-separated, or an empty line) and, one
   per line, the commits whose `eclume/gate` must still be `success`; exits 1 with the reason when the
   record proves nothing;
-- `record` — one `<pillar> <UTC time it started>` line per pillar that ran green; prints the proof
-  record of `--tree` on `--sha`, with the other pillars taken from the record file `--base`; exits 1,
-  silent, when that leaves a pillar without a proof;
+- `record` — one `<pillar> <UTC time it started> <where>` line per pillar that ran green; prints the
+  proof record of `--tree` on `--sha`, with the other pillars taken from the record file `--base`; exits
+  1, silent, when that leaves a pillar without a proof;
 - `pillars` — the pillars the diff `--since <green-sha>` to `--sha` requires (`--repo` points at the
   git root), or that the stdin paths require (`--stdin`, one per line, for callers without git);
   `--all` or an impossible diff runs all of them; one pillar per line, in `PILLARS` order;
@@ -144,6 +145,7 @@ TRIGGERS_OF_ALL = (
 PROVED_FOR_THE_DAY = ("audit",)
 _SHA = re.compile(r"[0-9a-f]{40}")
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_WHERE = re.compile(r"host|https://\S+/actions/runs/\d+")
 TARGET = "refs/heads/main"
 NULL_SHA = "0" * 40
 
@@ -239,6 +241,7 @@ def _is_proof(entry: Any) -> bool:  # noqa: ANN401 — any JSON
         isinstance(entry, dict)
         and _SHA.fullmatch(str(entry.get("sha"))) is not None
         and _TIME.fullmatch(str(entry.get("at"))) is not None
+        and _WHERE.fullmatch(str(entry.get("where"))) is not None
     )
 
 
@@ -258,14 +261,14 @@ def read_proof(record: Any, tree: str, sha: str, day: str) -> tuple[str, list[st
 
 
 def new_record(
-    tree: str, sha: str, started: dict[str, str], inherited: dict[str, dict[str, str]]
+    tree: str, sha: str, ran: list[tuple[str, str, str]], inherited: dict[str, dict[str, str]]
 ) -> dict[str, Any] | None:
     """The record of a tree whose gate ended green on `sha`, or None if a pillar has no proof to point at.
 
-    `started` has the pillars that ran, with their UTC time; the others come from `inherited`, the
-    pillars of the record the run was reduced from.
+    `ran` has the pillars this gate took a proof of, with the UTC time and the place; the others come from
+    `inherited`, the pillars of the record the run was reduced from.
     """
-    pillars = inherited | {p: {"sha": sha, "at": at} for p, at in started.items()}
+    pillars = inherited | {p: {"sha": sha, "at": at, "where": where} for p, at, where in ran}
     if set(pillars) != set(PILLARS):
         return None
     return {"tree": tree, "sha": sha, "pillars": {p: pillars[p] for p in PILLARS}}
@@ -291,13 +294,16 @@ def describe(  # noqa: PLR0913 — one keyword per flag of the subcommand
 
     The `skipped` pillars are the ones the diff since the last green SHA (`since`) did not require, or
     the ones already proved on `reused_from`, a commit with this same tree: they do not count as
-    missing, and the description says which ran and how many were left out.
+    missing, and the description says which ran and how many were left out. When CI did not prove a pillar
+    of its own, the host runs nothing, and the description names only what CI owes.
     """
     inconclusive = [p for p in PILLARS if results.get(p) == INCONCLUSIVE and p == "gpu-e2e"]
     failed = [p for p in PILLARS if results.get(p, 0) != 0 and p not in inconclusive]
     missing = [p for p in PILLARS if p not in results and p not in skipped]
     if failed:
         state, summary = "failure", "failed: " + ", ".join(failed)
+    elif from_ci := [p for p in missing if p not in GATE_ONLY]:
+        state, summary = "error", f"no proof: {', '.join(from_ci)} (not proved in CI)"
     elif missing or inconclusive:
         unproved = [p for p in PILLARS if p in missing or p in inconclusive]
         state, summary = "error", "no proof: " + ", ".join(unproved)
@@ -378,8 +384,8 @@ def _run_record(args: argparse.Namespace) -> int:
     if base.is_file():
         with contextlib.suppress(ValueError):
             inherited = _proved_pillars(_load(base.read_text(encoding="utf-8")), base.stem)
-    started = dict(line.split() for line in sys.stdin.read().splitlines() if line.strip())
-    record = new_record(args.tree, args.sha, started, inherited)
+    ran = [(pillar, at, where) for pillar, at, where in map(str.split, sys.stdin.read().splitlines())]
+    record = new_record(args.tree, args.sha, ran, inherited)
     if record is None:
         return 1
     sys.stdout.write(json.dumps(record, indent=1) + "\n")
