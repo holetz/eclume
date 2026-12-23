@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -101,7 +102,7 @@ class Host:
             (self.state / log).unlink(missing_ok=True)
         self.extract(sha)
         process = self.start(sha, *args)
-        output, _ = process.communicate(timeout=60)
+        output = self.end(process)
         published = self.state / "published"
         last = published.read_text(encoding="utf-8").splitlines()[-1] if published.exists() else ""
         assert (process.returncode == 0) == (last.startswith("success") or "--pillars" in args), output
@@ -120,7 +121,17 @@ class Host:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            start_new_session=True,
         )
+
+    @staticmethod
+    def end(process: subprocess.Popen[str]) -> str:
+        """Waits for a started gate and returns its output; one that hangs is killed with its children."""
+        try:
+            return process.communicate(timeout=60)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
 
     def runs(self) -> list[list[str]]:
         """One `[pillar, age of the source, who had the target]` per container, in order."""
@@ -167,7 +178,7 @@ def test_cargo_pillars_get_sources_newer_than_the_last_build(host: Host) -> None
         target.mkdir(parents=True)
         (target / "last-build").touch()
     gate = host.start(sha, "--pillars", ",".join(CARGO_PILLARS))
-    output, _ = gate.communicate(timeout=60)
+    output = host.end(gate)
     assert gate.returncode == 0, output
     assert sorted(host.runs()) == sorted([pillar, "newer", "alone"] for pillar in CARGO_PILLARS)
 
@@ -179,7 +190,7 @@ def test_two_gates_take_turns_on_a_cargo_target_folder(host: Host) -> None:
     for sha in shas:
         host.extract(sha)
     gates = [host.start(sha, "--pillars", "desktop") for sha in shas]
-    outputs = [gate.communicate(timeout=60)[0] for gate in gates]
+    outputs = [host.end(gate) for gate in gates]
     assert [gate.returncode for gate in gates] == [0, 0], outputs
     assert [run[2] for run in host.runs()] == ["alone", "alone"]
 
