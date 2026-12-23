@@ -73,6 +73,8 @@ USER_TABLES = (
     "summaries",
     "voice_samples",
     "speaker_suggestions",
+    "meeting_tracks",
+    "meeting_track_parts",
 )
 # The admin does not see user content: in place of the recording title, a fixed label.
 RECORDING_TITLE = "Gravação de usuário"

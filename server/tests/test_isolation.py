@@ -8,6 +8,7 @@ forgets a filter.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -42,6 +43,8 @@ CONTENT_TABLES = (
     "summaries",
     "summary_chat_messages",
     "markers",
+    "meeting_tracks",
+    "meeting_track_parts",
     "voice_samples",
     "speaker_suggestions",
     "dictation_templates",
@@ -152,6 +155,9 @@ def scenario(
         )
 
     run(services.sql(summary))
+    track = f"/api/v1/meeting-tracks/{uuid4()}"
+    apis["alice"].put(track, json={"platform": "teams", "started_at": "2026-01-15T13:00:00Z"})
+    apis["alice"].put(f"{track}/parts/1", json={"turns": [{"name": "Rafael Lima", "start_ms": 0, "end_ms": 1}]})
     return {"accounts": {"alice": alice, "bob": bob}, "apis": apis, "recording": recording, "person": person}
 
 
@@ -200,6 +206,7 @@ def test_each_account_sees_only_its_own_via_api_and_via_sql(scenario: dict[str, 
         "UPDATE people SET name = 'invadido' WHERE owner_id = :o",
         "DELETE FROM voice_samples WHERE owner_id = :o",
         "DELETE FROM markers WHERE owner_id = :o",
+        "DELETE FROM meeting_tracks WHERE owner_id = :o",
         "DELETE FROM summary_chat_messages WHERE owner_id = :o",
         "UPDATE users SET name = 'invadido' WHERE id = :o",
     ):
