@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, exists, func, insert, select, tuple_, update
+from sqlalchemy import delete, exists, insert, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.auth import Principal, requires
@@ -27,6 +27,7 @@ from eclume_server.transcripts import (
     editable_transcript,
     load_speakers,
     load_transcript,
+    mark_speakers_edited,
     recompute_talk,
     render_markdown,
     segment_json,
@@ -173,9 +174,8 @@ async def update_speaker(
             # Linking, confirming or unlinking is a person's decision: it stops being an automatic link.
             values["auto_score"] = None
         await conn.execute(update(t.speakers).where(*where).values(**values))
+        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         if "person_id" in values:
-            if current.person_id not in (None, values["person_id"]):
-                await _remember_unlink(conn, transcript_id, current.person_id)
             key = SpeakerKey(transcript_id, speaker_id)
             await on_link(conn, principal, key, values["person_id"])
         await bump_revision(conn, transcript_id)
@@ -183,17 +183,6 @@ async def update_speaker(
         response = await speaker_response(conn, transcript_id, speaker_id)
     await _resume_chain(ctx, released)
     return response
-
-
-async def _remember_unlink(conn: AsyncConnection, transcript_id: UUID, person_id: UUID) -> None:
-    """The user took the person off a speaker: a meeting track never links them to this recording again."""
-    r = t.recordings.c
-    recording_id = select(t.transcripts.c.recording_id).where(t.transcripts.c.id == transcript_id).scalar_subquery()
-    await conn.execute(
-        update(t.recordings)
-        .where(r.id == recording_id)
-        .values(unlinked_person_ids=func.array_append(func.array_remove(r.unlinked_person_ids, person_id), person_id))
-    )
 
 
 async def _release(conn: AsyncConnection, transcript_id: UUID) -> tuple[UUID, int] | None:
@@ -247,6 +236,7 @@ async def merge_speakers(transcript_id: UUID, body: SpeakerMerge, principal: Edi
                 delete(table).where(table.c.transcript_id == transcript_id, table.c.speaker_id.in_(sources))
             )
         await recompute_talk(conn, transcript_id, {body.target_speaker_id})
+        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await bump_revision(conn, transcript_id)
         # Merging a speaker with no person into a named one can also clear what was missing.
         released = await _release(conn, transcript_id)
@@ -274,6 +264,7 @@ async def update_segment(
         await conn.execute(update(t.segments).where(*where).values(**values))
         if values.get("speaker_id", current) != current:
             await recompute_talk(conn, transcript_id, {current, values["speaker_id"]})
+            await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await bump_revision(conn, transcript_id)
         row = (await conn.execute(select(t.segments).where(*where))).mappings().one()
     return segment_json(row, words=False)
@@ -336,6 +327,8 @@ async def split_segment(
             )
         )
         await recompute_talk(conn, transcript_id, {segment["speaker_id"], first_speaker, second_speaker})
+        if {first_speaker, second_speaker} != {segment["speaker_id"]}:
+            await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await bump_revision(conn, transcript_id)
         # Moving speech between speakers changes what the speaker-naming wait counts.
         released = await _release(conn, transcript_id)

@@ -7784,7 +7784,7 @@ components:
         outcome:
           description: >-
             `linked`: the speaker was linked to the only person with that name; `suggested`: nothing
-            was changed.
+            was changed. In a recording where a person edited who speaks, it is always `suggested`.
           type: string
           enum: [linked, suggested]
         person_id:

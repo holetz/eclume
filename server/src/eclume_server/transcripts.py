@@ -33,6 +33,7 @@ from eclume_server.voice import (
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.storage import Storage
@@ -694,6 +695,15 @@ async def editable_transcript(conn: AsyncConnection, transcript_id: UUID) -> Row
     if row is None:
         raise not_found("Transcript does not exist or is not accessible.")
     return row
+
+
+async def mark_speakers_edited(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:
+    """A person changed who speaks in these transcripts: meeting tracks only suggest names there from now on.
+
+    Kept on the recording, which outlives its transcriptions. Only a person's edit calls this.
+    """
+    recording_ids = select(t.transcripts.c.recording_id).where(transcripts)
+    await conn.execute(update(t.recordings).where(t.recordings.c.id.in_(recording_ids)).values(speakers_edited=True))
 
 
 async def bump_revision(conn: AsyncConnection, transcript_id: UUID) -> None:

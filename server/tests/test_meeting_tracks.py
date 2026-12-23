@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import text
 
 from eclume_server import meeting_tracks
@@ -22,7 +23,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import httpx
-    import pytest
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -229,23 +229,133 @@ def test_what_the_person_wrote_is_never_replaced(
     assert (first["person"]["id"], second["person"], second["label"]) == (other["id"], None, "The guest")
 
 
-def test_a_link_the_person_undid_stays_undone_after_a_retranscription(
+def _retranscribe(api: Api, services: Services, recording: dict[str, Any]) -> None:
+    assert api.post(f"/api/v1/recordings/{recording['id']}/retranscribe").status_code == 202
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+
+
+def _edit_speakers(api: Api, recording: dict[str, Any], edit: str, other_id: str) -> None:
+    """One kind of edit a person makes to who speaks."""
+    transcript = f"/api/v1/transcripts/{recording['transcript_id']}"
+    read = api.get(transcript).json()
+    segment = next(seg for seg in read["segments"] if seg["speaker_id"] == "S1")
+    if edit == "rename":
+        response = api.patch(f"{transcript}/speakers/S1", json={"label": "The guest"})
+    elif edit == "link":
+        response = api.patch(f"{transcript}/speakers/S1", json={"person_id": other_id})
+    elif edit == "unlink":
+        api.patch(f"{transcript}/speakers/S1", json={"person_id": other_id})
+        response = api.patch(f"{transcript}/speakers/S1", json={"person_id": None})
+    elif edit == "merge":
+        body = {"source_speaker_ids": ["S2"], "target_speaker_id": "S1"}
+        response = api.post(f"{transcript}/speakers/merge", json=body)
+    elif edit == "segment":
+        response = api.patch(f"{transcript}/segments/{segment['id']}", json={"speaker_id": "S2"})
+    else:
+        body = {"base_revision": read["revision"], "at_word": 1, "second_speaker_id": "S2"}
+        response = api.post(f"{transcript}/segments/{segment['id']}/split", json=body)
+    assert response.status_code == 200, response.text
+
+
+def _only_suggested(api: Api, recording: dict[str, Any], url: str) -> None:
+    """The track linked and labelled no speaker, and left its names as suggestions."""
+    for speaker in _speakers(api, recording)[:2]:
+        assert speaker["person"] is None
+        assert speaker["label"] in {"Locutor 1", "Locutor 2", "Speaker 1", "Speaker 2"}
+    report = api.get(url).json()["speakers"]
+    assert [(s["name"], s["outcome"]) for s in report] == [("Alex Example", "suggested"), ("Sam Sample", "suggested")]
+
+
+def _two_known_people(api: Api, services: Services) -> tuple[list[dict[str, Any]], str]:
+    """Captions of two people in the directory, and the id of a third one."""
+    turns = _captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+    api.post("/api/v1/people", json={"name": "Alex Example"})
+    api.post("/api/v1/people", json={"name": "Sam Sample"})
+    return turns, api.post("/api/v1/people", json={"name": "Other Person"}).json()["id"]
+
+
+@pytest.mark.parametrize("edit", ["rename", "unlink", "merge", "segment", "split"])
+def test_after_a_person_edits_the_speakers_a_track_only_suggests(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, edit: str
+):
+    api = as_user(make_user())
+    turns, other = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    _edit_speakers(api, recording, edit, other)
+    _retranscribe(api, services, recording)
+    url = _send(api, turns)
+    _only_suggested(api, recording, url)
+    _retranscribe(api, services, recording)  # the mark outlives every transcription
+    _only_suggested(api, recording, url)
+
+
+def test_after_a_person_links_a_speaker_the_track_names_no_other(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
     api = as_user(make_user())
-    turns = _captions(api, services, {"S1": "Alex Example"})
-    api.post("/api/v1/people", json={"name": "Alex Example"})
+    turns, other = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    _edit_speakers(api, recording, "link", other)
+    _retranscribe(api, services, recording)
+    url = _send(api, turns)
+    first, second = _speakers(api, recording)[:2]
+    assert (first["person"]["id"], second["person"]) == (other, None)  # the link is kept by the retranscription
+    assert [(s["speaker_id"], s["outcome"]) for s in api.get(url).json()["speakers"]] == [("S2", "suggested")]
+
+
+def test_deleting_a_person_who_spoke_is_an_edit(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns = _captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+    alex = api.post("/api/v1/people", json={"name": "Alex Example"}).json()
     recording = _transcribed(api, services)
     url = _send(api, turns)
-    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
-    assert _speakers(api, recording)[0]["person"] is not None
-    assert api.patch(speaker, json={"person_id": None}).status_code == 200
-    for _ in range(2):
-        assert api.post(f"/api/v1/recordings/{recording['id']}/retranscribe").status_code == 202
+    assert _speakers(api, recording)[0]["person"]["id"] == alex["id"]
+    assert api.delete(f"/api/v1/people/{alex['id']}").status_code == 204
+    api.post("/api/v1/people", json={"name": "Sam Sample"})  # a name the track could now link
+    _retranscribe(api, services, recording)
+    _only_suggested(api, recording, url)
+
+
+def test_a_track_that_arrives_after_the_edit_only_suggests(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns, other = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    _edit_speakers(api, recording, "rename", other)
+    url = _send(api, turns)
+    first, second = _speakers(api, recording)[:2]
+    assert (first["label"], first["person"], second["person"]) == ("The guest", None, None)
+    assert [(s["speaker_id"], s["outcome"]) for s in api.get(url).json()["speakers"]] == [("S2", "suggested")]
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_the_parts_of_a_split_recording_keep_the_edit(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, *, edited: bool
+):
+    """Without an edit (the control) the track names the part's speakers on its own."""
+    api = as_user(make_user())
+    turns, other = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    if edited:
+        _edit_speakers(api, recording, "rename", other)
+    split = api.post(f"/api/v1/recordings/{recording['id']}/split", json={"at_ms": 60_000}).json()
+    run_cpu(services.settings)
+    for _ in range(2):  # one transcription of the account goes to the GPU queue at a time
         run_gpu(services.settings)
         run_cpu(services.settings)
-        assert _speakers(api, recording)[0]["person"] is None
-    assert [s["outcome"] for s in api.get(url).json()["speakers"]] == ["suggested"]
+    part_ids = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
+    url = _send(api, turns)
+    part_id = api.get(url).json()["recording_id"]
+    assert part_id in part_ids
+    part = api.get(f"/api/v1/recordings/{part_id}").json()
+    if edited:
+        _only_suggested(api, part, url)
+    else:
+        assert [s["person"]["name"] for s in _speakers(api, part)[:2]] == ["Alex Example", "Sam Sample"]
 
 
 def test_one_name_for_two_voices_or_two_people_is_only_suggested(
@@ -297,13 +407,6 @@ def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
     ]
     _sql(services, "UPDATE transcription_jobs SET state = 'succeeded' WHERE recording_id = :id", id=upload["id"])
     _sql(services, "UPDATE recordings SET status = 'transcribed' WHERE id = :id", id=upload["id"])
-    person = uuid4()
-    _sql(
-        services,
-        "UPDATE recordings SET unlinked_person_ids = ARRAY[CAST(:p AS uuid)] WHERE id = :id",
-        p=person,
-        id=upload["id"],
-    )
     split = api.post(f"/api/v1/recordings/{upload['id']}/split", json={"at_ms": 250_500}).json()
 
     async def cut() -> str:
@@ -317,13 +420,6 @@ def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
     parts = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
     assert [api.get(url).json()["recording_id"] for url in (first, second)] == parts
     assert [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts] == ["First call", "Second call"]
-    for part in parts:  # what the person undid holds on the parts too
-        _sql(
-            services,
-            "SELECT 1 / (unlinked_person_ids = ARRAY[CAST(:p AS uuid)])::int FROM recordings WHERE id = :id",
-            p=person,
-            id=part,
-        )
 
 
 def test_deleting_the_recording_or_the_account_deletes_the_track(

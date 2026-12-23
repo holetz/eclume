@@ -546,9 +546,14 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   spacing, to exactly one person, who is not already in the transcript, and that won one speaker
   only, links it with `auto_score` = that share, so it never feeds a voiceprint; any other is only
   `suggested` in the track's `speakers`. Two voices under one name (a meeting room) are never
-  merged. What the person wrote wins: once the person takes someone off a speaker (unlinks or
-  replaces them), the track never links that person in that recording again, only suggests them,
-  even after a retranscription (`recordings.unlinked_person_ids`). The linking happens before the `speakers` step asks whether someone is missing, and a
+  merged. The track never overrides what a person did: once a person edits who speaks in the
+  recording (renames, links, unlinks or replaces a speaker, merges speakers, moves a segment to
+  another one, splits a segment between speakers, or deletes a person who spoke there), every
+  track only suggests there, writing no person and no label. The mark is one per recording
+  (`recordings.speakers_edited`), outlives retranscriptions and goes to both parts of a split.
+  Automatic writes never set it, nor do text edits, renaming a person or declining a voice
+  suggestion. The accepted cost: in an edited recording the track suggests instead of naming, also
+  for speakers nobody touched. The linking happens before the `speakers` step asks whether someone is missing, and a
   track closed later releases a chain that was waiting.
 - **Title.** A title the person neither wrote nor accepted takes the track's, with origin `auto`
   (from the track sharing most with the recording); `fill_fields` then leaves it, and the agenda

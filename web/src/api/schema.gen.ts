@@ -3760,7 +3760,7 @@ export interface components {
             speaker_id: string;
             name: string;
             /**
-             * @description `linked`: the speaker was linked to the only person with that name; `suggested`: nothing was changed.
+             * @description `linked`: the speaker was linked to the only person with that name; `suggested`: nothing was changed. In a recording where a person edited who speaks, it is always `suggested`.
              * @enum {string}
              */
             outcome: "linked" | "suggested";

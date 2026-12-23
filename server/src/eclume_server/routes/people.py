@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, exists, insert, tuple_, update
+from sqlalchemy import delete, exists, insert, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from eclume_server.auth import Principal, requires
@@ -30,7 +30,7 @@ from eclume_server.people import (
 )
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.routes.auth import check_email
-from eclume_server.transcripts import load_speakers, summary_json, transcript_select
+from eclume_server.transcripts import load_speakers, mark_speakers_edited, summary_json, transcript_select
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -165,6 +165,9 @@ async def delete_person(person_id: UUID, principal: Writer, ctx: Ctx) -> Respons
     async with user_tx(ctx.engine, principal.user_id) as conn:
         # The FK's `SET NULL (person_id)` leaves `auto_score`, which `speakers_auto_score_check` ties to a
         # person: clear it first (the touch trigger still reads the links, which stay until the delete).
+        # Taking the person off their speakers is a person's edit of who speaks there.
+        spoke_in = select(t.speakers.c.transcript_id).where(t.speakers.c.person_id == person_id)
+        await mark_speakers_edited(conn, t.transcripts.c.id.in_(spoke_in))
         await conn.execute(update(t.speakers).where(t.speakers.c.person_id == person_id).values(auto_score=None))
         result = await conn.execute(delete(t.people).where(t.people.c.id == person_id))
     if result.rowcount == 0:
