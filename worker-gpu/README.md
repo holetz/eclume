@@ -5,11 +5,12 @@ queue, one at a time. It downloads the audio from S3, runs the engine (`whisperx
 default) and writes `transcript.raw.json` and `speaker_embeddings.json`. Then it enqueues
 `ingest_transcript`, or `transcription_failed` on failure, on `eclume:default`; when the server
 has written the `eclume:cancel:{id}:{revisão}` key, it stops at the next checkpoint, with no
-callback. The contract is in
+callback. While a game holds the host's GPU, it takes no job and gives the running one back to the
+queue. The contract is in
 [docs/standards/api/jobs-transcricao.md](../docs/standards/api/jobs-transcricao.md).
 
 ```bash
-arq eclume_worker.worker.WorkerSettings                        # inside the image
+python -m eclume_worker                                        # inside the image
 python -m eclume_worker.bench /bench/audio.ogg --no-diarize    # benchmark of one engine
 python -m eclume_worker.noisyset build --recipe tests/fixtures/noisy-set/recipe.json --out /data/noisy-set
 python -m eclume_worker.bench --set /data/noisy-set --settings a.json --settings b.json   # A/B on the noisy set

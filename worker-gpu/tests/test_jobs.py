@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import signal
 import threading
 import time
 from dataclasses import dataclass, field
@@ -13,13 +14,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from arq.worker import Retry
 from jsonschema import Draft202012Validator, FormatChecker
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from eclume_engines import EngineError, EngineOptions, EngineResult, Segment, Turn, Word, logs
 from eclume_worker import jobs
 from eclume_worker.config import WorkerConfig
+from eclume_worker.hold import HOLD_KEY, RETURNING_KEY, Hold
 from eclume_worker.jobs import EngineRegistry, parse_revision, transcribe
 from eclume_worker.preprocess import PreprocessError, PreprocessResult
+from eclume_worker.progress import ProgressReporter
 
 SCHEMA = json.loads((Path(__file__).parents[2] / "contracts" / "transcript.schema.json").read_text())
 RECORDING = "01928f3a-1c00-7a00-8000-000000000401"
@@ -112,6 +117,13 @@ class FakeRedis:
         self.history: list[tuple[str, int]] = []
         self.jobs: list[tuple[str, tuple, dict]] = []
         self.keys: set[str] = set()
+        self.marked: list[tuple[str, str]] = []
+
+    async def sadd(self, key: str, member: str) -> None:
+        self.marked.append((key, member))
+
+    async def pexpire(self, _key: str, _ms: int, *, gt: bool) -> None:
+        assert gt
 
     async def exists(self, key: str) -> int:
         return int(key in self.keys)
@@ -609,6 +621,271 @@ def test_a_failure_to_send_the_message_of_a_stop_does_not_hide_the_stop(tmp_path
     ctx["redis"].enqueue_job = broken
     with pytest.raises(asyncio.CancelledError):
         run_job(ctx)
+
+
+class HeldEngine(FakeEngine):
+    """Long ASR during which a game opens: on the first batch, what the hold loop does to the job."""
+
+    def __init__(
+        self, name: str, hold: Hold, redis: FakeRedis, *, cancelled: bool, wrapped: bool, **kwargs: Any
+    ) -> None:
+        super().__init__(name, **kwargs)
+        self.wrapped = wrapped
+        self.hold = hold
+        self.redis = redis
+        self.cancelled = cancelled
+        self.batches = 0
+
+    def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any) -> EngineResult:
+        if self.cancelled:
+            self.redis.keys.add(CANCEL)
+        self.hold.job.held = True
+        self.hold.job.stop.set()
+        for batch in range(500):
+            self.batches += 1
+            try:
+                progress("asr", batch / 5)
+            except jobs.JobCancelledError as exc:
+                if self.wrapped:
+                    msg = "engine"
+                    raise EngineError(msg, "interrupted") from exc
+                raise
+        return super().transcribe(audio_path, options, progress)
+
+
+class GameThenOom(FakeEngine):
+    """A game opens during the ASR and takes the VRAM."""
+
+    SAID = "no memory for the segment 'the patient said'"
+
+    def __init__(self, name: str, redis: FakeRedis) -> None:
+        super().__init__(name, error=EngineError("out_of_memory", self.SAID))
+        self.error.__cause__ = RuntimeError(self.SAID)
+        self.redis = redis
+
+    def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any) -> EngineResult:
+        self.redis.keys.add(HOLD_KEY)
+        return super().transcribe(audio_path, options, progress)
+
+
+@pytest.fixture
+def given_back(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, int]]:
+    """The jobs given back to the queue; the transaction itself is in `test_hold.py`."""
+    calls: list[tuple[str, str, int]] = []
+
+    async def give_back(_redis: FakeRedis, job_id: str, recording_id: str, revision: int) -> None:
+        calls.append((job_id, recording_id, revision))
+
+    monkeypatch.setattr(jobs, "give_back", give_back)
+    return calls
+
+
+def held_ctx(tmp_path: Path, *, cancelled: bool = False, wrapped: bool = False) -> tuple[dict, list[HeldEngine]]:
+    ctx = make_ctx(tmp_path) | {"cancel_poll_s": 60}
+    ctx["hold"] = Hold(ctx["redis"])
+    engines: list[HeldEngine] = []
+
+    def factory(name: str, **kwargs: Any) -> HeldEngine:
+        engines.append(HeldEngine(name, ctx["hold"], ctx["redis"], cancelled=cancelled, wrapped=wrapped, **kwargs))
+        return engines[0]
+
+    ctx["engines"] = EngineRegistry(ctx["config"], factory=factory, hf_token=lambda: None)
+    return ctx, engines
+
+
+def test_a_game_gives_the_job_back_to_the_queue_and_tells_the_server_nothing(tmp_path: Path, given_back: list):
+    ctx, engines = held_ctx(tmp_path)
+    with pytest.raises(Retry) as retry:
+        run_job(ctx)
+    # No delay: the score in the queue, and with it the place, stays the one of the enqueueing.
+    assert retry.value.defer_score is None
+    assert engines[0].batches == 1
+    assert given_back == [(f"transcribe:{RECORDING}:3", RECORDING, 3)]
+    # Neither failed nor cancelled.
+    assert ctx["redis"].jobs == []
+    assert not [entry for entry in (tmp_path / "work").iterdir() if entry.is_dir()]
+    assert (ctx["engines"].busy, ctx["hold"].job) == (False, None)
+
+
+def test_the_cancellation_of_the_owner_wins_over_the_game(tmp_path: Path, given_back: list):
+    ctx, _ = held_ctx(tmp_path, cancelled=True)
+    unmarked: list[tuple[str, str]] = []
+
+    async def srem(key: str, member: str) -> None:
+        unmarked.append((key, member))
+
+    ctx["redis"].srem = srem
+    assert run_job(ctx) == {"status": "cancelled"}
+    assert given_back == []
+    assert unmarked == [(RETURNING_KEY, f"transcribe:{RECORDING}:3")]
+    assert ctx["redis"].jobs == [CANCELLED_MESSAGE]
+
+
+def test_a_failure_while_a_game_runs_goes_back_to_the_queue(tmp_path: Path, given_back: list):
+    """The game takes the VRAM before the worker sees the hold: the job did nothing wrong."""
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
+    with pytest.raises(Retry):
+        run_job(ctx)
+    assert given_back == [(f"transcribe:{RECORDING}:3", RECORDING, 3)]
+    assert ctx["redis"].jobs == []
+
+
+def test_a_failure_that_goes_back_to_the_queue_says_what_it_was_and_not_what_was_said(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture
+):
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert len(given_back) == 1
+    [failure] = [record for record in caplog.records if record.levelname == "WARNING"]
+    message = failure.getMessage()
+    assert RECORDING in message
+    assert "failed at asr" in message
+    assert "JobFailedError(out_of_memory) from EngineError(out_of_memory) from RuntimeError" in message
+    # The message of an exception may quote the recording or a path of it.
+    assert GameThenOom.SAID not in caplog.text
+    assert failure.exc_info is None
+
+
+@pytest.mark.parametrize("call", ["the look at the hold", "the return to the queue", "the note of the running job"])
+def test_a_redis_that_fails_while_the_job_is_failing_does_not_bring_its_message_to_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, call: str
+):
+    """An error logged while another one is handled takes that one along, message included."""
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = hold = Hold(ctx["redis"])
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
+    monkeypatch.setattr(jobs, "RETURN_RETRY_S", 0)
+    failures = [RedisConnectionError("redis is restarting")]
+    exists, hdel = ctx["redis"].exists, ctx["redis"].hdel
+
+    async def give_back(*_args: Any) -> None:
+        if call == "the return to the queue" and failures:
+            raise failures.pop()
+
+    async def failing_exists(key: str) -> int:
+        # The one before the job began went well; the hold loop had seen the game since.
+        if call == "the look at the hold" and HOLD_KEY in ctx["redis"].keys and key == HOLD_KEY and failures:
+            hold.active = True
+            raise failures.pop()
+        return await exists(key)
+
+    async def failing_hdel(key: str, field: str) -> int:
+        if call == "the note of the running job" and failures:
+            raise failures.pop()
+        return await hdel(key, field)
+
+    monkeypatch.setattr(jobs, "give_back", give_back)
+    ctx["redis"].exists, ctx["redis"].hdel = failing_exists, failing_hdel
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert failures == []
+    assert "ConnectionError" in caplog.text
+    assert GameThenOom.SAID not in caplog.text
+
+
+@pytest.mark.parametrize("loop", ["its own cause", "two that cause each other"])
+def test_a_failure_whose_causes_go_round_is_told_once(loop: str, caplog: pytest.LogCaptureFixture):
+    """Followed to the end, it would hang the worker and fill its memory."""
+    failure = RuntimeError("first")
+    failure.__cause__ = failure
+    kinds = "RuntimeError"
+    if loop != "its own cause":
+        failure.__cause__ = other = ValueError("second")
+        other.__cause__ = failure
+        kinds = "RuntimeError from ValueError"
+
+    def too_long(*_args: Any) -> None:
+        pytest.fail("the causes were followed for ever")
+
+    before = signal.signal(signal.SIGALRM, too_long)
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+    try:
+        jobs._note_failure(ProgressReporter(None, RECORDING, 1), failure)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert caplog.messages == [f"recording {RECORDING}: failed at None during a game: {kinds}"]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_job_stopped_for_a_game_did_not_fail(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture, *, wrapped: bool
+):
+    ctx, engines = held_ctx(tmp_path, wrapped=wrapped)
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert (len(given_back), engines[0].batches) == (1, 1)
+    assert "back in the queue at asr" in caplog.text
+    assert not [record for record in caplog.records if record.levelname != "INFO"]
+
+
+def test_a_job_picked_in_the_instant_a_game_opens_does_nothing(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture
+):
+    """The pick goes by what the worker last read of the lease: the job reads it again before it starts."""
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["redis"].keys.add(HOLD_KEY)
+    downloads: list[str] = []
+    ctx["store"].download = lambda key, _dest: downloads.append(key)
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert "back in the queue at the start" in caplog.text
+    assert downloads == []
+    # Marked before anything else: a kill from here on leaves it to the next process.
+    assert ctx["redis"].marked == [(RETURNING_KEY, f"transcribe:{RECORDING}:3")]
+    assert given_back == [(f"transcribe:{RECORDING}:3", RECORDING, 3)]
+    assert ctx["redis"].jobs == []
+
+
+def test_a_job_picked_in_the_instant_a_game_opens_and_cancelled_ends(tmp_path: Path, given_back: list):
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["redis"].keys |= {HOLD_KEY, CANCEL}
+    assert run_job(ctx) == {"status": "cancelled"}
+    assert given_back == []
+
+
+def test_the_return_waits_for_a_redis_that_is_restarting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ctx, _ = held_ctx(tmp_path)
+    monkeypatch.setattr(jobs, "RETURN_RETRY_S", 0)
+    outcomes = [RedisConnectionError(), RedisConnectionError(), None]
+
+    async def give_back(*_args: Any) -> None:
+        if (outcome := outcomes.pop(0)) is not None:
+            raise outcome
+
+    monkeypatch.setattr(jobs, "give_back", give_back)
+    with pytest.raises(Retry):
+        run_job(ctx)
+    assert outcomes == []
+
+
+def test_a_job_past_its_last_checkpoint_hands_its_result_over(tmp_path: Path):
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = hold = Hold(ctx["redis"])
+    seen: list[tuple[int, bool]] = []
+    hset = ctx["redis"].hset
+
+    async def spy(key: str, mapping: dict) -> None:
+        if hold.job is not None and "pct" in mapping:
+            seen.append((mapping["pct"], hold.job.closing))
+        await hset(key, mapping)
+
+    ctx["redis"].hset = spy
+    assert run_job(ctx)["status"] == "done"
+    assert [pct for pct, closing in seen if closing] == [100]
 
 
 def test_engine_failure_carries_the_code(tmp_path: Path):

@@ -4,7 +4,7 @@ title: Server core — persistence, isolation, authentication, upload, people an
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
 resource: server/**, engines/src/eclume_engines/registro.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
 source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150
@@ -174,13 +174,14 @@ change, because the Redis DSN and the S3 keys come from the env (`ECLUME_REDIS_U
 | Redis `default` | nobody | disabled (`user default off`) |
 | Redis `eclume-server` | server, CPU and agent workers | all keys, all commands except `@dangerous` (`INFO`, which arq reads at startup, comes back) |
 | Redis `eclume-gpu` | GPU worker | only `arq:*`, `eclume:gpu*`, `eclume:default`, `eclume:progress:*` and, read-only, `eclume:cancel:*`; no `@dangerous` or `@admin`; pub/sub (`subscribe`, `unsubscribe`, `publish`) only on the channels `eclume:gpu:dictation*` ([dictation.md](../api/dictation.md)) |
+| Redis `eclume-hold` | the host's game watcher (`deploy/game-hold.py`), through `docker exec` in the Redis container | only `SET`, `GET` and `DEL` on the key `eclume:gpu:hold`, no channel ([the hold](../api/jobs-transcricao.md#the-game-hold)). No service connects with it: its password exists only in the Redis container |
 
 - The Redis ACL and `redis.conf` (`maxmemory`, the pub/sub buffer that holds unread dictation clips) are a
   `configs.content` interpolated from the production compose (the Caddyfile pattern). `minio-init` (root) creates the bucket, the users and the policies on every deploy,
   idempotently: `user add` on an existing user only swaps the password for the env's, and the policy is
   recreated on top, without deleting the user.
 - The passwords (`ECLUME_MINIO_SERVER_PASSWORD`, `ECLUME_MINIO_GPU_PASSWORD`,
-  `ECLUME_REDIS_SERVER_PASSWORD`, `ECLUME_REDIS_GPU_PASSWORD`) are hex, because they go into the URL;
+  `ECLUME_REDIS_SERVER_PASSWORD`, `ECLUME_REDIS_GPU_PASSWORD`, `ECLUME_REDIS_HOLD_PASSWORD`) are hex, because they go into the URL;
   `deploy.sh` generates the missing ones.
 - The dev, test, e2e and GPU composes stay without a Redis password and with the MinIO root.
 - `deploy/test_compose_prod.py` fails if the root credential shows up in an application service, if a

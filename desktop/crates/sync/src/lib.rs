@@ -16,8 +16,8 @@ pub use devices::{device_name, parse_pair_url, platform, Devices, PairUrl};
 pub use outcome::{outcome_of, Ended, Outcome, Watermark};
 pub use pat::{PatSource, PatStore};
 pub use protocol::{
-    Client, LibrarySummary, MissingScope, ProcessorStatus, QueueWait, RetryPolicy, Uploaded,
-    PAT_PREFIX,
+    Client, HostInUse, LibrarySummary, MissingScope, ProcessorHold, ProcessorStatus, QueueWait,
+    RetryPolicy, Uploaded, PAT_PREFIX,
 };
 pub use transport::{HttpRequest, HttpResponse, Transport, TrustMode, UreqTransport};
 pub use uploader::{HttpUploader, UploaderConfig};

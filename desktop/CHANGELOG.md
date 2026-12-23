@@ -8,6 +8,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Adicionado
+
+- When a game is using the machine that transcribes, a waiting recording says so and when the queue
+  resumes, and a refused dictation says why, in the app and in OpenCode; the app keeps the dictation for
+  10 minutes so you can send it again. It needs a server with contract 2.41.0. After the update, OpenCode
+  asks you to approve the plugin again (spec 775).
+
 ## [0.12.0] - 2026-12-23
 
 ### Alterado

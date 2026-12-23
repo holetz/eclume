@@ -91,6 +91,9 @@ pub fn api_error(what: &str, response: &HttpResponse) -> anyhow::Error {
     if response.status == 409 && code == " (upload_expired)" {
         return anyhow::Error::new(UploadExpired(message));
     }
+    if response.status == 503 && code == " (host_in_use)" {
+        return anyhow::Error::new(HostInUse::new(message));
+    }
     anyhow!(message)
 }
 
@@ -130,6 +133,29 @@ impl std::fmt::Display for MissingScope {
 }
 
 impl std::error::Error for MissingScope {}
+
+/// The server refused a dictation because a game holds the machine that transcribes (503
+/// `host_in_use`, contract 2.41.0). The app says so in its own words, in the person's language.
+#[derive(Debug)]
+pub struct HostInUse {
+    message: String,
+}
+
+impl HostInUse {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for HostInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HostInUse {}
 
 /// An eclume API client, with the account or device credential.
 pub struct Client {
@@ -732,6 +758,16 @@ pub struct ProcessorStatus {
     pub online: bool,
     #[serde(default)]
     pub offline_since: Option<String>,
+    #[serde(default)]
+    pub hold: Option<ProcessorHold>,
+}
+
+/// A game holds the machine that transcribes (`ProcessorHold`, contract 2.41.0): the queue waits.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProcessorHold {
+    /// When the queue resumes; `None` while the game runs.
+    #[serde(default)]
+    pub resumes_at: Option<String>,
 }
 
 /// The part of `Recording` read by the queue wait.
@@ -1243,6 +1279,73 @@ mod tests {
             .unwrap_err()
             .downcast_ref::<MissingScope>()
             .is_none());
+    }
+
+    #[test]
+    fn queue_wait_carries_the_hold_of_a_game_to_the_window() {
+        let waiting = |hold: serde_json::Value| {
+            json(
+                200,
+                serde_json::json!({"id": "r", "job": {"state": "queued", "queue": {
+                    "reason": "processor_queue", "ahead": 1,
+                    "processor": {"online": true, "offline_since": null, "hold": hold}
+                }}}),
+            )
+        };
+        let script = Script::default()
+            .expect(
+                "GET /api/v1/recordings/r1",
+                waiting(serde_json::json!({
+                    "since": "2026-12-23T20:10:00Z", "resumes_at": null, "source": "game"
+                })),
+            )
+            .expect(
+                "GET /api/v1/recordings/r2",
+                waiting(serde_json::json!({
+                    "since": null, "resumes_at": "2026-12-23T23:05:00Z", "source": "manual"
+                })),
+            );
+        let (client, _, _) = make_client(script);
+        let hold = |id: &str| {
+            let wait = client.queue_wait(id).unwrap().unwrap();
+            serde_json::to_value(wait).unwrap()["processor"]["hold"].clone()
+        };
+        assert_eq!(hold("r1"), serde_json::json!({"resumes_at": null}));
+        assert_eq!(
+            hold("r2"),
+            serde_json::json!({"resumes_at": "2026-12-23T23:05:00Z"})
+        );
+    }
+
+    #[test]
+    fn a_dictation_refused_by_a_game_is_a_distinct_error() {
+        let problem = |code: &str| {
+            json(
+                503,
+                serde_json::json!({"title": "Unavailable", "detail": "Try again later.", "code": code}),
+            )
+        };
+        let script = Script::default()
+            .expect(
+                "POST /api/v1/dictation/transcriptions",
+                problem("host_in_use"),
+            )
+            .expect(
+                "POST /api/v1/dictation/transcriptions",
+                problem("dictation_unavailable"),
+            );
+        let (mut client, _, _) = make_client(script);
+        client.retry.retries = 0;
+        let refused = client
+            .dictate(b"RIFF".to_vec(), "audio/wav", None)
+            .unwrap_err();
+        assert!(refused.downcast_ref::<HostInUse>().is_some());
+        // The headless mode reads the code from the message.
+        assert!(format!("{refused:#}").contains("503 (host_in_use)"));
+        let unavailable = client
+            .dictate(b"RIFF".to_vec(), "audio/wav", None)
+            .unwrap_err();
+        assert!(unavailable.downcast_ref::<HostInUse>().is_none());
     }
 
     #[test]

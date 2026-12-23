@@ -199,7 +199,7 @@ async def _health_report() -> dict[str, Any]:
     from eclume_server.db import tables as t  # noqa: PLC0415
     from eclume_server.db.session import make_engine, system_tx  # noqa: PLC0415
     from eclume_server.health import admin_health  # noqa: PLC0415
-    from eclume_server.queue import Queue  # noqa: PLC0415
+    from eclume_server.queue import GPU_HOLD_LAST_SEEN_KEY, Queue  # noqa: PLC0415
     from eclume_server.storage import Storage  # noqa: PLC0415
 
     settings = get_settings()
@@ -208,6 +208,7 @@ async def _health_report() -> dict[str, Any]:
     try:
         ctx = AppContext(settings=settings, engine=engine, storage=Storage(settings), queue=queue)
         health = await admin_health(ctx)
+        held_until = await queue.pool.get(GPU_HOLD_LAST_SEEN_KEY)
         async with system_tx(engine) as conn:
             # The wait on the GPU queue starts at the dispatch: time a job was held in the database does not count.
             dispatched = dict(
@@ -235,8 +236,12 @@ async def _health_report() -> dict[str, Any]:
     ]
     now = datetime.now(UTC)
     stale = now - STALE_QUEUED
+    # The wait counts from the end of the last game: the queue did not run during it, and nothing was wrong.
+    game_over = "hold" not in health and (held_until is None or datetime.fromisoformat(held_until.decode()) < stale)
     queued_too_long = [
-        job for job in health["running_jobs"] if job["state"] == "queued" and dispatched[UUID(job["job_id"])] < stale
+        job
+        for job in health["running_jobs"]
+        if game_over and job["state"] == "queued" and dispatched[UUID(job["job_id"])] < stale
     ]
     return {
         "checked_at": health["checked_at"],

@@ -232,7 +232,7 @@ interface QueueWait {
   account_ahead?: number | null
   estimated_start_at?: string | null
   resumes_at?: string | null
-  processor?: { online: boolean; offline_since?: string | null }
+  processor?: { online: boolean; offline_since?: string | null; hold?: { resumes_at: string | null } | null }
 }
 
 /** An instant's time: "14:02" on the same day, "02/10 às 14:02" on another. */
@@ -257,11 +257,17 @@ function etaLabel(iso: string, now: Date): string {
 /**
  * The wait of a recording in the transcription queue (`Job.queue`), the same rule as the desktop's
  * and the phone's (`fraseDaEspera` in lib/vocabulario.js); `null` with no wait. The start forecast is
- * always labeled as an estimate.
+ * always labeled as an estimate. A game on the machine that transcribes comes before the processor being
+ * down, because it restarts when the hold begins.
  */
 export function waitingPhrase(queue: QueueWait | null | undefined, now = new Date()): string | null {
   if (!queue) return null
   const processor = queue.processor
+  if (processor?.hold) {
+    return processor.hold.resumes_at
+      ? i18n.t('shared:queue.heldUntil', { time: instantLabel(processor.hold.resumes_at, now) })
+      : i18n.t('shared:queue.held')
+  }
   if (processor && !processor.online) {
     return processor.offline_since
       ? i18n.t('shared:queue.offlineSince', { time: instantLabel(processor.offline_since, now) })

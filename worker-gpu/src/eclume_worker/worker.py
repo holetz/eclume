@@ -3,8 +3,11 @@
 Dictations arrive beside the queue (`dictation.py`), so they do not wait for the running job.
 
 ```bash
-arq eclume_worker.worker.WorkerSettings
+python -m eclume_worker
 ```
+
+The `arq` command would start the same worker without the pause of `GpuWorker`: during a hold, it would
+pick again the job it has just given back.
 
 Importing this module loads neither torch nor WhisperX: the engine imports them on the first job.
 """
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import signal
@@ -21,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from arq.connections import RedisSettings
-from arq.worker import func
+from arq.worker import Worker, func
 
 from eclume_engines.logs import configure_logs
 from eclume_engines.queue_codec import deserialize
@@ -29,6 +33,7 @@ from eclume_engines.vram import VramMonitor
 from eclume_worker.config import GPU_QUEUE, WorkerConfig
 from eclume_worker.dictation import serve_dictations
 from eclume_worker.health import GpuDeviceProbe, clear_restarting, heartbeat_loop, mark_restarting, withdraw
+from eclume_worker.hold import STOP_WAIT_S, Enforcer, Hold, hold_loop
 from eclume_worker.jobs import EngineRegistry, send_cancelled, transcribe
 from eclume_worker.running import reap_loop
 from eclume_worker.storage import ArtifactStore
@@ -60,6 +65,17 @@ def _rss_mb() -> float:
 def _terminate_process() -> None:
     """Ask for a clean shutdown: SIGTERM is the deploy path (it drains and withdraws the heartbeat)."""
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+async def _end_now(redis: Any) -> None:  # noqa: ANN401 — ArqRedis
+    """End a process whose engine did not reach a checkpoint: nothing else gives the card back in time.
+
+    Its job is marked in Redis, and the process the container starts next gives it back.
+    """
+    logger.warning("the engine did not stop within %.0f s; ending the process to free the card", STOP_WAIT_S)
+    await mark_restarting(redis)
+    await withdraw(redis)
+    os._exit(0)
 
 
 async def idle_unloader(
@@ -101,11 +117,24 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["config"] = CONFIG
     ctx["store"] = ArtifactStore.from_config(CONFIG)
     ctx["engines"] = registry = EngineRegistry(CONFIG)
+    # Before the first job is picked: a worker that starts under a game takes none.
+    ctx["hold"] = hold = Hold(ctx["redis"])
+    await hold.recover()
+    if await hold.refresh():
+        logger.info("a game holds the GPU; the queue waits")
 
     def recycle() -> None:
         ctx["recycling"] = True
         _terminate_process()
 
+    enforcer = Enforcer(
+        hold,
+        registry,
+        recycle=CONFIG.recycle_on_idle,
+        terminate=recycle,
+        end=functools.partial(_end_now, ctx["redis"]),
+    )
+    ctx["hold_task"] = asyncio.create_task(hold_loop(enforcer))
     ctx["idle_task"] = asyncio.create_task(
         idle_unloader(registry, CONFIG.model_idle_seconds, recycle=CONFIG.recycle_on_idle, terminate=recycle)
     )
@@ -132,7 +161,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
         ctx["dictation_stop"].set()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ctx["dictation_task"], DICTATION_DRAIN_S)
-    for name in ("idle_task", "heartbeat_task", "reap_task"):
+    for name in ("hold_task", "idle_task", "heartbeat_task", "reap_task"):
         task = ctx.get(name)
         if task is not None:
             task.cancel()
@@ -146,8 +175,23 @@ async def shutdown(ctx: dict[str, Any]) -> None:
         await asyncio.to_thread(registry.unload)
 
 
+class GpuWorker(Worker):
+    """arq's worker that picks no job while a game holds the GPU; arq itself cannot pause a queue."""
+
+    async def start_jobs(self, job_ids: list[bytes]) -> None:
+        """Start the jobs, unless the queue has to wait."""
+        hold: Hold = self.ctx["hold"]
+        if not hold.picks:
+            return
+        hold.picking = True
+        try:
+            await super().start_jobs(job_ids)
+        finally:
+            hold.picking = False
+
+
 class WorkerSettings:
-    """Configuration read by the arq CLI."""
+    """Configuration of the worker, read by `python -m eclume_worker` and by the tests."""
 
     functions = (func(transcribe, name="transcribe", max_tries=1, timeout=CONFIG.job_timeout_seconds),)
     queue_name = GPU_QUEUE

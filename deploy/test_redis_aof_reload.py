@@ -39,6 +39,7 @@ VARIABLES = {
     "${ECLUME_REDIS_MAXMEMORY:-160mb}": "160mb",
     "${ECLUME_REDIS_SERVER_PASSWORD}": PASSWORD,
     "${ECLUME_REDIS_GPU_PASSWORD}": "eclume-gpu-test",
+    "${ECLUME_REDIS_HOLD_PASSWORD}": "eclume-hold-test",
 }
 TIMEOUT = 120  # seconds: pulling the pinned image on a cold machine
 
@@ -173,6 +174,37 @@ def test_the_acl_covers_the_warm_up_and_the_restart(redis: tuple[str, str]) -> N
     assert _as_server(name, cli, server).split() == ["1", warm_up, "0", "0", "OK"]
     assert _cli(name, cli, *gpu, "GETDEL", pending).strip() == "options"
     assert _cli(name, cli, *gpu, "DEL", restarting).strip() == "1"
+
+
+def test_the_hold_of_a_game_outlives_a_restart_and_its_user_reaches_nothing_else(redis: tuple[str, str]) -> None:
+    """The watcher's user writes the lease the GPU worker reads, and Redis brings it back with its expiry."""
+    name, cli = redis
+    _wait_ready(name, cli)
+    hold = ("--no-auth-warning", "--user", "eclume-hold", "--pass", VARIABLES["${ECLUME_REDIS_HOLD_PASSWORD}"])
+    gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
+    key = "eclume:gpu:hold"
+    assert _cli(name, cli, *hold, "SET", key, "{}", "EX", "90").strip() == "OK"
+    for refused in (
+        ("GET", "eclume:gpu:health"),
+        ("SET", "eclume:gpu:hold:last_seen", "1"),
+        ("DEL", "eclume:gpu"),
+        ("EXPIRE", key, "9999"),
+        ("KEYS", "*"),
+        ("PUBLISH", "eclume:gpu:dictation", "x"),
+        ("CONFIG", "GET", "requirepass"),
+    ):
+        assert "NOPERM" in _cli(name, cli, *hold, *refused), refused
+
+    # What the GPU worker does with it: reads the lease, marks and returns a job, keeps the queue alive.
+    returning = "MULTI\nDEL arq:retry:j arq:in-progress:j eclume:progress:r\nHDEL eclume:gpu:running r:1\n"
+    returning += "SREM eclume:gpu:returning j\nPEXPIRE arq:job:j 86400000 GT\nEXEC\n"
+    marked = f"EXISTS {key}\nSADD eclume:gpu:returning j\nSMEMBERS eclume:gpu:returning\nZSCORE eclume:gpu j\n"
+    assert "NOPERM" not in _cli(name, cli, *gpu, stdin=marked + returning + "ZRANGE eclume:gpu 0 -1\n")
+
+    assert _docker("restart", name).returncode == 0
+    _wait_ready(name, cli)
+    assert int(_as_server(name, cli, f"TTL {key}\n")) in range(1, 91)
+    assert _cli(name, cli, *hold, "DEL", key).strip() == "1"
 
 
 def test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk(

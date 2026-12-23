@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.40.0
+  version: 2.41.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -24,19 +24,19 @@ info:
     \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
     \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
     \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
-    \  labelled as an estimate and whether the processor is up.\n- **Dictation** (since 2.32.0): `/dictation/*`\
-    \ turns a short clip into text synchronously and\n  rewrites it with the user's templates; nothing\
-    \ becomes a recording and neither the audio nor\n  the text is stored. Since 2.40.0, `/dictation/warm-up`\
-    \ loads the model while the person speaks.\n- Each user has their own isolated account; there is no\
-    \ organization. The admin panel uses\n  its own account and session (`adminSessionCookie`), which\
-    \ only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The client ignores properties it does\
-    \ not know and tolerates\n  new enum values in responses. 2.0.0 is the only break under `/api/v1`\
-    \ (end of the\n  organization); the next incompatible change becomes `/api/v2`.\n- **MCP server at\
-    \ `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n  HTTP Model Context\
-    \ Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…` (personal or device\
-    \ PAT); each tool requires the scopes of\n  the equivalent operation of this API, and a scope refusal\
-    \ comes back as a tool error that\n  names the scope. Without a valid credential, 401 `unauthorized`.\
-    \ Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
+    \  labelled as an estimate and whether the processor is up. Since 2.41.0, also whether a game\n  holds\
+    \ the processor (`processor.hold`).\n- **Dictation** (since 2.32.0): `/dictation/*` turns a short\
+    \ clip into text synchronously and\n  rewrites it with the user's templates; nothing becomes a recording\
+    \ and neither the audio nor\n  the text is stored. Since 2.40.0, `/dictation/warm-up` loads the model\
+    \ while the person speaks.\n- Each user has their own isolated account; there is no organization.\
+    \ The admin panel uses\n  its own account and session (`adminSessionCookie`), which only reach `/api/v1/admin/*`.\n\
+    - **Additive-only evolution.** The client ignores properties it does not know and tolerates\n  new\
+    \ enum values in responses. 2.0.0 is the only break under `/api/v1` (end of the\n  organization);\
+    \ the next incompatible change becomes `/api/v2`.\n- **MCP server at `/mcp`** (outside `/api/v1`,\
+    \ outside this document): stateless streamable\n  HTTP Model Context Protocol, with JSON responses.\
+    \ It accepts only\n  `Authorization: Bearer eclp_…` (personal or device PAT); each tool requires the\
+    \ scopes of\n  the equivalent operation of this API, and a scope refusal comes back as a tool error\
+    \ that\n  names the scope. Without a valid credential, 401 `unauthorized`. Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
   license:
     name: GNU General Public License v3.0 or later
     identifier: GPL-3.0-or-later
@@ -5044,7 +5044,9 @@ paths:
 
         Limits: the per-minute dictation number, counted apart from the dictations (429
 
-        `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. A model
+        `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. While a
+
+        game holds the processor, nothing is loaded and the state is `on_hold` (2.41.0). A model
 
         loaded here and not used by a dictation is unloaded within minutes, and an account whose last
 
@@ -5107,7 +5109,9 @@ paths:
 
         not open is 415 `unsupported_media_type`; a longer one, 422 `audio_too_long`; without a GPU
 
-        worker to answer, 503 `dictation_unavailable`.
+        worker to answer, 503 `dictation_unavailable`; while a game holds the processor, 503
+
+        `host_in_use` (2.41.0), at once.
 
         '
       security:
@@ -5155,7 +5159,8 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
-          description: 'No GPU worker answered in time (`code: dictation_unavailable`).'
+          description: 'No GPU worker answered in time (`code: dictation_unavailable`), or a game holds
+            the processor (`code: host_in_use`, 2.41.0).'
           content:
             application/problem+json:
               schema:
@@ -6339,12 +6344,14 @@ components:
         \ `rewrite_unavailable`, `rewrite_failed`,\n  `shortcut_taken` (2.32.0): dictation\n- `account_mismatch`\
         \ (2.39.0): a session request whose `X-Account-Id` is not the session's\n  account (403)\n- `transcript_changed`\
         \ (2.37.0): a segment split over a transcript `revision` that is\n  no longer the current one\n\
-        - catalogued in 2.30.0, already emitted before: `method_not_allowed` (an HTTP method the\n  route\
-        \ does not accept), `error` (any other HTTP error with no specific code),\n  `tag_exists`, `skill_exists`,\
-        \ `builtin_field` (title and tags cannot be deleted),\n  `fallback_agenda_type` (the fallback\
-        \ agenda type cannot be deleted), `not_auto` (the\n  field has no automatic value to accept),\
-        \ `too_many_files` (the Agent conversation's\n  attachment limit), `action_not_proposed`, `action_expired`,\
-        \ `action_cancelled` (an Agent\n  action that is no longer `proposed`)\n"
+        - `host_in_use` (2.41.0): a dictation while a game holds the transcription processor (503);\n\
+        \  the same request works after the game\n- catalogued in 2.30.0, already emitted before: `method_not_allowed`\
+        \ (an HTTP method the\n  route does not accept), `error` (any other HTTP error with no specific\
+        \ code),\n  `tag_exists`, `skill_exists`, `builtin_field` (title and tags cannot be deleted),\n\
+        \  `fallback_agenda_type` (the fallback agenda type cannot be deleted), `not_auto` (the\n  field\
+        \ has no automatic value to accept), `too_many_files` (the Agent conversation's\n  attachment\
+        \ limit), `action_not_proposed`, `action_expired`, `action_cancelled` (an Agent\n  action that\
+        \ is no longer `proposed`)\n"
       type: string
       enum:
       - unauthorized
@@ -6391,6 +6398,7 @@ components:
       - shortcut_taken
       - transcript_changed
       - account_mismatch
+      - host_in_use
       - error
     Problem:
       description: RFC 9457 error. The client decides by `code`, never by `title`.
@@ -7903,7 +7911,7 @@ components:
 
             clients label it as such. `null` without enough history, with the processor
 
-            down or outside `processor_queue`.
+            down or on hold, or outside `processor_queue`.
 
             '
           type:
@@ -7938,6 +7946,57 @@ components:
           - string
           - 'null'
           format: date-time
+        hold:
+          description: 'Since 2.41.0, and only while a game holds the processor: no transcription starts,
+            and the
+
+            one that was running is back in the queue, in its place. Clients say it before `online`:
+
+            the processor may restart when a hold begins.
+
+            '
+          $ref: '#/components/schemas/ProcessorHold'
+    ProcessorHold:
+      description: 'Since 2.41.0. The host of the transcription processor lent its GPU to a game. It ends
+        by itself,
+
+        a few minutes after the game closes.
+
+        '
+      type: object
+      required:
+      - since
+      - resumes_at
+      - source
+      properties:
+        since:
+          description: When the hold began; `null` if it is not known.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        resumes_at:
+          description: 'When the transcriptions resume, once the game closed; `null` while it runs. A
+            new game
+
+            before that instant puts it back to `null`.
+
+            '
+          type:
+          - string
+          - 'null'
+          format: date-time
+        source:
+          description: '`game` (seen on the host) or `manual` (asked by whoever runs the host). Open enum:
+            clients
+
+            tolerate a new value.
+
+            '
+          type: string
+          enum:
+          - game
+          - manual
     RecordingKind:
       description: '`meeting` (meeting, the default) or `note` (voice note).'
       type: string
@@ -11784,13 +11843,15 @@ components:
       properties:
         model:
           description: '`ready`: loaded, or a transcription engine with nothing to load. `loading`: a
-            dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. New values
-            may come; a client that does not know one treats it as no information.'
+            dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. `on_hold`
+            (2.41.0): a game holds the processor, and a dictation sent now is refused with `host_in_use`.
+            New values may come; a client that does not know one treats it as no information.'
           type: string
           enum:
           - ready
           - loading
           - unavailable
+          - on_hold
     DictationTranscription:
       description: Since 2.32.0. The text of a clip, and its rewrite when a template was asked.
       type: object
@@ -12276,6 +12337,14 @@ components:
               running:
                 type: integer
                 minimum: 0
+        hold:
+          description: 'Since 2.41.0, and only while a game holds the GPU: the queue waits, and the worker
+            is not
+
+            at fault.
+
+            '
+          $ref: '#/components/schemas/ProcessorHold'
         held_jobs:
           description: 'Since 2.15.0: transcription jobs held in the database, outside the GPU queue —
             those waiting for the account''s turn (it already has one on the GPU) and those waiting for

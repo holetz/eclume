@@ -151,6 +151,38 @@ test("an uploaded recording with queued server transcription explains its wait",
   await expect(rows.nth(2).locator('.queue-wait')).toHaveCount(0)
 })
 
+test('a game on the machine that transcribes explains the wait, in both languages', async ({ open }) => {
+  const page = await open()
+  const phrases = await page.evaluate(async () => {
+    const i18n = await import('/js/i18n.js')
+    const { waitingPhrase } = await import('/js/vocabulary.js')
+    const now = new Date(2026, 9, 2, 14, 0)
+    const resumesAt = new Date(2026, 9, 2, 14, 4).toISOString()
+    // The processor restarts when a hold begins, so it can be offline for some seconds of it.
+    const waits = [
+      { reason: 'processor_queue', ahead: 2, processor: { online: false, offline_since: null, hold: { resumes_at: null } } },
+      { reason: 'account_turn', account_ahead: 1, processor: { online: true, offline_since: null, hold: { resumes_at: resumesAt } } },
+      { reason: 'processor_queue', ahead: 2, processor: { online: true, offline_since: null, hold: null } },
+    ]
+    return ['pt-BR', 'en'].map((locale) => {
+      i18n.setLocale(locale)
+      return waits.map((wait) => waitingPhrase(wait, now))
+    })
+  })
+  expect(phrases).toEqual([
+    [
+      'A máquina que transcreve está sendo usada por um jogo; sua gravação está guardada e a fila volta poucos minutos depois que ele terminar.',
+      'O jogo na máquina que transcreve terminou; sua gravação está guardada e a fila volta às 14:04.',
+      '3ª na fila',
+    ],
+    [
+      'The machine that transcribes is being used by a game; your recording is saved and the queue resumes a few minutes after it ends.',
+      'The game on the machine that transcribes has ended; your recording is saved and the queue resumes at 14:04.',
+      '#3 in the queue',
+    ],
+  ])
+})
+
 test("empty queue with the upload notice", async ({ open }) => {
   const page = await open('empty')
   await expect(page.locator('#line-status')).toHaveText('Tudo enviado')

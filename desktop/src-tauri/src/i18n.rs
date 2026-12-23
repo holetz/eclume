@@ -222,6 +222,7 @@ pub struct Texts {
     pub dictation_no_template: &'static str,
     pub dictation_sign_in: &'static str,
     pub dictation_busy: &'static str,
+    pub dictation_host_in_use: &'static str,
     pub dictation_working: &'static str,
     pub dictation_title: &'static str,
     pub dictation_open_window: &'static str,
@@ -424,6 +425,7 @@ pub const EN: Texts = Texts {
     dictation_no_template: "No template on slot {slot}; the raw text was used",
     dictation_sign_in: "Sign in to eclume to dictate",
     dictation_busy: "Another dictation is still in progress",
+    dictation_host_in_use: "The machine that transcribes is being used by a game. Dictation returns a few minutes after it ends.",
     dictation_working: "Processing the dictation…",
     dictation_title: "Dictation",
     dictation_open_window: "Open the dictation window",
@@ -626,6 +628,7 @@ pub const PT_BR: Texts = Texts {
     dictation_no_template: "Nenhum modelo no atalho {slot}; usei o texto bruto",
     dictation_sign_in: "Entre na conta do eclume para ditar",
     dictation_busy: "Outro ditado ainda está em andamento",
+    dictation_host_in_use: "A máquina que transcreve está sendo usada por um jogo. O ditado volta poucos minutos depois que ele terminar.",
     dictation_working: "Processando o ditado…",
     dictation_title: "Ditado",
     dictation_open_window: "Abrir a janela de ditado",
@@ -923,7 +926,8 @@ impl std::fmt::Display for Msg {
 impl std::error::Error for Msg {}
 
 /// The error chain as `{err:#}` prints it (links joined by `: `), with every [`Msg`], the busy
-/// error and the pinned-CA constants of the sync crate written in `locale`.
+/// error, the game that holds the server and the pinned-CA constants of the sync crate written in
+/// `locale`.
 pub fn render(err: &anyhow::Error, locale: Locale) -> String {
     err.chain()
         .map(|link| link_text(link, locale))
@@ -938,6 +942,9 @@ fn link_text(link: &(dyn std::error::Error + 'static), locale: Locale) -> String
     }
     if link.is::<crate::state::Busy>() {
         return texts.busy_title.into();
+    }
+    if link.is::<eclume_sync::HostInUse>() {
+        return texts.dictation_host_in_use.into();
     }
     let plain = link.to_string();
     if plain == eclume_sync::pin::CA_CHANGED {
@@ -1197,6 +1204,10 @@ mod catalog_tests {
             );
             assert!(!texts.dictation_sign_in.is_empty(), "dictation_sign_in");
             assert!(!texts.dictation_busy.is_empty(), "dictation_busy");
+            assert!(
+                !texts.dictation_host_in_use.is_empty(),
+                "dictation_host_in_use"
+            );
             assert!(!texts.dictation_working.is_empty(), "dictation_working");
             assert!(!texts.dictation_title.is_empty(), "dictation_title");
             assert!(

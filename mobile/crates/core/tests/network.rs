@@ -412,6 +412,31 @@ fn wait_in_the_server_queue() {
         processor.offline_since.as_deref(),
         Some("2026-10-01T14:02:00Z")
     );
+    assert_eq!(processor.hold, None);
+}
+
+#[test]
+fn the_hold_of_a_game_reaches_the_screen() {
+    let script = Script::default();
+    script.reply(
+        "GET",
+        "/api/v1/recordings/rec-remoto",
+        json(
+            200,
+            serde_json::json!({"id": "rec-remoto", "job": {"state": "queued", "queue": {
+                "reason": "processor_queue", "ahead": 0,
+                "processor": {"online": true, "offline_since": null, "hold": {
+                    "since": "2026-12-23T20:10:00Z", "resumes_at": "2026-12-23T23:05:00Z", "source": "game"
+                }}
+            }}}),
+        ),
+    );
+    let on_server = fetch_steps(&script, &server(), "eclp_x", "rec-remoto").unwrap();
+    let wait = serde_json::to_value(on_server.wait.unwrap()).unwrap();
+    assert_eq!(
+        wait["processor"]["hold"],
+        serde_json::json!({"resumes_at": "2026-12-23T23:05:00Z"})
+    );
 }
 
 #[test]

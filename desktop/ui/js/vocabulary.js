@@ -53,6 +53,11 @@ export function waitingPhrase(queue, now = new Date()) {
   if (activeLocale() === "pt-BR") return portuguese.fraseDaEspera(queue, now);
   if (!queue) return null;
   const processor = queue.processor;
+  if (processor?.hold) {
+    return processor.hold.resumes_at
+      ? t("vocabulary.queue.heldUntil", { time: instantLabel(processor.hold.resumes_at, now) })
+      : t("vocabulary.queue.held");
+  }
   if (processor && !processor.online) {
     return processor.offline_since
       ? t("vocabulary.queue.offlineSince", { time: instantLabel(processor.offline_since, now) })

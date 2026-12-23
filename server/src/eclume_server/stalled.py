@@ -15,6 +15,9 @@ or bad audio. The mark `eclume:reaper:requeued:<_job_id>` (7 days) prevents a se
 Nothing is marked the first time it looks dead: the suspicion is recorded in Redis and only becomes
 a failure if it stays the same after the grace period (`job_grace_seconds`), which covers the worker
 that just picked up the job and has not yet published progress or a heartbeat.
+
+A job the worker is giving back to the queue for a game has no verdict (`eclume:gpu:returning`): the
+process may have ended to free the card, and the next one returns it.
 """
 
 from __future__ import annotations
@@ -31,8 +34,11 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.queue import (
     GPU_HEALTH_KEY,
+    GPU_HOLD_KEY,
+    GPU_HOLD_LAST_SEEN_KEY,
     GPU_LAST_SEEN_KEY,
     GPU_QUEUE,
+    GPU_RETURNING_KEY,
     progress_key,
     progress_of_revision,
     transcribe_job_id,
@@ -172,10 +178,11 @@ async def diagnose(  # noqa: PLR0913 — the three signals and the clock are exp
     """The failure the job deserves now, or `None` if someone is still there to finish it."""
     job = Job(job_id, redis, _queue_name=GPU_QUEUE, _deserializer=desserializar)
     status = await job.status()
-    if status in {JobStatus.queued, JobStatus.deferred}:
-        return None  # a delayed queue is not a failure
     if status == JobStatus.complete:
         return await _diagnose_complete(job, now=now, settings=settings)
+    # A delayed queue is not a failure, and neither is a job on its way back to it.
+    if status in {JobStatus.queued, JobStatus.deferred} or await redis.sismember(GPU_RETURNING_KEY, job_id):
+        return None
 
     # Progress of another revision says nothing about this job.
     progress = progress_of_revision(_decode(await redis.hgetall(progress_key(recording_id))), revision) or {}
@@ -240,6 +247,8 @@ async def reap(engine: AsyncEngine, redis: ArqRedis, settings: Settings, now: da
     # The last seen, before looking at the jobs: it is the wait's "down since" (`queue_status.py`).
     if beat is not None and beat.get("updated_at"):
         await redis.set(GPU_LAST_SEEN_KEY, beat["updated_at"])
+    if await redis.exists(GPU_HOLD_KEY):
+        await redis.set(GPU_HOLD_LAST_SEEN_KEY, now.isoformat())
     jobs = t.transcription_jobs
     async with system_tx(engine) as conn:
         rows = (

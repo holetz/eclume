@@ -268,6 +268,8 @@ services:
     environment:
       # Only for the healthcheck and `deploy.sh` (which reads the GPU worker's `busy` through `docker exec`).
       ECLUME_REDIS_SERVER_PASSWORD: ${ECLUME_REDIS_SERVER_PASSWORD:?set in deploy/.env.prod}
+      # Only for the host's game watcher (`deploy/game-hold.py`), which writes its lease through `docker exec`.
+      ECLUME_REDIS_HOLD_PASSWORD: ${ECLUME_REDIS_HOLD_PASSWORD:?set in deploy/.env.prod}
     volumes:
       - redis:/data
     healthcheck:
@@ -406,6 +408,7 @@ configs:
       user default off ~* &* +@all
       user eclume-server on >${ECLUME_REDIS_SERVER_PASSWORD} ~* &* +@all -@dangerous +info
       user eclume-gpu on >${ECLUME_REDIS_GPU_PASSWORD} resetchannels ~arq:* ~eclume:gpu* ~eclume:default ~eclume:progress:* %R~eclume:cancel:* &eclume:gpu:dictation* +@all -@dangerous -@admin -@pubsub +subscribe +unsubscribe +publish +info
+      user eclume-hold on >${ECLUME_REDIS_HOLD_PASSWORD} resetchannels ~eclume:gpu:hold -@all +set +get +del
   # Bucket, users and policies on every deploy (idempotent): `user add` on an existing user only
   # swaps the password for the env one; the policy is recreated on top, without deleting the user.
   # The MinIO image has neither grep nor sed: only sh and mc.

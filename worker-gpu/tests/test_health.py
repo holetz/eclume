@@ -135,6 +135,14 @@ def test_running_job_publishes_busy_and_job_id(tmp_path: Path):
     assert "job_id" not in fields
 
 
+def test_the_heartbeat_says_that_the_worker_obeys_a_hold(tmp_path: Path):
+    registry = _registry(tmp_path)
+    registry.on_hold = True
+    assert heartbeat_fields(WorkerConfig(), registry, None, datetime.now(UTC))["hold"] == "1"
+    registry.on_hold = False
+    assert "hold" not in heartbeat_fields(WorkerConfig(), registry, None, datetime.now(UTC))
+
+
 def test_without_nvml_leaves_out_the_gpu_and_the_environment_engine_wins():
     registry = EngineRegistry(WorkerConfig(), hf_token=lambda: None)
     fields = heartbeat_fields(WorkerConfig(engine="cpu", device="cpu"), registry, None, datetime.now(UTC))

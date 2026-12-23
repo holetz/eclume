@@ -4,7 +4,7 @@ title: GPU host runbook
 description: "How to prepare the server 192.168.15.199 (Ubuntu 26.04, GTX 1660 Super) to receive the eclume and lumea containers: fixed IP, NVIDIA driver, Docker, NVIDIA Container Toolkit, firewall and docker context."
 resource: deploy/**
 tags: [host, deploy, gpu, runbook]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
 source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41
@@ -35,6 +35,7 @@ Ports:
 | GPU | GTX 1660 SUPER 6 GB, driver 595.99.02 (`nvidia-driver-595-open` and `linux-modules-nvidia-595-open-generic`), `nvidia` runtime already configured in Docker |
 | Docker | 29.1.3 from the Ubuntu repository, kept in place of Docker CE (step 3 skipped). `docker.io`, `containerd` and `runc` marked as manual (`apt-mark manual`), and the compose and buildx plugins in `~/.docker/cli-plugins` |
 | Coexistence | The host is the user's home server, with Jellyfin, *arr, qBittorrent, homepage, Sunshine and Samba. Those services are **not touched**. Jellyfin may compete for the GPU. |
+| Games | It is also a gaming machine, with Steam and GameMode 1.8.1. A game takes the GPU, and eclume waits for it ([deploy-producao.md](deploy-producao.md#lending-the-gpu-to-a-game)). Lingering is on for `holetz` (`loginctl enable-linger`), which the watcher's user service needs outside a session |
 | Firewall | ufw already active, with rules for 443 (other application) and 8443 (eclume) only for `192.168.15.0/24` |
 | SSH | the dev machine's `ed25519` key authorized. **Password login was kept** (step 1.4 not applied), so as not to lock the user out of other devices. |
 | Claude | `~/.local/bin/claude` (2.1.282) already logged in |

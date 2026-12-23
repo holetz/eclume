@@ -135,14 +135,21 @@ function prazo(instante, agora) {
 
 /**
  * A frase da espera de uma gravação na fila de transcrição (`Job.queue`), a mesma nos três
- * clientes; `null` sem espera. A previsão de início vem sempre rotulada como estimativa.
- * @param {{ reason: string, ahead?: number | null, account_ahead?: number | null, estimated_start_at?: string | null, resumes_at?: string | null, processor?: { online: boolean, offline_since?: string | null } } | null | undefined} fila
+ * clientes; `null` sem espera. A previsão de início vem sempre rotulada como estimativa. O jogo na
+ * máquina que transcreve vem antes do processador fora do ar: ele reinicia quando o jogo começa.
+ * @param {{ reason: string, ahead?: number | null, account_ahead?: number | null, estimated_start_at?: string | null, resumes_at?: string | null, processor?: { online: boolean, offline_since?: string | null, hold?: { resumes_at: string | null } | null } } | null | undefined} fila
  * @param {Date} [agora]
  * @returns {string | null}
  */
 export function fraseDaEspera(fila, agora = new Date()) {
   if (!fila) return null
   const processador = fila.processor
+  if (processador?.hold) {
+    const volta = processador.hold.resumes_at
+    return volta
+      ? `O jogo na máquina que transcreve terminou; sua gravação está guardada e a fila volta às ${horario(volta, agora)}.`
+      : 'A máquina que transcreve está sendo usada por um jogo; sua gravação está guardada e a fila volta poucos minutos depois que ele terminar.'
+  }
   if (processador && !processador.online) {
     const desde = processador.offline_since ? ` desde ${horario(processador.offline_since, agora)}` : ''
     return `O processador está fora do ar${desde}; sua gravação está guardada e entra quando ele voltar.`

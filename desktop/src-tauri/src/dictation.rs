@@ -145,6 +145,7 @@ fn outcome_event(
     max_duration: bool,
     paste_key: PasteKey,
     retry: bool,
+    locale: Locale,
 ) -> OutcomeEvent {
     let mut event = OutcomeEvent {
         kind: OutcomeKind::Cancelled,
@@ -170,7 +171,7 @@ fn outcome_event(
         }
         Err(err) => {
             event.kind = OutcomeKind::Failed;
-            event.message = Some(format!("{err:#}"));
+            event.message = Some(i18n::render(err, locale));
         }
     }
     event
@@ -1158,6 +1159,7 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
             max_duration,
             config.paste_key,
             offers_retry(kept, cancelled, duration_ms),
+            locale(app),
         ),
     );
     if cancelled {
@@ -1200,7 +1202,7 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
                 app,
                 Notice::Failed,
                 texts.dictation_failed,
-                &format!("{err:#}"),
+                &i18n::render(&err, locale(app)),
             );
         }
     }
@@ -1683,19 +1685,33 @@ mod tests {
     #[test]
     fn dictation_outcome_says_how_it_ended_and_never_carries_the_text() {
         let key = PasteKey::CtrlShiftV;
-        let pasted = outcome_event(&delivered(true, false), false, false, key, false);
+        let pasted = outcome_event(
+            &delivered(true, false),
+            false,
+            false,
+            key,
+            false,
+            Locale::En,
+        );
         assert_eq!(pasted.kind, OutcomeKind::Pasted);
         assert_eq!(pasted.paste_key, None);
 
-        let copied = outcome_event(&delivered(false, true), false, true, key, false);
+        let copied = outcome_event(&delivered(false, true), false, true, key, false, Locale::En);
         assert_eq!(copied.kind, OutcomeKind::Copied);
         assert!(copied.rewrite_failed && copied.max_duration);
         assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
 
-        let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key, false);
+        let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key, false, Locale::En);
         assert_eq!(quiet.kind, OutcomeKind::NoSpeech);
 
-        let failed = outcome_event(&Err(anyhow!("servidor fora")), false, false, key, true);
+        let failed = outcome_event(
+            &Err(anyhow!("servidor fora")),
+            false,
+            false,
+            key,
+            true,
+            Locale::En,
+        );
         assert_eq!(failed.kind, OutcomeKind::Failed);
         assert_eq!(failed.message.as_deref(), Some("servidor fora"));
         assert!(
@@ -1703,7 +1719,21 @@ mod tests {
             "a failure that kept its clip offers the retry"
         );
 
-        let cancelled = outcome_event(&Err(Cancelled.into()), true, false, key, true);
+        let game = outcome_event(
+            &Err(eclume_sync::HostInUse::new("o servidor respondeu 503 (host_in_use)").into()),
+            false,
+            false,
+            key,
+            true,
+            Locale::En,
+        );
+        assert_eq!(
+            game.message.as_deref(),
+            Some(Locale::En.texts().dictation_host_in_use)
+        );
+        assert!(game.retry, "the clip waits for the game to end");
+
+        let cancelled = outcome_event(&Err(Cancelled.into()), true, false, key, true, Locale::En);
         assert_eq!(cancelled.kind, OutcomeKind::Cancelled);
 
         for event in [&pasted, &copied, &quiet, &failed, &cancelled] {
@@ -1902,6 +1932,7 @@ mod tests {
             false,
             PasteKey::ShiftInsert,
             offers_retry(outcome.is_err(), true, UNDO_MIN_MS),
+            Locale::En,
         );
         assert_eq!(event.kind, OutcomeKind::Cancelled);
         assert!(event.retry);
@@ -2087,7 +2118,14 @@ mod tests {
         assert!(is_cancelled(&FLAG), "the cancel landed");
         assert!(matches!(&outcome, Ok(Outcome::Delivered(done)) if done.pasted));
         assert!(!cancelled_outcome(&outcome, true));
-        let event = outcome_event(&outcome, true, false, PasteKey::ShiftInsert, false);
+        let event = outcome_event(
+            &outcome,
+            true,
+            false,
+            PasteKey::ShiftInsert,
+            false,
+            Locale::En,
+        );
         assert_eq!(event.kind, OutcomeKind::Pasted);
         assert_eq!(history.entries().len(), 1, "the delivered dictation stays");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2096,10 +2134,17 @@ mod tests {
     #[test]
     fn dictation_outcome_reports_a_delivery_as_such_whatever_the_cancel_flag() {
         let key = PasteKey::CtrlShiftV;
-        let copied = outcome_event(&delivered(false, false), true, false, key, false);
+        let copied = outcome_event(
+            &delivered(false, false),
+            true,
+            false,
+            key,
+            false,
+            Locale::En,
+        );
         assert_eq!(copied.kind, OutcomeKind::Copied);
         assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
-        let quiet = outcome_event(&Ok(Outcome::NoSpeech), true, false, key, false);
+        let quiet = outcome_event(&Ok(Outcome::NoSpeech), true, false, key, false, Locale::En);
         assert_eq!(quiet.kind, OutcomeKind::Cancelled);
         assert!(cancelled_outcome(&Err(anyhow!("x")), true));
         assert!(!cancelled_outcome(&Err(anyhow!("x")), false));

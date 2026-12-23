@@ -6,6 +6,7 @@ import type { Schemas } from '../../api/client'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
+import styles from './Admin.module.css'
 import { formatDuration } from './labels'
 
 beforeAll(() => preloadRoute('/admin/saude'))
@@ -82,6 +83,30 @@ describe('Health', () => {
     // The queues and the running jobs are gone, which carried the recording title.
     expect(screen.queryByText(/Reunião de alinhamento/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Transcrição \(GPU\)/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ since: '2026-09-19T12:00:00Z', resumes_at: null, source: 'game' }, 'Cedida a um jogo', /^Desde .+ · a fila volta poucos minutos depois do jogo$/],
+    [{ since: null, resumes_at: null, source: 'game' }, 'Cedida a um jogo', 'A fila volta poucos minutos depois do jogo'],
+    [{ since: '2026-09-19T12:00:00Z', resumes_at: '2026-09-19T12:09:00Z', source: 'game' }, 'Cedida a um jogo', /^O jogo terminou · a fila volta em .+$/],
+    [{ since: '2026-09-19T12:00:00Z', resumes_at: null, source: 'manual' }, 'Suspensa no host', /^Desde .+ · até ser liberada no host$/],
+  ] as const)('says that the GPU is lent, instead of idle: %o', async (hold, value, sub) => {
+    const health = { ...fixtures.adminHealth(), hold }
+    health.worker = { ...health.worker!, busy: false }
+    mockHealthApi(() => health)
+    renderApp('/admin/saude')
+    const card = await screen.findByText(value)
+    expect(card).not.toHaveClass(styles.danger)
+    expect(within(stat('Worker GPU')).getByText(sub)).toBeInTheDocument()
+    expect(screen.queryByText('Ocioso')).not.toBeInTheDocument()
+  })
+
+  it('a worker with no signal is still a fault during a hold', async () => {
+    const hold = { since: '2026-09-19T12:00:00Z', resumes_at: null, source: 'game' } as const
+    mockHealthApi(() => ({ ...fixtures.adminHealth(), worker: null, hold }))
+    renderApp('/admin/saude')
+    expect(await screen.findByText('Sem sinal')).toHaveClass(styles.danger)
+    expect(within(stat('Worker GPU')).getByText(/a fila volta poucos minutos depois do jogo/)).toBeInTheDocument()
   })
 
   it('without a worker, without a GPU and with missing steps; retries the transcription', async () => {

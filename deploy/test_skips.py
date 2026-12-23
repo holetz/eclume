@@ -71,6 +71,7 @@ def test_what_the_python_pillar_skips_runs_in_a_pillar_of_the_host() -> None:
         f"{aof}::test_aof_transaction_survives_restart_under_the_acl",
         f"{aof}::test_deploy_probe_is_granted_by_the_acl",
         f"{aof}::test_the_acl_covers_the_warm_up_and_the_restart",
+        f"{aof}::test_the_hold_of_a_game_outlives_a_restart_and_its_user_reaches_nothing_else",
         f"{aof}::test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk",
         f"{edge}[docker-compose.prod.yml]",
         f"{edge}[docker-compose.e2e.yml]",

@@ -4,7 +4,8 @@ Nothing becomes a recording and neither the audio nor the text is stored or logg
 request/reply over Redis pub/sub (`eclume_engines.rpc`), which keeps them in memory: the API asks
 the GPU worker for the transcription and the CPU worker for the rewrite (it holds the providers'
 credentials and egress). A warm-up, sent when a recording starts, has the GPU worker load the model
-ahead of the clip. Contract in docs/standards/api/dictation.md.
+ahead of the clip. While a game holds the GPU, both are refused here, with a code of their own.
+Contract in docs/standards/api/dictation.md.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ PENDING_WARM_UP_TTL_S = 120
 UNUSED_WARM_UP_S = 15 * 60
 # The engine that holds a model on the GPU; the others have nothing to load ahead.
 MODEL_ENGINE = "whisperx-local"
+# The worker's refusal while a game holds the GPU, and the problem's code.
+HOST_IN_USE = "host_in_use"
 PURPOSE = "dictation"
 MAX_TEXT = 20_000
 MAX_NAME = 80
@@ -153,6 +156,10 @@ def _dictation_unavailable(detail: str = "No GPU worker can transcribe right now
     return ApiProblemError(503, "dictation_unavailable", detail)
 
 
+def _host_in_use() -> ApiProblemError:
+    return ApiProblemError(503, HOST_IN_USE, "A game is using the machine that transcribes; try again after it.")
+
+
 @contextlib.contextmanager
 def clip_in_memory(ctx: AppContext, size: int) -> Iterator[None]:
     """Count a clip of `size` bytes while the block holds it; refuse the one that would pass the ceiling."""
@@ -174,11 +181,14 @@ def _rewrite_failed() -> ApiProblemError:
     return ApiProblemError(502, "rewrite_failed", "The provider failed to rewrite the text.")
 
 
-def _asr_problem(error_code: str | None) -> ApiProblemError:
+async def _asr_problem(ctx: AppContext, error_code: str | None = None) -> ApiProblemError:
     if error_code == "audio_decode_failed":
         return unsupported_media_type("The audio does not open.")
     if error_code == "audio_too_long":
         return ApiProblemError(422, "audio_too_long", "The clip is longer than 5 minutes.")
+    # A game that opens takes the memory first, then the worker: any other failure during one is its doing.
+    if error_code == HOST_IN_USE or await ctx.queue.hold():
+        return _host_in_use()
     return _dictation_unavailable()
 
 
@@ -212,11 +222,13 @@ async def asr_options(ctx: AppContext, owner_id: UUID, *, vocabulary: bool = Tru
 async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str, Any]:
     """Ask the GPU worker for the text of the clip: its reply `{text, language, duration_ms}`.
 
-    The wait covers a model that is loading and a worker that is restarting; one that is down fails at
-    once, and one that dies with the request, once its heartbeat expires or its next process says it does
-    not have the clip.
+    Refused at once while a game holds the GPU. The wait covers a model that is loading and a worker that
+    is restarting; one that is down fails at once, and one that dies with the request, once its heartbeat
+    expires or its next process says it does not have the clip.
     """
     options = await asr_options(ctx, owner_id)
+    if await ctx.queue.hold():
+        raise _host_in_use()
     redis = ctx.queue.pool
     try:
         reply = await rpc.call(
@@ -231,9 +243,9 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
         )
     except (rpc.NoListenerError, rpc.ReplyTimeoutError) as exc:
         log.warning("dictation unavailable: %s", exc)
-        raise _dictation_unavailable() from exc
+        raise await _asr_problem(ctx) from exc
     if not reply.get("ok"):
-        raise _asr_problem(reply.get("error_code"))
+        raise await _asr_problem(ctx, reply.get("error_code"))
     await redis.delete(_unused_warm_up_key(owner_id))
     return reply
 
@@ -246,13 +258,15 @@ def _unused_warm_up_key(owner_id: UUID) -> str:
     return f"eclume:dictation:warmed:{owner_id}"
 
 
-async def warm_up(ctx: AppContext, owner_id: UUID) -> Literal["ready", "loading", "unavailable"]:
+async def warm_up(ctx: AppContext, owner_id: UUID) -> Literal["ready", "loading", "unavailable", "on_hold"]:
     """Have the GPU worker load the model for the clip being recorded, or keep it; return its state now.
 
     Refuses an account out of its GPU minutes, as the dictation would. An account whose last warm-up no
     dictation followed is answered without passing this one on, so it cannot keep the GPU busy.
     """
     options = await asr_options(ctx, owner_id, vocabulary=False)
+    if await ctx.queue.hold():
+        return "on_hold"
     redis = ctx.queue.pool
     beat = await ctx.queue.gpu_health()
     if beat is None and not await _exists(redis, RESTARTING_KEY):

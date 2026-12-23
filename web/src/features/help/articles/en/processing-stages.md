@@ -5,7 +5,7 @@ pages: [gravacao, biblioteca]
 related: [preprocessing, why-it-failed, how-long-it-takes]
 terms: [steps, pipeline, processing, status, skipped, waiting, transcribing, summarizing, awaiting speakers, waiting for you]
 order: 1
-updated: 2026-10-08
+updated: 2026-12-23
 ---
 Every recording goes through the same seven steps, one after the other. The step bar at the top of
 the recording page shows which one it is on.
@@ -58,6 +58,9 @@ While the recording is **Queued**, its page says why it waits, in one sentence:
   in the order they arrived, and the sentence says how many come before.
 - **24-hour minutes used up:** the account passed its transcription minutes of the last 24 hours, and
   the sentence says at what time the recording goes in.
+- **A game on the machine that transcribes:** that machine can also be used to play, and the
+  transcription gives way. The queue resumes on its own a few minutes after the game; a recording that
+  was being transcribed starts over, ahead of those that arrived after it.
 - **Processor offline:** the sentence says since when. The recording is saved and goes in on its own
   when the processor is back.
 

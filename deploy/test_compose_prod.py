@@ -85,6 +85,25 @@ def test_credential_redis_gpu_only_on_its_keys() -> None:
     assert not {"+psubscribe", "+pubsub", "+@pubsub"} & set(rules)
 
 
+def test_credential_redis_hold_writes_one_key_and_nothing_else() -> None:
+    """The host's game watcher: its lease, no channel, no other key and no other command."""
+    rules = _acl("eclume-hold").split()
+    assert rules == [
+        "on",
+        ">${ECLUME_REDIS_HOLD_PASSWORD}",
+        "resetchannels",
+        "~eclume:gpu:hold",
+        "-@all",
+        "+set",
+        "+get",
+        "+del",
+    ]
+    # Used from inside the Redis container alone: no service connects with it, and no port is published.
+    holders = [name for name in SERVICES if "ECLUME_REDIS_HOLD_PASSWORD" in " ".join(_env(name).values())]
+    assert holders == ["redis"]
+    assert "ports" not in SERVICES["redis"]
+
+
 def test_credential_minio_gpu_neither_deletes_nor_lists() -> None:
     policy = CONFIGS["minio-policy-gpu"]["content"]
     actions = set(re.findall(r'"(s3:\w+)"', policy))
@@ -100,6 +119,7 @@ def test_credential_minio_gpu_neither_deletes_nor_lists() -> None:
         "ECLUME_MINIO_GPU_PASSWORD",
         "ECLUME_REDIS_SERVER_PASSWORD",
         "ECLUME_REDIS_GPU_PASSWORD",
+        "ECLUME_REDIS_HOLD_PASSWORD",
     ],
 )
 def test_credential_new_in_the_example_env(name: str) -> None:

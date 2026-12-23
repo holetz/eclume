@@ -166,6 +166,13 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `DictationWarmUp`, scope `recordings:write`) loads the model when a recording starts
   ([dictation.md](dictation.md) §The model that is not loaded), and `POST /dictation/transcriptions`
   takes up to 10 MiB and 300 s (4 MiB and 120 s before). Additive. Minor.
+- **A game on the host (2.41.0, `recordings`, `dictation`, `admin`):** while a game holds the GPU,
+  `ProcessorStatus.hold` and `AdminHealth.hold` carry a `ProcessorHold` (`since`, `resumes_at` once the
+  game closed, `source`), and `JobQueue.estimated_start_at` is `null`. Both properties are absent
+  without a hold, and `JobQueue.reason` keeps its values: a client that does not know `hold` shows the
+  position, which is true. `ProblemCode` gains `host_in_use` (503 of `POST /dictation/transcriptions`)
+  and `DictationWarmUp.model` gains `on_hold`
+  ([jobs-transcricao.md](jobs-transcricao.md) §The game hold). Additive. Minor.
 - **Split a segment (2.37.0, `transcripts`):** `POST /transcripts/{id}/segments/{segment_id}/split`
   (`splitSegment`, `transcripts:write`) takes a `SegmentSplit` (`base_revision`, the `revision` the
   client read; `at_word`, the index in the segment's `words` of the second part's first word; and

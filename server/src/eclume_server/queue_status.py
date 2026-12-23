@@ -2,7 +2,8 @@
 
 Three reasons: in the processor's queue (`processor_queue`, already in `eclume:gpu`), behind other
 recordings of the same account (`account_turn`, held by the fair queue) or in the 24 h minutes
-window (`quota_window`). Only counts and times: nothing about another account leaves here.
+window (`quota_window`). A game that holds the processor is beside the reason, in `processor.hold`:
+whatever the job waits for, it also waits for the game. Only counts and times: nothing about another account leaves here.
 Computed on read, once per response. Rules in docs/standards/api/jobs-transcricao.md.
 """
 
@@ -19,7 +20,15 @@ from sqlalchemy import func, select
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.pagination import iso
-from eclume_server.queue import GPU_HEALTH_KEY, GPU_LAST_SEEN_KEY, GPU_QUEUE, progress_key, transcribe_job_id
+from eclume_server.queue import (
+    GPU_HEALTH_KEY,
+    GPU_HOLD_KEY,
+    GPU_LAST_SEEN_KEY,
+    GPU_QUEUE,
+    hold_json,
+    progress_key,
+    transcribe_job_id,
+)
 from eclume_server.quotas import WINDOW_S, effective
 
 if TYPE_CHECKING:
@@ -97,16 +106,20 @@ def _parse(moment: str | None) -> datetime | None:
 
 
 class _Processor:
-    """What the `eclume:gpu` queue and the heartbeat say, read once per response."""
+    """What the `eclume:gpu` queue, the heartbeat and the game's lease say, read once per response."""
 
-    def __init__(self, job_ids: list[str], *, online: bool, offline_since: str | None) -> None:
+    def __init__(
+        self, job_ids: list[str], *, online: bool, offline_since: str | None, hold: dict[str, Any] | None
+    ) -> None:
         self.job_ids = job_ids
         self.online = online
         self.offline_since = offline_since
+        self.hold = hold
         self.estimates: list[float] | None = None
 
     def json(self) -> dict[str, Any]:
-        return {"online": self.online, "offline_since": None if self.online else self.offline_since}
+        status = {"online": self.online, "offline_since": None if self.online else self.offline_since}
+        return status | ({"hold": self.hold} if self.hold else {})
 
     async def load_estimates(self, engine: AsyncEngine, queue: Queue, now: datetime) -> None:
         """How much is left, in ms, for each job in the queue; without a known pace, nothing."""
@@ -204,13 +217,16 @@ async def waiting(engine: AsyncEngine, queue: Queue, rows: list[Row]) -> dict[UU
     pipe.zrange(GPU_QUEUE, 0, -1)
     pipe.exists(GPU_HEALTH_KEY)
     pipe.get(GPU_LAST_SEEN_KEY)
-    job_ids, online, last_seen = await pipe.execute()
+    pipe.get(GPU_HOLD_KEY)
+    job_ids, online, last_seen, lease = await pipe.execute()
     processor = _Processor(
         [job_id.decode() for job_id in job_ids],
         online=bool(online),
         offline_since=last_seen.decode() if last_seen else None,
+        hold=hold_json(lease),
     )
-    if processor.online and any(row["job_dispatched_at"] is not None for row in rows):
+    # Nobody knows when a game ends: no forecast during one.
+    if processor.online and not processor.hold and any(row["job_dispatched_at"] is not None for row in rows):
         await processor.load_estimates(engine, queue, now)
     held: dict[str, dict[str, Any]] = {}
     for owner_id in {row["owner_id"] for row in rows if row["job_dispatched_at"] is None}:

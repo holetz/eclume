@@ -2,8 +2,10 @@ import asyncio
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from arq.worker import Worker
 
 import eclume_engines
 import eclume_worker
@@ -323,3 +325,34 @@ def test_the_shutdown_waits_for_a_dictation_as_long_as_the_server_does():
     from eclume_engines import rpc  # noqa: PLC0415
 
     assert worker.DICTATION_DRAIN_S == 300.0 < rpc.CLAIM_TTL_S
+
+
+@pytest.mark.parametrize(("picks", "started"), [(True, [[b"transcribe:r:1"]]), (False, [])])
+def test_the_queue_is_read_and_left_alone_while_a_game_holds_the_gpu(
+    monkeypatch: pytest.MonkeyPatch, *, picks: bool, started: list
+):
+    calls: list = []
+
+    async def start_jobs(_self: object, job_ids: list[bytes]) -> None:
+        calls.append(job_ids)
+
+    monkeypatch.setattr(Worker, "start_jobs", start_jobs)
+    gpu_worker = worker.GpuWorker.__new__(worker.GpuWorker)
+    gpu_worker.ctx = {"hold": SimpleNamespace(picks=picks)}
+    asyncio.run(gpu_worker.start_jobs([b"transcribe:r:1"]))
+    assert calls == started
+
+
+def test_the_image_starts_the_worker_that_knows_the_hold():
+    """Under the `arq` command, a job given back would be picked again at once."""
+    dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text()
+    assert dockerfile.splitlines()[-1] == 'CMD ["python", "-m", "eclume_worker"]'
+
+
+def test_a_forced_end_says_it_comes_back_and_leaves_no_heartbeat(monkeypatch: pytest.MonkeyPatch):
+    exits: list[int] = []
+    monkeypatch.setattr(worker.os, "_exit", exits.append)
+    redis = _Keys()
+    asyncio.run(worker._end_now(redis))
+    assert exits == [0]
+    assert redis.keys == {RESTARTING_KEY: RESTARTING_TTL_SECONDS}

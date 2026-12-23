@@ -3,7 +3,7 @@
 The server reads the hash for `/admin/health` and for the reaper (contract in
 docs/standards/api/jobs-transcricao.md). Without the hash, the worker has been stopped for more than
 45 s. `busy` holds from the start to the end of a `transcribe`, and `job_id` is its `_job_id`
-(absent from the hash when idle). Without NVML (CPU engine), the GPU fields are left out.
+(absent from the hash when idle); `hold` is there while the worker obeys a game's hold. Without NVML (CPU engine), the GPU fields are left out.
 
 Each round also checks that the container still reaches its GPU device nodes: a host
 `systemctl daemon-reload` drops them from the container's cgroup (new opens fail with EPERM while
@@ -97,6 +97,8 @@ def heartbeat_fields(
     }
     if registry.current_job is not None:
         fields["job_id"] = registry.current_job
+    if registry.on_hold:
+        fields["hold"] = "1"
     if gpu is not None:
         fields |= {name: str(value) for name, value in gpu.items()}
     return fields

@@ -5,7 +5,7 @@ pages: [gravacao, biblioteca]
 related: [preprocessing, why-it-failed, how-long-it-takes]
 terms: [etapas, pipeline, processando, status, pulada, esperando, transcrevendo, resumindo, aguardando locutores, aguardando você]
 order: 1
-updated: 2026-10-08
+updated: 2026-12-23
 ---
 Toda gravação passa pelas mesmas sete etapas, uma depois da outra. A barra de etapas no alto da
 página da gravação mostra em qual ela está.
@@ -59,6 +59,9 @@ Enquanto a gravação está **Na fila**, a página dela diz por que espera, numa
   entram na ordem em que chegaram, e a frase diz quantas vêm antes.
 - **Minutos de 24 h esgotados:** a conta passou dos minutos de transcrição das últimas 24 h, e a
   frase diz a que horas a gravação entra.
+- **Um jogo na máquina que transcreve:** essa máquina também pode ser usada para jogar, e a
+  transcrição cede a vez. A fila volta sozinha poucos minutos depois do jogo; a gravação que estava
+  sendo transcrita recomeça, à frente das que chegaram depois dela.
 - **Processador fora do ar:** a frase diz desde quando. A gravação está guardada e entra sozinha
   quando ele voltar.
 
