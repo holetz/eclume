@@ -18,7 +18,9 @@ GPU worker, engines and web — goes up whole in one deploy (`deploy/deploy.sh`)
 **desktop app** and the **phone app** have their own updater, release and tag and talk to servers of
 different versions through the contract, so they follow their own line. The **contract** (`info.version` of
 v1) follows its own line, with the rule of [contrato-v1.md](../api/contrato-v1.md); each product
-entry cites the contract version it carries.
+entry cites the contract version it carries. The **browser extension** is loaded by hand and not published yet: its
+version is the one of `extension/package.json`, outside `deploy/version.py`, and what changes in it is told in the
+product's CHANGELOG.
 
 One version for everything would make each desktop fix bump the server and vice versa; one per pillar
 would separate server and web, which never go up separately.

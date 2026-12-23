@@ -34,6 +34,8 @@ eclume is a monorepo with one pillar per top-level folder:
 - **worker-gpu/**: WhisperX (ASR, alignment, diarization and speaker embeddings) on CUDA.
 - **web/**: the user interface and the admin panel, with local audio and video conversion before
   upload.
+- **extension/**: a Chrome and Edge extension that reads who speaks on a Teams call page and sends it to
+  the server, to name the speakers of the recording.
 - **desktop/**: a Tauri app for Windows and Linux that detects meetings, records, syncs and lives
   in the system tray.
 - **mobile/**: a Tauri 2 app for Android, a portable microphone that records with a foreground
