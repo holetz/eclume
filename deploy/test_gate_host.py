@@ -155,7 +155,7 @@ def host(tmp_path: Path) -> Host:
     return _new_host(tmp_path / "host")
 
 
-# --- dates and the cargo target folder (holetz/eclume#791) ------------------------------------------
+# --- dates and the cargo target folder ----------------------------------------------------------------
 
 
 def test_cargo_pillars_get_sources_newer_than_the_last_build(host: Host) -> None:

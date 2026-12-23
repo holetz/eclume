@@ -290,7 +290,7 @@ run_pillar() {
   mkdir -p "$CACHE/target-$pillar"
   # cargo takes a source for built when it is older than the artifacts in target/, which the slots
   # share: the other gate must not build there during this pillar, and the copy is dated after its
-  # last build, not at the extraction, which came before the wait for a slot (#791).
+  # last build, not at the extraction, which came before the wait for a slot.
   case "$pillar" in
     desktop|mobile|windows|android)
       exec 7>"$GATE_DIR/.trava-target-$pillar"

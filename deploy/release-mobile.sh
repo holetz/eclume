@@ -152,7 +152,7 @@ trap 'host "rmdir \"$BASE/.trava\""' EXIT
 
 # --- code: the commit, not the working tree -------------------------------------------------------
 echo "Sending the code of $SHA to the host…" >&2
-# `tar -m`: dated now, not at the commit, as in release-desktop.sh (#791).
+# `tar -m`: dated now, not at the commit, as in release-desktop.sh.
 git -c core.autocrlf=false archive --format=tar "$SHA" | host "rm -rf '$SRC' && mkdir -p '$SRC' && tar -xm -C '$SRC'"
 host "rm -rf '$DIST' && mkdir -p '$DIST'"
 # Only the 3 most recent versions stay in dist-*: the rest is old installers taking disk on the host.

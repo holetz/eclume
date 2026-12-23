@@ -2,8 +2,8 @@
 """The tree the scripts extract on the host carries the date of the extraction, not the commit's.
 
 cargo rebuilds a crate when a source is newer than the last build in the target folder, which the host
-keeps. With the commit's date, code that arrives after a newer build counts as already compiled
-(holetz/eclume#791). The scripts run for real, with `ssh`, `docker` and `gh` replaced on the PATH.
+keeps. With the commit's date, code that arrives after a newer build counts as already compiled.
+The scripts run for real, with `ssh`, `docker` and `gh` replaced on the PATH.
 """
 
 from __future__ import annotations
