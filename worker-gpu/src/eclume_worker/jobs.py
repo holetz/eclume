@@ -40,7 +40,7 @@ from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.logs import job_context
 from eclume_worker import __version__
 from eclume_worker.config import DEFAULT_QUEUE
-from eclume_worker.hold import RETURNING_KEY, Hold, RunningJob, give_back
+from eclume_worker.hold import RETURNING_KEY, Hold, RunningJob, give_back, keep_running
 from eclume_worker.listening import CONTENT_TYPE, render
 from eclume_worker.preprocess import PreprocessError, PreprocessResult, preprocess
 from eclume_worker.progress import PROGRESS_REFRESH_SECONDS, ProgressReporter, overall_pct, progress_key
@@ -495,10 +495,7 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
         uploads = Uploads()
         await register(redis, recording_id, revision)
         try:
-            # arq picked the job by a look at the lease that may be 2 s old, or just before it was told to end.
-            if await hold.refresh():
-                await hold.stop_job()
-                _checkpoint(stop)
+            await _begin(hold, job)
             return await _run(
                 ctx,
                 recording_id,
@@ -521,8 +518,10 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             # When cancelled, the engine may have wrapped the interruption in an error of its own: the request wins.
             stopped = stop.is_set() or isinstance(exc, JobCancelledError)
             if job.held or (not stopped and await hold.refresh()):
+                _note_failure(reporter, exc)
                 if await _returned(redis, job, cancel):
-                    logger.info("recording %s: back in the queue at %s, for a game", recording_id, reporter.stage)
+                    stage = reporter.stage or "the start"
+                    logger.info("recording %s: back in the queue at %s, for a game", recording_id, stage)
                     raise Retry from exc
                 stopped = True
             if stopped:
@@ -541,6 +540,37 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
     finally:
         registry.current_job = None
         hold.job = None
+
+
+async def _begin(hold: Hold, job: RunningJob) -> None:
+    """Before the job does anything: a day of life ahead, and no game.
+
+    arq picked it by a look at the lease that may be 2 s old, or in the instant the process was told to end.
+    """
+    await keep_running(hold.redis, job.job_id)
+    if await hold.refresh():
+        await hold.stop_job()
+        _checkpoint(job.stop)
+
+
+def _note_failure(reporter: ProgressReporter, exc: BaseException) -> None:
+    """Log what a job that goes back to the queue failed of, unless it only stopped, as it was asked to.
+
+    Nobody else hears of it: the server is told nothing, and the next run may not repeat it.
+    """
+    causes = [exc]
+    while cause := causes[-1].__cause__ or causes[-1].__context__:
+        causes.append(cause)
+    if any(isinstance(cause, JobCancelledError) for cause in causes):
+        return
+    kinds = " from ".join(map(_kind, causes))
+    logger.warning("recording %s: failed at %s during a game: %s", reporter.recording_id, reporter.stage, kinds)
+
+
+def _kind(exc: BaseException) -> str:
+    """The type of an exception, with its contract code; never the message, which may quote the recording."""
+    name = type(exc).__name__
+    return f"{name}({exc.code})" if isinstance(exc, (JobFailedError, EngineError)) else name
 
 
 async def _returned(redis: Any, job: RunningJob, cancel: str) -> bool:  # noqa: ANN401 — ArqRedis

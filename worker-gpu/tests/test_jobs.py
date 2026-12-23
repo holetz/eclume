@@ -120,6 +120,9 @@ class FakeRedis:
     async def sadd(self, key: str, member: str) -> None:
         self.marked.append((key, member))
 
+    async def pexpire(self, _key: str, _ms: int, *, gt: bool) -> None:
+        assert gt
+
     async def exists(self, key: str) -> int:
         return int(key in self.keys)
 
@@ -621,8 +624,11 @@ def test_a_failure_to_send_the_message_of_a_stop_does_not_hide_the_stop(tmp_path
 class HeldEngine(FakeEngine):
     """Long ASR during which a game opens: on the first batch, what the hold loop does to the job."""
 
-    def __init__(self, name: str, hold: Hold, redis: FakeRedis, *, cancelled: bool, **kwargs: Any) -> None:
+    def __init__(
+        self, name: str, hold: Hold, redis: FakeRedis, *, cancelled: bool, wrapped: bool, **kwargs: Any
+    ) -> None:
         super().__init__(name, **kwargs)
+        self.wrapped = wrapped
         self.hold = hold
         self.redis = redis
         self.cancelled = cancelled
@@ -635,15 +641,24 @@ class HeldEngine(FakeEngine):
         self.hold.job.stop.set()
         for batch in range(500):
             self.batches += 1
-            progress("asr", batch / 5)
+            try:
+                progress("asr", batch / 5)
+            except jobs.JobCancelledError as exc:
+                if self.wrapped:
+                    msg = "engine"
+                    raise EngineError(msg, "interrupted") from exc
+                raise
         return super().transcribe(audio_path, options, progress)
 
 
 class GameThenOom(FakeEngine):
     """A game opens during the ASR and takes the VRAM."""
 
+    SAID = "no memory for the segment 'the patient said'"
+
     def __init__(self, name: str, redis: FakeRedis) -> None:
-        super().__init__(name, error=EngineError("out_of_memory", "VRAM"))
+        super().__init__(name, error=EngineError("out_of_memory", self.SAID))
+        self.error.__cause__ = RuntimeError(self.SAID)
         self.redis = redis
 
     def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any) -> EngineResult:
@@ -663,13 +678,13 @@ def given_back(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, int]]:
     return calls
 
 
-def held_ctx(tmp_path: Path, *, cancelled: bool = False) -> tuple[dict, list[HeldEngine]]:
+def held_ctx(tmp_path: Path, *, cancelled: bool = False, wrapped: bool = False) -> tuple[dict, list[HeldEngine]]:
     ctx = make_ctx(tmp_path) | {"cancel_poll_s": 60}
     ctx["hold"] = Hold(ctx["redis"])
     engines: list[HeldEngine] = []
 
     def factory(name: str, **kwargs: Any) -> HeldEngine:
-        engines.append(HeldEngine(name, ctx["hold"], ctx["redis"], cancelled=cancelled, **kwargs))
+        engines.append(HeldEngine(name, ctx["hold"], ctx["redis"], cancelled=cancelled, wrapped=wrapped, **kwargs))
         return engines[0]
 
     ctx["engines"] = EngineRegistry(ctx["config"], factory=factory, hf_token=lambda: None)
@@ -717,15 +732,51 @@ def test_a_failure_while_a_game_runs_goes_back_to_the_queue(tmp_path: Path, give
     assert ctx["redis"].jobs == []
 
 
-def test_a_job_picked_in_the_instant_a_game_opens_does_nothing(tmp_path: Path, given_back: list):
+def test_a_failure_that_goes_back_to_the_queue_says_what_it_was_and_not_what_was_said(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture
+):
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert len(given_back) == 1
+    [failure] = [record for record in caplog.records if record.levelname == "WARNING"]
+    message = failure.getMessage()
+    assert RECORDING in message
+    assert "failed at asr" in message
+    assert "JobFailedError(out_of_memory) from EngineError(out_of_memory) from RuntimeError" in message
+    # The message of an exception may quote the recording or a path of it.
+    assert GameThenOom.SAID not in caplog.text
+    assert failure.exc_info is None
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_job_stopped_for_a_game_did_not_fail(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture, *, wrapped: bool
+):
+    ctx, engines = held_ctx(tmp_path, wrapped=wrapped)
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert (len(given_back), engines[0].batches) == (1, 1)
+    assert "back in the queue at asr" in caplog.text
+    assert not [record for record in caplog.records if record.levelname != "INFO"]
+
+
+def test_a_job_picked_in_the_instant_a_game_opens_does_nothing(
+    tmp_path: Path, given_back: list, caplog: pytest.LogCaptureFixture
+):
     """The pick goes by what the worker last read of the lease: the job reads it again before it starts."""
     ctx = make_ctx(tmp_path)
     ctx["hold"] = Hold(ctx["redis"])
     ctx["redis"].keys.add(HOLD_KEY)
     downloads: list[str] = []
     ctx["store"].download = lambda key, _dest: downloads.append(key)
-    with pytest.raises(Retry):
+    with caplog.at_level("INFO"), pytest.raises(Retry):
         run_job(ctx)
+    assert "back in the queue at the start" in caplog.text
     assert downloads == []
     # Marked before anything else: a kill from here on leaves it to the next process.
     assert ctx["redis"].marked == [(RETURNING_KEY, f"transcribe:{RECORDING}:3")]

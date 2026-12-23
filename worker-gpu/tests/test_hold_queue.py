@@ -453,6 +453,23 @@ def test_a_job_does_not_expire_while_it_waits_for_the_game(
     asyncio.run(scenario())
 
 
+def test_a_job_that_waited_almost_a_day_does_not_expire_while_it_runs(
+    redis_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Its payload gone, a game would give back a job that arq can only call expired."""
+    engine = Engine()
+
+    async def scenario() -> None:
+        async with queue(redis_url) as pool:
+            await enqueue(pool, FIRST)
+            await pool.expire(f"arq:job:{job_of(FIRST)}", 60)
+            async with running(monkeypatch, redis_url, tmp_path, engine):
+                await started(engine, FIRST)
+                assert await pool.ttl(f"arq:job:{job_of(FIRST)}") > 86_000
+
+    asyncio.run(scenario())
+
+
 def test_the_command_of_the_image_runs_the_worker_and_drains_on_sigterm(redis_url: str, tmp_path: Path):
     env = os.environ | {"ECLUME_REDIS_URL": redis_url, "ECLUME_WORK_DIR": str(tmp_path), "ECLUME_ENGINE": "cpu"}
 

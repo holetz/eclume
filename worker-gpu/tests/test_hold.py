@@ -20,6 +20,7 @@ from eclume_worker.hold import (
     give_back,
     give_back_left,
     hold_loop,
+    keep_running,
     keep_waiting,
 )
 from eclume_worker.progress import progress_key
@@ -195,6 +196,15 @@ def test_a_marker_of_a_job_that_is_no_longer_queued_is_only_cleared(redis: Redis
 def test_every_waiting_job_keeps_a_whole_day(redis: Redis):
     asyncio.run(keep_waiting(redis))
     assert redis.ttl == {f"arq:job:{JOB}": holds.JOB_TTL_MS, "arq:job:transcribe:other:1": holds.JOB_TTL_MS}
+
+
+def test_the_running_job_keeps_a_whole_day_and_a_redis_that_fails_does_not_stop_it(redis: Redis):
+    redis.down = True
+    asyncio.run(keep_running(redis, JOB))
+    assert redis.ttl == {f"arq:job:{JOB}": 60_000}
+    redis.down = False
+    asyncio.run(keep_running(redis, JOB))
+    assert redis.ttl == {f"arq:job:{JOB}": holds.JOB_TTL_MS}
 
 
 def test_no_job_is_picked_before_what_a_kill_left_is_back(redis: Redis):

@@ -146,6 +146,17 @@ async def keep_waiting(redis: Any) -> None:  # noqa: ANN401 — ArqRedis
         await redis.pexpire(job_key_prefix + member.decode(), JOB_TTL_MS, gt=True)
 
 
+async def keep_running(redis: Any, job_id: str) -> None:  # noqa: ANN401 — ArqRedis
+    """Do the same for the job that starts: one that expired while it ran could not go back to the queue.
+
+    No job runs for a whole day. A Redis failure only goes to the log: the job itself does not need it.
+    """
+    try:
+        await redis.pexpire(job_key_prefix + job_id, JOB_TTL_MS, gt=True)
+    except Exception:
+        logger.exception("%s: its life in the queue was not renewed", job_id)
+
+
 class Enforcer:
     """What this process does about the hold, a round at a time."""
 
