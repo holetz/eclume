@@ -49,6 +49,7 @@ ENV_PROD = "\n".join(
                 "ECLUME_MINIO_GPU_PASSWORD",
                 "ECLUME_REDIS_SERVER_PASSWORD",
                 "ECLUME_REDIS_GPU_PASSWORD",
+                "ECLUME_REDIS_HOLD_PASSWORD",
             )
         ),
     ]

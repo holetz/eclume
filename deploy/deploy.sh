@@ -128,6 +128,7 @@ if [[ "$GEN_ENV" -eq 1 ]]; then
       -e "s|^ECLUME_MINIO_GPU_PASSWORD=.*|ECLUME_MINIO_GPU_PASSWORD=$(openssl rand -hex 24)|" \
       -e "s|^ECLUME_REDIS_SERVER_PASSWORD=.*|ECLUME_REDIS_SERVER_PASSWORD=$(openssl rand -hex 24)|" \
       -e "s|^ECLUME_REDIS_GPU_PASSWORD=.*|ECLUME_REDIS_GPU_PASSWORD=$(openssl rand -hex 24)|" \
+      -e "s|^ECLUME_REDIS_HOLD_PASSWORD=.*|ECLUME_REDIS_HOLD_PASSWORD=$(openssl rand -hex 24)|" \
       -e "s|^ECLUME_SECRET_KEY=.*|ECLUME_SECRET_KEY=$(openssl rand -hex 32)|" \
       -e "s|^ECLUME_ENCRYPTION_KEY=.*|ECLUME_ENCRYPTION_KEY=$(openssl rand -base64 32)|" \
       deploy/.env.prod.example > "$ENV_FILE"
@@ -226,10 +227,10 @@ if [[ -f "$ENV_FILE" ]] && host "test -s '$DATA_DIR/secrets/env.prod'"; then
 fi
 
 # Env older than a new password (eclume_server role, holetz/eclume#26; per-service Redis and MinIO
-# credentials, holetz/eclume#94): generates the missing one, without touching the rest. The
-# `minio-init` and the Redis ACL apply it in the same deploy.
+# credentials, holetz/eclume#94; the game watcher's): generates the missing one, without touching the
+# rest. The `minio-init` and the Redis ACL apply it in the same deploy.
 for key in ECLUME_RUNTIME_PG_PASSWORD ECLUME_MINIO_SERVER_PASSWORD ECLUME_MINIO_GPU_PASSWORD \
-           ECLUME_REDIS_SERVER_PASSWORD ECLUME_REDIS_GPU_PASSWORD; do
+           ECLUME_REDIS_SERVER_PASSWORD ECLUME_REDIS_GPU_PASSWORD ECLUME_REDIS_HOLD_PASSWORD; do
   [[ -f "$ENV_FILE" ]] && ! grep -q "^$key=" "$ENV_FILE" || continue
   if [[ "$PLAN_ONLY" -eq 1 ]]; then
     echo "Warning: $ENV_FILE without $key; the deploy would generate one." >&2
@@ -365,7 +366,7 @@ fi
 if [[ "$TLS_CA" == eclume && -z "$own_sha" ]] && host "test -s '$DATA_DIR/downloads/eclume-root.crt'"; then
   problems+=("ECLUME_TLS_CA=eclume without the own root in $CA_DIR: clients trust the published root; first deploy with ECLUME_TLS_CA=local, which generates it and announces it as the next one")
 fi
-# service_id and gpu_busy, shared with deploy/gpu-e2e.sh.
+# service_id, gpu_busy and gpu_held, shared with deploy/gpu-e2e.sh.
 # shellcheck source=deploy/gpu-lib.sh
 source "$ROOT/deploy/gpu-lib.sh"
 
@@ -378,6 +379,9 @@ pending="$(comm -13 "$work/migrations.database" "$work/migrations.target" | past
 [[ -n "$pg" ]] || pending="(database down: the migrate applies whatever is missing)"
 
 busy="$(gpu_busy)"
+held=""
+# The worker is idle during a hold: the deploy neither waits for the game nor ends it.
+! gpu_held || held=", lent to a game (the transcriptions wait for it; the deploy does not)"
 
 rollback_decision=""
 if [[ -n "$ROLLBACK" ]]; then
@@ -411,7 +415,7 @@ fi
 [[ -z "$ROLLBACK" ]] || echo "Rollback: $rollback_decision" >&2
 echo "Pending migrations: ${pending:-none}" >&2
 if [[ -n "$env_diverge" ]]; then echo "Env × host: diverges in ${env_diverge% }" >&2; else echo "Env × host: equal by key" >&2; fi
-echo "GPU: $([[ "$busy" == 1 ]] && echo "busy (the deploy waits up to ${GPU_WAIT} min)" || echo free)" >&2
+echo "GPU: $([[ "$busy" == 1 ]] && echo "busy (the deploy waits up to ${GPU_WAIT} min)" || echo free)$held" >&2
 for p in "${problems[@]}"; do echo "  warning: $p" >&2; done
 echo "Daemon: context $CONTEXT · SSH: $SSH · data: $DATA_DIR · URL: $PUBLIC_URL" >&2
 echo "Host disk: ${pct}% (limit ${DISK_LIMIT}%)" >&2
@@ -434,7 +438,7 @@ else
   echo "Active CA: local (the compose of $SHA has no eclume CA)" >&2
 fi
 echo "Build: ${BUILD[*]:-nothing}" >&2
-echo "Start: postgres redis minio → minio-init, migrate → ${APP[*]:-?} → caddy (removes the orphans) → publish-ca → mdns" >&2
+echo "Start: postgres redis minio → minio-init, migrate → ${APP[*]:-?} → caddy (removes the orphans) → publish-ca → mdns → game watcher (host service)" >&2
 for image in "${IMAGES[@]}"; do
   if docker image inspect "eclume-$image:prod" >/dev/null 2>&1; then echo "  image eclume-$image:prod: present" >&2
   else echo "  image eclume-$image:prod: absent" >&2; fi
@@ -647,6 +651,32 @@ done
 [[ "${published:-0}" -eq 1 ]] || echo "Warning: Caddy's CA was not published in $DATA_DIR/downloads." >&2
 # The mDNS announcement (host network) is born with the CA already published in the TXT; recreated so the new code holds.
 "${COMPOSE[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 mdns
+
+# --- game watcher: lends the GPU to a game on the host ----------------------------------------------
+# A user service, installed once the running Redis has its user. Nothing of the stack depends on it: a
+# problem here warns, and without it the transcription only stops yielding to games. A tree without it
+# (a --rollback) and a host without a GPU remove it; a lease it leaves behind expires in 90 s.
+hold_unit=eclume-game-hold.service
+# An ssh command may come without the variable `systemctl --user` finds its bus by.
+user_bus='export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; units="$HOME/.config/systemd/user"'
+if [[ -f "$TREE/deploy/$hold_unit" && "$NO_GPU" -eq 0 ]]; then
+  if install_script game-hold.py game-hold.py \
+    && sed "s|@DATA_DIR@|$DATA_DIR|g" "$TREE/deploy/$hold_unit" \
+      | host "$user_bus; mkdir -p \"\$units\" && cat > \"\$units/$hold_unit\"" \
+    && host "$user_bus; systemctl --user daemon-reload && systemctl --user enable $hold_unit && systemctl --user restart $hold_unit"; then
+    [[ "$(host 'loginctl show-user "$(id -un)" --property=Linger --value' || true)" == yes ]] \
+      || echo "Warning: lingering is off for the host user: the game watcher runs only during a session (loginctl enable-linger)." >&2
+  else
+    echo "Warning: the game watcher was not installed; the transcription will not yield to games (systemctl --user status $hold_unit on the host)." >&2
+  fi
+else
+  host "$user_bus; [ -e \"\$units/$hold_unit\" ] || exit 0
+    systemctl --user disable --now $hold_unit
+    rm -f \"\$units/$hold_unit\" '$DATA_DIR/bin/game-hold.py'
+    systemctl --user daemon-reload
+    echo 'Game watcher removed: this deploy has none.' >&2" \
+    || echo "Warning: the game watcher was not removed from the host." >&2
+fi
 
 # --- history and retention -------------------------------------------------------------------------
 flags=()
