@@ -39,6 +39,9 @@ if TYPE_CHECKING:
 KEY = "eclume:gpu:hold"
 LEASE_S = 90
 RENEW_S = 20
+# How often an idle watcher asks Redis: with no lease to renew, nothing else tells one that refuses it. The
+# poll that asks does nothing else there, so the slowest one stays as in `STALE_S`.
+ASK_S = 60
 POLL_S = float(os.environ.get("ECLUME_GAME_HOLD_POLL_SECONDS", "2"))
 COOLDOWN = timedelta(seconds=float(os.environ.get("ECLUME_GAME_HOLD_COOLDOWN_SECONDS", "300")))
 PROC = Path(os.environ.get("ECLUME_GAME_HOLD_PROC", "/proc"))
@@ -208,6 +211,8 @@ class Watcher:
         self._found = False
         self._written: Lease | None = None
         self._written_at = datetime.min.replace(tzinfo=UTC)
+        # The last time an idle Redis answered; after a refusal, every poll asks until it does.
+        self._answered_at = self._written_at
         self._trouble: str | None = None
         self._said = ""
 
@@ -224,7 +229,7 @@ class Watcher:
         manual = (self.folder / "manual").exists()
         self._decide(now, games, manual=manual)
         try:
-            if self._recover():
+            if self._recover(now):
                 self._decide(now, games, manual=manual)
             self._store(now)
         except LeaseError as exc:
@@ -244,12 +249,12 @@ class Watcher:
         (self.folder / "manual").unlink(missing_ok=True)
         return True
 
-    def _recover(self) -> bool:
+    def _recover(self, now: datetime) -> bool:
         """Go on, once, from the lease an earlier process left; whether there was one."""
         if self._found:
             return False
         left = self.redis.read()
-        self._found = True
+        self._found, self._answered_at = True, now
         if left is None:
             return False
         self.lease = self._written = left
@@ -270,6 +275,10 @@ class Watcher:
         if self.lease is None:
             if self._written is not None:
                 self.redis.delete()
+                self._answered_at = now
+            elif abs(now - self._answered_at) >= timedelta(seconds=ASK_S):
+                self.redis.read()
+                self._answered_at = now
         elif self.lease != self._written or abs(now - self._written_at) >= timedelta(seconds=RENEW_S):
             self.redis.write(self.lease)
             self._written_at = now

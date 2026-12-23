@@ -45,6 +45,7 @@ class Lease:
     def __init__(self) -> None:
         self.value: dict[str, Any] | None = None
         self.down = False
+        self.reads = 0
         self.writes = 0
 
     def _up(self) -> None:
@@ -54,6 +55,7 @@ class Lease:
 
     def read(self) -> dict[str, Any] | None:
         self._up()
+        self.reads += 1
         return self.value
 
     def write(self, lease: dict[str, Any]) -> None:
@@ -172,6 +174,38 @@ def test_a_redis_that_is_restarting_is_tried_again(host: Host, capsys: pytest.Ca
     assert host.after(2, NOTHING) is None
     # Each outage is one line in the journal, not one every 2 s.
     assert capsys.readouterr().out.count("no redis") == 2
+
+
+def test_an_idle_watcher_asks_redis_once_a_minute(host: Host) -> None:
+    """Each time is a `docker ps` and a `docker exec` on a machine that may be in use for something else."""
+    host.after(2, NOTHING)
+    # The look for a lease of an earlier process is one, and that poll makes no other.
+    assert host.lease.reads == 1
+    host.after(600, NOTHING)
+    assert host.lease.reads == 1 + 600 / game_hold.ASK_S
+    assert host.lease.writes == 0
+    # During a game, the renewals tell it already.
+    before = host.lease.reads
+    host.after(600, STEAM)
+    assert host.lease.reads == before
+
+
+def test_a_redis_that_refuses_an_idle_watcher_is_trouble_before_any_game(
+    host: Host, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host.after(20, NOTHING)
+    assert game_hold.read_state(host.folder)["trouble"] is None
+    host.lease.down = True
+    host.after(game_hold.ASK_S, NOTHING)
+    assert game_hold.read_state(host.folder)["trouble"] == "no redis"
+    # It stays so for as long as Redis refuses, and one line in the journal is enough.
+    for _ in range(100):
+        host.after(2, NOTHING)
+        assert game_hold.read_state(host.folder)["trouble"] == "no redis"
+    assert capsys.readouterr().out.count("no redis") == 1
+    host.lease.down = False
+    host.after(2, NOTHING)
+    assert game_hold.read_state(host.folder)["trouble"] is None
 
 
 def test_a_manual_hold_stays_until_it_is_released(host: Host) -> None:
