@@ -29,7 +29,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
 from eclume_server.fields import mark_edited
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
-from eclume_server.meeting_tracks import settle_recording
+from eclume_server.meeting_tracks import lock_account, settle_recording
 from eclume_server.operations import check_collections
 from eclume_server.pagination import iso
 from eclume_server.problems import (
@@ -611,6 +611,8 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         )
         await _add_markers(conn, duplicate, requested, principal)
         return duplicate, False, True
+    # Before the new row is written: every path takes the account, then recording rows.
+    await lock_account(conn, principal.user_id)
     await conn.execute(insert(t.recordings).values(**values))
     await _add_markers(conn, recording_id, requested, principal)
     # Title and tags requested in the upload are the user's; with no title (the file name), the automatic one replaces it.

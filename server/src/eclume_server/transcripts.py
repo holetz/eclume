@@ -697,6 +697,17 @@ async def editable_transcript(conn: AsyncConnection, transcript_id: UUID) -> Row
     return row
 
 
+async def lock_recordings(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:
+    """Lock the recordings of these transcripts (`FOR NO KEY UPDATE`), ascending, until the commit.
+
+    Taken before the first read that decides and the first write to their transcripts, speakers or
+    segments (docs/standards/code/server-nucleo.md `§Meeting tracks`).
+    """
+    r = t.recordings.c
+    recording_ids = select(t.transcripts.c.recording_id).where(transcripts)
+    await conn.execute(select(r.id).where(r.id.in_(recording_ids)).order_by(r.id).with_for_update(key_share=True))
+
+
 async def mark_speakers_edited(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:
     """A person changed who speaks in these transcripts: meeting tracks only suggest names there from now on.
 

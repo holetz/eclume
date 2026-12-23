@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncConnection
 
+    from eclume_server.meeting_matching import Winner
     from eclume_server.serialize import Row
 
 MAX_PARTS = 200
@@ -390,13 +392,30 @@ async def _people_named(conn: AsyncConnection, owner_id: UUID, name: str) -> lis
     return list((await conn.execute(query)).mappings().all())
 
 
-async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transcript: tuple[UUID, int]) -> bool:
-    """Name the unnamed speakers of `transcript` (id and revision) from the track; `True` when one was linked."""
-    owner_id, (transcript_id, revision) = recording["owner_id"], transcript
-    turns = await _turns(conn, owner_id, track, recording["recorded_at"])
-    speakers = (
-        (await conn.execute(select(t.speakers).where(t.speakers.c.transcript_id == transcript_id))).mappings().all()
-    )
+@dataclass(frozen=True)
+class _Heard:
+    """What one track says about the speech of one transcription revision."""
+
+    revision: int
+    delay: int
+    winners: dict[str, Winner]
+
+
+async def _ready_transcript(conn: AsyncConnection, recording_id: UUID) -> tuple[UUID | None, int]:
+    """The transcript of the current revision, when its transcription succeeded, and that revision."""
+    revision = await current_revision(conn, recording_id)
+    jobs = t.transcription_jobs.c
+    state = await conn.execute(select(jobs.state).where(jobs.recording_id == recording_id, jobs.revision == revision))
+    if state.scalar_one_or_none() != "succeeded":
+        return None, revision
+    query = select(t.transcripts.c.id).where(t.transcripts.c.recording_id == recording_id)
+    return (await conn.execute(query)).scalar_one_or_none(), revision
+
+
+async def _hear(conn: AsyncConnection, recording: Row, track: Row, transcript: tuple[UUID, int]) -> _Heard:
+    """Match the captions against the speech: the slow part, seconds for the largest track and transcript."""
+    transcript_id, revision = transcript
+    turns = await _turns(conn, recording["owner_id"], track, recording["recorded_at"])
     s = t.segments.c
     speech: dict[str, list[tuple[int, int]]] = {}
     for row in await conn.execute(select(s.speaker_id, s.start_ms, s.end_ms).where(s.transcript_id == transcript_id)):
@@ -407,6 +426,35 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
     )
     delay = await asyncio.to_thread(estimate_delay, turns, speech)
     winners = await asyncio.to_thread(name_speakers, turns, speech, window, delay)
+    return _Heard(revision, delay, winners)
+
+
+async def _hear_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> dict[UUID, _Heard]:
+    """`_hear` each track still to be applied, by track id, before the recording is locked.
+
+    So a person's edit does not wait for the matching. Nothing here decides what is written:
+    `apply_tracks` reads that again once it holds the lock.
+    """
+    query = select(t.recordings).where(t.recordings.c.owner_id == owner_id, t.recordings.c.id == recording_id)
+    recording = (await conn.execute(query)).mappings().first()
+    if recording is None or recording["duration_ms"] is None:
+        return {}
+    transcript_id, revision = await _ready_transcript(conn, recording_id)
+    if transcript_id is None:
+        return {}
+    return {
+        track["id"]: await _hear(conn, recording, track, (transcript_id, revision))
+        for track in await recording_tracks(conn, owner_id, recording_id)
+        if track["applied_revision"] != revision
+    }
+
+
+async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transcript_id: UUID, heard: _Heard) -> bool:
+    """Name the transcript's unnamed speakers from what was heard; `True` when one was linked."""
+    owner_id, delay, winners = recording["owner_id"], heard.delay, heard.winners
+    speakers = (
+        (await conn.execute(select(t.speakers).where(t.speakers.c.transcript_id == transcript_id))).mappings().all()
+    )
     # A name that won two speakers is two voices (a room, say): it is linked to neither.
     won: dict[str, int] = {}
     for winner in winners.values():
@@ -445,32 +493,33 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
                 "share": winner.share,
             }
         )
-    await _update(conn, owner_id, track["id"], applied_revision=revision, speakers=report, delay_ms=delay)
+    await _update(conn, owner_id, track["id"], applied_revision=heard.revision, speakers=report, delay_ms=delay)
     return changed
 
 
-async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> bool:
+async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID, heard: dict[UUID, _Heard]) -> bool:
     """Use the recording's tracks: the title and, once per transcription revision, the speaker names.
 
-    `True` when a speaker was linked.
+    `True` when a speaker was linked. The recording row is locked first (`FOR NO KEY UPDATE`: it excludes
+    edits and other applies, not the key-share of rows that reference it): everything decided here is read
+    after it, so a person's edit is either seen or waits for this transaction.
     """
     query = select(t.recordings).where(t.recordings.c.owner_id == owner_id, t.recordings.c.id == recording_id)
-    recording = (await conn.execute(query)).mappings().first()
+    recording = (await conn.execute(query.with_for_update(key_share=True))).mappings().first()
     tracks = await recording_tracks(conn, owner_id, recording_id)
     if recording is None or not tracks or recording["duration_ms"] is None:
         return False
     changed = await _apply_title(conn, owner_id, recording, tracks)
-    revision = await current_revision(conn, recording_id)
-    jobs = t.transcription_jobs.c
-    state = await conn.execute(select(jobs.state).where(jobs.recording_id == recording_id, jobs.revision == revision))
-    transcript_id = (
-        await conn.execute(select(t.transcripts.c.id).where(t.transcripts.c.recording_id == recording_id))
-    ).scalar_one_or_none()
+    transcript_id, revision = await _ready_transcript(conn, recording_id)
     linked = False
-    if transcript_id is not None and state.scalar_one_or_none() == "succeeded":
+    if transcript_id is not None:
         for track in tracks:
-            if track["applied_revision"] != revision:
-                linked |= await _apply_names(conn, recording, track, (transcript_id, revision))
+            if track["applied_revision"] == revision:
+                continue
+            of_track = heard.get(track["id"])
+            if of_track is None or of_track.revision != revision:
+                of_track = await _hear(conn, recording, track, (transcript_id, revision))
+            linked |= await _apply_names(conn, recording, track, transcript_id, of_track)
     if changed or linked:
         await mark_recording_changed(conn, recording_id)
     return linked
@@ -479,9 +528,12 @@ async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
 async def settle(conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime) -> list[tuple[UUID, bool]]:
     """Match and use the tracks around `[start, end]`: `(recording_id, linked a speaker)` of each match."""
     await lock_account(conn, owner_id)
+    # Ascending, the order every transaction that locks several recordings follows.
+    matched = sorted(await rematch(conn, owner_id, start, end))
+    heard = [(recording_id, await _hear_tracks(conn, owner_id, recording_id)) for recording_id in matched]
     return [
-        (recording_id, await apply_tracks(conn, owner_id, recording_id))
-        for recording_id in await rematch(conn, owner_id, start, end)
+        (recording_id, await apply_tracks(conn, owner_id, recording_id, of_recording))
+        for recording_id, of_recording in heard
     ]
 
 

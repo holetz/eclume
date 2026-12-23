@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import sys
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Update, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import meeting_tracks
+from eclume_server import meeting_matching, meeting_tracks
 from eclume_server.db.session import make_engine
 from eclume_server.splits import run_split
 from eclume_server.storage import Storage
@@ -391,6 +398,277 @@ def test_another_accounts_track_never_touches_a_recording(
     assert other.get(url).json()["recording_id"] is None
     assert owner.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json() == {"items": []}
     assert other.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").status_code == 404
+
+
+# --- an edit and a track apply at once: two connections, ordered by events -------------------------------
+
+
+class _Gate:
+    """Holds the first call of `target.name` that matches, until `release`; `reached` says it got there.
+
+    Held before the call or, with `after`, once it ran.
+    """
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        target: Any,  # noqa: ANN401
+        name: str,
+        matches: Callable[..., bool] = lambda *_, **__: True,
+        *,
+        after: bool = False,
+    ) -> None:
+        self.reached, self.release = threading.Event(), threading.Event()
+        original = getattr(target, name)
+
+        async def wait() -> None:
+            self.reached.set()
+            assert await asyncio.to_thread(self.release.wait, 30)
+
+        async def held(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            hold = not self.reached.is_set() and matches(*args, **kwargs)
+            if hold and not after:
+                await wait()
+            result = await original(*args, **kwargs)
+            if hold and after:
+                await wait()
+            return result
+
+        monkeypatch.setattr(target, name, held)
+
+
+def _finished_or_blocked(services: Services, other: Future[httpx.Response]) -> None:
+    """Return once the second request ended or a lock made it wait."""
+    waiting: list[int] = []
+
+    async def read(conn: Any) -> None:  # noqa: ANN401
+        sql = (
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"
+        )
+        waiting.append((await conn.execute(text(sql))).scalar_one())
+
+    deadline = time.monotonic() + 30
+    while not other.done():
+        run(services.sql(read))
+        if waiting[-1]:
+            return
+        assert time.monotonic() < deadline
+
+
+def _overlapping(
+    services: Services,
+    gate: _Gate,
+    held: Callable[[], httpx.Response],
+    other: Callable[[], httpx.Response],
+) -> tuple[httpx.Response, httpx.Response]:
+    """Run `held` up to the gate, then `other` until it ends or waits, then let both finish."""
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(held)
+        try:
+            assert gate.reached.wait(30)
+            second = pool.submit(other)
+            _finished_or_blocked(services, second)
+        finally:
+            gate.release.set()
+        return first.result(30), second.result(30)
+
+
+def _unclosed(api: Api, turns: list[dict[str, Any]], *, title: str | None) -> Callable[[], httpx.Response]:
+    """A track of the call of `RECORDED_AT` with its turns sent; calling the result closes and applies it."""
+    url = _url()
+    start = datetime.fromisoformat(RECORDED_AT)
+    api.put(url, json={"platform": "teams", "title": title, "started_at": start.isoformat()})
+    api.put(f"{url}/parts/1", json={"turns": turns})
+    seconds = max(turn["end_ms"] for turn in turns) / 1000 + 1
+    ended_at = (start + timedelta(seconds=seconds)).isoformat()
+    return lambda: _complete(api, url, 1, ended_at)
+
+
+def _writes_speakers(_conn: AsyncConnection, statement: Any, *_: Any) -> bool:  # noqa: ANN401
+    return isinstance(statement, Update) and statement.table.name == "speakers"
+
+
+@pytest.mark.parametrize("edit", ["link", "unlink", "merge", "delete"])
+def test_an_edit_committed_while_a_track_is_applied_is_not_overwritten(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    api = as_user(make_user())
+    turns = _captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+    alex = api.post("/api/v1/people", json={"name": "Alex Example"}).json()["id"]
+    api.post("/api/v1/people", json={"name": "Sam Sample"})
+    other = api.post("/api/v1/people", json={"name": "Other Person"}).json()["id"]
+    recording = _transcribed(api, services)
+    transcript = f"/api/v1/transcripts/{recording['transcript_id']}"
+    speaker = f"{transcript}/speakers/S1"
+    requests: dict[str, Callable[[], httpx.Response]] = {
+        "link": lambda: api.patch(speaker, json={"person_id": other, "label": "The guest"}),
+        "unlink": lambda: api.patch(speaker, json={"person_id": None}),
+        "merge": lambda: api.post(
+            f"{transcript}/speakers/merge", json={"source_speaker_ids": ["S2"], "target_speaker_id": "S1"}
+        ),
+        "delete": lambda: api.delete(f"/api/v1/people/{alex}"),
+    }
+    # No title, so nothing but the speakers is written; held after the mark and the speakers were read.
+    complete = _unclosed(api, turns, title=None)
+    gate = _Gate(monkeypatch, meeting_tracks, "_people_named")
+    applied, edited = _overlapping(services, gate, complete, requests[edit])
+    assert (applied.status_code, edited.status_code) == (200, 204 if edit == "delete" else 200), edited.text
+    first = _speakers(api, recording)[0]
+    person = first["person"] and first["person"]["id"]
+    if edit == "link":
+        assert (person, first["label"]) == (other, "The guest")
+    elif edit == "merge":
+        assert (person, [s["id"] for s in _speakers(api, recording)].count("S2")) == (alex, 0)
+    else:
+        assert person is None
+
+
+def test_an_edit_made_during_the_matching_does_not_wait_and_the_track_only_suggests(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    turns, _ = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+    complete = _unclosed(api, turns, title="Project weekly")
+    gate = _Gate(monkeypatch, meeting_tracks, "_hear")
+    with ThreadPoolExecutor(1) as pool:
+        applied = pool.submit(complete)
+        try:
+            assert gate.reached.wait(30)
+            # Answered while the apply is still held: it waits for nothing.
+            assert api.patch(speaker, json={"label": "The guest"}).status_code == 200
+        finally:
+            gate.release.set()
+        assert applied.result(30).status_code == 200
+    first, second = _speakers(api, recording)[:2]
+    assert (first["label"], first["person"], second["person"]) == ("The guest", None, None)
+
+
+@pytest.mark.parametrize("arrives_first", ["apply", "edit"])
+def test_an_edit_and_a_track_apply_on_one_speaker_do_not_deadlock(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    arrives_first: str,
+):
+    api = as_user(make_user())
+    turns, other = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+    complete = _unclosed(api, turns, title="Project weekly")
+
+    def edit() -> httpx.Response:
+        return api.patch(speaker, json={"person_id": other})
+
+    if arrives_first == "apply":  # held with the recording and the speaker rows written
+        gate = _Gate(monkeypatch, meeting_tracks, "_update", lambda *_, **values: "applied_revision" in values)
+        applied, edited = _overlapping(services, gate, complete, edit)
+    else:  # held right after the speaker row was written, before the edit does anything else
+        gate = _Gate(monkeypatch, AsyncConnection, "execute", _writes_speakers, after=True)
+        edited, applied = _overlapping(services, gate, edit, complete)
+    assert (applied.status_code, edited.status_code) == (200, 200), (applied.text, edited.text)
+    assert _speakers(api, recording)[0]["person"]["id"] == other
+
+
+@pytest.mark.skipif("ECLUME_MEASURE" not in os.environ, reason="a measurement, run by hand with ECLUME_MEASURE=1")
+def test_measure_how_long_an_edit_waits_for_the_largest_track(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    segments, speakers, names, spoken_ms = 20_000, 30, meeting_matching.MAX_NAMES, 4_000
+    api = as_user(make_user())
+    recording = _transcribed(api, services)
+    ids = {"r": recording["id"], "t": recording["transcript_id"]}
+    _sql(services, "UPDATE recordings SET duration_ms = :ms WHERE id = :r", ms=segments * spoken_ms, r=ids["r"])
+    _sql(
+        services,
+        "INSERT INTO speakers (transcript_id, owner_id, speaker_id, position, label) "
+        "SELECT transcript_id, owner_id, 'S' || n, n, 'Speaker ' || n "
+        "FROM speakers, generate_series(4, :count) n WHERE transcript_id = :t AND speaker_id = 'S1'",
+        t=ids["t"],
+        count=speakers,
+    )
+    _sql(
+        services,
+        "INSERT INTO segments (transcript_id, owner_id, segment_id, position, speaker_id, start_ms, end_ms, "
+        "text) SELECT transcript_id, owner_id, 'm' || n, 100 + n, 'S' || (1 + n % :count), "
+        "n * :ms, n * :ms + 3500, 'x' FROM speakers, generate_series(0, :last) n "
+        "WHERE transcript_id = :t AND speaker_id = 'S1'",
+        t=ids["t"],
+        count=speakers,
+        ms=spoken_ms,
+        last=segments - 1,
+    )
+    url = _url()
+    start = datetime.fromisoformat(RECORDED_AT)
+    api.put(url, json={"platform": "teams", "title": "Long", "started_at": start.isoformat()})
+    turns = [_turn(f"Person {n % names}", n * spoken_ms, n * spoken_ms + 3500) for n in range(meeting_tracks.MAX_TURNS)]
+    for part in range(meeting_tracks.MAX_TURNS // 1000):
+        assert (
+            api.put(f"{url}/parts/{part + 1}", json={"turns": turns[part * 1000 : part * 1000 + 1000]}).status_code
+            == 200
+        )
+    ended_at = (start + timedelta(milliseconds=segments * spoken_ms)).isoformat()
+    speaker = f"/api/v1/transcripts/{ids['t']}/speakers/S1"
+
+    def timed(call: Callable[[], httpx.Response]) -> tuple[httpx.Response, float]:
+        began = time.monotonic()
+        return call(), time.monotonic() - began
+
+    # Two edits: one sent as the matching starts, one as the apply holds the recording.
+    matching = _Gate(monkeypatch, meeting_tracks, "_hear")
+    locked = _Gate(monkeypatch, meeting_tracks, "_apply_title")
+    with ThreadPoolExecutor(2) as pool:
+        applied = pool.submit(timed, lambda: _complete(api, url, meeting_tracks.MAX_TURNS // 1000, ended_at))
+        assert matching.reached.wait(60)
+        matching.release.set()
+        during, during_wait = timed(lambda: api.patch(speaker, json={"label": "First edit"}))
+        assert locked.reached.wait(60)
+        edited = pool.submit(timed, lambda: api.patch(speaker, json={"label": "The guest"}))
+        _finished_or_blocked(services, edited)
+        released = time.monotonic()
+        locked.release.set()
+        response, _ = edited.result(300)
+        waited = time.monotonic() - released
+        complete, total = applied.result(300)
+    assert (during.status_code, response.status_code, complete.status_code) == (200, 200, 200), complete.text
+    sys.stdout.write(
+        f"\n{segments=} {speakers=} {names=} turns={len(turns)} apply={total:.2f}s "
+        f"edit_during_matching={during_wait:.2f}s edit_waiting_for_the_lock={waited:.2f}s\n"
+    )
+
+
+def test_a_refused_edit_does_not_mark_the_speakers_as_edited(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns, _ = _two_known_people(api, services)
+    recording = _transcribed(api, services)
+    transcript = f"/api/v1/transcripts/{recording['transcript_id']}"
+    read = api.get(transcript).json()
+    segment = f"{transcript}/segments/{read['segments'][0]['id']}"
+    refused = [
+        api.patch(f"{transcript}/speakers/S9", json={"label": "x"}),
+        api.patch(f"{transcript}/speakers/S1", json={"person_id": str(uuid4())}),
+        api.post(f"{transcript}/speakers/merge", json={"source_speaker_ids": ["S9"], "target_speaker_id": "S1"}),
+        api.patch(segment, json={"speaker_id": "S9"}),
+        api.post(f"{segment}/split", json={"base_revision": 999, "at_word": 1, "second_speaker_id": "S2"}),
+    ]
+    assert [response.status_code for response in refused] == [404, 422, 422, 422, 409]
+    url = _send(api, turns)
+    assert [s["outcome"] for s in api.get(url).json()["speakers"]] == ["linked", "linked"]
 
 
 def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(

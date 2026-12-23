@@ -27,6 +27,7 @@ from eclume_server.transcripts import (
     editable_transcript,
     load_speakers,
     load_transcript,
+    lock_recordings,
     mark_speakers_edited,
     recompute_talk,
     render_markdown,
@@ -159,6 +160,8 @@ async def update_speaker(
     """Renames the speaker and/or links it to a person (`null` undoes); linking without `label` uses the person's name."""
     values = _patch_values(body)
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # First, as it locks the recording; a refused edit rolls it back.
+        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
         where = (t.speakers.c.transcript_id == transcript_id, t.speakers.c.speaker_id == speaker_id)
         current = (await conn.execute(select(t.speakers.c.person_id).where(*where))).first()
@@ -174,7 +177,6 @@ async def update_speaker(
             # Linking, confirming or unlinking is a person's decision: it stops being an automatic link.
             values["auto_score"] = None
         await conn.execute(update(t.speakers).where(*where).values(**values))
-        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         if "person_id" in values:
             key = SpeakerKey(transcript_id, speaker_id)
             await on_link(conn, principal, key, values["person_id"])
@@ -217,6 +219,8 @@ async def merge_speakers(transcript_id: UUID, body: SpeakerMerge, principal: Edi
     if body.target_speaker_id in sources:
         raise invalid_field("source_speaker_ids", "the target cannot be among the sources")
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # First, as it locks the recording; a refused merge rolls it back.
+        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
         existing = await _speaker_ids(conn, transcript_id)
         if body.target_speaker_id not in existing:
@@ -236,7 +240,6 @@ async def merge_speakers(transcript_id: UUID, body: SpeakerMerge, principal: Edi
                 delete(table).where(table.c.transcript_id == transcript_id, table.c.speaker_id.in_(sources))
             )
         await recompute_talk(conn, transcript_id, {body.target_speaker_id})
-        await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await bump_revision(conn, transcript_id)
         # Merging a speaker with no person into a named one can also clear what was missing.
         released = await _release(conn, transcript_id)
@@ -253,6 +256,7 @@ async def update_segment(
     values = _patch_values(body)
     where = (t.segments.c.transcript_id == transcript_id, t.segments.c.segment_id == segment_id)
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_recordings(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
         current = (await conn.execute(select(t.segments.c.speaker_id).where(*where))).scalar()
         if current is None:
@@ -285,7 +289,8 @@ async def split_segment(
     """Splits the segment in two before the word `at_word`; one speaker per part."""
     sg = t.segments.c
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        # The lock serializes splits and a retranscription's ingest; whoever loses sees another revision.
+        # The locks serialize splits and a retranscription's ingest; whoever loses sees another revision.
+        await lock_recordings(conn, t.transcripts.c.id == transcript_id)
         revision = (
             await conn.execute(
                 select(t.transcripts.c.revision).where(t.transcripts.c.id == transcript_id).with_for_update()

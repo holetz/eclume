@@ -317,7 +317,11 @@ async def correct_recording(
     recording = (
         (
             await conn.execute(
-                select(t.recordings.c.owner_id, t.recordings.c.agenda_type_id).where(t.recordings.c.id == recording_id)
+                select(t.recordings.c.owner_id, t.recordings.c.agenda_type_id)
+                .where(t.recordings.c.id == recording_id)
+                .with_for_update(
+                    key_share=True
+                )  # first, before the segments: the order of every speaker or segment write
             )
         )
         .mappings()

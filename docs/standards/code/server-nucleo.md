@@ -528,9 +528,22 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   the client chooses the id, and `meeting_track_parts`. `recording_id` cascades, so deleting the
   recording or the account deletes the track. A track with no recording is deleted 7 days after its
   last change (`purge_expired`).
-- **One lock per account.** Closing a track, finishing an upload, ingesting a transcript and
-  committing a split take `lock_account` (an advisory lock) before any row lock: without it a track
-  closed while its recording is being written would miss it, and the reverse.
+- **One lock per account.** Closing a track, finishing an upload, ingesting a transcript,
+  committing a split and deleting a person take `lock_account` (an advisory lock) before they lock or
+  write a recording row: without it a track closed while its recording is being written would miss it,
+  and the reverse.
+- **One lock order.** Account lock (when taken), then the recording rows in ascending id, then
+  transcript, speakers and segments. Whoever writes speakers or segments, or a recording and its
+  transcript, locks or writes the recording first; what the write depends on (`speakers_edited`,
+  `person_id`, `label`, `applied_revision`) is read after that lock. Edits and track applies take it
+  `FOR NO KEY UPDATE`: they exclude each other, and do not wait for the key-share that matching a
+  track takes on its recording. Deleting a person takes the account lock because it holds several
+  recordings, which an ingest does not lock in ascending order.
+- **Matching runs before the recording lock.** The captions are compared with the speech first, then
+  the recording is locked and the mark, the speakers and the revision are read. An edit does not wait
+  for the comparison (20,000 turns over 20,000 segments take seconds); made during it, the track only
+  suggests. An ingest holds its own recording for its whole transaction, matching included.
+  Deleting a person waits for the account lock, so for a whole apply.
 - **Matching.** A recording qualifies when its interval, widened by 120 s of clock tolerance, shares
   at least half of the shorter interval. The time shared without the widening ranks them (widened
   only when nothing overlaps without it), and a second candidate with at least 80 % of the best makes
