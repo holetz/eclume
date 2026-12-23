@@ -15,7 +15,7 @@ from sqlalchemy import delete, func, insert, select, text, update
 from eclume_server.db import tables as t
 from eclume_server.meeting_tracks import lock_recording_account, settle_recording
 from eclume_server.pagination import iso
-from eclume_server.pipeline import FAILED_STEP, gpu_started, record_gpu_steps, set_step
+from eclume_server.pipeline import FAILED_STEP, gpu_started, lock_recording_rows, record_gpu_steps, set_step
 from eclume_server.problems import not_found
 from eclume_server.queue import AUTO_LANGUAGE, DEFAULT_LANGUAGE
 from eclume_server.serialize import Row, requester_name, user_ref
@@ -698,14 +698,9 @@ async def editable_transcript(conn: AsyncConnection, transcript_id: UUID) -> Row
 
 
 async def lock_recordings(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:
-    """Lock the recordings of these transcripts (`FOR NO KEY UPDATE`), ascending, until the commit.
-
-    Taken before the first read that decides and the first write to their transcripts, speakers or
-    segments (docs/standards/code/server-nucleo.md `§Meeting tracks`).
-    """
-    r = t.recordings.c
+    """`lock_recording_rows` of the recordings of these transcripts, before the first read that decides."""
     recording_ids = select(t.transcripts.c.recording_id).where(transcripts)
-    await conn.execute(select(r.id).where(r.id.in_(recording_ids)).order_by(r.id).with_for_update(key_share=True))
+    await lock_recording_rows(conn, t.recordings.c.id.in_(recording_ids))
 
 
 async def mark_speakers_edited(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:

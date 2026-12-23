@@ -20,6 +20,7 @@ from eclume_server.pagination import iso
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.serialize import Row
@@ -81,6 +82,16 @@ async def set_step(  # noqa: PLR0913 — the step, the state and what it carries
     )
     if step == "summary" and state in UNSUMMARIZED:
         await mark_recording_changed(conn, recording["id"])
+
+
+async def lock_recording_rows(conn: AsyncConnection, recordings: ColumnElement[bool]) -> None:
+    """Lock these recordings (`FOR NO KEY UPDATE`), ascending, until the commit.
+
+    Taken before the first write to what hangs from them: field values, transcripts, speakers or segments
+    (docs/standards/code/server-nucleo.md `§Meeting tracks`).
+    """
+    r = t.recordings.c
+    await conn.execute(select(r.id).where(recordings).order_by(r.id).with_for_update(key_share=True))
 
 
 async def mark_recording_changed(conn: AsyncConnection, recording_id: UUID) -> None:

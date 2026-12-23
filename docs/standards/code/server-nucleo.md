@@ -511,10 +511,12 @@ meetings recorded back to back or a recording left running; contract in
 - **What the parts carry.** Owner, kind, source, `recorded_at_source`, language, tags,
   collections (with their origin), metadata and capture are copied. `recorded_at` is the
   original's, and the original's plus `at_ms` for the second part; `duration_ms` is `at_ms` and
-  the rest. Titles are "<title> (1/2)" and "(2/2)", not marked edited, so the agenda type's
-  pattern may replace them; with `discard_after`, the single part keeps the title. Markers before
+  the rest. Titles are "<title> (1/2)" and "(2/2)"; with `discard_after`, the single part keeps the
+  title. A title the person wrote or accepted keeps that origin (`edited`, `accepted`) on the parts,
+  so nothing automatic replaces it; an automatic one has none, so the agent, the agenda type's
+  pattern or a meeting track may replace it. Markers before
   the cut go to the first part and the rest to the second, rebased by `-at_ms` (dropped with
-  `discard_after`). The agenda type, transcript, speakers, field values and summaries are not
+  `discard_after`). The agenda type, transcript, speakers, other field values and summaries are not
   copied: each part runs the whole pipeline.
 
 ## Meeting tracks
@@ -533,7 +535,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   write a recording row: without it a track closed while its recording is being written would miss it,
   and the reverse.
 - **One lock order.** Account lock (when taken), then the recording rows in ascending id, then
-  transcript, speakers and segments. Whoever writes speakers or segments, or a recording and its
+  field values, transcript, speakers and segments. Whoever writes any of those, or a recording and its
   transcript, locks or writes the recording first; what the write depends on (`speakers_edited`,
   `person_id`, `label`, `applied_revision`) is read after that lock. Edits and track applies take it
   `FOR NO KEY UPDATE`: they exclude each other, and do not wait for the key-share that matching a
@@ -574,8 +576,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Two calls in one recording.** `GET /recordings/{id}/meeting-tracks` reports `split_at_ms` on
   each later track that does not overlap the previous one: the middle of the gap, when both parts
   keep 30 s. It is computed on read and nothing is cut without the user. A split releases the
-  tracks before deleting the original, so each part finds its own, and keeps a title the person
-  wrote marked as theirs on the parts.
+  tracks before deleting the original, so each part finds its own.
 
 ## Library
 

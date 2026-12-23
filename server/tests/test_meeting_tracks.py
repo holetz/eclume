@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import Update, text
+from sqlalchemy import Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server import meeting_tracks
@@ -578,6 +578,95 @@ def test_an_edit_and_a_track_apply_on_one_speaker_do_not_deadlock(
     assert _speakers(api, recording)[0]["person"]["id"] == other
 
 
+def _writes(kind: type, table: str) -> Callable[..., bool]:
+    return lambda _conn, statement, *_, **__: isinstance(statement, kind) and statement.table.name == table
+
+
+def _title_field(api: Api, recording: dict[str, Any]) -> dict[str, Any]:
+    items = api.get(f"/api/v1/recordings/{recording['id']}/fields").json()["items"]
+    return next(item for item in items if item["field"]["builtin"] == "title")
+
+
+@pytest.mark.parametrize("arrives_first", ["apply", "edit"])
+@pytest.mark.parametrize("route", ["field", "agenda-type"])
+def test_a_title_edit_and_a_track_title_do_not_deadlock(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    arrives_first: str,
+):
+    api = as_user(make_user())
+    if route == "field":  # no transcript yet: the lock is the recording's own
+        recording = upload_file(api, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=60_000)
+        url = f"/api/v1/recordings/{recording['id']}/fields/{_title_field(api, recording)['field']['id']}"
+        first_write = _writes(Insert, "field_values")
+    else:
+        recording = _transcribed(api, services)
+        url = f"/api/v1/recordings/{recording['id']}"
+        kind = {"name": "Mentoring", "title_pattern": "Mentoring · {assunto}", "identify": "x"}
+        type_id = api.post("/api/v1/agenda-types", json={**kind, "summary_instructions": "x"}).json()["id"]
+        first_write = _writes(Update, "transcripts")
+    complete = _unclosed(api, [_turn(end=59_000)], title="Project weekly")
+
+    def edit() -> httpx.Response:
+        if route == "field":
+            return api.put(url, json={"value": "My own title"})
+        return api.patch(url, json={"agenda_type_id": type_id})
+
+    if arrives_first == "apply":  # held with the recording locked, before the title is written
+        gate = _Gate(monkeypatch, meeting_tracks, "set_value")
+        applied, edited = _overlapping(services, gate, complete, edit)
+    else:  # held right after the edit's first write
+        gate = _Gate(monkeypatch, AsyncConnection, "execute", first_write, after=True)
+        edited, applied = _overlapping(services, gate, edit, complete)
+    assert (applied.status_code, edited.status_code) == (200, 200), (applied.text, edited.text)
+    title = api.get(f"/api/v1/recordings/{recording['id']}").json()["title"]
+    assert title == ("My own title" if route == "field" else "Mentoring · Project weekly")
+
+
+@pytest.mark.parametrize("title", ["Project weekly", "Other title"])
+def test_two_first_calls_of_one_track_at_once_open_one_track(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    title: str,
+):
+    api = as_user(make_user())
+    url = _url()
+    gate = _Gate(monkeypatch, AsyncConnection, "execute", _writes(Insert, "meeting_tracks"), after=True)
+    first, second = _overlapping(
+        services, gate, lambda: api.put(url, json=START), lambda: api.put(url, json={**START, "title": title})
+    )
+    assert (first.status_code, second.status_code) == (201, 200), second.text
+    # The later one is a resend: on an open track, what it says replaces what was there.
+    assert api.get(url).json()["title"] == second.json()["title"] == title
+
+
+@pytest.mark.parametrize("name", ["Alex Example", "Sam Sample"])
+def test_one_part_sent_twice_at_once_is_kept_once(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+):
+    api = as_user(make_user())
+    url = _url()
+    api.put(url, json=START)
+    gate = _Gate(monkeypatch, AsyncConnection, "execute", _writes(Insert, "meeting_track_parts"), after=True)
+    first, second = _overlapping(
+        services,
+        gate,
+        lambda: api.put(f"{url}/parts/1", json={"turns": [_turn()]}),
+        lambda: api.put(f"{url}/parts/1", json={"turns": [_turn(name)]}),
+    )
+    assert (first.status_code, second.status_code) == (200, 200), second.text
+    assert (second.json()["parts"], second.json()["turn_count"]) == ([1], 1)
+
+
 def test_a_refused_edit_does_not_mark_the_speakers_as_edited(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
@@ -626,6 +715,67 @@ def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
     parts = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
     assert [api.get(url).json()["recording_id"] for url in (first, second)] == parts
     assert [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts] == ["First call", "Second call"]
+
+
+def _split_parts(api: Api, services: Services, recording: dict[str, Any], **body: Any) -> list[str]:  # noqa: ANN401
+    """The parts of the uploaded recording cut at 300 s."""
+    _sql(services, "UPDATE transcription_jobs SET state = 'succeeded' WHERE recording_id = :id", id=recording["id"])
+    _sql(services, "UPDATE recordings SET status = 'transcribed' WHERE id = :id", id=recording["id"])
+    split = api.post(f"/api/v1/recordings/{recording['id']}/split", json={"at_ms": 300_000, **body}).json()
+    run_cpu(services.settings)
+    return api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
+
+
+def _titled(api: Api, services: Services, written: str) -> dict[str, Any]:
+    """A 600 s upload whose title the person typed at upload, edited or accepted, or nobody wrote."""
+    typed = {"title": "My own title"} if written == "uploaded" else {}
+    recording = upload_file(
+        api, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=600_000, **typed
+    )
+    url = f"/api/v1/recordings/{recording['id']}"
+    if written in {"edited", "accepted"}:
+        assert api.patch(url, json={"title": "My own title"}).status_code == 200
+    if written == "accepted":
+        _sql(services, "UPDATE field_values SET origin = 'auto' WHERE recording_id = :id", id=recording["id"])
+        assert api.post(f"{url}/fields/accept").status_code == 200
+    return recording
+
+
+@pytest.mark.parametrize("discard_after", [False, True], ids=["two-parts", "one-part"])
+@pytest.mark.parametrize("written", ["uploaded", "edited", "accepted", "automatic"])
+def test_a_title_the_person_wrote_outlives_a_split_before_any_track(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    written: str,
+    *,
+    discard_after: bool,
+):
+    """The control, an automatic title, still takes the meeting's."""
+    api = as_user(make_user())
+    parts = _split_parts(api, services, _titled(api, services, written), discard_after=discard_after)
+    before = [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts]
+    urls = [_send(api, [_turn(end=290_000)], title=f"Call {at}", at=at) for at in (0, 300)[: len(parts)]]
+    assert [api.get(url).json()["recording_id"] for url in urls] == parts
+    after = [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts]
+    origins = {_title_field(api, {"id": part})["origin"] for part in parts}
+    if written == "automatic":
+        assert (after, origins) == (["Call 0", "Call 300"][: len(parts)], {"auto"})
+    else:
+        assert before == (["My own title"] if discard_after else ["My own title (1/2)", "My own title (2/2)"])
+        assert (after, origins) == (before, {"accepted" if written == "accepted" else "edited"})
+
+
+@pytest.mark.parametrize("written", ["uploaded", "automatic"])
+def test_the_type_pattern_only_replaces_an_automatic_title_on_a_part(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, written: str
+):
+    api = as_user(make_user())
+    part = _split_parts(api, services, _titled(api, services, written))[0]
+    kind = {"name": "Mentoring", "title_pattern": "Mentoring · {assunto}", "identify": "x", "summary_instructions": "x"}
+    type_id = api.post("/api/v1/agenda-types", json=kind).json()["id"]
+    title = api.patch(f"/api/v1/recordings/{part}", json={"agenda_type_id": type_id}).json()["title"]
+    assert title == ("My own title (1/2)" if written == "uploaded" else "Mentoring · reuniao (1/2)")
 
 
 def test_deleting_the_recording_or_the_account_deletes_the_track(

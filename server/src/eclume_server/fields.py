@@ -31,7 +31,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
-from eclume_server.pipeline import GONE, STALE, current_revision, get_step, set_step
+from eclume_server.pipeline import GONE, STALE, current_revision, get_step, lock_recording_rows, set_step
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.summaries import (
     AgentStep,
@@ -188,6 +188,9 @@ async def set_value(  # noqa: PLR0913 — the value, the origin and the snapshot
     if field["builtin"] == "tags" and origin != "auto" and value:
         # A tag the user writes enters the catalog, and the recording keeps the user's spelling.
         value = await adopt(conn, field["owner_id"], value)
+    # The recording before its values, as a meeting track applying its title does. After the tag catalog,
+    # which a tag rename also takes before the recordings.
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     fv = t.field_values
     values = {
         "value": value,

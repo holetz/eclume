@@ -24,7 +24,7 @@ from eclume_server.audio_cut import AUDIO_CUT_FAILED, cut
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
-from eclume_server.fields import LOCKED, builtin_fields, mark_edited
+from eclume_server.fields import LOCKED, builtin_fields, set_value
 from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, release_tracks, settle
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
@@ -249,17 +249,18 @@ async def _move_markers(conn: AsyncConnection, original: Row, split: Row) -> Non
 
 
 async def _keep_written_title(conn: AsyncConnection, original: Row, split: Row) -> None:
-    """A title the user wrote stays the user's on the parts, so no meeting title replaces it."""
+    """A title the user wrote or accepted keeps that origin on the parts, so nothing automatic replaces it."""
     field = (await builtin_fields(conn, original["owner_id"])).get("title")
     if field is None:
         return
     fv = t.field_values.c
-    origin = await conn.execute(select(fv.origin).where(fv.recording_id == original["id"], fv.field_id == field["id"]))
-    if origin.scalar_one_or_none() not in LOCKED:
+    query = select(fv.origin).where(fv.recording_id == original["id"], fv.field_id == field["id"])
+    origin = (await conn.execute(query)).scalar_one_or_none()
+    if origin not in LOCKED:
         return
     for part_id in split["part_ids"]:
         title = await conn.execute(select(t.recordings.c.title).where(t.recordings.c.id == part_id))
-        await mark_edited(conn, part_id, original["owner_id"], {"title": title.scalar_one()})
+        await set_value(conn, part_id, field, title.scalar_one(), origin)
 
 
 async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> None:
@@ -276,9 +277,9 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     for index, path in enumerate(parts):
         await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
     await _move_markers(conn, original, split)
+    # With or without tracks: one may still arrive for a part.
+    await _keep_written_title(conn, original, split)
     had_tracks = await release_tracks(conn, original["owner_id"], original["id"])
-    if had_tracks:
-        await _keep_written_title(conn, original, split)
     for part_id in split["part_ids"]:
         await insert_job(conn, {"id": part_id, "owner_id": original["owner_id"], "language": original["language"]}, 1)
     # The trigger queues the original's audio and artifacts for deletion in this transaction.

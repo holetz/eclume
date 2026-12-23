@@ -17,7 +17,7 @@ v1) has its own line and each entry cites it.
   write takes the meeting's, unnamed speakers are linked to the person of that name or get it as a
   suggestion, and two calls in one recording are reported with the point to split them. Once you
   edit who speaks in a recording, the track only suggests names there, even after a new
-  transcription, and an edit made while a track is being applied is not overwritten. A track with no recording is deleted after 7 days (contract 2.41.0, spec 805).
+  transcription, and an edit made while a track is being applied is not overwritten. A title you wrote stays yours on the parts of a split recording. A track with no recording is deleted after 7 days (contract 2.41.0, spec 805).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.

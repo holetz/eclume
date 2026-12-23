@@ -345,7 +345,8 @@ this order:
   no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422.
 - **Resend.** Every call may be repeated after a lost answer. While the track is open, `PUT`
   replaces its platform, title and start, and a part `PUT` replaces that part. Once closed, the
-  same content answers 200 and different content 409 `track_closed`. `complete` with a part
+  same content answers 200 and different content 409 `track_closed`. Two first `PUT`s of one track
+  at once open one track: one answers 201, the other is its resend. `complete` with a part
   missing is 409 `parts_missing`; `parts: 0` closes a track that has a title and limits and no
   captions. A client that finds no captions says so to the user instead of dropping the track.
 - **After closing.** The server matches the track to the account's recording of the same period,

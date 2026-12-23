@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from eclume_server.agenda_types import refresh_title
 from eclume_server.db import tables as t
@@ -140,11 +141,14 @@ async def put_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID, body:
     row = await _find(conn, owner_id, track_id, lock=True)
     if row is None:
         tr = t.meeting_tracks.c
-        waiting = select(func.count()).where(tr.owner_id == owner_id, tr.recording_id.is_(None))
-        if (await conn.execute(waiting)).scalar_one() >= MAX_UNMATCHED:
-            raise conflict(f"At most {MAX_UNMATCHED} tracks may wait for a recording.", "track_limit")
-        await conn.execute(insert(t.meeting_tracks).values(owner_id=owner_id, id=track_id, **values))
-        return True
+        new = pg_insert(t.meeting_tracks).values(owner_id=owner_id, id=track_id, **values)
+        if (await conn.execute(new.on_conflict_do_nothing().returning(tr.id))).first() is not None:
+            waiting = select(func.count()).where(tr.owner_id == owner_id, tr.recording_id.is_(None))
+            if (await conn.execute(waiting)).scalar_one() > MAX_UNMATCHED:
+                raise conflict(f"At most {MAX_UNMATCHED} tracks may wait for a recording.", "track_limit")
+            return True
+        # The same first call, sent twice at once: the other one opened the track, and this is its resend.
+        row = await require_track(conn, owner_id, track_id, lock=True)
     if any(row[key] != value for key, value in values.items()):
         if _closed(row):
             raise _track_closed()

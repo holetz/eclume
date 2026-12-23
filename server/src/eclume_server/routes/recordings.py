@@ -29,6 +29,7 @@ from eclume_server.input_limits import (
 from eclume_server.markers import MAX_AT_MS
 from eclume_server.operations import change_agenda_type, check_collections
 from eclume_server.pagination import Cursor, Limit
+from eclume_server.pipeline import lock_recording_rows
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, not_found, unauthorized
 from eclume_server.recordings import (
     Awaiting,
@@ -178,6 +179,7 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
     summary_id = None
     promotions: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_recording_rows(conn, t.recordings.c.id == recording_id)
         await get_visible(conn, recording_id)
         if "collection_ids" in values:
             await check_collections(conn, values["collection_ids"])
