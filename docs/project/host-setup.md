@@ -264,7 +264,8 @@ the test services and the cargo pillars is about that second case.
   a free slot. Inside a gate, up to `ECLUME_GATE_JOBS` (2) pillars run at once, each from its own
   copy of the tree (`src-<sha>-<epoch>.p-<pillar>`), and `gpu-e2e` runs last, alone, under
   `~/eclume-gate/.trava-gpu`. The cargo pillars also hold `~/eclume-gate/.trava-target-<pillar>`, so the
-  second of two gates waits for the first to leave that target folder; its log says so.
+  second of two gates waits for the first to leave that target folder; its log says so. `python` and
+  `web-browser` take turns under `~/eclume-gate/.trava-speed`, also between two gates.
   Each pillar container gets `ECLUME_E2E_WORKERS` and `ECLUME_PYTEST_WORKERS` set to its CPU share
   (`ECLUME_GATE_CPUS`, 3): both Playwright suites use the first as `--workers` and pytest the second as
   `-n`. A container sees every host CPU, and Playwright's default of half of them put six browsers in a
@@ -289,7 +290,9 @@ the test services and the cargo pillars is about that second case.
 - Pillar `gpu-e2e`: runs on the host (not in the container), brings up the compose project `eclume-gpu-test` (Redis
   on `127.0.0.1:16379`, MinIO on `19000`, the worker-gpu with the GPU) and takes it down with `down -v` at the end;
   it uses the models and the Hugging Face token from `/srv/eclume`, shares the 6 GB of VRAM with production and
-  waits for `busy` and for free VRAM before coming up (exits 75, inconclusive, if the GPU does not free up).
+  waits for `busy` and for free VRAM before coming up: up to 75 minutes in a gate that publishes, 20 with `--pillars`
+  (exits 75, inconclusive, if the GPU does not free up). A status that stays in "waiting for the GPU" is normal in the
+  hour after a transcription; the log says what holds it.
   Baseline with the host idle (2026-10-07, holetz/eclume#159): 887 MiB occupied by the graphical
   session (Xorg, gnome-shell, Firefox, Discord, Steam), no eclume CUDA process (the worker-gpu
   unloads the models and recycles the process when idle) and ~400 MiB held by the driver; ~4.8 GB

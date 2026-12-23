@@ -264,7 +264,8 @@ How a commit turns green, with `bash deploy/gate.sh <ref>` or the pre-push hook:
    with `--all`, every one;
 2. it asks GitHub about the ones CI runs (`deploy/ci_proof.py --pillars`), and waits while a run of that tree
    is going, with the status `pending` "waiting for CI" and no gate slot held;
-3. with all of them proved, it takes a slot and runs `claude` and `gpu-e2e`, if required;
+3. with all of them proved, it takes a slot and runs `claude` and then `gpu-e2e`, if required, with the status
+   `pending` "waiting for the GPU" while production or the other gate has it;
 4. it publishes `success` and writes the proof record.
 
 Every other end is a refusal with a status of its own, and in the first four the host runs nothing, so no GPU
@@ -277,14 +278,15 @@ time goes to a commit CI did not clear:
 | no run tested this tree: none exists after 5 minutes, or the pull request is behind `main` and tested another tree | the same `error` |
 | the run did not end in 45 minutes (`ECLUME_GATE_CI_WAIT`), or GitHub did not answer | the same `error` |
 | `claude` or `gpu-e2e` failed | `failure`, naming it |
-| the GPU stayed busy | `error` "no proof: gpu-e2e" |
+| the GPU stayed busy for 75 minutes | `error` "no proof: gpu-e2e" |
 
 The log of an `error` says what to do: run CI on the commit (`gh workflow run ci.yml --ref <branch>`) and gate
 it again. `audit` is the exception to step 2. Its proof lasts one UTC day, so when CI has none of today and
 did not fail it, the host runs it.
 
 **`--host`, for when GitHub Actions is down.** `bash deploy/gate.sh --host <ref>` asks CI nothing and runs every
-required pillar on the host, with the same status; `--all --host` is the full gate, 13 to 29 minutes there.
+required pillar on the host, with the same status; `--all --host` is the full gate. It took 13 to 29 minutes while `web-browser` still ran beside `python`, and
+takes longer since they take turns (not measured yet).
 
 **What a CI run proves** is one rule with two readers, the gate and the `changes` job below
 (`deploy/ci_proof.py`). A run of `ci.yml` counts for a commit when all of this holds:
@@ -438,7 +440,10 @@ commit to the GPU host and runs `deploy/gate-host.sh` there. Each pillar that ru
 `down -v` at the end; the short gate starts none of them), and refuses with the disk at 90%. Up to two gates run at once, one per slot
 (`flock`); inside a gate, up to two pillars run at once, each from its own copy of the tree, and
 `gpu-e2e` runs last under a host-wide GPU lock. A cargo pillar (`desktop`, `mobile`, `windows`, `android`)
-also holds its target folder, which the slots share, so two gates take turns on it. The status says which pillars are green and how many were waived; the log, with the CI run behind each
+also holds its target folder, which the slots share, so two gates take turns on it. `web-browser` starts after the
+others and never runs beside a `python`, of its gate or of the other: `TranscriptDisclosure.browser.test.tsx` has a
+bound of 16 ms, and beside the three processes of pytest it took 18.8. On GitHub each job has a runner of its own.
+The status says which pillars are green and how many were waived; the log, with the CI run behind each
 pillar, stays in
 `~/eclume-gate/logs/<sha>.log` on the host (`bash deploy/gate.sh --status <sha>`). `--pillars a,b` runs
 a subset there and never publishes.
@@ -520,7 +525,10 @@ shared), runs the 2 tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU
 (`deploy/expected-skips-gpu-e2e.txt`: a skip is a failure) and tears the compose down with `down -v` on every
 path. Before bringing it up, it waits for the GPU to be free (the production worker's `busy`, `gpu_busy` in
 `deploy/gpu-lib.sh`, the same as `deploy.sh`'s, and free VRAM above `ECLUME_GPU_E2E_VRAM_MIN_MIB`,
-4096) in 30 s loops up to `ECLUME_GPU_E2E_WAIT` minutes (20); past the limit, it exits **75**
+4096) in 30 s loops. The production worker holds its model for up to an hour after a job
+(`ECLUME_MODEL_IDLE_SECONDS`, 3600 on the host), so a gate that publishes waits up to 75 minutes and `--pillars` 20;
+`ECLUME_GPU_E2E_WAIT` changes both. The limit includes the turn of the other gate on the GPU. Meanwhile the
+status is `pending` "waiting for the GPU", the log gives the reason, and the gate keeps its slot. Past the limit, it exits **75**
 (inconclusive) without bringing anything up and without stopping production, and the gate publishes `error` "no proof: gpu-e2e", never `success`: whoever reads `eclume/gate` keeps requiring `success`. Apart
 from 75, a non-zero exit is `failure`. The 4096 MiB minimum is the test's peak (3876 MiB) plus
 headroom, not an empty host: idle, the host already uses ~0.9 GB with the graphical session and the driver holds
