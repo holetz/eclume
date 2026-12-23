@@ -11,6 +11,7 @@ import pytest
 import redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from eclume_server import dictation
 from eclume_server_testing import harness
 
 if TYPE_CHECKING:
@@ -101,3 +102,9 @@ def test_no_test_calls_the_products_migrate_directly():
         and {"migrate", "enable_runtime_login"} & {alias.name for alias in node.names}
     ]
     assert direct == []
+
+
+def test_the_dictation_channels_belong_to_the_session(services: Services):
+    """Redis pub/sub reaches every database of the server: a shared name would answer another session's request."""
+    channels = [dictation.ASR_CHANNEL, dictation.REWRITE_CHANNEL]
+    assert channels == [f"eclume:gpu:dictation:{services.database}", f"eclume:rewrite:{services.database}"]
