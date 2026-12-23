@@ -1,0 +1,270 @@
+{
+  "name": {
+    "message": "eclume: names for your calls"
+  },
+  "short_name": {
+    "message": "eclume"
+  },
+  "description": {
+    "message": "Reads who speaks, the title and the limits of your web calls and sends them to your own eclume server."
+  },
+  "device_name": {
+    "message": "Browser extension"
+  },
+  "icon_on": {
+    "message": "eclume: reading this call"
+  },
+  "icon_off": {
+    "message": "eclume: off"
+  },
+  "icon_problem": {
+    "message": "eclume: something needs your attention"
+  },
+  "icon_waiting": {
+    "message": "eclume: waiting for a call"
+  },
+  "badge_on": {
+    "message": "eclume is reading the captions of this call"
+  },
+  "badge_off": {
+    "message": "eclume is off for this call"
+  },
+  "badge_disconnected": {
+    "message": "eclume is not connected to a server"
+  },
+  "badge_captions_off": {
+    "message": "Captions are off: eclume cannot read who speaks"
+  },
+  "badge_no_captions": {
+    "message": "No captions read yet in this call"
+  },
+  "badge_no_names": {
+    "message": "The captions show no names: eclume cannot read who speaks"
+  },
+  "badge_not_saved": {
+    "message": "eclume could not save the last captions and is trying again"
+  },
+  "badge_turn_off": {
+    "message": "Turn off for this call"
+  },
+  "badge_turn_on": {
+    "message": "Turn on"
+  },
+  "badge_turn_captions_on": {
+    "message": "Turn captions on"
+  },
+  "this_call": {
+    "message": "This call"
+  },
+  "no_call": {
+    "message": "No call in this tab."
+  },
+  "untitled": {
+    "message": "Call without a title"
+  },
+  "captions_read": {
+    "message": "Captions read: $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "call_kept": {
+    "message": "What was read stays on this device and is sent when the call ends."
+  },
+  "erase": {
+    "message": "Delete what was read"
+  },
+  "confirm_delete": {
+    "message": "Delete for good?"
+  },
+  "sites": {
+    "message": "Meeting sites"
+  },
+  "site_on": {
+    "message": "Read calls on $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "site_captions": {
+    "message": "Turn captions on when a call starts"
+  },
+  "site_captions_hint": {
+    "message": "Other people do not see it. If you turn captions off in a call, they stay off."
+  },
+  "site_blocked": {
+    "message": "The browser no longer allows eclume on this site."
+  },
+  "site_refused": {
+    "message": "The browser did not get your permission, so $VALUE$ stays off.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "allow": {
+    "message": "Allow"
+  },
+  "connection": {
+    "message": "Server"
+  },
+  "connected_to": {
+    "message": "Connected to $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "not_connected": {
+    "message": "Not connected. Nothing is read until you connect to your eclume server."
+  },
+  "connection_rejected": {
+    "message": "The server no longer accepts this connection. Connect again; the calls not sent are kept."
+  },
+  "connection_blocked": {
+    "message": "The browser no longer allows eclume to reach the server. Connect again."
+  },
+  "address": {
+    "message": "Server address or pairing link"
+  },
+  "code": {
+    "message": "Pairing code"
+  },
+  "code_hint": {
+    "message": "In eclume, open the page that connects a device and copy the code. It works once, for 10 minutes."
+  },
+  "use_token": {
+    "message": "Use an access token instead"
+  },
+  "token": {
+    "message": "Access token with the recordings:write scope"
+  },
+  "connect": {
+    "message": "Connect"
+  },
+  "connecting": {
+    "message": "Connecting…"
+  },
+  "change_server": {
+    "message": "Connect to another server or renew the connection"
+  },
+  "disconnect": {
+    "message": "Disconnect"
+  },
+  "disconnect_hint": {
+    "message": "Calls not sent stay here for this server. To cancel the access too, revoke the device in eclume."
+  },
+  "open_settings": {
+    "message": "Settings"
+  },
+  "open_server": {
+    "message": "Open the server in a tab"
+  },
+  "error_address": {
+    "message": "This is not a server address. Example: https://eclume.example.com"
+  },
+  "error_insecure": {
+    "message": "The address must start with https://. Without it, the captions would travel unprotected."
+  },
+  "error_permission": {
+    "message": "The browser did not get your permission to reach this server."
+  },
+  "error_unreachable": {
+    "message": "The browser could not open a connection to this server. Either it is off or out of reach, or this browser does not trust its certificate, which is common when the server uses its own certificate authority. Open the server in a tab: a certificate warning means the authority has to be installed on this computer; a page that does not load means the server is out of reach."
+  },
+  "error_redirect": {
+    "message": "This address sends the browser to another one. Use the final address of the server."
+  },
+  "error_not_eclume": {
+    "message": "There is no eclume server at this address."
+  },
+  "error_old_server": {
+    "message": "This server is older than the extension needs. Update eclume and try again."
+  },
+  "error_code": {
+    "message": "The pairing code is wrong, expired or already used. Create another one in eclume."
+  },
+  "error_token": {
+    "message": "The server did not accept the access token."
+  },
+  "error_scope": {
+    "message": "The access token has no permission to send recordings (recordings:write)."
+  },
+  "error_too_many": {
+    "message": "Too many attempts. Wait a few minutes and try again."
+  },
+  "error_answer_lost": {
+    "message": "The connection dropped before the server's answer arrived. Create another pairing code and try again."
+  },
+  "error_missing": {
+    "message": "Enter the pairing code or an access token."
+  },
+  "error_failed": {
+    "message": "The extension could not save. Try again."
+  },
+  "tracks": {
+    "message": "Calls not sent yet"
+  },
+  "track_waiting": {
+    "message": "Waiting to be sent."
+  },
+  "track_deleting": {
+    "message": "Being deleted from the server."
+  },
+  "track_other": {
+    "message": "Read for $VALUE$. It is only sent there: connect to it again, or delete the call.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "problem_network": {
+    "message": "The server did not answer. eclume keeps trying."
+  },
+  "problem_busy": {
+    "message": "The server could not take it now. eclume keeps trying."
+  },
+  "problem_rejected": {
+    "message": "The server refused the connection. Connect again to send it."
+  },
+  "problem_track_limit": {
+    "message": "The server already holds the most calls without a recording it accepts. eclume tries again in a few hours."
+  },
+  "problem_too_large": {
+    "message": "Something between this browser and the server refuses requests of this size."
+  },
+  "problem_refused": {
+    "message": "The server did not accept the content of this call."
+  },
+  "problem_closed": {
+    "message": "The server already holds this call with other content. Trying again sends it as a new one."
+  },
+  "problem_permission": {
+    "message": "The browser no longer allows eclume to reach the server. Connect again."
+  },
+  "retry": {
+    "message": "Try again"
+  },
+  "delete": {
+    "message": "Delete"
+  },
+  "recent": {
+    "message": "Last calls"
+  },
+  "outcome_sent": {
+    "message": "Sent"
+  },
+  "outcome_sent_without_captions": {
+    "message": "Sent with its title and limits only: no captions were read"
+  },
+  "outcome_nothing_read": {
+    "message": "Nothing was read from this call, so nothing was sent"
+  }
+}
