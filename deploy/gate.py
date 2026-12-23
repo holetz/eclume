@@ -394,6 +394,9 @@ def _run_record(args: argparse.Namespace) -> int:
 
 def _run_pillars(args: argparse.Namespace) -> int:
     files: list[str] | None = None
+    if args.gate_only:
+        sys.stdout.writelines(f"{p}\n" for p in GATE_ONLY)
+        return 0
     if args.stdin and not args.all:
         files = sys.stdin.read().splitlines()
     elif args.since and not args.all:
@@ -435,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     pil.add_argument("--repo", default=".")
     pil.add_argument("--all", action="store_true")
     pil.add_argument("--stdin", action="store_true")
+    pil.add_argument("--gate-only", action="store_true")
     sub.add_parser("push-targets").set_defaults(run=_run_push_targets)
     args = parser.parse_args(argv)
     # The Windows workstation's Python would write in the console's code page.

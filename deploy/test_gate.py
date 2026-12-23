@@ -396,6 +396,13 @@ def test_unknown_diff_runs_everything() -> None:
     assert gate.required_pillars(None) == list(gate.PILLARS)
 
 
+def test_gate_only_pillars_from_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What `gate-host.sh` runs itself, one per line."""
+    assert run(["pillars", "--gate-only"], "", monkeypatch, capsys) == (0, "claude\ngpu-e2e\n")
+
+
 def test_pillars_from_the_command_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """`--stdin` reads the paths; `--all` ignores the diff; a `--since` git cannot resolve runs everything."""
     code, out = run(["pillars", "--stdin"], "docs/a.md\nweb/x.js\n", monkeypatch, capsys)
