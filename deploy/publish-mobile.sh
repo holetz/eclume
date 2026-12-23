@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes a mobile app release on the host: downloads the GitHub Release assets (private) into
+# Publishes a mobile app release on the host: downloads the GitHub Release assets into
 # /srv/eclume/downloads/movel/<version>/, checks SHA256SUMS and only then swaps
 # /downloads/movel.json and /downloads/movel/INSTALACAO.md, by copy and `mv`. eclume's Caddy serves
 # /downloads/. The `movel.json` name (and its keys) is a contract with the web /app-movel page and
