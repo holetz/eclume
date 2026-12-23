@@ -320,9 +320,9 @@ The gate (`bash deploy/gate.sh` on the station; standard in
 ## Desktop installers (without code signing)
 
 The installers come out of `deploy/release-desktop.sh` (it builds on the host and creates the tag
-`desktop-v<version>` as a private GitHub Release; the `desktop-release` workflow is just the manual
+`desktop-v<version>` as a public GitHub Release; the `desktop-release` workflow is just the manual
 alternative); the contract is in
-[desktop-distribuicao.md](../standards/code/desktop-distribuicao.md). Since the repo is private, the
+[desktop-distribuicao.md](../standards/code/desktop-distribuicao.md). The
 clients download from the eclume server itself:
 
 - **Served folder:** `/srv/eclume/downloads/`, published at `https://192.168.15.199:8443/downloads/`

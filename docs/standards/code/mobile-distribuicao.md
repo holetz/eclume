@@ -4,7 +4,7 @@ title: Mobile app distribution
 description: How the eclume mobile app becomes an APK and updates itself — version in tauri.conf.json, tag mobile-v<version>, release on the host through deploy/release-mobile.sh (container with the read-only keystore, signed universal APK, certificate checked against mobile/certificado-release.sha256, smoke of the minified APK on the emulator), keystore only on the host, movel.json and SHA256SUMS, publishing to /srv/eclume/downloads/movel through deploy/publish-mobile.sh, which refuses an undeclared certificate change, and the in-app update through the pinned CA.
 resource: mobile/src-tauri/tauri.conf.json, mobile/src-tauri/gen/android/app/build.gradle.kts, mobile/scripts/mobile_manifest.py, mobile/scripts/create-keystore.sh, mobile/scripts/jni_symbols.py, mobile/scripts/prove-emulator.sh, mobile/build.Dockerfile, mobile/INSTALACAO.md, deploy/release-mobile.sh, deploy/publish-mobile.sh
 tags: [code, mobile, android, release, apk, host]
-timestamp: 2026-10-01
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#91, holetz/eclume#108, holetz/eclume#128
@@ -58,10 +58,10 @@ default; the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.m
   `ClassNotFoundException` or `FATAL EXCEPTION` in logcat. Playwright does not open the WebView of a
   release APK; the smoke proves R8 and the JNI bridge through the path that does not depend on it.
   `--publish` always runs it.
-- With `--publish`, the GitHub Release (private, like the repo) `mobile-v<versão>` with the APK,
+- With `--publish`, the GitHub Release (public, like the repo) `mobile-v<versão>` with the APK,
   `movel.json`, `INSTALACAO.md` and `SHA256SUMS`, through the host's `gh`.
 
-The release APK is also proved on every gate, in the `android` pillar ([monorepo.md](monorepo.md)):
+The release APK is also proved in CI, in the `android` pillar ([monorepo.md](monorepo.md)):
 minified and signed with a throwaway key, with the plugin's and the app's unit tests and lint and
 the JNI symbol check (`mobile/scripts/jni_symbols.py`: every `external fun` of `EclumeCore.kt` with
 its `Java_…` symbol in the `.so`, and the class with the native methods in the dex).

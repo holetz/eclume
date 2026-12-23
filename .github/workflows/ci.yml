@@ -1,8 +1,8 @@
 # eclume CI: every pillar that does not need the GPU host, on Linux, for every PR and every push to main. The
 # host gate (`deploy/gate.sh`, status `eclume/gate`, which clears deploys and releases) takes the green of a
 # job here as the proof of its pillar.
-# macOS and Windows stay out (private repo: 10x and 2x minutes); the desktop installers come from
-# the host, through `deploy/release-desktop.sh`; `desktop-release.yml` is only the manual alternative.
+# macOS and Windows runners stay out; `windows` cross-compiles. The desktop installers come from the host,
+# through `deploy/release-desktop.sh`; `desktop-release.yml` is only the manual alternative.
 #
 # The `changes` job turns on only the jobs of the pillars touched (a docs-only change turns on only the
 # `docs` job); the filters are the gate's path map (`deploy/gate.py`) and follow the dependencies between
@@ -69,7 +69,7 @@ jobs:
       # commit before the push and needs the checkout.
       - if: github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The nightly only spends minutes when `main` changed since the last green nightly.
+      # The nightly only runs when `main` changed since the last green nightly.
       - if: github.event_name == 'schedule'
         id: nightly
         env:
