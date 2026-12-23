@@ -354,6 +354,7 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
     ("files", "expected"),
     [
         (["web/src/App.jsx"], ["web", "web-browser"]),
+        (["extension/src/core/outbox.ts"], ["extension"]),
         (["docs/index.md"], ["docs"]),
         (["README.md"], ["docs"]),
         (["server/eclume_server/app.py"], ["python", "claude"]),
@@ -450,7 +451,7 @@ def test_describe_with_skipped_counts_only_the_required() -> None:
     skipped = tuple(p for p in gate.PILLARS if p not in ("web", "docs"))
     state, text = gate.describe({"web": 0, "docs": 0}, 90, LOG, skipped, "b" * 40)
     assert state == "success"
-    assert text.startswith("2 green (web, docs); 10 skipped since bbbbbbb · 1min30s")
+    assert text.startswith("2 green (web, docs); 11 skipped since bbbbbbb · 1min30s")
     assert len(text) <= gate.DESCRIPTION_LIMIT
 
 
@@ -466,7 +467,7 @@ def test_describe_with_no_required_pillar_is_success() -> None:
     """A diff that touches no pillar (only `.design/`) is `success` and says nothing was required."""
     state, text = gate.describe({}, 0, LOG, gate.PILLARS, "b" * 40)
     assert state == "success"
-    assert text.startswith("no pillar required; 12 skipped")
+    assert text.startswith("no pillar required; 13 skipped")
 
 
 def test_describe_with_skipped_from_the_command_line(
@@ -477,7 +478,7 @@ def test_describe_with_skipped_from_the_command_line(
     argv = ["describe", "--log", LOG, "--skipped", skipped, "--since", "c" * 40]
     _, out = run(argv, "docs 0\n", monkeypatch, capsys)
     assert out.splitlines()[0] == "success"
-    assert "11 skipped since ccccccc" in out
+    assert "12 skipped since ccccccc" in out
 
 
 # --- proof of a tree ------------------------------------------------------------------------------
@@ -613,7 +614,7 @@ def test_record_from_the_command_line(
 def test_describe_names_the_commit_whose_tree_was_already_proved() -> None:
     """Reused is neither skipped nor missing, and a failure of what ran again is still a failure."""
     state, text = gate.describe({}, 9, LOG, gate.PILLARS, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 12 pillars reused")
+    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 13 pillars reused")
     others = tuple(p for p in gate.PILLARS if p != "audit")
     state, text = gate.describe({"audit": 0}, 9, LOG, others, reused_from=PROVED)
     assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 11 reused from ddddddd, same tree")

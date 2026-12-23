@@ -58,6 +58,7 @@ jobs:
       contracts: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'contracts') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.contracts == 'true') }}
       web: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'web') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web == 'true') }}
       web-browser: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'web-browser') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.web-browser == 'true') }}
+      extension: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'extension') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.extension == 'true') }}
       desktop: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'desktop') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.desktop == 'true') }}
       mobile: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'mobile') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.mobile == 'true') }}
       docs: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'docs') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.docs == 'true') }}
@@ -135,6 +136,9 @@ jobs:
               - *all
               - "web/**"
               - "contracts/**"
+            extension:
+              - *all
+              - "extension/**"
             desktop: &desktop
               - *all
               - "desktop/**"
@@ -241,6 +245,26 @@ jobs:
       - run: bash deploy/pillars.sh web-browser
       - if: failure()
         run: docker compose -f deploy/docker-compose.mock.yml logs mock
+
+  # The browser extension: the built package runs in the Chromium of its own Playwright, with a temporary
+  # profile, synthetic pages and a mock server that the suite starts.
+  extension:
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - name: Chromium system dependencies (Playwright from the lockfile)
+        run: |
+          npm --prefix extension ci
+          npm --prefix extension exec -- playwright install-deps chromium
+      - run: bash deploy/pillars.sh extension
 
   desktop:
     needs: changes
