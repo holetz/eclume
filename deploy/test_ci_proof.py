@@ -83,13 +83,13 @@ def runs(*listed: dict[str, Any]) -> dict[str, Any]:
     return {"workflow_runs": list(listed)}
 
 
-def ask(tmp_path: Path, github: dict[str, object]) -> subprocess.CompletedProcess[str]:
+def ask(tmp_path: Path, github: dict[str, object], *args: str) -> subprocess.CompletedProcess[str]:
     """Runs `ci_proof.py` on MERGE, with these answers from GitHub."""
     (tmp_path / "gh").write_text(GH, encoding="utf-8")
     (tmp_path / "gh").chmod(0o755)
     (tmp_path / "answers.json").write_text(json.dumps(github), encoding="utf-8")
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "ANSWERS": str(tmp_path / "answers.json")}
-    command = [sys.executable, str(ROOT / "deploy/ci_proof.py"), "--repo", REPO, "--sha", MERGE, "--day", TODAY]
+    command = [sys.executable, str(ROOT / "deploy/ci_proof.py"), "--repo", REPO, "--sha", MERGE, "--day", TODAY, *args]
     return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
 
 
@@ -175,6 +175,68 @@ def test_audit_proves_the_tree_only_on_the_day_it_ran(tmp_path: Path) -> None:
     old = jobs(day=YESTERDAY, python="success", audit="success")
     assert proved(tmp_path, answers(jobs=jobs(python="success", audit="success"))) == ["audit", "python"]
     assert proved(tmp_path, answers(jobs=old)) == ["python"]
+
+
+# --- the gate's question ----------------------------------------------------------------------------
+
+SETTLED, NO_RUN, ASK_AGAIN = 0, 1, 75
+
+
+def asked(tmp_path: Path, github: dict[str, object], *pillars: str) -> tuple[int, dict[str, list[str]]]:
+    """The exit code for the gate and, for each pillar it asked about, the state, the start, the run and why."""
+    result = ask(tmp_path, github, "--pillars", ",".join(pillars))
+    lines = [line.split(" ", 4) for line in result.stdout.splitlines()]
+    assert [line[0] for line in lines] == list(pillars), result.stderr
+    return result.returncode, {line[0]: line[1:] for line in lines}
+
+
+def test_the_gate_gets_a_verdict_for_each_pillar_it_asks_about(tmp_path: Path) -> None:
+    """Proved, failed, or not proved with the reason; the jobs it did not ask about are left out."""
+    red = {
+        "runs": runs(pr_run(conclusion="failure")),
+        "jobs": jobs(python="failure", docs="success", desktop="timed_out", web="skipped"),
+        "own_runs": runs(own_run()),
+        "own_jobs": jobs(docs="success", mobile="cancelled"),
+    }
+    code, verdicts = asked(tmp_path, answers(**red), "python", "docs", "desktop", "mobile", "web", "android")
+    assert code == SETTLED
+    start = f"{TODAY}T00:00:01Z"
+    assert verdicts["docs"][:3] == ["proved", start, "https://run/8"]
+    assert verdicts["python"][:3] == ["failed", start, "https://run/7"]
+    assert verdicts["desktop"] == ["unproved", start, "https://run/7", "the job ended in timed_out, the run in failure"]
+    assert verdicts["mobile"][0] == "unproved"
+    assert verdicts["web"] == verdicts["android"] == ["unproved", "-", "-", "no run of this tree ran the job"]
+
+
+def test_the_gate_asks_again_while_a_run_of_the_tree_is_going(tmp_path: Path) -> None:
+    """The run that is going may take back what an older one proved: until it ends there is no verdict."""
+    going = {"own_runs": runs(own_run(status="queued", conclusion=None))}
+    code, verdicts = asked(tmp_path, answers(**going), "docs", "web")
+    assert code == ASK_AGAIN
+    assert verdicts["docs"] == verdicts["web"] == ["unproved", "-", "-", "https://run/8 has not ended"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"runs": runs()},
+        {"runs": runs(pr_run(head_repository={"full_name": FORK}))},
+        {"tested": commit(OTHER_TREE, MAIN, HEAD)},
+    ],
+)
+def test_the_gate_knows_when_no_run_tested_the_tree(tmp_path: Path, changes: dict[str, object]) -> None:
+    """The run may still be about to start, or will never come: the gate waits less for it."""
+    code, verdicts = asked(tmp_path, answers(**changes), "docs")
+    assert code == NO_RUN
+    assert verdicts["docs"][0] == "unproved"
+
+
+@pytest.mark.parametrize("missing", ["pushed", "tested", "runs", "own_runs", "jobs"])
+def test_the_gate_asks_again_when_github_does_not_answer(tmp_path: Path, missing: str) -> None:
+    """No answer is not a proof, and not a refusal either."""
+    code, verdicts = asked(tmp_path, answers(**{missing: None}), "docs")
+    assert code == ASK_AGAIN
+    assert verdicts["docs"] == ["unproved", "-", "-", "GitHub did not answer"]
 
 
 # --- ci.yml -----------------------------------------------------------------------------------------

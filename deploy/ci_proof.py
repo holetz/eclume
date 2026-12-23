@@ -1,11 +1,16 @@
-# ruff: noqa: INP001  # loose script, called by the `changes` job of ci.yml; deploy/ is not a package
+# ruff: noqa: INP001  # loose script, called by the `changes` job of ci.yml and by gate-host.sh; deploy/ is not a package
 """What the CI runs prove of the tree of a commit, stdlib and `gh` only.
 
-Usage: python3 deploy/ci_proof.py --repo <owner/name> --sha <commit> [--day <UTC day>]
+Usage: python3 deploy/ci_proof.py --repo <owner/name> --sha <commit> [--day <UTC day>] [--pillars a,b]
 
-Prints `jobs=<JSON list>` for $GITHUB_OUTPUT, the jobs a push to `main` does not need to run because they
-already passed on its tree, and, on stderr, what each one rests on. Without an answer from GitHub,
-nothing is proved.
+For a push to `main`: prints `jobs=<JSON list>` for $GITHUB_OUTPUT, the jobs it does not need to run
+because they already passed on its tree, and, on stderr, what each one rests on. Without an answer from
+GitHub, nothing is proved.
+
+For the host gate (`--pillars`): prints `<pillar> <state> <start> <run> <reason>` for each one, with the
+state `proved`, `failed` or `unproved` and `-` for what there is not. Exits 0 when the answer is final, 1
+when no run tested this tree and 75 when a run is still going or GitHub did not answer: in these two no
+pillar is proved, and asking again may change it.
 
 A run of `ci.yml` counts when its head is the commit, or one the commit merges, it tested the same git
 tree and the head belongs to this repository. What a run says about itself, its title included, comes
@@ -28,6 +33,9 @@ from typing import Any, NamedTuple
 from gate import PROVED_FOR_THE_DAY
 
 TESTED = re.compile(r" · ([0-9a-f]{40})\Z")
+ASK_AGAIN = 75
+# `gh` failed, or answered something of another shape.
+NO_ANSWER = (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError)
 # These events run on the head as it is; `pull_request` runs on GitHub's test merge, which the run only
 # names in its title.
 ON_THE_HEAD = ("push", "workflow_dispatch", "schedule")
@@ -99,16 +107,38 @@ def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdi
     return found
 
 
+def _answer_the_gate(repo: str, sha: str, day: str, pillars: list[str]) -> int:
+    code, reason, found = 0, "no run of this tree ran the job", {}
+    try:
+        runs = runs_of_the_tree(repo, sha)
+        going = [run["html_url"] for run in runs if run["status"] != "completed"]
+        if going:
+            code, reason = ASK_AGAIN, f"{going[0]} has not ended"
+        elif runs:
+            found = verdicts(repo, runs, day)
+        else:
+            code, reason = 1, "no CI run tested this tree"
+    except NO_ANSWER as error:
+        sys.stderr.write(f"{error!r}\n")
+        code, reason = ASK_AGAIN, "GitHub did not answer"
+    for pillar in pillars:
+        sys.stdout.write(" ".join([pillar, *found.get(pillar, Verdict("unproved", "-", "-", reason))]) + "\n")
+    return code
+
+
 def main() -> int:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--day", default=f"{datetime.now(UTC):%Y-%m-%d}")
+    parser.add_argument("--pillars", default="")
     args = parser.parse_args()
+    if args.pillars:
+        return _answer_the_gate(args.repo, args.sha, args.day, args.pillars.split(","))
     try:
         found = verdicts(args.repo, runs_of_the_tree(args.repo, args.sha), args.day)
-    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError) as error:
+    except NO_ANSWER as error:
         sys.stderr.write(f"No proof looked up, every job the filter asks for runs: {error!r}\n")
         found = {}
     for job, verdict in sorted(found.items()):
