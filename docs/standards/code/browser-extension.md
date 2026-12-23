@@ -46,7 +46,8 @@ call, in it, with the tab closed, with the worker restarted and while sending.
   they were seen on. The person who turned them off is not contradicted.
 - A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
   the connection has both. A new token of the same account sends it; another account or server never does.
-- Deleting removes the track here and, if a request may have reached the server, there too.
+- Deleting removes the track here and, if a request may have reached the connected server, there too. What had
+  reached a server that is no longer the connected one leaves it by itself, 7 days later.
 
 ## Loses nothing
 
