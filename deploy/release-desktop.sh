@@ -165,7 +165,9 @@ trap 'host "rmdir \"$BASE/.trava\""' EXIT
 # --- code: the commit, not the working tree -------------------------------------------------------
 echo "Sending the code of $SHA to the host…" >&2
 # Without the workstation's line-ending conversion (core.autocrlf): the host gets the commit's bytes.
-git -c core.autocrlf=false archive --format=tar "$SHA" | host "rm -rf '$SRC' && mkdir -p '$SRC' && tar -x -C '$SRC'"
+# `tar -m` dates them now: target-linux and target-windows stay between releases, and with the commit's
+# date cargo takes code newer than them for built.
+git -c core.autocrlf=false archive --format=tar "$SHA" | host "rm -rf '$SRC' && mkdir -p '$SRC' && tar -xm -C '$SRC'"
 host "rm -rf '$DIST' && mkdir -p '$DIST'"
 # Only the 3 most recent versions stay in dist-*: the rest is old installers taking disk on the host.
 host "cd '$BASE' && ls -dt dist-* 2>/dev/null | tail -n +4 | xargs -r rm -rf"

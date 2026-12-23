@@ -2,9 +2,9 @@
 type: standard
 title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates) — and these are the build, lint and test commands that CI, the host gate and the specs use.
-resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/skips.py, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
+resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-12-20
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760
@@ -270,8 +270,35 @@ the server suite never skips; `desktop` prints `df -h` and `free -m` before carg
 `.github/actions/ffmpeg`, never an inline `apt-get install`: it restores the `.deb` set from
 `actions/cache` (keyed on the runner image version) and contacts the distro mirror only on a miss,
 with its own `timeout-minutes` per step. A slow mirror once ran the `python` job into its 15-minute
-ceiling and cancelled it with no test failure; the healthy suite takes about 8 minutes of pytest, so the
-ceiling stays and `deploy/test_ci_ffmpeg.py` fails if an inline install returns.
+ceiling and cancelled it with no test failure; `deploy/test_ci_ffmpeg.py` fails if an inline install returns.
+
+**Parallel suite.** The `python` pillar runs pytest with `-n 4 --dist worksteal` (pytest-xdist): in one
+process the suite took 751 s on a runner. `ECLUME_PYTEST_WORKERS` sets the number of processes, and the
+gate passes the CPUs it reserved for the container. `uv run pytest` by hand stays in one process, because
+the flags are in the pillar and not in `addopts`. The processes share Postgres, Redis and MinIO, so what a
+test session writes must be its own: how the harness gives each one its database, bucket, Redis database
+and channel names is in [server-nucleo.md](server-nucleo.md) §Tests. A test parameter must be the same in
+every process (no `uuid4()` or clock in `parametrize`), or the workers collect different lists and the run
+stops. When a test fails only in parallel, the fix is the state it shares, never a retry or a group of its own.
+
+**A push does not repeat what the pull request proved.** Most merges bring to `main` exactly the tree the
+PR tested. On `push`, the `changes` job runs `deploy/ci_proof.py` and leaves out each job that passed on
+that same tree. All of this must hold:
+
+- the pushed commit is a merge, and `ci.yml` has a green `pull_request` run of the head it merges;
+- the title of that run ends with the commit it tested (`run-name` in `ci.yml`: GitHub's test merge, which
+  the run does not carry in any other field), and that commit merges the same head;
+- its git tree is the tree of the pushed commit;
+- the job itself ended in `success` there. One that the PR's filter skipped proved nothing, so the push runs
+  it if its own filter asks for it.
+
+Without an answer from GitHub nothing is proved and the jobs run. The nightly and a run by hand never look
+for a proof. A proof has no age limit here: no CI job depends on the day, and the nightly runs them all.
+
+**rust-cache.** Only runs on `main` save it (`save-if`), in every workflow that uses it, and
+`deploy/test_ci_cache.py` checks that. A copy saved by a PR is read by that PR alone, and at up to 1.5 GB
+each they filled the 10 GB of the repository and pushed out the ones of `main`. When a push has no cargo job
+left to run, the nightly is what refreshes the copy.
 
 With the repository private, Actions minutes have a quota, so CI only runs what changed: a change only
 in `.design/`, `.impeccable/` or `.claude/` does not trigger the workflow, and the `changes` job
@@ -322,12 +349,20 @@ each in a container of the `eclume-gate:<versão do Rust>` image (`deploy/gate.D
 `eclume-gate-<slot>` (ports `55633`, `56580`, `59201` and `4211` plus the slot, on `127.0.0.1`,
 `down -v` at the end), and refuses with the disk at 90%. Up to two gates run at once, one per slot
 (`flock`); inside a gate, up to two pillars run at once, each from its own copy of the tree, and
-`gpu-e2e` runs last under a host-wide GPU lock. The result becomes the `eclume/gate` status on the
+`gpu-e2e` runs last under a host-wide GPU lock. A cargo pillar (`desktop`, `mobile`, `windows`, `android`)
+also holds its target folder, which the slots share, so two gates take turns on it. The result becomes the `eclume/gate` status on the
 commit: `pending` while it runs, `success` only with the required pillars green (the description says which
 ran and how many were waived), `failure` naming the pillars that failed and `error` when the
 gate cannot prove; the log stays in
 `~/eclume-gate/logs/<sha>.log` on the host (`bash deploy/gate.sh --status <sha>`). `--pillars a,b` runs
 a subset and never publishes; `--all` publishes running all eleven.
+
+**Dates of the extracted tree.** cargo takes a source for built when it is older than the artifacts in the
+target folder, and `git archive` dates every file at the commit. A commit older than the last build there
+would pass without being compiled. So `gate.sh`, `release-desktop.sh` and `release-mobile.sh` extract with
+`tar -m`, and in the gate each pillar's copy is dated again after it holds the target folder, because the
+other slot may have built since the extraction. A new script that extracts a tree over a kept cargo target
+does the same.
 
 **The gate is proportional.** After the lock, the host finds the closest green SHA in the commit's
 history (`eclume/gate` = `success`, up to 30 commits back), lists the files that changed since it
@@ -339,15 +374,37 @@ map of `FILTERS` — the same as the `ci.yml` filters for the seven CI pillars (
 and so does having no findable green SHA (first run, rewritten history) or a truncated diff.
 Each pillar outside the diff is waived, not missing: the status only becomes `success` with all the
 required ones green, and a diff that touches no pillar (only `.design/`, `.claude/`) publishes `success`
-with "nenhum pilar exigido" (no pillar required), so the deploy is never left without a status. The waiver holds by
+with "no pillar required", so the deploy is never left without a status. The waiver holds by
 transitivity (each green proved the whole state at that SHA); `--all` forces the full proof.
+
+**The gate does not prove the same tree twice.** A gate that publishes `success` writes a proof record on
+the host, `~/eclume-gate/proofs/<tree>.json`: for each of the eleven pillars, the commit and the UTC time
+where it really ran. A run reduced by the diff takes the pillars it waived from the record of its green base,
+and without that record it writes none. The gate of another commit with the same git tree then publishes
+`success` naming the commit that proved it, without running, when all of this holds:
+
+- the run publishes and has no `--all`;
+- GitHub answers the tree of the commit, and the record is of that tree and covers the eleven pillars;
+- every commit the record names has `eclume/gate` = `success` at that moment;
+- the record was written by another commit.
+
+`--pillars`, a waiver (`eclume/gate-dispensa`), an `error` and an inconclusive `gpu-e2e` never write a
+record. A `failure` deletes the one of its tree, and a record is pruned after 30 days. An empty diff since
+the green base is this same case: without a usable record the eleven pillars run, instead of none.
+
+`audit` depends on the day besides the tree: the deadlines of `deploy/audit-exceptions.txt` count in days,
+and new vulnerabilities are published every day. Its proof holds only on the UTC day it ran. After that the
+gate runs `audit` alone and reuses the other ten.
+
+To have the merge reuse the proof of its branch, gate the branch with `bash deploy/gate.sh` after bringing
+`main` in, and not with `--pillars`, which leaves neither a status nor a record.
 
 **Superseded SHA.** The pre-push hook passes `--supersedable`: after the lock, if GitHub's `main`
 is already ahead of the SHA (`compare` = `ahead`), the host publishes `eclume/gate` = `error`
 "superado por <sha>" (superseded by <sha>) and exits without running; the deploy uses the tip, which has its own gate and whose diff
 since the last green covers the abandoned SHA. A gate requested by hand (`bash deploy/gate.sh <ref>`)
 is never abandoned, and neither is one whose tip is equal, behind, divergent or unreadable (the push still in progress).
-On every run the host prunes logs older than 30 days, build images of another Rust version
+On every run the host prunes logs and proof records older than 30 days, build images of another Rust version
 (`eclume-gate`, `eclume-desktop-build`, `eclume-desktop-build-windows`, `eclume-mobile-build`) and
 abandoned `src-*` trees. The `windows` (`cargo xwin clippy` of the desktop for
 `x86_64-pc-windows-msvc`, `-D warnings`), `audit` and `android` pillars are gate-only. `android`

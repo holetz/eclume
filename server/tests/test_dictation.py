@@ -26,13 +26,12 @@ from eclume_server import dictation
 from eclume_server.agents import base as codes
 from eclume_server.agents.base import ProviderError
 from eclume_server.agents.prompting import REWRITE_SYSTEM
-from eclume_server.db.migrate import migrate
 from eclume_server.db.session import make_engine
 from eclume_server.limits import DICTATION_AUDIO_LIMIT
 from eclume_server.queue import GPU_HEALTH_KEY
 from eclume_server_testing.api import override_quotas
 from eclume_server_testing.fakes import FakeAgents
-from eclume_server_testing.harness import DATABASE_URL, run
+from eclume_server_testing.harness import DATABASE_URL, migrate, run
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

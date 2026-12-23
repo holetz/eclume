@@ -16,10 +16,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server import security
 from eclume_server.app import create_app
-from eclume_server.db.migrate import migrate
 from eclume_server_testing.api import PASSWORD, Api
 from eclume_server_testing.conformance import CONFORMANCE, bundle
-from eclume_server_testing.harness import DATABASE_URL, run
+from eclume_server_testing.harness import DATABASE_URL, migrate, run
 
 if TYPE_CHECKING:
     from collections.abc import Callable

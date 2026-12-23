@@ -4,7 +4,7 @@ title: GPU host runbook
 description: "How to prepare the server 192.168.15.199 (Ubuntu 26.04, GTX 1660 Super) to receive the eclume and lumea containers: fixed IP, NVIDIA driver, Docker, NVIDIA Container Toolkit, firewall and docker context."
 resource: deploy/**
 tags: [host, deploy, gpu, runbook]
-timestamp: 2026-11-05
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41
@@ -259,14 +259,22 @@ The gate (`bash deploy/gate.sh` on the station; standard in
   the slot locks. Up to `ECLUME_GATE_SLOTS` (2) gates run at once, one per slot; a third waits for
   a free slot. Inside a gate, up to `ECLUME_GATE_JOBS` (2) pillars run at once, each from its own
   copy of the tree (`src-<sha>-<epoch>.p-<pillar>`), and `gpu-e2e` runs last, alone, under
-  `~/eclume-gate/.trava-gpu`.
-  Each pillar container gets `ECLUME_E2E_WORKERS` set to its CPU share (`ECLUME_GATE_CPUS`, 3), and
-  both Playwright suites use it as `--workers`: a container sees every host CPU, and Playwright's
-  default of half of them put six browsers in a 4 GB container, which the kernel OOM-killed.
+  `~/eclume-gate/.trava-gpu`. The cargo pillars also hold `~/eclume-gate/.trava-target-<pillar>`, so the
+  second of two gates waits for the first to leave that target folder; its log says so.
+  Each pillar container gets `ECLUME_E2E_WORKERS` and `ECLUME_PYTEST_WORKERS` set to its CPU share
+  (`ECLUME_GATE_CPUS`, 3): both Playwright suites use the first as `--workers` and pytest the second as
+  `-n`. A container sees every host CPU, and Playwright's default of half of them put six browsers in a
+  4 GB container, which the kernel OOM-killed.
+- `~/eclume-gate/proofs/<tree>.json`: on which commit and when each pillar ran for that git tree, from
+  which the gate of another commit with the same tree publishes without running. Pruned after 30 days.
+  Deleting the folder is safe: the next gate of each tree runs. `bash deploy/gate.sh --all <ref>` runs
+  everything whatever the records say.
 - `~/eclume-gate/cache`: cargo target per pillar, cargo registry, uv, npm, Playwright browser and
   `cargo-xwin` caches (~15 GB after two runs; above
   `ECLUME_GATE_CACHE_GB`, 25 GB, the target/ restart). To free disk, delete the whole folder:
-  the next run rebuilds.
+  the next run rebuilds. Of these caches only the cargo target compares file dates with those of the
+  tree (uv looks at the inode change time, npm and Docker at the content, and Gradle keeps its file hashes
+  inside the tree, which is new on each run), so only it needs the lock and the new dates.
 - Images: `eclume-gate:<Rust>` (`deploy/gate.Dockerfile`), on top of `eclume-desktop-build-windows:<Rust>`
   and `eclume-desktop-build:<Rust>` (the version in `desktop/rust-toolchain.toml`), which the gate builds
   if they are missing; those tagged `24.04` are from the era before pinning and can be deleted. The first build of the
@@ -297,7 +305,7 @@ The gate (`bash deploy/gate.sh` on the station; standard in
   3581 MiB (the rest is page cache) and `oom_kill` 0, without raising the ceiling. A full run took 16 to 21 minutes with production up, and refuses with the
   disk at 90%.
 - Proportional: the host runs only the pillars that the diff since the last green SHA requires (`--all` on the
-  station forces all ten) and abandons the SHA that the pre-push fired and that `main` has already passed
+  station forces all eleven) and abandons the SHA that the pre-push fired and that `main` has already passed
   (`eclume/gate` = `error` "superado por <sha>"); `bash deploy/gate.sh --status <sha>` shows the
   description with the pillars run and the ones skipped. A deploy with no status for the tip SHA is resolved
   with `bash deploy/gate.sh <sha>`, which is never abandoned.

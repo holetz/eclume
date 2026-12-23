@@ -7,6 +7,7 @@ import importlib.util
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,3 +91,69 @@ def test_skips_list_reads_the_new_name_then_the_old_one(env: dict[str, str], lis
     path = _skips_list(env)
     assert path == f"deploy/expected-skips-{listing}.txt"
     assert (ROOT.parent / path).is_file()
+
+
+SUITE = """import pytest
+
+@pytest.mark.parametrize("n", range(6))
+def test_runs(n):
+    pass
+
+@pytest.mark.skip(reason="no GPU")
+def test_needs_gpu():
+    pass
+
+def test_skips_while_running():
+    pytest.skip("no daemon")
+"""
+
+
+def _junit(tmp_path: Path, *args: str) -> str:
+    """The junit report of the same small suite, run by a pytest of its own."""
+    (tmp_path / "pkg").mkdir(exist_ok=True)
+    (tmp_path / "pkg" / "test_small.py").write_text(SUITE, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--rootdir=.", "--junitxml=junit.xml", *args, "pkg"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    return (tmp_path / "junit.xml").read_text(encoding="utf-8")
+
+
+def test_parallel_report_carries_the_same_skips_as_a_serial_one(tmp_path: Path) -> None:
+    """The workers send their results to one report, so the lists of expected skips hold for both."""
+    serial = skips.read_skips(_junit(tmp_path))
+    parallel_xml = _junit(tmp_path, "-n", "2", "--dist", "worksteal")
+    assert skips.read_skips(parallel_xml) == serial
+    assert parallel_xml.count("<testcase ") == 8  # noqa: PLR2004 — six that pass and two skips
+    listing = "pkg/test_small.py::test_needs_gpu | GPU\npkg/test_small.py::test_skips_while_running | Docker\n"
+    assert problems(parallel_xml, listing) == []
+
+
+def _pillar_python(tmp_path: Path, env: dict[str, str]) -> list[str]:
+    """The arguments `pillars.sh python` gives to pytest, with `uv` and `python3` replaced on the PATH."""
+    calls = tmp_path / "calls"
+    for name in ("uv", "python3"):
+        stub = tmp_path / name
+        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(
+        ["bash", str(ROOT / "pillars.sh"), "python"],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), **env},
+        check=True,
+        capture_output=True,
+    )
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert lines[-1].startswith(f"python3 deploy/skips.py {tmp_path}/")
+    [suite] = [line.split() for line in lines if line.startswith("uv run pytest")]
+    return suite[3:]
+
+
+@pytest.mark.parametrize(("env", "workers"), [({}, "4"), ({"ECLUME_PYTEST_WORKERS": "3"}, "3")])
+def test_python_pillar_runs_the_suite_in_parallel(tmp_path: Path, env: dict[str, str], workers: str) -> None:
+    """Four processes unless the caller says how many CPUs it reserved; one junit report for the skip check."""
+    junit = f"--junitxml={tmp_path}/eclume-pytest-junit.xml"
+    assert _pillar_python(tmp_path, env) == ["-n", workers, "--dist", "worksteal", junit]

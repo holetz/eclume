@@ -14,6 +14,7 @@ import redis
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
+from eclume_server import dictation
 from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.app import create_app
 from eclume_server.db import tables as t
@@ -46,7 +47,11 @@ def services() -> Iterator[Services]:
             pytest.fail(message)
         pytest.skip(message)
     svc = provision()
-    yield svc
+    with pytest.MonkeyPatch.context() as patch:
+        # Redis pub/sub ignores the database number, so two sessions would answer each other's requests.
+        for name in ("ASR_CHANNEL", "REWRITE_CHANNEL"):
+            patch.setattr(dictation, name, f"{getattr(dictation, name)}:{svc.database}")
+        yield svc
     teardown(svc)
 
 

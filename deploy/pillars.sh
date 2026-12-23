@@ -41,8 +41,10 @@ pillar_python() {
   run uv run ruff format --check .
   # The server suite fails, instead of skipping, when the services are not up.
   # The junit report feeds the skip check: only the skips on the versioned list pass (deploy/skips.py).
+  # Four processes, or the CPUs the gate reserved (ECLUME_PYTEST_WORKERS); each worker has its own
+  # database, bucket and Redis database, and an idle one steals tests from the busiest.
   local junit="${TMPDIR:-/tmp}/eclume-pytest-junit.xml"
-  ECLUME_TEST_REQUIRE_SERVICES=1 run uv run pytest --junitxml="$junit"
+  ECLUME_TEST_REQUIRE_SERVICES=1 run uv run pytest -n "${ECLUME_PYTEST_WORKERS:-4}" --dist worksteal --junitxml="$junit"
   run python3 deploy/skips.py "$junit" "$(skips_list)"
 }
 
