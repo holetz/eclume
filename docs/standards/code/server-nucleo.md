@@ -539,6 +539,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   time, so which arrives first does not matter.
 - **Delay.** Captions lag behind the speech and clocks differ: per track, the shift within ±120 s
   that best explains each name by one speaker is estimated (`delay_ms`) before turns are compared.
+  Only the 100 names that talk most are looked at, so a track cannot ask for unbounded work.
 - **Speaker names.** Once per transcription revision, and only once the job succeeded. Only a
   speaker with no person and the default label (`Locutor N`) is named; the winning name needs 5 s
   and half of the speaker's speech inside the call. A name equal, ignoring case, accents and

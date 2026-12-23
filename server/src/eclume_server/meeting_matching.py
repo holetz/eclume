@@ -25,8 +25,11 @@ MIN_SHARED_MS = 5_000
 MIN_SHARE = 0.5
 _COARSE_STEP = 2_000
 _FINE_STEP = 250
-# The coarse search looks at this many turns at most.
+# The coarse and the fine search look at this many turns at most.
 _COARSE_TURNS = 400
+_FINE_TURNS = 4_000
+# Names looked at, the ones that talk most: no real call has more, and the work grows with them.
+MAX_NAMES = 100
 # Delays scoring this close to the best are as good; the smallest wins.
 _GOOD_ENOUGH = 0.995
 
@@ -98,12 +101,27 @@ class Turn:
     end: int
 
 
+def _talkative(turns: Sequence[Turn]) -> Sequence[Turn]:
+    talk: dict[str, int] = {}
+    for turn in turns:
+        talk[turn.name] = talk.get(turn.name, 0) + turn.end - turn.start
+    if len(talk) <= MAX_NAMES:
+        return turns
+    kept = set(sorted(talk, key=lambda name: -talk[name])[:MAX_NAMES])
+    return [turn for turn in turns if turn.name in kept]
+
+
+def _every(turns: Sequence[Turn], limit: int) -> Sequence[Turn]:
+    return turns[:: max(1, -(-len(turns) // limit))]
+
+
 def estimate_delay(turns: Sequence[Turn], speech: Mapping[str, Sequence[Span]]) -> int:
     """How late the captions are against the audio (captions lag, and clocks differ), in ms.
 
     The delay that best explains every name by one speaker: the sum, over names, of the time the
     name's turns share with its best speaker.
     """
+    turns = _talkative(turns)
     speakers = [Coverage(spans) for spans in speech.values()]
     if not turns or not speakers:
         return 0
@@ -121,9 +139,8 @@ def estimate_delay(turns: Sequence[Turn], speech: Mapping[str, Sequence[Span]]) 
         floor = max(scores.values()) * _GOOD_ENOUGH
         return min((delay for delay, value in scores.items() if value >= floor), key=lambda d: (abs(d), -d))
 
-    step = max(1, -(-len(turns) // _COARSE_TURNS))
-    rough = best(turns[::step], range(-TOLERANCE_MS, TOLERANCE_MS + 1, _COARSE_STEP))
-    return best(turns, range(rough - _COARSE_STEP, rough + _COARSE_STEP + 1, _FINE_STEP))
+    rough = best(_every(turns, _COARSE_TURNS), range(-TOLERANCE_MS, TOLERANCE_MS + 1, _COARSE_STEP))
+    return best(_every(turns, _FINE_TURNS), range(rough - _COARSE_STEP, rough + _COARSE_STEP + 1, _FINE_STEP))
 
 
 @dataclass(frozen=True)
@@ -139,7 +156,7 @@ def name_speakers(
 ) -> dict[str, Winner]:
     """For each speaker, the name whose turns cover most of its speech inside `window`, above the minimum."""
     by_name: dict[str, list[Span]] = {}
-    for turn in turns:
+    for turn in _talkative(turns):
         by_name.setdefault(turn.name, []).append((turn.start - delay, turn.end - delay))
     names = {name: Coverage(spans) for name, spans in by_name.items()}
     result: dict[str, Winner] = {}
