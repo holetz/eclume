@@ -1,12 +1,17 @@
 # ruff: noqa: INP001  # loose script, called by the `changes` job of ci.yml; deploy/ is not a package
-"""The CI jobs a push to `main` does not need to run: the pull request already passed them on this same tree.
+"""What the CI runs prove of the tree of a commit, stdlib and `gh` only.
 
-Usage: python3 deploy/ci_proof.py --repo <owner/name> --sha <pushed commit>
+Usage: python3 deploy/ci_proof.py --repo <owner/name> --sha <commit> [--day <UTC day>]
 
-Prints `jobs=<JSON list>` for $GITHUB_OUTPUT and, on stderr, what each job rests on. A green `ci.yml`
-run of the merged head counts when the commit it tested (GitHub's test merge, which ends the title of
-the run) has the tree of the pushed one; from it, only the jobs that ended in `success` are proved: one
-the path filter skipped there proved nothing. Without an answer from GitHub, nothing is proved.
+Prints `jobs=<JSON list>` for $GITHUB_OUTPUT, the jobs a push to `main` does not need to run because they
+already passed on its tree, and, on stderr, what each one rests on. Without an answer from GitHub,
+nothing is proved.
+
+A run of `ci.yml` counts when its head is the commit, or one the commit merges, it tested the same git
+tree and the head belongs to this repository. What a run says about itself, its title included, comes
+from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. The newest run where a
+job was not skipped decides that job: proved only if the job and the run ended in `success`, and `audit`
+only on the UTC day it ran.
 Contract: docs/standards/code/monorepo.md.
 """
 
@@ -17,9 +22,24 @@ import json
 import re
 import subprocess
 import sys
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, NamedTuple
+
+from gate import PROVED_FOR_THE_DAY
 
 TESTED = re.compile(r" · ([0-9a-f]{40})\Z")
+# These events run on the head as it is; `pull_request` runs on GitHub's test merge, which the run only
+# names in its title.
+ON_THE_HEAD = ("push", "workflow_dispatch", "schedule")
+
+
+class Verdict(NamedTuple):
+    """How a job ended on the tree: `proved`, `failed` or `unproved`, when it started, where, and why."""
+
+    state: str
+    at: str
+    url: str
+    reason: str
 
 
 def _api(path: str) -> Any:  # noqa: ANN401 — any JSON
@@ -28,28 +48,55 @@ def _api(path: str) -> Any:  # noqa: ANN401 — any JSON
 
 
 def _tested_tree(repo: str, run: dict[str, Any], head: str) -> str | None:
-    """The tree this green pull request run tested for the head, or None when the run does not say."""
+    """The tree this run of the head tested, or None when nothing GitHub filled in shows it."""
+    if (run["head_repository"] or {}).get("full_name") != repo or run["head_sha"] != head:
+        return None
+    if run["event"] in ON_THE_HEAD:
+        return _api(f"repos/{repo}/git/commits/{head}")["tree"]["sha"]
     title = TESTED.search(run["display_title"])
-    if title is None or (run["event"], run["conclusion"], run["head_sha"]) != ("pull_request", "success", head):
+    if run["event"] != "pull_request" or title is None:
         return None
     commit = _api(f"repos/{repo}/git/commits/{title[1]}")
     merged = [parent["sha"] for parent in commit["parents"][1:]]
     return commit["tree"]["sha"] if head in merged else None
 
 
-def proved_jobs(repo: str, sha: str) -> dict[str, str]:
-    """The jobs that passed on the tree of `sha` in a pull request it merges, each with the run that shows it."""
-    pushed = _api(f"repos/{repo}/git/commits/{sha}")
-    proved: dict[str, str] = {}
-    for head in [parent["sha"] for parent in pushed["parents"][1:]]:
-        query = f"event=pull_request&status=success&head_sha={head}&per_page=100"
-        for run in _api(f"repos/{repo}/actions/workflows/ci.yml/runs?{query}")["workflow_runs"]:
-            if _tested_tree(repo, run, head) != pushed["tree"]["sha"]:
-                continue
-            jobs = _api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-            proved |= {job["name"]: run["html_url"] for job in jobs if job["conclusion"] == "success"}
-    proved.pop("changes", None)
-    return proved
+def runs_of_the_tree(repo: str, sha: str) -> list[dict[str, Any]]:
+    """The runs that tested the tree of `sha`, on it or on a commit it merges, newest first."""
+    commit = _api(f"repos/{repo}/git/commits/{sha}")
+    runs = [
+        run
+        for head in [sha, *(parent["sha"] for parent in commit["parents"][1:])]
+        for run in _api(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={head}&per_page=100")["workflow_runs"]
+        if _tested_tree(repo, run, head) == commit["tree"]["sha"]
+    ]
+    return sorted(runs, key=lambda run: run["run_started_at"], reverse=True)
+
+
+def _verdict(run: dict[str, Any], job: dict[str, Any], day: str) -> Verdict:
+    ran = job["started_at"][:10]
+    if job["name"] in PROVED_FOR_THE_DAY and ran != day:
+        state, reason = "unproved", f"ran on {ran} and holds only for that UTC day"
+    elif job["conclusion"] == "failure":
+        state, reason = "failed", "the job failed"
+    elif (run["conclusion"], job["conclusion"]) != ("success", "success"):
+        state, reason = "unproved", f"the job ended in {job['conclusion']}, the run in {run['conclusion']}"
+    else:
+        state, reason = "proved", "passed on this same tree"
+    return Verdict(state, job["started_at"], run["html_url"], reason)
+
+
+def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdict]:
+    """The verdict of each job that some completed run did not skip."""
+    found: dict[str, Verdict] = {}
+    for run in runs:
+        if run["status"] != "completed":
+            continue
+        for job in _api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+            if job["conclusion"] != "skipped":
+                found.setdefault(job["name"], _verdict(run, job, day))
+    found.pop("changes", None)
+    return found
 
 
 def main() -> int:
@@ -57,15 +104,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--day", default=f"{datetime.now(UTC):%Y-%m-%d}")
     args = parser.parse_args()
     try:
-        proved = proved_jobs(args.repo, args.sha)
-    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError) as error:
+        found = verdicts(args.repo, runs_of_the_tree(args.repo, args.sha), args.day)
+    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError) as error:
         sys.stderr.write(f"No proof looked up, every job the filter asks for runs: {error!r}\n")
-        proved = {}
-    for job, url in sorted(proved.items()):
-        sys.stderr.write(f"{job}: passed on this same tree in {url}\n")
-    sys.stdout.write(f"jobs={json.dumps(sorted(proved))}\n")
+        found = {}
+    for job, verdict in sorted(found.items()):
+        sys.stderr.write(f"{job}: {verdict.state}, {verdict.reason}: {verdict.url}\n")
+    proved = sorted(job for job, verdict in found.items() if verdict.state == "proved")
+    sys.stdout.write(f"jobs={json.dumps(proved)}\n")
     return 0
 
 

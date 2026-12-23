@@ -21,14 +21,18 @@ JOBS = sorted(set(CI["jobs"]) - {"changes"})
 REPO = "holetz/eclume"
 MAIN, HEAD, MERGE, TESTED = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 TREE, OTHER_TREE = "1" * 40, "2" * 40
-RUNS = f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha={HEAD}&per_page=100"
-RUN_JOBS = f"repos/{REPO}/actions/runs/7/jobs?per_page=100"
+FORK = "someone/eclume"
+TODAY, YESTERDAY = "2026-12-22", "2026-12-21"
+# The answers are by path; of the query only the head of the runs matters.
 GH = f"""#!{sys.executable}
 import json, os, sys
+from urllib.parse import parse_qs, urlsplit
 answers = json.load(open(os.environ["ANSWERS"], encoding="utf-8"))
-if sys.argv[2] not in answers:
+url = urlsplit(sys.argv[2])
+key = " ".join([url.path, *parse_qs(url.query).get("head_sha", [])])
+if key not in answers:
     sys.exit("HTTP 404")
-print(json.dumps(answers[sys.argv[2]]))
+print(json.dumps(answers[key]))
 """
 
 
@@ -39,36 +43,60 @@ def commit(tree: str, *parents: str) -> dict[str, Any]:
 
 def pr_run(**changes: object) -> dict[str, Any]:
     """The green run of the pull request, titled with the commit it tested."""
-    run = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": HEAD, "html_url": "https://run/7"}
+    run = {"id": 7, "event": "pull_request", "status": "completed", "conclusion": "success", "head_sha": HEAD}
+    run |= {"run_started_at": f"{TODAY}T00:00:07Z", "html_url": "https://run/7", "head_repository": {"full_name": REPO}}
     return run | {"display_title": f"Cut the CI time · {TESTED}"} | changes
+
+
+def own_run(**changes: object) -> dict[str, Any]:
+    """A later green run of the pushed commit itself."""
+    run = {"id": 8, "event": "workflow_dispatch", "head_sha": MERGE, "display_title": "ci", "html_url": "https://run/8"}
+    return pr_run(**run) | {"run_started_at": f"{TODAY}T00:00:08Z"} | changes
+
+
+def jobs(*, day: str = TODAY, **conclusions: str) -> dict[str, Any]:
+    """The jobs of a run, with how each one ended."""
+    names = {name.replace("_", "-"): conclusion for name, conclusion in conclusions.items()}
+    return {"jobs": [{"name": n, "conclusion": c, "started_at": f"{day}T00:00:01Z"} for n, c in names.items()]}
 
 
 def answers(**changes: object) -> dict[str, object]:
     """GitHub when MERGE brings to main exactly the tree the pull request tested; `web` was not needed there."""
-    jobs = [("changes", "success"), ("python", "success"), ("docs", "success"), ("web", "skipped")]
     base = {
         "pushed": (f"repos/{REPO}/git/commits/{MERGE}", commit(TREE, MAIN, HEAD)),
+        "head": (f"repos/{REPO}/git/commits/{HEAD}", commit(TREE, MAIN)),
         "tested": (f"repos/{REPO}/git/commits/{TESTED}", commit(TREE, MAIN, HEAD)),
-        "runs": (RUNS, {"workflow_runs": [pr_run()]}),
-        "jobs": (RUN_JOBS, {"jobs": [{"name": n, "conclusion": c} for n, c in jobs]}),
+        "runs": (f"repos/{REPO}/actions/workflows/ci.yml/runs {HEAD}", {"workflow_runs": [pr_run()]}),
+        "own_runs": (f"repos/{REPO}/actions/workflows/ci.yml/runs {MERGE}", {"workflow_runs": []}),
+        "jobs": (
+            f"repos/{REPO}/actions/runs/7/jobs",
+            jobs(changes="success", python="success", docs="success", web="skipped"),
+        ),
+        "own_jobs": (f"repos/{REPO}/actions/runs/8/jobs", jobs(changes="success")),
     }
     replaced = {name: (path, changes.get(name, answer)) for name, (path, answer) in base.items()}
     return {path: answer for path, answer in replaced.values() if answer is not None}
 
 
-def proved(tmp_path: Path, github: dict[str, object]) -> list[str]:
-    """The jobs `ci_proof.py` says the push does not need to run."""
+def runs(*listed: dict[str, Any]) -> dict[str, Any]:
+    """The runs of one head, as GitHub lists them."""
+    return {"workflow_runs": list(listed)}
+
+
+def ask(tmp_path: Path, github: dict[str, object]) -> subprocess.CompletedProcess[str]:
+    """Runs `ci_proof.py` on MERGE, with these answers from GitHub."""
     (tmp_path / "gh").write_text(GH, encoding="utf-8")
     (tmp_path / "gh").chmod(0o755)
     (tmp_path / "answers.json").write_text(json.dumps(github), encoding="utf-8")
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "ANSWERS": str(tmp_path / "answers.json")}
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "deploy/ci_proof.py"), "--repo", REPO, "--sha", MERGE],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    command = [sys.executable, str(ROOT / "deploy/ci_proof.py"), "--repo", REPO, "--sha", MERGE, "--day", TODAY]
+    return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+
+
+def proved(tmp_path: Path, github: dict[str, object]) -> list[str]:
+    """The jobs `ci_proof.py` says the push does not need to run."""
+    result = ask(tmp_path, github)
+    assert result.returncode == 0, result.stderr
     [line] = result.stdout.splitlines()
     name, _, value = line.partition("=")
     assert name == "jobs"
@@ -86,13 +114,19 @@ def test_the_jobs_that_passed_on_the_same_tree_are_proved(tmp_path: Path) -> Non
         pytest.param({"pushed": commit(OTHER_TREE, MAIN, HEAD)}, id="main moved: the pushed tree is another"),
         pytest.param({"pushed": commit(TREE, HEAD)}, id="a push that is not a merge"),
         pytest.param({"tested": commit(TREE, MAIN, MAIN)}, id="the tested commit does not merge this head"),
-        pytest.param({"runs": {"workflow_runs": []}}, id="no green run"),
-        pytest.param({"runs": {"workflow_runs": [pr_run(conclusion="failure")]}}, id="a red run"),
-        pytest.param({"runs": {"workflow_runs": [pr_run(event="push")]}}, id="not a pull request run"),
-        pytest.param({"runs": {"workflow_runs": [pr_run(head_sha=MAIN)]}}, id="a run of another head"),
-        pytest.param({"runs": {"workflow_runs": [pr_run(display_title="No commit")]}}, id="a title without commit"),
+        pytest.param({"runs": runs()}, id="no run"),
+        pytest.param({"runs": runs(pr_run(conclusion="failure"))}, id="a red run"),
+        pytest.param({"runs": runs(pr_run(conclusion="cancelled"))}, id="a cancelled run"),
+        pytest.param({"runs": runs(pr_run(status="in_progress", conclusion=None))}, id="a run still going"),
+        pytest.param({"runs": runs(pr_run(event="pull_request_target"))}, id="an event with the ci.yml of main"),
+        pytest.param({"runs": runs(pr_run(head_sha=MAIN))}, id="a run of another head"),
+        pytest.param({"runs": runs(pr_run(display_title="No commit"))}, id="a title without commit"),
+        pytest.param({"runs": runs(pr_run(display_title=f"{TESTED} first"))}, id="commit not at the end"),
+        pytest.param({"runs": runs(pr_run(head_repository={"full_name": FORK}))}, id="a run of a fork"),
+        pytest.param({"runs": runs(pr_run(head_repository=None))}, id="a run of a fork that was deleted"),
         pytest.param(
-            {"runs": {"workflow_runs": [pr_run(display_title=f"{TESTED} first")]}}, id="commit not at the end"
+            {"head": commit(OTHER_TREE, MAIN), "runs": runs(pr_run(event="workflow_dispatch"))},
+            id="a run by hand of a branch behind main",
         ),
         pytest.param({"pushed": None}, id="GitHub does not know the pushed commit"),
         pytest.param({"tested": None}, id="GitHub no longer has the tested commit"),
@@ -104,6 +138,43 @@ def test_the_jobs_that_passed_on_the_same_tree_are_proved(tmp_path: Path) -> Non
 def test_anything_short_of_that_proves_nothing(tmp_path: Path, changes: dict[str, object]) -> None:
     """No job is skipped, and the script still ends well: the push runs them."""
     assert proved(tmp_path, answers(**changes)) == []
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule"])
+def test_a_run_of_the_commit_itself_proves_it(tmp_path: Path, event: str) -> None:
+    """It tested the head as it is, whatever its title says; with a pull request run beside it, the two add up."""
+    own = {"own_runs": runs(own_run(event=event)), "own_jobs": jobs(web="success", docs="skipped")}
+    assert proved(tmp_path, answers(**own)) == ["docs", "python", "web"]
+
+
+def test_a_run_by_hand_of_the_merged_head_proves_the_same_tree(tmp_path: Path) -> None:
+    """The head has the tree of the merge when it already carried `main`."""
+    assert proved(tmp_path, answers(runs=runs(pr_run(event="workflow_dispatch", display_title="ci")))) == [
+        "docs",
+        "python",
+    ]
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_the_newest_run_of_a_job_decides(tmp_path: Path, conclusion: str) -> None:
+    """A later run that did not end well takes the proof back, for the jobs it ran and no other."""
+    later = {"own_runs": runs(own_run(conclusion=conclusion)), "own_jobs": jobs(python=conclusion, docs="skipped")}
+    assert proved(tmp_path, answers(**later)) == ["docs"]
+    earlier = later | {"own_runs": runs(own_run(conclusion=conclusion, run_started_at=f"{YESTERDAY}T00:00:00Z"))}
+    assert proved(tmp_path, answers(**earlier)) == ["docs", "python"]
+
+
+def test_a_green_job_of_a_red_run_proves_nothing(tmp_path: Path) -> None:
+    """The run is red until its failed jobs are run again."""
+    red = {"runs": runs(pr_run(conclusion="failure")), "jobs": jobs(python="success", docs="failure")}
+    assert proved(tmp_path, answers(**red)) == []
+
+
+def test_audit_proves_the_tree_only_on_the_day_it_ran(tmp_path: Path) -> None:
+    """The deadlines of its exceptions count in UTC days; the other jobs have no age."""
+    old = jobs(day=YESTERDAY, python="success", audit="success")
+    assert proved(tmp_path, answers(jobs=jobs(python="success", audit="success"))) == ["audit", "python"]
+    assert proved(tmp_path, answers(jobs=old)) == ["python"]
 
 
 # --- ci.yml -----------------------------------------------------------------------------------------
