@@ -7,3 +7,5 @@ worker-gpu/tests/test_gpu_e2e.py::test_missing_audio_yields_transcription_failed
 server/tests/test_agents_real.py::test_claude_cli_summarizes_the_fixture_transcript | no ECLUME_TEST_CLAUDE
 server/tests/test_agents_real.py::test_chat_reads_the_transcript_when_the_request_depends_on_it | no ECLUME_TEST_CLAUDE
 server/tests/test_agents_real.py::test_chat_about_form_does_not_read_the_transcript | no ECLUME_TEST_CLAUDE
+# A measurement run by hand (spec 805): it asserts no time, which depends on the machine.
+server/tests/test_meeting_tracks.py::test_measure_how_long_an_edit_waits_for_the_largest_track | ECLUME_MEASURE not set
