@@ -12,6 +12,11 @@ v1) has its own line and each entry cites it.
 
 ### Added
 
+- Meeting tracks: a client can send what a Teams or Google Meet call page shows (title, start, end and
+  who spoke when), and the server matches it to the recording of the same period. A title you did not
+  write takes the meeting's, unnamed speakers are linked to the person of that name or get it as a
+  suggestion, and two calls in one recording are reported with the point to split them. A track with
+  no recording is deleted after 7 days (contract 2.41.0, spec 805).
 - Dictation warm-up: a client can ask for the model when a recording starts, so it loads while the
   person speaks (`POST /dictation/warm-up`), or stays if it was loaded. A model loaded this way and not
   used is given back after 7 minutes, so nobody holds the GPU without dictating (contract 2.40.0,
