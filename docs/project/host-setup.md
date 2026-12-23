@@ -252,11 +252,15 @@ because the package is removed without purge. On the next upgrade:
 ## Quality gate (`~/eclume-gate`)
 
 The gate (`bash deploy/gate.sh` on the station; standard in
-[monorepo.md](../standards/code/monorepo.md)) runs on the host, as user `holetz`:
+[monorepo.md](../standards/code/monorepo.md)) runs on the host, as user `holetz`. It takes from GitHub CI the
+pillars CI runs and runs here only `claude` and `gpu-e2e` (and `audit`, when CI has none of the day);
+`bash deploy/gate.sh --host <ref>` runs the others here too, for when GitHub Actions is down. What follows about
+the test services and the cargo pillars is about that second case.
 
 - `~/eclume-gate/src-<sha>-<epoch>`: the tree extracted from `git archive`, deleted at the end;
-  `~/eclume-gate/logs/<sha>.log`: the log of each full run; `~/eclume-gate/.trava-<n>`:
-  the slot locks. Up to `ECLUME_GATE_SLOTS` (2) gates run at once, one per slot; a third waits for
+  `~/eclume-gate/logs/<sha>.log`: the log of the published gates of a commit, one after the other, with what CI
+  answered for each pillar; `~/eclume-gate/.trava-<n>`:
+  the slot locks, which a gate waiting for CI does not hold. Up to `ECLUME_GATE_SLOTS` (2) gates run at once, one per slot; a third waits for
   a free slot. Inside a gate, up to `ECLUME_GATE_JOBS` (2) pillars run at once, each from its own
   copy of the tree (`src-<sha>-<epoch>.p-<pillar>`), and `gpu-e2e` runs last, alone, under
   `~/eclume-gate/.trava-gpu`. The cargo pillars also hold `~/eclume-gate/.trava-target-<pillar>`, so the
@@ -265,13 +269,13 @@ The gate (`bash deploy/gate.sh` on the station; standard in
   (`ECLUME_GATE_CPUS`, 3): both Playwright suites use the first as `--workers` and pytest the second as
   `-n`. A container sees every host CPU, and Playwright's default of half of them put six browsers in a
   4 GB container, which the kernel OOM-killed.
-- `~/eclume-gate/proofs/<tree>.json`: on which commit and when each pillar ran for that git tree, from
+- `~/eclume-gate/proofs/<tree>.json`: when and where (`host` or the CI run) each pillar ran for that git tree, from
   which the gate of another commit with the same tree publishes without running. Pruned after 30 days.
-  Deleting the folder is safe: the next gate of each tree runs. `bash deploy/gate.sh --all <ref>` runs
-  everything whatever the records say.
+  Deleting the folder is safe: the next gate of each tree runs. `bash deploy/gate.sh --all <ref>` asks
+  for every pillar whatever the records say.
 - `~/eclume-gate/cache`: cargo target per pillar, cargo registry, uv, npm, Playwright browser and
   `cargo-xwin` caches (~15 GB after two runs; above
-  `ECLUME_GATE_CACHE_GB`, 25 GB, the target/ restart). To free disk, delete the whole folder:
+  `ECLUME_GATE_CACHE_GB`, 25 GB, the target/ restart, except one another gate is building in). To free disk, delete the whole folder:
   the next run rebuilds. Of these caches only the cargo target compares file dates with those of the
   tree (uv looks at the inode change time, npm and Docker at the content, and Gradle keeps its file hashes
   inside the tree, which is new on each run), so only it needs the lock and the new dates.
@@ -302,18 +306,21 @@ The gate (`bash deploy/gate.sh` on the station; standard in
   (2 GiB) coexisted with the following `gradlew --no-daemon`, and Kotlin compiled in a second JVM. With
   `kotlin.compiler.execution.strategy=in-process`, `-Xmx1536m`, `org.gradle.workers.max=2` and the `--stop`
   in `deploy/pillars.sh`, two consecutive runs passed with `anon` of 2658 and 2870 MiB, cgroup peak of
-  3581 MiB (the rest is page cache) and `oom_kill` 0, without raising the ceiling. A full run took 16 to 21 minutes with production up, and refuses with the
+  3581 MiB (the rest is page cache) and `oom_kill` 0, without raising the ceiling. A run of every pillar on the host took 16 to 21 minutes with production up. The gate refuses with the
   disk at 90%.
-- Proportional: the host runs only the pillars that the diff since the last green SHA requires (`--all` on the
-  station forces all eleven) and abandons the SHA that the pre-push fired and that `main` has already passed
-  (`eclume/gate` = `error` "superado por <sha>"); `bash deploy/gate.sh --status <sha>` shows the
+- The `claude` pillar is the only one whose container receives `~/.claude/.credentials.json` and the `claude`
+  binary of `~/.local/bin`, both read-only. When the login expires, the pillar fails: log in again on the host.
+- Proportional: the gate requires only the pillars that the diff since the last green SHA touches (`--all` on the
+  station requires all twelve) and abandons the SHA that the pre-push fired and that `main` has already passed
+  (`eclume/gate` = `error` "superseded by <sha>"); `bash deploy/gate.sh --status <sha>` shows the
   description with the pillars run and the ones skipped. A deploy with no status for the tip SHA is resolved
-  with `bash deploy/gate.sh <sha>`, which is never abandoned.
+  with `bash deploy/gate.sh <sha>`, which is never abandoned. `error` "not proved in CI" is resolved on GitHub: the
+  end of the log gives the command that runs CI on the commit, and then the gate again.
 - Pruning on every run: logs older than 30 days, build images of another Rust version (the
   `eclume-gate`, `eclume-desktop-build`, `-windows` and `eclume-mobile-build` without the current tag) and
   `src-*` older than a day. The release `dist-*` (`~/eclume-build/release` and `/movel`) stay at the
   3 most recent, pruned on every `release-desktop.sh` and `release-mobile.sh`.
-- The host's `gh` (account `holetz`, scope `repo`) publishes the `eclume/gate` status; the pillar containers
+- The host's `gh` (account `holetz`, scope `repo`) publishes the `eclume/gate` status and reads the CI runs; the pillar containers
   do not receive the token. The NDK at `~/android-sdk/ndk/28.2.13676358` goes in read-only on the
   `mobile` pillar.
 

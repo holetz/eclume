@@ -35,7 +35,9 @@ cq knowledge validate
 
 - CI, the host gate (`eclume/gate`, which clears deploys and releases) and the pillars: monorepo.md
   above. Rust/Tauri never builds on this workstation: `desktop`, `mobile`, `android` and `windows`
-  (their `cargo` commands included) run on the host gate.
+  (their `cargo` commands included) run in CI (`gh workflow run ci.yml --ref <branch>`).
+- The gate takes the CI pillars from GitHub and runs only `claude` and `gpu-e2e` on the host; `--host` runs them
+  all there.
 - Dependency changes update the pillar's manifest and lock together.
 - This workstation has no GPU. Host, production and `deploy/deploy.sh`:
   [host-setup.md](docs/project/host-setup.md), [deploy-producao.md](docs/project/deploy-producao.md).
