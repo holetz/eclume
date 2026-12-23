@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, exists, insert, select, tuple_, update
+from sqlalchemy import delete, exists, func, insert, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.auth import Principal, requires
@@ -174,6 +174,8 @@ async def update_speaker(
             values["auto_score"] = None
         await conn.execute(update(t.speakers).where(*where).values(**values))
         if "person_id" in values:
+            if current.person_id not in (None, values["person_id"]):
+                await _remember_unlink(conn, transcript_id, current.person_id)
             key = SpeakerKey(transcript_id, speaker_id)
             await on_link(conn, principal, key, values["person_id"])
         await bump_revision(conn, transcript_id)
@@ -181,6 +183,17 @@ async def update_speaker(
         response = await speaker_response(conn, transcript_id, speaker_id)
     await _resume_chain(ctx, released)
     return response
+
+
+async def _remember_unlink(conn: AsyncConnection, transcript_id: UUID, person_id: UUID) -> None:
+    """The user took the person off a speaker: a meeting track never links them to this recording again."""
+    r = t.recordings.c
+    recording_id = select(t.transcripts.c.recording_id).where(t.transcripts.c.id == transcript_id).scalar_subquery()
+    await conn.execute(
+        update(t.recordings)
+        .where(r.id == recording_id)
+        .values(unlinked_person_ids=func.array_append(func.array_remove(r.unlinked_person_ids, person_id), person_id))
+    )
 
 
 async def _release(conn: AsyncConnection, transcript_id: UUID) -> tuple[UUID, int] | None:

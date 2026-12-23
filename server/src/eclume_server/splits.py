@@ -152,7 +152,7 @@ RECORDING_GONE = "recording_gone"
 PART_CONTENT_TYPE = "audio/ogg"
 # Copied from the original to each part as they are.
 _COPIED = ("owner_id", "kind", "source", "recorded_at_source", "language", "tags", "collection_ids")
-_COPIED_TOO = ("collections_origin", "auto_collection_ids", "metadata", "capture")
+_COPIED_TOO = ("collections_origin", "auto_collection_ids", "metadata", "capture", "unlinked_person_ids")
 
 type Cutter = Callable[..., list[Path]]
 

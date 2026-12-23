@@ -36,6 +36,10 @@ CREATE TABLE meeting_track_parts (
     FOREIGN KEY (owner_id, track_id) REFERENCES meeting_tracks (owner_id, id) ON DELETE CASCADE
 );
 
+-- The people the user took off a speaker of the recording: a track never links them there again, however
+-- many times the recording is transcribed.
+ALTER TABLE recordings ADD COLUMN unlinked_person_ids uuid[] NOT NULL DEFAULT '{}';
+
 ALTER TABLE meeting_tracks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE meeting_tracks FORCE ROW LEVEL SECURITY;
 CREATE POLICY meeting_tracks_own ON meeting_tracks

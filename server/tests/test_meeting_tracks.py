@@ -229,6 +229,25 @@ def test_what_the_person_wrote_is_never_replaced(
     assert (first["person"]["id"], second["person"], second["label"]) == (other["id"], None, "The guest")
 
 
+def test_a_link_the_person_undid_stays_undone_after_a_retranscription(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns = _captions(api, services, {"S1": "Alex Example"})
+    api.post("/api/v1/people", json={"name": "Alex Example"})
+    recording = _transcribed(api, services)
+    url = _send(api, turns)
+    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+    assert _speakers(api, recording)[0]["person"] is not None
+    assert api.patch(speaker, json={"person_id": None}).status_code == 200
+    for _ in range(2):
+        assert api.post(f"/api/v1/recordings/{recording['id']}/retranscribe").status_code == 202
+        run_gpu(services.settings)
+        run_cpu(services.settings)
+        assert _speakers(api, recording)[0]["person"] is None
+    assert [s["outcome"] for s in api.get(url).json()["speakers"]] == ["suggested"]
+
+
 def test_one_name_for_two_voices_or_two_people_is_only_suggested(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
@@ -278,6 +297,13 @@ def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
     ]
     _sql(services, "UPDATE transcription_jobs SET state = 'succeeded' WHERE recording_id = :id", id=upload["id"])
     _sql(services, "UPDATE recordings SET status = 'transcribed' WHERE id = :id", id=upload["id"])
+    person = uuid4()
+    _sql(
+        services,
+        "UPDATE recordings SET unlinked_person_ids = ARRAY[CAST(:p AS uuid)] WHERE id = :id",
+        p=person,
+        id=upload["id"],
+    )
     split = api.post(f"/api/v1/recordings/{upload['id']}/split", json={"at_ms": 250_500}).json()
 
     async def cut() -> str:
@@ -291,6 +317,13 @@ def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
     parts = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
     assert [api.get(url).json()["recording_id"] for url in (first, second)] == parts
     assert [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts] == ["First call", "Second call"]
+    for part in parts:  # what the person undid holds on the parts too
+        _sql(
+            services,
+            "SELECT 1 / (unlinked_person_ids = ARRAY[CAST(:p AS uuid)])::int FROM recordings WHERE id = :id",
+            p=person,
+            id=part,
+        )
 
 
 def test_deleting_the_recording_or_the_account_deletes_the_track(

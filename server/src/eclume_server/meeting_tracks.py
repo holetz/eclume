@@ -412,13 +412,18 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
     for winner in winners.values():
         won[winner.name] = won.get(winner.name, 0) + 1
     linked = {row["person_id"] for row in speakers if row["person_id"] is not None}
+    unlinked = set(recording["unlinked_person_ids"])
     report, changed = [], False
     for row in sorted(speakers, key=lambda sp: sp["position"]):
         winner = winners.get(row["speaker_id"])
         if winner is None or row["person_id"] is not None or not _DEFAULT_LABEL.fullmatch(row["label"]):
             continue
         people = await _people_named(conn, owner_id, winner.name)
-        person = people[0] if len(people) == 1 and won[winner.name] == 1 and people[0]["id"] not in linked else None
+        person = (
+            people[0]
+            if len(people) == 1 and won[winner.name] == 1 and people[0]["id"] not in linked | unlinked
+            else None
+        )
         if person is not None:
             linked.add(person["id"])
             sp = t.speakers.c

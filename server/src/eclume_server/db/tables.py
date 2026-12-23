@@ -168,6 +168,8 @@ recordings = Table(
     Column("recorded_at_source", Text, server_default=FetchedValue()),
     Column("collections_origin", Text),
     Column("auto_collection_ids", ARRAY(UUID(as_uuid=True))),
+    # 048_meeting_tracks: people the user took off a speaker; a track never links them again.
+    Column("unlinked_person_ids", ARRAY(UUID(as_uuid=True)), server_default=FetchedValue()),
     _ts("created_at"),
     _ts("updated_at"),
 )
