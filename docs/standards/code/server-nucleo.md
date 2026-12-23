@@ -4,10 +4,10 @@ title: Server core — persistence, isolation, authentication, upload, people an
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
 resource: server/**, engines/src/eclume_engines/registro.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805
 maintainer: holetz
 ---
 
@@ -516,6 +516,45 @@ meetings recorded back to back or a recording left running; contract in
   the cut go to the first part and the rest to the second, rebased by `-at_ms` (dropped with
   `discard_after`). The agenda type, transcript, speakers, field values and summaries are not
   copied: each part runs the whole pipeline.
+
+## Meeting tracks
+
+A meeting track is what the call page knows: platform, title, start, end and caption turns
+(holetz/eclume#805); the endpoints, limits and resend rules are in
+[contrato-v1.md](../api/contrato-v1.md) §Meeting track. `meeting_tracks.py` stores and uses them,
+and `meeting_matching.py` holds the arithmetic, with no database.
+
+- **Storage** (migration 048, RLS by owner): `meeting_tracks`, keyed by `(owner_id, id)` because
+  the client chooses the id, and `meeting_track_parts`. `recording_id` cascades, so deleting the
+  recording or the account deletes the track. A track with no recording is deleted 7 days after its
+  last change (`purge_expired`).
+- **One lock per account.** Closing a track, finishing an upload, ingesting a transcript and
+  committing a split take `lock_account` (an advisory lock) before any row lock: without it a track
+  closed while its recording is being written would miss it, and the reverse.
+- **Matching.** A recording qualifies when its interval, widened by 120 s of clock tolerance, shares
+  at least half of the shorter interval. The time shared without the widening ranks them (widened
+  only when nothing overlaps without it), and a second candidate with at least 80 % of the best makes
+  it ambiguous: no match. A recording whose date is the upload time (`recorded_at_source`
+  `upload`) is never matched. Closed tracks around a recording or a new track are matched again each
+  time, so which arrives first does not matter.
+- **Delay.** Captions lag behind the speech and clocks differ: per track, the shift within ±120 s
+  that best explains each name by one speaker is estimated (`delay_ms`) before turns are compared.
+- **Speaker names.** Once per transcription revision, and only once the job succeeded. Only a
+  speaker with no person and the default label (`Locutor N`) is named; the winning name needs 5 s
+  and half of the speaker's speech inside the call. A name equal, ignoring case, accents and
+  spacing, to exactly one person, who is not already in the transcript, and that won one speaker
+  only, links it with `auto_score` = that share, so it never feeds a voiceprint; any other is only
+  `suggested` in the track's `speakers`. Two voices under one name (a meeting room) are never
+  merged. The linking happens before the `speakers` step asks whether someone is missing, and a
+  track closed later releases a chain that was waiting.
+- **Title.** A title the person neither wrote nor accepted takes the track's, with origin `auto`
+  (from the track sharing most with the recording); `fill_fields` then leaves it, and the agenda
+  type's pattern uses it as the subject.
+- **Two calls in one recording.** `GET /recordings/{id}/meeting-tracks` reports `split_at_ms` on
+  each later track that does not overlap the previous one: the middle of the gap, when both parts
+  keep 30 s. It is computed on read and nothing is cut without the user. A split releases the
+  tracks before deleting the original, so each part finds its own, and keeps a title the person
+  wrote marked as theirs on the parts.
 
 ## Library
 
