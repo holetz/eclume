@@ -5,6 +5,8 @@ Contract in docs/standards/api/jobs-transcricao.md.
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from arq import create_pool
@@ -25,6 +27,8 @@ AGENT_QUEUE = "eclume:agents"
 GPU_HEALTH_KEY = "eclume:gpu:health"
 # `updated_at` of the last heartbeat seen, written by the `reap_stalled_jobs` cron: the "down since".
 GPU_LAST_SEEN_KEY = "eclume:gpu:last_seen"
+# The lease of a game on the GPU's host, renewed by the watcher there: while it exists, the worker takes no job.
+GPU_HOLD_KEY = "eclume:gpu:hold"
 DEFAULT_LANGUAGE = "pt"
 AUTO_LANGUAGE = "auto"
 
@@ -183,6 +187,30 @@ async def enqueue_summary(pool: ArqRedis, summary_id: UUID | str) -> None:
     await pool.enqueue_job("summarize", str(summary_id), _job_id=summarize_job_id(summary_id), _queue_name=AGENT_QUEUE)
 
 
+def _moment(value: object) -> str | None:
+    try:
+        return value if isinstance(value, str) and datetime.fromisoformat(value) else None
+    except ValueError:
+        return None
+
+
+def hold_json(raw: bytes | None) -> dict[str, Any] | None:
+    """Schema `ProcessorHold` from the lease, or `None` without one; its existence is the hold, whatever it says."""
+    if raw is None:
+        return None
+    try:
+        lease = json.loads(raw)
+    except ValueError:
+        lease = None
+    if not isinstance(lease, dict):
+        lease = {}
+    return {
+        "since": _moment(lease.get("since")),
+        "resumes_at": _moment(lease.get("until")),
+        "source": "game" if lease.get("source") == "game" else "manual",
+    }
+
+
 def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:
     """`(stage, progress from 0 to 1)` of the progress hash, or `None` if the worker has not started yet."""
     if not raw:
@@ -283,6 +311,10 @@ class Queue:
         """The GPU worker's last heartbeat, or `None` if it expired (worker stopped for more than 45 s)."""
         values = await self.pool.hgetall(GPU_HEALTH_KEY)
         return _decode(values) if values else None
+
+    async def hold(self) -> dict[str, Any] | None:
+        """The game that holds the GPU, as `ProcessorHold`, or `None`."""
+        return hold_json(await self.pool.get(GPU_HOLD_KEY))
 
 
 def _decode(values: dict[bytes, bytes]) -> dict[str, str]:

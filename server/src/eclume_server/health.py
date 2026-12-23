@@ -303,6 +303,7 @@ async def admin_health(ctx: AppContext) -> dict[str, Any]:
     """Schema `AdminHealth`."""
     now = datetime.now(UTC)
     beat = await ctx.queue.gpu_health()
+    hold = await ctx.queue.hold()
     queues = []
     for name in (GPU_QUEUE, DEFAULT_QUEUE, AGENT_QUEUE):
         queued, running = await ctx.queue.depth(name)
@@ -364,4 +365,5 @@ async def admin_health(ctx: AppContext) -> dict[str, Any]:
         "queues": queues,
         "running_jobs": running_jobs,
         "held_jobs": held,
+        **({"hold": hold} if hold else {}),
     }
