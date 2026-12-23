@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import signal
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from eclume_worker.config import WorkerConfig
 from eclume_worker.hold import HOLD_KEY, RETURNING_KEY, Hold
 from eclume_worker.jobs import EngineRegistry, parse_revision, transcribe
 from eclume_worker.preprocess import PreprocessError, PreprocessResult
+from eclume_worker.progress import ProgressReporter
 
 SCHEMA = json.loads((Path(__file__).parents[2] / "contracts" / "transcript.schema.json").read_text())
 RECORDING = "01928f3a-1c00-7a00-8000-000000000401"
@@ -751,6 +753,30 @@ def test_a_failure_that_goes_back_to_the_queue_says_what_it_was_and_not_what_was
     # The message of an exception may quote the recording or a path of it.
     assert GameThenOom.SAID not in caplog.text
     assert failure.exc_info is None
+
+
+@pytest.mark.parametrize("loop", ["its own cause", "two that cause each other"])
+def test_a_failure_whose_causes_go_round_is_told_once(loop: str, caplog: pytest.LogCaptureFixture):
+    """Followed to the end, it would hang the worker and fill its memory."""
+    failure = RuntimeError("first")
+    failure.__cause__ = failure
+    kinds = "RuntimeError"
+    if loop != "its own cause":
+        failure.__cause__ = other = ValueError("second")
+        other.__cause__ = failure
+        kinds = "RuntimeError from ValueError"
+
+    def too_long(*_args: Any) -> None:
+        pytest.fail("the causes were followed for ever")
+
+    before = signal.signal(signal.SIGALRM, too_long)
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+    try:
+        jobs._note_failure(ProgressReporter(None, RECORDING, 1), failure)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert caplog.messages == [f"recording {RECORDING}: failed at None during a game: {kinds}"]
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

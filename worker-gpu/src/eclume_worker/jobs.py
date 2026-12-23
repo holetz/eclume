@@ -558,9 +558,12 @@ def _note_failure(reporter: ProgressReporter, exc: BaseException) -> None:
 
     Nobody else hears of it: the server is told nothing, and the next run may not repeat it.
     """
-    causes = [exc]
-    while cause := causes[-1].__cause__ or causes[-1].__context__:
+    causes: list[BaseException] = []
+    cause: BaseException | None = exc
+    # The causes of an exception may go round, back to itself.
+    while cause is not None and not any(cause is seen for seen in causes):
         causes.append(cause)
+        cause = cause.__cause__ or cause.__context__
     if any(isinstance(cause, JobCancelledError) for cause in causes):
         return
     kinds = " from ".join(map(_kind, causes))
