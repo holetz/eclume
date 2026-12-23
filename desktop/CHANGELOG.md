@@ -15,6 +15,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   10 minutes so you can send it again. It needs a server with contract 2.41.0. After the update, OpenCode
   asks you to approve the plugin again (spec 775).
 
+## [0.12.0] - 2026-12-23
+
 ### Alterado
 
 - Dictate for up to 5 minutes at a time, in the app (it was 100 s) and in OpenCode (it was 2 minutes).
