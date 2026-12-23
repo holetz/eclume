@@ -32,6 +32,10 @@ const INTERVAL: Duration = Duration::from_secs(60);
 /// The sweep checks the entire library and removes recordings deleted from the server.
 const SWEEP_EVERY_MS: i64 = 6 * 60 * 60 * 1000;
 
+/// Recordings between two saves of the manifest within a cycle: an interrupted long cycle (the first
+/// one, or a repair) keeps what it already wrote.
+const SAVE_EVERY: usize = 25;
+
 static LAST_SWEEP: AtomicI64 = AtomicI64::new(0);
 
 /// What the mirror reads from the server. The real `Client` in production, a fake in tests.
@@ -249,14 +253,15 @@ pub fn sync_library(
         present = Some(all.iter().map(|r| r.id.clone()).collect());
         for recording in all {
             // Recordings missing from the manifest, missing transcripts (server previously lacked
-            // the scope) and pending items.
+            // the scope), `.jsonl` files from versions that wrote no segments, and pending items.
             let missing = pending.contains(&recording.id)
                 || match mirror.entry(&recording.id) {
                     None => true,
                     Some(entry) => {
                         transcripts
                             && recording.transcript_id.is_some()
-                            && entry.transcript_revision.is_none()
+                            && (entry.transcript_revision.is_none()
+                                || entry.transcript_segments.is_none())
                     }
                 };
             if missing && !todo.iter().any(|r| r.id == recording.id) {
@@ -349,6 +354,13 @@ pub fn sync_library(
                 log::warn!("synced folder: recording {}: {err:#}", recording.id);
                 pending.insert(recording.id.clone());
                 report.failed += 1;
+            }
+        }
+        if report.recordings.is_multiple_of(SAVE_EVERY) {
+            // The cursor, the pending list and the layout stay as they were: a cycle that stops
+            // here is read again from the same point.
+            if let Err(err) = mirror.save() {
+                log::warn!("synced folder: partial manifest: {err:#}");
             }
         }
     }
@@ -502,6 +514,8 @@ mod tests {
         /// The server refuses `transcripts:read` (403 `insufficient_scope`).
         denied_transcripts: RefCell<bool>,
         transcript_calls: RefCell<usize>,
+        /// The app dies when this many transcripts have been read.
+        dies_at_transcript: RefCell<Option<usize>>,
         markers: RefCell<BTreeMap<String, Vec<api::Marker>>>,
         /// Time zone of the test “computer”, in hours west of UTC (0 = UTC).
         west_hours: RefCell<i32>,
@@ -544,6 +558,9 @@ mod tests {
         }
         fn transcript(&self, id: &str) -> Result<Option<api::Transcript>> {
             *self.transcript_calls.borrow_mut() += 1;
+            if *self.dies_at_transcript.borrow() == Some(*self.transcript_calls.borrow()) {
+                panic!("interrupted");
+            }
             if *self.denied_transcripts.borrow() {
                 return Err(anyhow::Error::new(eclume_sync::MissingScope::new(
                     "403 (insufficient_scope)",
@@ -872,6 +889,173 @@ mod tests {
         let again = sync_library(&fake, &mut mirror, true, false).unwrap();
         assert_eq!((again.failed, again.written), (0, 4));
         assert!(mirror.pending().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A server that answers in the contract's shapes: the transcript listing has no segments, and
+    /// only the read by id brings them. `t-r2` comes back without `segments`.
+    struct ContractServer;
+
+    impl eclume_sync::Transport for ContractServer {
+        fn send(&self, request: eclume_sync::HttpRequest) -> Result<eclume_sync::HttpResponse> {
+            use serde_json::json;
+            let page = |items: Vec<serde_json::Value>| json!({"items": items, "next_cursor": null});
+            let recording = |id: &str| {
+                json!({"id": id, "title": "Weekly", "status": "done", "transcript_id": format!("t-{id}"),
+                       "recorded_at": "2026-09-18T14:00:05Z", "updated_at": "2026-09-19T10:00:00Z"})
+            };
+            let listed = |id: &str| {
+                json!({"id": format!("t-{id}"), "recording_id": id, "title": "Weekly", "language": "en",
+                       "duration_ms": 2000, "revision": 1, "speakers": [{"id": "S1", "label": "Speaker 1"}]})
+            };
+            let path = request
+                .url
+                .strip_prefix("https://eclume.test/api/v1")
+                .unwrap();
+            let body = match path {
+                "/collections?limit=200" => page(vec![]),
+                "/recordings?limit=200" => page(vec![recording("r1"), recording("r2")]),
+                "/transcripts?limit=200&recording_id=r1" => page(vec![listed("r1")]),
+                "/transcripts?limit=200&recording_id=r2" => page(vec![listed("r2")]),
+                "/transcripts/t-r1" => {
+                    let mut full = listed("r1");
+                    full["segments"] = json!([
+                        {"id": "g1", "speaker_id": "S1", "start_ms": 0, "end_ms": 900, "text": "one"},
+                        {"id": "g2", "speaker_id": "S1", "start_ms": 900, "end_ms": 2000, "text": "two"}
+                    ]);
+                    full
+                }
+                "/transcripts/t-r2" => listed("r2"),
+                "/recordings/r1/summary" | "/recordings/r2/summary" => {
+                    json!({"current": null, "pending": null, "version_count": 0})
+                }
+                other => panic!("request outside the contract server: {other}"),
+            };
+            Ok(eclume_sync::HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+        }
+    }
+
+    #[test]
+    fn jsonl_has_one_line_per_segment_and_a_transcript_without_segments_is_pending() {
+        let dir = tmp("contrato");
+        let client = Client::new(
+            std::sync::Arc::new(ContractServer),
+            "https://eclume.test",
+            "eclp_teste",
+            eclume_sync::RetryPolicy::default(),
+        )
+        .unwrap();
+        let mut mirror = Mirror::open(&dir).unwrap();
+        let report = sync_library(&client, &mut mirror, true, false).unwrap();
+        assert_eq!((report.written, report.failed), (1, 1));
+        // The meta line and the two segments of r1; no file for r2, which waits for a retry.
+        assert_eq!(jsonl_lines(&dir), [3]);
+        assert!(mirror.entry("r2").is_none() && mirror.pending().contains("r2"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Leaves the folder as the versions up to 0.12.0 did: only the `meta` line in each `.jsonl`,
+    /// and no segment count in the manifest.
+    fn downgrade_to_meta_only(dir: &std::path::Path) {
+        for file in listed(dir).iter().filter(|f| f.ends_with(".jsonl")) {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let meta = text.lines().next().unwrap();
+            std::fs::write(dir.join(file), format!("{meta}\n")).unwrap();
+        }
+        let manifest = dir.join(".eclume-sync.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        for entry in json["recordings"].as_object_mut().unwrap().values_mut() {
+            entry.as_object_mut().unwrap().remove("transcript_segments");
+        }
+        std::fs::write(&manifest, serde_json::to_vec(&json).unwrap()).unwrap();
+    }
+
+    fn jsonl_lines(dir: &std::path::Path) -> Vec<usize> {
+        listed(dir)
+            .iter()
+            .filter(|f| f.ends_with(".jsonl"))
+            .map(|f| {
+                std::fs::read_to_string(dir.join(f))
+                    .unwrap()
+                    .lines()
+                    .count()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn meta_only_files_of_an_earlier_version_are_repaired_once() {
+        let dir = tmp("so-meta");
+        let fake = fake();
+        // bbbbbbbb truly has no speech.
+        fake.transcripts
+            .borrow_mut()
+            .get_mut("bbbbbbbb-2")
+            .unwrap()
+            .segments
+            .clear();
+        let mut mirror = Mirror::open(&dir).unwrap();
+        sync_library(&fake, &mut mirror, true, false).unwrap();
+        downgrade_to_meta_only(&dir);
+        assert_eq!(jsonl_lines(&dir), [1, 1, 1]);
+
+        // The first cycle after the app starts is a sweep.
+        let mut mirror = Mirror::open(&dir).unwrap();
+        let repair = sync_library(&fake, &mut mirror, true, true).unwrap();
+        assert_eq!((repair.written, repair.failed), (2, 0));
+        assert_eq!(jsonl_lines(&dir), [2, 2, 1]);
+
+        // Nothing is left to repair: the next sweep reads only what the cursor returns, without the
+        // recording that has no speech.
+        *fake.transcript_calls.borrow_mut() = 0;
+        let next = sync_library(&fake, &mut mirror, true, true).unwrap();
+        assert_eq!((next.recordings, next.written), (1, 0));
+        assert_eq!(*fake.transcript_calls.borrow(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_repair_resumes_where_it_stopped() {
+        let dir = tmp("reparo-interrompido");
+        let fake = fake();
+        let total = SAVE_EVERY + 5;
+        {
+            let mut recordings = fake.recordings.borrow_mut();
+            recordings.clear();
+            for n in 0..total {
+                let id = format!("{n:08}-r");
+                recordings.push(recording(&id, &["c1"], "2026-09-19T10:00:00Z", true));
+                fake.transcripts
+                    .borrow_mut()
+                    .insert(id.clone(), transcript(&id));
+            }
+            // The newest one has no transcript: the cursor leaves the others out.
+            recordings.push(recording("newest-1", &[], "2026-09-20T10:00:00Z", false));
+        }
+        let mut mirror = Mirror::open(&dir).unwrap();
+        sync_library(&fake, &mut mirror, true, false).unwrap();
+        downgrade_to_meta_only(&dir);
+
+        *fake.transcript_calls.borrow_mut() = 0;
+        *fake.dies_at_transcript.borrow_mut() = Some(total);
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut mirror = Mirror::open(&dir).unwrap();
+            sync_library(&fake, &mut mirror, true, true)
+        }));
+        assert!(died.is_err());
+
+        *fake.transcript_calls.borrow_mut() = 0;
+        *fake.dies_at_transcript.borrow_mut() = None;
+        let mut mirror = Mirror::open(&dir).unwrap();
+        sync_library(&fake, &mut mirror, true, true).unwrap();
+        // The newest recording is read first, so the save covered `SAVE_EVERY - 1` transcripts.
+        assert_eq!(*fake.transcript_calls.borrow(), total - (SAVE_EVERY - 1));
+        assert_eq!(jsonl_lines(&dir), vec![2; total]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

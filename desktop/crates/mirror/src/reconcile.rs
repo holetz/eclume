@@ -187,6 +187,7 @@ impl Mirror {
             Entry {
                 summary_version: item.summary.as_ref().map(|summary| summary.version),
                 transcript_revision: item.transcript.as_ref().map(|t| t.revision),
+                transcript_segments: item.transcript.as_ref().map(|t| t.segments.len() as u64),
                 files,
             },
         );
@@ -302,6 +303,16 @@ mod tests {
             (second.written, second.unchanged, second.removed),
             (0, 4, 0)
         );
+        // The manifest tells a transcript with speech from one without any, and from no transcript.
+        let count = |mirror: &Mirror| mirror.entry("aaaaaaaa-1").unwrap().transcript_segments;
+        assert_eq!(count(&mirror), Some(1));
+        let mut silent = minutes.clone();
+        silent.transcript.as_mut().unwrap().segments.clear();
+        mirror.apply(&silent).unwrap();
+        assert_eq!(count(&mirror), Some(0));
+        silent.transcript = None;
+        mirror.apply(&silent).unwrap();
+        assert_eq!(count(&mirror), None);
     }
 
     #[test]

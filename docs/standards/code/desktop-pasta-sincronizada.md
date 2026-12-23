@@ -4,7 +4,7 @@ title: Desktop app synced folder
 description: The desktop app mirrors the user's library into a local folder — the current summary of each recording in Markdown with front matter and the transcript in JSONL, one subfolder per Collection, an AGENTS.md at the root and a manifest that only lets the app touch what it created — to serve as an Obsidian vault and as an agent's working folder; these are the layout, the formats, the incremental cycle, overwriting and what the server must offer.
 resource: desktop/crates/mirror/**, desktop/src-tauri/src/mirror_sync.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/state.rs, desktop/ui/js/views/settings.js, desktop/crates/sync/src/protocol.rs
 tags: [code, desktop, sync, markdown, jsonl, obsidian, agentes, collections]
-timestamp: 2026-09-29
+timestamp: 2026-12-23
 audience: both
 authority: current
 source: holetz/eclume#68
@@ -120,11 +120,15 @@ library does not delay the upload of recordings.
    one committed after another with a higher `updated_at` cannot be skipped) and lives **in the
    manifest**: deleting or switching the folder redoes everything. On the first pass the listing is
    already the whole library.
-2. For each recording with a transcript: `GET /recordings/{id}/summary` and, if turned on,
-   `GET /transcripts?recording_id=`. A failure on one recording does not stop the others: it goes
-   to the manifest's **pending** list and the **cursor advances all the same**; the next cycle
-   rereads only the pending ones, **one by one by id** (`GET /recordings/{id}`), never through the
-   listing or the whole library. Writing is idempotent.
+2. For each recording with a transcript: `GET /recordings/{id}/summary` and, if turned on, the
+   transcript in two reads: `GET /transcripts?recording_id=` gives the id and
+   `GET /transcripts/{id}` gives the content. The listing has **no `segments`**, so nothing from it
+   is ever written. A full transcript that arrives without `segments` is a failure, never an empty
+   file; `segments: []` is a recording with no speech and writes only the `meta` line. A failure on
+   one recording does not stop the others: it goes to the manifest's **pending** list and the
+   **cursor advances all the same**; the next cycle rereads only the pending ones, **one by one by
+   id** (`GET /recordings/{id}`), never through the listing or the whole library. Writing is
+   idempotent.
    **Server without the transcripts scope** (403 `insufficient_scope`, a server older than
    contract 2.8.0 or a token that migration 018 has not reached yet): the first refusal holds for
    the whole cycle, the summaries are written, the cursor advances and the tab warns that the
@@ -132,15 +136,22 @@ library does not delay the upload of recordings.
    means not updating, not deleting). The sweep fills in the missing transcripts once the scope
    arrives.
 3. **Sweep** every 6 h and on "Sincronizar agora": it lists the whole library, brings what the
-   manifest does not have yet and **deletes the recordings that left the server**. Only the sweep
-   and the full pass (first time, layout change or a change of the transcripts option) delete whole
-   recordings; the incremental cycle only moves or removes the files of a recording that changed
-   (Collection or start) and never forgets a recording.
+   manifest does not have yet and **deletes the recordings that left the server**. The first cycle
+   after the app starts is always a sweep. Only the sweep and the full pass (first time, layout
+   change or a change of the transcripts option) delete whole recordings; the incremental cycle only
+   moves or removes the files of a recording that changed (Collection or start) and never forgets a
+   recording.
 4. **The "Incluir as transcrições" option changed** (the manifest stores which one it had): the
    next cycle redoes everything, writing or removing the `.jsonl` files and the `transcript` link
    in the `.md` files.
-5. It writes `AGENTS.md` (a failure on it is only logged) and saves the manifest **always**, even
-   after an error: what was already written cannot go unrecorded.
+5. **Repair of earlier versions.** The manifest stores how many segments each `.jsonl` was written
+   with (`transcript_segments`; `0` means no speech). Up to 0.12.0 the app wrote only the `meta`
+   line, and those entries have a `transcript_revision` and no `transcript_segments`: the sweep reads
+   each of them again, once.
+6. It writes `AGENTS.md` (a failure on it is only logged) and saves the manifest **always**, even
+   after an error: what was already written cannot go unrecorded. Within a long cycle it also saves
+   the manifest every 25 recordings, without moving the cursor or the pending list, so an interrupted
+   repair resumes with what is left.
 
 For the cursor to see the changes, the server moves `recordings.updated_at` when: a summary
 finishes, is edited or is deleted; the transcript is edited (speaker, segment, merge); the
@@ -172,6 +183,7 @@ Collection is renamed or deleted; a marker is created, has its note edited or is
 
 `cargo test -p eclume-mirror` (layout, formats, manifest, reconciliation, `AGENTS.md`),
 `cargo test -p eclume-desktop -- mirror_sync` (cycles against a fake source: first pass,
-incremental, sweep, partial failure) and `cargo test -p eclume-sync` (the client reads).
+incremental, sweep, partial failure, repair, and one with the real client against a server in the
+contract's shapes) and `cargo test -p eclume-sync` (the client reads).
 The tab and its explanatory text: `desktop/ui-tests/settings.spec.ts`; on the server,
 `server/tests/test_devices.py` and `test_summaries.py`.
