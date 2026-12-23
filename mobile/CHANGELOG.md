@@ -8,6 +8,11 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
 
 ## [Unreleased]
 
+### Adicionado
+
+- When a game is using the machine that transcribes, a waiting recording says so and when the queue
+  resumes. It needs a server with contract 2.41.0 (spec 775).
+
 ### Corrigido
 
 - Com o envio automático desligado, o envio em segundo plano não mostra mais "enviando N" nem abre

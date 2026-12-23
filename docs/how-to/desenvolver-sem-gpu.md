@@ -4,7 +4,7 @@ title: Develop eclume without a GPU
 description: From clone to a transcribed and summarized recording on a Linux or Windows machine without a GPU and without the build host — dev compose services, migrate, admin, API over HTTP, workers, transcription worker on the cpu engine, web pointing at the API, and the local equivalent of each remote-run (browser tests, E2E and Android build).
 resource: deploy/docker-compose.dev.yml, deploy/.env.example, deploy/docker-compose.mock.yml, server/src/eclume_server/config.py, worker-gpu/src/eclume_worker/config.py, web/vite.config.ts
 tags: [desenvolvimento, cpu, sem-gpu, dev]
-timestamp: 2026-10-01
+timestamp: 2026-12-23
 audience: both
 source: holetz/eclume#126
 maintainer: holetz
@@ -77,7 +77,7 @@ The transcription worker, on the `cpu` engine, with the `cpu` extra (faster-whis
 ```bash
 ECLUME_ENGINE=cpu ECLUME_DEVICE=cpu \
 ECLUME_S3_ENDPOINT_URL=http://127.0.0.1:9000 ECLUME_S3_ACCESS_KEY=eclume ECLUME_S3_SECRET_KEY=eclume-dev-secret \
-  uv run --package eclume-worker --extra cpu arq eclume_worker.worker.WorkerSettings
+  uv run --package eclume-worker --extra cpu python -m eclume_worker
 ```
 
 The first job downloads the `small` model (~0.5 GB) into the user's Hugging Face cache. The

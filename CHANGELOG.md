@@ -12,6 +12,10 @@ v1) has its own line and each entry cites it.
 
 ### Added
 
+- A game on the machine that transcribes takes its GPU: the transcription in progress goes back to its
+  place in the queue, new ones wait, and everything resumes by itself 5 minutes after the last game
+  closes. The recording says why it waits, the admin's Health screen shows it, and a dictation is refused
+  at once with the reason (contract 2.41.0, spec 775).
 - Dictation warm-up: a client can ask for the model when a recording starts, so it loads while the
   person speaks (`POST /dictation/warm-up`), or stays if it was loaded. A model loaded this way and not
   used is given back after 7 minutes, so nobody holds the GPU without dictating (contract 2.40.0,
@@ -40,6 +44,16 @@ v1) has its own line and each entry cites it.
 
 ### For those who host
 
+- The deploy installs a user service on the host, `eclume-game-hold`, which sees a game by GameMode or by
+  Steam and holds the GPU for it; `/srv/eclume/bin/game-hold.py hold`, `release` and `status` do it by
+  hand. It needs lingering for the user (`loginctl enable-linger`), or it runs only during a session. A host
+  with no games notices nothing. A new Redis user, `eclume-hold`, writes that one key: the deploy generates
+  `ECLUME_REDIS_HOLD_PASSWORD` and recreates the Redis container, and a compose of your own needs both
+  (spec 775).
+- The GPU worker starts with `python -m eclume_worker`, no longer with the `arq` command. The image already
+  does it; a command of your own has to change, or the worker does not stop for a game (spec 775).
+- Contract 2.41.0. Server, worker and apps can be updated in any order: an app from before it shows the
+  position in the queue without the reason, and the server's own text for a refused dictation (spec 775).
 - `ECLUME_DICTATION_ASR_TIMEOUT_S` defaults to 300 (it was 45). An environment that sets it keeps its
   own value and, if lower, the old failure. No migration, no new variable and no new Redis grant
   (spec 774).

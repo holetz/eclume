@@ -509,7 +509,7 @@ host "set -e
     echo 'Local restic repository initialized in $DATA_DIR/backups/restic.' >&2
   fi
   [ -s '$DATA_DIR/secrets/restic-fora.env' ] || echo 'Warning: no $DATA_DIR/secrets/restic-fora.env: the backup does not leave the host (owner decision).' >&2"
-# User cron (without linger, a systemd user timer would not run outside a session): backup at 03:30
+# User cron (it does not depend on lingering, as a systemd user timer does): backup at 03:30
 # and, after it, the restore rehearsal of the off-host repository on eclume-staging. Lines with the
 # tags from before the English rename (`# eclume-ensaio`, `# eclume-vigia`) are removed too.
 host "(crontab -l 2>/dev/null | grep -v '# eclume-backup$' | grep -v '# eclume-rehearsal$' | grep -v '# eclume-ensaio$' || true

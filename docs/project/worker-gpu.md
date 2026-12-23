@@ -4,7 +4,7 @@ title: GPU worker on the GTX 1660 SUPER
 description: How the eclume GPU worker (WhisperX large-v3-turbo, pt wav2vec2 alignment, pyannote community-1 diarization) runs on the host 192.168.15.199 — compute type, measured benchmark, image, preprocessing with the RNNoise model, model cache, Hugging Face token and operation.
 resource: worker-gpu/**, engines/src/eclume_engines/**, deploy/docker-compose.gpu-test.yml
 tags: [worker-gpu, whisperx, gpu, benchmark, runbook]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
 source: holetz/eclume#8, holetz/eclume#12, holetz/eclume#26, holetz/eclume#33, holetz/eclume#476
@@ -477,6 +477,11 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
   `ECLUME_MODEL_IDLE_SECONDS` without a job, the worker unloads everything and keeps only the CUDA context
   (~120 MiB). `python -m eclume_worker.bench <audio> --repeat 3` measures consecutive jobs on the same
   engine (`runs_s`), and `--single-slot` the one-model-at-a-time behavior.
+- **A game on the host.** While one runs, the worker takes no job, sends the running one back to the queue
+  and gives the whole card back, CUDA context included, because the process restarts without torch. What
+  stops when, and the 15 s limit, are in the
+  [contract](../standards/api/jobs-transcricao.md#the-game-hold); how to hold by hand and how to measure
+  the stop, in [deploy-producao.md](deploy-producao.md#lending-the-gpu-to-a-game).
 - **Process recycling when idle.** Unloading the models returns the VRAM, but the process
   kept ~4.4 GB of anonymous memory (torch, CTranslate2, pyannote and the glibc arenas) and
   ~150 MiB of CUDA-context VRAM (measured on 2026-10-06). Therefore, right after the idle

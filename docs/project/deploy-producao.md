@@ -1,13 +1,13 @@
 ---
 type: project
 title: Production deploy on the GPU host
-description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation and coexistence with lumea.
+description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation, the GPU lent to a game on the host and coexistence with lumea.
 resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh, deploy/test_redis_aof_reload.py, deploy/test_restore_runbook.py
 tags: [deploy, producao, host, caddy, backup, runbook]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451
+source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451, holetz/eclume#775
 maintainer: holetz
 ---
 
@@ -125,7 +125,7 @@ One-shots of the `tools` profile, run by `compose run --rm`: `minio-init` (bucke
 | `secrets/` (700) | `env.prod`, `hf_token`, `admin-password`, updater keys, Android keystore, `restic-password`, `restic-fora.env` and `restic-rclone/` (the rclone configuration of the off-host destination) — all 600 |
 | `backups/` | `restic/` (encrypted repository), `minio/.espelho/`, `pre-deploy/`, `backup.log` and `ensaio.log` |
 | `estado/` (700) | `backup.json`, `fora.json`, `ensaio.json` (`ok`, `at`, `detalhe` of each nightly step, read by `watchdog.sh`), `secrets.sha256` and `vigia/` |
-| `bin/` | `backup.sh`, `restore-backup.sh`, `staging.sh` and `watchdog.sh`, installed by the deploy |
+| `bin/` | `backup.sh`, `restore-backup.sh`, `staging.sh`, `watchdog.sh` and `game-hold.py`, installed by the deploy |
 
 ## Deploy
 
@@ -151,7 +151,7 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
    "<reason>"` (test branch; the reason goes into the history) or `--rollback` (rollback), and a
    `deploy/.env.prod` that loses or changes a key of the host's copy (below). `--plan` shows, without
    refusing: the SHA in production and the target, how many commits separate them, the pending migrations, the
-   env × host, the busy GPU and the gate. It also refuses with the host disk at 90% or more
+   env × host, the busy GPU, a game that holds it and the gate. It also refuses with the host disk at 90% or more
    (`ECLUME_DISK_LIMIT`), before and after the build.
 2. It creates the folders of `/srv/eclume` and an empty `hf_token` if missing. A missing file in a bind
    mount would become a folder.
@@ -169,7 +169,8 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
    `worker-gpu` only the tag changes: with identical code, the cache returns the same image and the container is not
    recreated.
 5. **Busy GPU:** it waits for the heartbeat's `busy` to drop up to `--gpu-wait` (30 min); at the end, it refuses,
-   unless `--interrupt-gpu`. SIGTERM drains (the worker finishes the current job).
+   unless `--interrupt-gpu`. SIGTERM drains (the worker finishes the current job). A worker on hold for a
+   [game](#lending-the-gpu-to-a-game) is not busy: the deploy goes on, and the new worker starts on hold.
 6. With a pending migration, it writes `pg_dump -Fc` to `/srv/eclume/backups/pre-deploy/` before
    `migrate`; `restore-backup.sh --database <dump> --confirm` restores only the database from it.
 7. `up --wait postgres redis minio` → `run --rm minio-init` → `run --rm migrate` →
@@ -187,6 +188,9 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
    `/srv/eclume/deploys.log`, applies the retention, prunes the BuildKit cache older than 7 days
    (`docker builder prune --filter until=168h`) and checks the health (with the SHA's `commit`) through the published
    CA.
+9. It installs the [game watcher](#lending-the-gpu-to-a-game), before the line in `deploys.log`: the script
+   in `bin/`, the user service `eclume-game-hold.service`, enabled and restarted. A problem there is a
+   warning, never a failed deploy. A target without the watcher (a `--rollback`) and `--no-gpu` remove it.
 
 ### One-time cutover from Redis to Valkey
 
@@ -269,6 +273,7 @@ copy.
 | `ECLUME_RUNTIME_PG_PASSWORD` | of the `eclume_server` role, the connection of the server and the CPU worker. `migrate` applies it on every deploy, so changing it means changing the env and deploying. An env from before it gets one generated by `deploy.sh` itself (append, without touching the rest) |
 | `ECLUME_MINIO_USER`, `ECLUME_MINIO_PASSWORD` | MinIO root: only MinIO, `minio-init` and the backup scripts use it |
 | `ECLUME_MINIO_SERVER_PASSWORD`, `ECLUME_MINIO_GPU_PASSWORD` | of the MinIO users `eclume-server` and `eclume-gpu`; `minio-init` applies them on every deploy, so changing means changing the env and deploying. An env from before them gets them generated by `deploy.sh` (append), with a warning in `--plan` |
+| `ECLUME_REDIS_HOLD_PASSWORD` | of the user `eclume-hold` in the Redis ACL, which only writes the lease of a [game](#lending-the-gpu-to-a-game). It stays in the Redis container's environment, where the host's watcher uses it. Generated by `deploy.sh` when missing |
 | `ECLUME_REDIS_SERVER_PASSWORD`, `ECLUME_REDIS_GPU_PASSWORD` | of the users `eclume-server` and `eclume-gpu` in the Redis ACL; the ACL is recreated with the Redis container on deploy. Generated by `deploy.sh` when missing, like MinIO's |
 | `ECLUME_MEM_<SERVICE>`, `ECLUME_MEMSWAP_<SERVICE>` | optional: memory ceiling and memory-plus-swap ceiling of each service, which go up together (see Stack) |
 | `ECLUME_REDIS_MAXMEMORY` | optional (`160mb`): Redis `maxmemory` with `noeviction`, below `ECLUME_MEM_REDIS`; at the ceiling Redis refuses writes instead of evicting queue keys or dying from the OOM. Raise both together, and keep it well above 64 MB: that much may be dictation clips the GPU worker has not read yet |
@@ -581,8 +586,8 @@ switching without announcing would change the root of whoever trusts the current
 
 ## Backup and restore
 
-**Schedule: cron of the `holetz` user.** It has no linger, so a user systemd timer
-would not run outside a session. `deploy.sh` installs the scripts in `bin/`, generates
+**Schedule: cron of the `holetz` user**, which does not depend on lingering as a user systemd timer
+does. `deploy.sh` installs the scripts in `bin/`, generates
 `secrets/restic-password` and initializes the local repository the first time, and writes the two lines:
 
 ```
@@ -775,6 +780,66 @@ bash deploy/deploy.sh --context gpu-host --services "server caddy"   # only serv
   `ssh holetz@192.168.15.199 'sudo mv /srv/eclume/redis /srv/eclume/redis.bad-$(date +%F) && sudo mkdir /srv/eclume/redis'`
   (the whole folder, as in the cutover above, so `appendonlydir/` and `dump.rdb` go together),
   then `"${P[@]}" up -d redis`; delete `redis.bad-*` once the stack is healthy.
+
+### Lending the GPU to a game
+
+The host is also a gaming machine, and its card has 6 GB. While a game runs, eclume's transcription
+gives the card away: the running recording goes back to its place in the queue, dictation is refused, and
+everything resumes by itself 5 minutes after the last game closes
+([the contract](../standards/api/jobs-transcricao.md#the-game-hold)). Uploads, the web and the agents
+do not stop.
+
+- **What counts as a game:** a client registered in GameMode (`gamemoderun`), or a process Steam launched
+  (`SteamLaunch AppId=`). An open Steam or Sunshine does not. Either signal is enough, and without GameMode
+  the other goes on alone.
+- **The watcher** is `/srv/eclume/bin/game-hold.py`, run by the user service
+  `~/.config/systemd/user/eclume-game-hold.service` of `holetz`. It needs lingering on (it is:
+  `loginctl show-user holetz -p Linger`; the deploy warns when it is off and does not change it), Python
+  3 and access to Docker, which it uses to write the lease from inside the `redis` container. If it dies,
+  systemd starts it again, and the lease expires in 90 s.
+- **By hand, on the host:**
+
+  ```bash
+  /srv/eclume/bin/game-hold.py status    # what it sees, and until when it holds
+  /srv/eclume/bin/game-hold.py hold      # a game neither signal sees; until `release` or a reboot
+  /srv/eclume/bin/game-hold.py release   # lets go now, without the 5 minutes
+  journalctl --user -u eclume-game-hold -n 50
+  ```
+
+  A `release` with a game open ignores that game until it closes: it is also the way out of a Steam
+  process that got stuck. Without the watcher (stopped, or a fault of its own), hold with the same user
+  of Redis; the key expires by itself, at most in the seconds given:
+
+  ```bash
+  docker exec eclume-redis-1 sh -c 'REDISCLI_AUTH="$ECLUME_REDIS_HOLD_PASSWORD" valkey-cli --no-auth-warning \
+    --user eclume-hold SET eclume:gpu:hold "{\"source\": \"manual\"}" EX 7200'
+  ```
+- **The 5 minutes** are `ECLUME_GAME_HOLD_COOLDOWN_SECONDS`, for a drop-in of the service
+  (`systemctl --user edit eclume-game-hold`); the deploy does not touch drop-ins.
+- **To turn it off:** `systemctl --user disable --now eclume-game-hold`. The next deploy turns it on again.
+- **`watchdog.sh`** raises no alert for a held queue, nor for the 2 h after it. `gpu-e2e` of the gate knows
+  nothing of the hold: it waits for free VRAM, as always, and fails if the game outlasts its wait.
+
+**What only the host can measure.** The stop is asked about 4 s after the game opens (2 s of the watcher
+and 2 s of the worker). A transcription that reaches a checkpoint unloads and restarts the process; one
+in the middle of a model load or of the alignment has its process ended 15 s later. So the card should be
+free within about 20 s. To measure it, with a recording of some minutes being transcribed:
+
+```bash
+# 1. the memory of the card, twice a second (on the host)
+nvidia-smi --query-gpu=timestamp,memory.used --format=csv,noheader -lms 500 | tee /tmp/vram.log
+# 2. what the worker did (another terminal)
+docker logs -f --timestamps --since 1m eclume-worker-gpu-1 2>&1 | grep --line-buffered -E 'game|did not stop|loaded |cold load'
+# 3. the hold, noting the time: once during the ASR, once during the alignment, once during a model load
+date '+%T.%3N'; /srv/eclume/bin/game-hold.py hold
+# 4. and back; the recording starts over by itself, still first in the queue
+/srv/eclume/bin/game-hold.py release
+```
+
+The stage of each try is in the log: `back in the queue at <stage>` for a stop that reached a
+checkpoint, `did not stop within 15 s` for one that did not. Then, with a real game: `status` names its
+signal within a few seconds, and the game loads without running out of memory. If it does run out, lower
+`STOP_WAIT_S` (`worker-gpu/src/eclume_worker/hold.py`).
 
 ## Coexistence with other services on the host
 
