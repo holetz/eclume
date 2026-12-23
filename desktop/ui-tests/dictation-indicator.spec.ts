@@ -1,7 +1,7 @@
 import { test, expect, calls } from './fixtures'
 import type { Page } from '@playwright/test'
 
-const MAX_MS = 100000
+const MAX_MS = 300000
 const idle = { phase: 'idle', slot: null, hold: false, stage: null, listening_since_ms: null, max_ms: MAX_MS, template: null }
 const recording = { phase: 'recording', slot: 2, hold: true, listening_since_ms: null, max_ms: MAX_MS, template: 'E-mail' }
 
@@ -57,6 +57,10 @@ test('the indicator follows the stages from the microphone to the paste', async 
   await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'transcribing' })
   await expect(root).toHaveAttribute('data-state', 'transcribing')
   await expect(page.locator('#indicator-timer')).toHaveText('')
+  await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'loading_model' })
+  await expect(root).toHaveAttribute('data-state', 'loading_model')
+  await expect(page.locator('#indicator-text')).toHaveText(/^(Carregando o modelo|Loading the model)…$/)
+  await expect(page.locator('#indicator-cancel')).toBeVisible()
   await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'rewriting' })
   await expect(page.locator('#indicator-text')).toContainText(/Aplicando «E-mail»|Applying “E-mail”/)
   await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'pasting' })

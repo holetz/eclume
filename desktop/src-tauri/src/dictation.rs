@@ -11,9 +11,12 @@
 //! A dictation that was not delivered (it failed, or the person cancelled it) leaves its clip in
 //! memory for [`eclume_dictation::kept::KEEP_FOR_MS`], so [`retry`] can send it again without
 //! speaking again (spec 628). The clip is never written to disk.
+//!
+//! When a capture starts, a thread of its own asks the server to load the model ([`warm_up`]), and
+//! nothing waits for it. Its answer only names a long wait: see [`Stage::LoadingModel`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -58,6 +61,8 @@ const FOCUS_RETURN: Duration = Duration::from_millis(250);
 /// How long the focused app has to read the pasted text before the previous clipboard text comes
 /// back. The app reads the selection asynchronously; 0 to 600 ms all worked in the GNOME study.
 const RESTORE_AFTER: Duration = Duration::from_millis(800);
+/// How long a sent clip waits before the wait is named: a loaded model answers in less.
+const LOADED_ANSWERS_IN: Duration = Duration::from_secs(2);
 
 /// What the session is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -80,6 +85,8 @@ pub enum Stage {
     /// The first audio arrived: the microphone is really listening.
     Listening,
     Transcribing,
+    /// Still transcribing, but the model was not loaded when the capture started: the wait is long.
+    LoadingModel,
     Rewriting,
     Pasting,
 }
@@ -215,6 +222,9 @@ struct Inner {
     stage: Option<Stage>,
     listening_since_ms: Option<u64>,
     template: Option<String>,
+    /// Set by this session's [`warm_up`] when the server says the model is loading. One per
+    /// session: an answer that arrives late reaches the session it was asked for, never the next.
+    model_loading: Arc<AtomicBool>,
 }
 
 /// The session, managed by the app.
@@ -279,6 +289,20 @@ impl Dictation {
         inner.phase = Phase::Working;
         inner.stage = Some(Stage::Transcribing);
         inner.control = None;
+    }
+
+    /// Names the wait of the session `model_loading` belongs to, when its model was loading and its
+    /// clip is still being transcribed; returns whether the stage changed.
+    fn name_model_load(&self, model_loading: &Arc<AtomicBool>) -> bool {
+        let mut inner = locked(&self.inner);
+        let waiting = inner.phase == Phase::Working
+            && inner.stage == Some(Stage::Transcribing)
+            && Arc::ptr_eq(&inner.model_loading, model_loading)
+            && model_loading.load(Ordering::SeqCst);
+        if waiting {
+            inner.stage = Some(Stage::LoadingModel);
+        }
+        waiting
     }
 
     /// Stops the capture, or marks the dictation being written as cancelled. The capture's
@@ -706,6 +730,41 @@ fn client(app: &AppHandle) -> Result<Client> {
     Client::for_dictation(&config)
 }
 
+/// Has the server load the model while the person speaks, on a thread of its own. The dictation
+/// never waits for it nor fails with it: a server from before the warm-up answers 404.
+fn warm_up(app: &AppHandle) {
+    let model_loading = locked(&app.state::<Dictation>().inner)
+        .model_loading
+        .clone();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let answer = app
+            .state::<AppState>()
+            .uploader_config()
+            .and_then(|config| config.ok_or_else(|| anyhow!("no account")))
+            .and_then(|config| Client::for_warm_up(&config))
+            .and_then(|client| client.warm_up_dictation());
+        match answer {
+            Ok(state) => model_loading.store(state.is_loading(), Ordering::SeqCst),
+            Err(err) => log::debug!("dictation warm-up not done: {err:#}"),
+        }
+    });
+}
+
+/// The clip was sent: a wait longer than a loaded model takes is named, when the model was loading.
+fn watch_model_load(app: &AppHandle) {
+    let model_loading = locked(&app.state::<Dictation>().inner)
+        .model_loading
+        .clone();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LOADED_ANSWERS_IN);
+        if app.state::<Dictation>().name_model_load(&model_loading) {
+            emit_status(&app);
+        }
+    });
+}
+
 fn status(app: &AppHandle) -> Status {
     let dictation = app.state::<Dictation>();
     let inner = locked(&dictation.inner);
@@ -874,10 +933,10 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
             started: Some(Instant::now()),
             slot: Some(slot),
             stage: Some(Stage::Opening),
-            listening_since_ms: None,
-            template: None,
+            ..Inner::default()
         };
     }
+    warm_up(app);
     // A new dictation replaces the one that was not delivered.
     locked(&app.state::<Dictation>().kept).clear();
     emit_status(app);
@@ -1202,6 +1261,8 @@ pub fn retry(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         emit_status(&app);
+        // The clip itself loads the model; this answer names the wait.
+        warm_up(&app);
         let templates = prefetch_templates(&app, kept.slot);
         work(&app, kept.slot, kept.clip, templates);
     });
@@ -1269,7 +1330,10 @@ fn deliver(
         &mut history,
         now_ms(),
         &mut |stage| match stage {
-            flow::Stage::Transcribing => set_stage(app, Stage::Transcribing, None),
+            flow::Stage::Transcribing => {
+                set_stage(app, Stage::Transcribing, None);
+                watch_model_load(app);
+            }
             flow::Stage::Rewriting(name) => set_stage(app, Stage::Rewriting, Some(name)),
             flow::Stage::Pasting => set_stage(app, Stage::Pasting, None),
         },
@@ -1570,6 +1634,7 @@ mod tests {
         for (stage, name) in [
             (Stage::Opening, "opening"),
             (Stage::Transcribing, "transcribing"),
+            (Stage::LoadingModel, "loading_model"),
             (Stage::Rewriting, "rewriting"),
             (Stage::Pasting, "pasting"),
         ] {
@@ -2083,6 +2148,37 @@ mod tests {
         );
         assert_eq!(locked(&dictation.inner).phase, Phase::Working);
         assert!(locked(&dictation.inner).control.is_none());
+    }
+
+    #[test]
+    fn dictation_names_the_model_load_only_for_the_session_that_waits_for_it() {
+        let dictation = Dictation::default();
+        locked(&dictation.inner).phase = Phase::Recording;
+        let model_loading = locked(&dictation.inner).model_loading.clone();
+        dictation.begin_work();
+        assert!(
+            !dictation.name_model_load(&model_loading),
+            "the server said nothing, or that the model is loaded"
+        );
+        model_loading.store(true, Ordering::SeqCst);
+        assert!(dictation.name_model_load(&model_loading));
+        assert_eq!(locked(&dictation.inner).stage, Some(Stage::LoadingModel));
+
+        locked(&dictation.inner).stage = Some(Stage::Rewriting);
+        assert!(
+            !dictation.name_model_load(&model_loading),
+            "the text is back"
+        );
+
+        // The next dictation is another session: a late answer or watcher does not touch it.
+        *locked(&dictation.inner) = Inner {
+            phase: Phase::Recording,
+            ..Inner::default()
+        };
+        assert!(!dictation.name_model_load(&model_loading));
+        dictation.begin_work();
+        assert!(!dictation.name_model_load(&model_loading));
+        assert_eq!(locked(&dictation.inner).stage, Some(Stage::Transcribing));
     }
 
     #[test]

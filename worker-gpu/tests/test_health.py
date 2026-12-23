@@ -17,8 +17,10 @@ from eclume_worker.health import (
     HEALTH_KEY,
     HEALTH_TTL_SECONDS,
     GpuDeviceProbe,
+    clear_restarting,
     heartbeat_fields,
     heartbeat_loop,
+    mark_restarting,
     publish,
     withdraw,
 )
@@ -316,3 +318,15 @@ def test_probe_exits_0_with_heartbeat_and_1_without(monkeypatch: pytest.MonkeyPa
 def test_probe_exits_1_without_redis(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ECLUME_REDIS_URL", "redis://127.0.0.1:1/0")
     assert health.main(["--probe"]) == 1
+
+
+def test_a_redis_that_is_down_never_holds_the_restart():
+    class Down:
+        async def set(self, *_args: Any, **_kwargs: Any) -> None:
+            raise ConnectionError("redis down")
+
+        async def delete(self, *_args: Any) -> None:
+            raise ConnectionError("redis down")
+
+    asyncio.run(mark_restarting(Down()))
+    asyncio.run(clear_restarting(Down()))

@@ -291,6 +291,7 @@ export default {
       "working": "Writing…",
       "opening": "Opening the microphone…",
       "transcribing": "Transcribing…",
+      "loadingModel": "Loading the model…",
       "rewriting": "Applying “{name}”…",
       "pasting": "Pasting…",
       "hold": "Release the shortcut to paste.",

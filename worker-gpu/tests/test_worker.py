@@ -9,6 +9,7 @@ import eclume_engines
 import eclume_worker
 from eclume_worker import worker
 from eclume_worker.config import WorkerConfig
+from eclume_worker.health import HEALTH_KEY, RESTARTING_KEY, RESTARTING_TTL_SECONDS
 
 
 def test_package_imports_and_sees_the_engine_interface():
@@ -232,3 +233,93 @@ def test_startup_goes_on_when_the_sweep_fails(tmp_path: Path, monkeypatch: pytes
 
     asyncio.run(run())
     assert "engines" in ctx
+
+
+class _Keys:
+    """Redis keys, with what was written while the worker still listened."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, int | None] = {HEALTH_KEY: None, RESTARTING_KEY: None}
+        self.while_listening: list[bool] = []
+
+    async def set(self, key: str, _value: object, *, ex: int) -> None:
+        self.keys[key] = ex
+
+    async def delete(self, key: str) -> None:
+        self.keys.pop(key, None)
+
+
+def _shut_down(redis: _Keys, *, recycling: bool) -> None:
+    async def run() -> None:
+        stop = asyncio.Event()
+
+        async def dictations() -> None:
+            await stop.wait()
+            redis.while_listening.append(redis.keys.get(RESTARTING_KEY) == RESTARTING_TTL_SECONDS)
+            # The marker expired during a long drain: it is written again before the exit.
+            redis.keys.pop(RESTARTING_KEY, None)
+
+        task = asyncio.create_task(dictations())
+        await asyncio.sleep(0)
+        await worker.shutdown(
+            {
+                "redis": redis,
+                "dictation_task": task,
+                "dictation_stop": stop,
+                **({"recycling": True} if recycling else {}),
+            }
+        )
+
+    asyncio.run(run())
+
+
+def test_a_recycle_says_it_comes_back_before_it_stops_listening():
+    redis = _Keys()
+    _shut_down(redis, recycling=True)
+
+    assert redis.while_listening == [True]
+    assert redis.keys == {RESTARTING_KEY: RESTARTING_TTL_SECONDS}
+
+
+def test_a_stop_that_is_not_a_recycle_leaves_no_sign_of_a_restart():
+    redis = _Keys()
+    _shut_down(redis, recycling=False)
+
+    assert redis.while_listening == [False]
+    assert redis.keys == {}
+
+
+def test_the_idle_unload_and_the_lost_gpu_end_the_process_as_a_recycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    terminates: list = []
+
+    async def forever(*_args: object, terminate: object = None, **_kwargs: object) -> None:
+        terminates.append(terminate)
+        await asyncio.Event().wait()
+
+    _patch_startup(monkeypatch, tmp_path / "work")
+    monkeypatch.setattr(worker, "idle_unloader", forever)
+    monkeypatch.setattr(worker, "heartbeat_loop", forever)
+    signals: list[int] = []
+    monkeypatch.setattr(worker, "_terminate_process", lambda: signals.append(1))
+    ctx: dict = {"redis": _Redis()}
+
+    async def run() -> None:
+        await worker.startup(ctx)
+        await asyncio.sleep(0)
+        for name in ("idle_task", "heartbeat_task", "dictation_task"):
+            ctx[name].cancel()
+
+    asyncio.run(run())
+    assert "recycling" not in ctx
+    assert len(terminates) == 2
+    for terminate in terminates:
+        ctx.pop("recycling", None)
+        terminate()
+        assert ctx["recycling"] is True
+    assert signals == [1, 1]
+
+
+def test_the_shutdown_waits_for_a_dictation_as_long_as_the_server_does():
+    from eclume_engines import rpc  # noqa: PLC0415
+
+    assert worker.DICTATION_DRAIN_S == 300.0 < rpc.CLAIM_TTL_S

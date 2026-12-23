@@ -10,8 +10,19 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Added
+
+- Dictation warm-up: a client can ask for the model when a recording starts, so it loads while the
+  person speaks (`POST /dictation/warm-up`), or stays if it was loaded. A model loaded this way and not
+  used is given back after 7 minutes, so nobody holds the GPU without dictating (contract 2.40.0,
+  spec 774).
+- Dictations of up to 5 minutes, instead of 2 (contract 2.40.0, spec 774).
+
 ### Fixed
 
+- The first dictation after a pause no longer fails while the GPU worker loads the model or restarts:
+  the server waits up to 5 minutes for the text. A worker that is down still fails at once, and one that
+  dies with the dictation, within a minute (spec 774).
 - On the recording page, a click is no longer lost when a notice or content that arrives late moves or
   covers the button before the mouse is released: "Copiar com título" always answers, with the copy done
   or with the notice that it failed (spec 782).
@@ -26,6 +37,24 @@ v1) has its own line and each entry cites it.
 - pypdf 7.4.2 closes CVE-2026-150312: a small crafted PDF attached to the Agent could take hundreds of
   MB of the server's memory. A PDF that crosses one of pypdf's limits is now refused as unreadable, and
   the text extracted from some PDFs, mostly those made with TeX, has more accurate spacing (spec 783).
+
+### For those who host
+
+- `ECLUME_DICTATION_ASR_TIMEOUT_S` defaults to 300 (it was 45). An environment that sets it keeps its
+  own value and, if lower, the old failure. No migration, no new variable and no new Redis grant
+  (spec 774).
+- The Caddy of the compose takes 11 MiB on `/api/v1/dictation/transcriptions`, and 9 MiB on the rest as
+  before. A reverse proxy of your own needs the same, and to wait longer than 5 minutes for
+  `/api/v1/dictation/*` (spec 774).
+- The Redis of the compose keeps up to 64 MB of dictations that the GPU worker has not read yet
+  (`client-output-buffer-limit pubsub 64mb 0 0`), and the deploy recreates its container. A Redis of your
+  own needs the same line; keep `ECLUME_REDIS_MAXMEMORY` (160 MB) well above it (spec 774).
+- The server holds at most 256 MiB of dictations at once (27 of 5 minutes) and answers 503 to the next
+  one: keep `ECLUME_MEM_SERVER` at 768 MiB or more (spec 774).
+- Contract 2.40.0. Deploy the server before the apps: an updated app records 5 minutes, and an older
+  server refuses more than 2. Apps from before it keep dictating as before, with their own shorter
+  limits: the desktop app gives up at 110 s and its OpenCode plugin at 70 s, until they are updated
+  (spec 774).
 
 ## [0.3.0] - 2026-12-16
 

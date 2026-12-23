@@ -403,12 +403,12 @@ and the GPU image installs its packages again.
 to `deploy/skips.py`, which compares it with the environment's versioned list (`ECLUME_SKIPS`: `ci`, the
 default, or `gate`): `deploy/expected-skips-ci.txt` and `deploy/expected-skips-gate.txt`, one line
 `arquivo::teste | motivo` per skip. A skip outside the list fails the pillar, and so does a listed skip that stopped
-occurring (the list does not rot). On both sides `python` skips the 2 tests of `test_gpu_e2e.py` and the 3 of
+occurring (the list does not rot). On both sides `python` skips the 3 tests of `test_gpu_e2e.py` and the 3 of
 `test_agents_real.py`, which have pillars of their own, `gpu-e2e` and `claude`, with empty lists: a skip there is a
 failure. `ffmpeg` is installed in the job so the 9 preprocessing
-tests run. On the host (`--host`), `python` also skips the AOF reload proof (`deploy/test_redis_aof_reload.py`,
-which needs a Docker daemon the pillar container does not have; it skips only under `ECLUME_SKIPS=gate`
-and runs in CI).
+tests run. On the host (`--host`), `python` also skips the proofs on the production Redis and Caddy images
+(`deploy/test_redis_aof_reload.py` and `deploy/test_caddy_body_limits.py`, which need a Docker daemon the pillar
+container does not have; they skip only under `ECLUME_SKIPS=gate` and run in CI).
 `web/e2e/flaky-reporter.ts` adds to Playwright's `list` reporter a summary of the
 tests that only passed on retry and, in CI, one `::warning::` per test; it is a warning, not a failure.
 

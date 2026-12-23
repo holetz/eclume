@@ -4,7 +4,7 @@ title: Glossary
 description: The single A–Z lookup of terms, acronyms and domain vocabulary of eclume — one entry per term, linking to the full doc when there is one.
 resource: docs/**
 tags: [glossary, vocabulary, terminology]
-timestamp: 2026-10-12
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: claude-quenching skeleton
@@ -62,6 +62,7 @@ translation targets of this glossary.
 - [dictation](standards/api/dictation.md) — A short clip turned into text in the same request, optionally rewritten by a template, without becoming a recording and without storing audio or text. pt-BR UI label: "Ditado".
 - [dictation indicator](standards/code/desktop-interface.md#dictation-shortcuts) — The 320 × 64 desktop window near the clock (label `dictation-indicator`, title `eclume · ditado · indicador`) that shows a dictation live, from the first word to the result, and never takes the focus; off on Wayland other than GNOME with the extension. pt-BR UI label: "Indicador de ditado".
 - [dictation template](standards/api/dictation.md#templates) — A per-account instruction that rewrites dictated text, with an optional shortcut slot from 2 to 9. pt-BR UI label: "Modelo de ditado".
+- [dictation warm-up](standards/api/dictation.md#the-model-that-is-not-loaded) — The request a client sends when a recording starts, with no audio, so the GPU worker loads the model while the person speaks.
 - [dictation window](standards/code/desktop-interface.md#dictation-shortcuts) — The small always-on-top desktop window (`Ctrl+Alt+0`) with the dictation state, local history and templates. pt-BR UI label: "Janela de ditado".
 - [discovery (mDNS)](standards/code/server-mcp-e-dispositivos.md#network-discovery-mdns) — The `_eclume._tcp` announcement on the LAN by the `mdns` service (`eclume-server announce`), with the public URL and the CA fingerprint in the TXT record, so the apps find the server without typing the address.
 - **eclume** — A self-hosted institutional transcription service (eco + lume), originally extracted from lumea and tied to it only by the versioned API contract; any integration reaches it the same way.

@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 COMPOSE: dict[str, Any] = yaml.safe_load(
     Path(__file__).with_name("docker-compose.prod.yml").read_text(encoding="utf-8")
@@ -151,6 +151,67 @@ def test_deploy_probe_is_granted_by_the_acl(redis: tuple[str, str]) -> None:
     output = probe.stdout + probe.stderr
     assert not re.search(r"NOPERM|no permissions", output, re.IGNORECASE), output
     assert "subscribe" in output, output
+
+
+def test_the_acl_covers_the_warm_up_and_the_restart(redis: tuple[str, str]) -> None:
+    """The warm-up, the one that waits for a new process and the restart marker need no new grant (spec 774)."""
+    name, cli = redis
+    _wait_ready(name, cli)
+    gpu = ("--no-auth-warning", "--user", "eclume-gpu", "--pass", VARIABLES["${ECLUME_REDIS_GPU_PASSWORD}"])
+    warm_up, pending, restarting = (
+        "eclume:gpu:dictation:warm-up",
+        "eclume:gpu:dictation:warm-up:pending",
+        "eclume:gpu:restarting",
+    )
+    listening = _docker("exec", name, "timeout", "2", cli, *gpu, "SUBSCRIBE", warm_up)
+    assert "NOPERM" not in listening.stdout + listening.stderr
+    assert "subscribe" in listening.stdout
+
+    assert _cli(name, cli, *gpu, "SET", restarting, "1", "EX", "120").strip() == "OK"
+    assert _cli(name, cli, *gpu, "SET", f"{warm_up}:claim:1", "1", "NX", "EX", "180").strip() == "OK"
+    server = f"EXISTS {restarting}\nPUBSUB NUMSUB {warm_up}\nPUBLISH {warm_up} x\nSET {pending} options EX 120\n"
+    assert _as_server(name, cli, server).split() == ["1", warm_up, "0", "0", "OK"]
+    assert _cli(name, cli, *gpu, "GETDEL", pending).strip() == "options"
+    assert _cli(name, cli, *gpu, "DEL", restarting).strip() == "1"
+
+
+def test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk(
+    redis: tuple[str, str],
+) -> None:
+    """Unread bytes of four clips stay, where Redis's default limit drops the subscriber (spec 774).
+
+    One message carries them: how much of several unread messages the server counts varies between runs.
+    """
+    name, cli = redis
+    _wait_ready(name, cli)
+    channel = "eclume:gpu:dictation"
+    gpu = f"{cli} --no-auth-warning --user eclume-gpu --pass {VARIABLES['${ECLUME_REDIS_GPU_PASSWORD}']}"
+    subscribed = [channel, "1"]
+    listen = _docker("exec", "-d", name, "sh", "-c", f"{gpu} SUBSCRIBE {channel} & echo $! > /tmp/listener; wait")
+    assert listen.returncode == 0, listen.stderr
+    _wait_until(lambda: _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == subscribed, "no listener")
+    # Frozen once subscribed, as an interpreter held by an import: its socket is never read again.
+    frozen = _docker("exec", name, "sh", "-c", "kill -STOP $(cat /tmp/listener)")
+    assert frozen.returncode == 0, frozen.stderr
+
+    marker = f"clip-{uuid.uuid4().hex}"
+    clips = marker.encode() + os.urandom(4 * 10 * 1024 * 1024 - len(marker))
+    server = ("--no-auth-warning", "--user", "eclume-server", "--pass", PASSWORD)
+    heard = _docker("exec", "-i", name, cli, *server, "-x", "PUBLISH", channel, stdin=clips)
+    assert heard.stdout.strip() == "1", heard.stdout + heard.stderr
+    # The server closes a client over its limit a moment later, not inside the PUBLISH.
+    time.sleep(1)
+    assert _as_server(name, cli, f"PUBSUB NUMSUB {channel}\n").split() == subscribed
+    assert _as_server(name, cli, "SET beside the-clips\n").strip() == "OK", "the queue still writes"
+    _wait_until(lambda: _docker("exec", name, "grep", "-r", "the-clips", "/data").returncode == 0, "not in the AOF")
+    assert _docker("exec", name, "grep", "-r", marker, "/data").returncode == 1
+
+
+def _wait_until(condition: Callable[[], bool], otherwise: str) -> None:
+    deadline = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < deadline, otherwise
+        time.sleep(0.1)
 
 
 def _assert_dictation_channels(name: str, cli: str) -> None:

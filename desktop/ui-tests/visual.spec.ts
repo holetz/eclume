@@ -156,7 +156,7 @@ for (const theme of THEMES) {
       const mock = (window as any).__mock
       mock.emit('dictation-changed', {
         phase: 'recording', slot: 2, hold: true, stage: 'listening',
-        listening_since_ms: Date.now() - 42000, max_ms: 100000, template: 'E-mail',
+        listening_since_ms: Date.now() - 42000, max_ms: 300000, template: 'E-mail',
       })
       mock.emit('dictation-level', 0.6)
     })

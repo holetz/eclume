@@ -1,6 +1,7 @@
 // The plugin's pure logic: `node --test desktop/opencode-plugin/tests/` (the desktop pillar).
 const test = require("node:test")
 const assert = require("node:assert/strict")
+const Module = require("node:module")
 
 const dictation = require("../lib/dictation.js")
 
@@ -9,24 +10,42 @@ test("the binary runs alone with its fixed flag and stdin kept for the clip", ()
     program: "/opt/eclume/eclume",
     args: ["--dictate-stdin"],
     keepStdin: true,
-    timeout: 70,
+    timeout: 400,
   })
   assert.throws(() => dictation.spawnSpec(""))
   assert.throws(() => dictation.spawnSpec(undefined))
 })
 
-test("the capture is the WAV the server accepts, capped at 120 s", () => {
+test("the warm-up keeps no stdin, so an older binary finds no clip and asks the server nothing", () => {
+  assert.deepEqual(dictation.warmUpSpec("/opt/eclume/eclume"), {
+    program: "/opt/eclume/eclume",
+    args: ["--dictate-stdin", "--warm-up"],
+    timeout: 15,
+  })
+})
+
+test("only a model that is loading is news", () => {
+  assert.equal(dictation.modelLoading('{"model":"loading"}\n'), true)
+  assert.equal(dictation.modelLoading('noise\r\n{"model":"loading"}\r\n'), true)
+  const quiet = ['{"model":"ready"}', '{"model":"unavailable"}', '{"model":"held"}', '{"error":"empty_audio"}']
+  for (const stdout of [...quiet, "", undefined, "not json", "null"]) {
+    assert.equal(dictation.modelLoading(stdout), false, String(stdout))
+  }
+})
+
+test("the capture is the WAV the server accepts, capped at 5 minutes", () => {
   assert.deepEqual(dictation.captureOptions(), {
     format: "wav",
     sampleRate: 16000,
     channels: 1,
-    maxSeconds: 120,
+    maxSeconds: 300,
   })
-  // 120 s of 16 kHz mono 16-bit WAV fits under the server's 4 MiB ceiling.
+  // It fits under the server's 10 MiB ceiling, and under the 600 s the host clamps a capture to.
   const bytes = 44 + dictation.MAX_SECONDS * dictation.SAMPLE_RATE * dictation.CHANNELS * 2
-  assert.ok(bytes <= 4 * 1024 * 1024)
-  assert.equal(dictation.reachedLimit(0, 119_999), false)
-  assert.equal(dictation.reachedLimit(0, 120_000), true)
+  assert.equal(bytes, 9_600_044)
+  assert.ok(bytes <= 10 * 1024 * 1024 && dictation.MAX_SECONDS <= 600)
+  assert.equal(dictation.reachedLimit(0, 299_999), false)
+  assert.equal(dictation.reachedLimit(0, 300_000), true)
 })
 
 test("a transcription answer gives the raw text", () => {
@@ -53,6 +72,11 @@ test("an error answer gives its code and a message", () => {
   assert.equal(signedOut.ok, false)
   assert.equal(signedOut.code, "not_signed_in")
   assert.match(signedOut.message, /Sign in to the eclume app/)
+
+  // An older server refuses a long clip by its size (the edge without a body to read a code from).
+  for (const code of ["audio_too_long", "audio_too_large", "payload_too_large", "http_413"]) {
+    assert.match(dictation.parseAnswer(`{"error":"${code}"}`, { code: 1 }).message, /longer than the server accepts/)
+  }
 
   const unknown = dictation.parseAnswer('{"error":"http_502"}', { code: 1 })
   assert.equal(unknown.code, "http_502")
@@ -162,6 +186,10 @@ test("the pill shows each state, the time, the keys and whether the mic hears", 
     icon: "pencil-line",
     title: "Click to cancel",
   })
+  const loading = dictation.pillView({ name: "transcribing" }, { loadingModel: true })
+  assert.equal(loading.label, "Loading the model…")
+  assert.match(loading.title, /Click to cancel/)
+  assert.equal(dictation.pillView({ name: "recording" }, { loadingModel: true }).label, "Dictating 0:00 · click to stop")
   assert.equal(dictation.pillView(undefined).label, "Dictate")
 })
 
@@ -298,4 +326,247 @@ test("the plugin's own limits sit above the host's", () => {
   assert.ok(dictation.STOP_TIMEOUT_SECONDS > 0)
   assert.ok(dictation.WRITE_TIMEOUT_SECONDS < dictation.TIMEOUT_SECONDS)
   assert.equal(dictation.MIN_SECONDS, 0.3)
+})
+
+// --- the window half (init.js) over a fake host -------------------------------------------------
+
+/** Loads init.js with the host's services, its scheduler on a virtual clock and its processes kept. */
+function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 + 32000 } = {}) {
+  const host = { now: 0, timers: [], spawned: [], toasts: [], inserted: [], commands: {}, captures: 0 }
+  const signal = () => {
+    const listeners = []
+    return {
+      Connect: (fn) => listeners.push(fn) && { Disconnect() {} },
+      Once: (fn) => listeners.push(fn),
+      fire: (...args) => listeners.forEach((fn) => fn(...args)),
+    }
+  }
+  const services = {
+    Audio: {
+      StartCaptureAsync: async (options) => {
+        host.captures += 1
+        host.captureOptions = options
+        return { Level: signal(), StopAsync: async () => new Uint8Array(clipBytes), Cancel() {} }
+      },
+    },
+    Process: {
+      Spawn(spec) {
+        const warm = spec.args.includes("--warm-up")
+        if (warm) spawnWarmUp()
+        const child = { spec, warm, kills: 0, writes: 0, Output: signal(), Exited: signal() }
+        child.WriteBytes = (bytes) => {
+          child.writes += 1
+          child.written = bytes.length
+          return takesClip
+        }
+        child.exit = (exit) => {
+          if (child.ended) return
+          child.ended = true
+          child.Exited.fire({ code: 0, timedOut: false, killed: false, ...exit })
+        }
+        child.Kill = () => {
+          child.kills += 1
+          child.exit({ code: null, killed: true })
+        }
+        child.answer = (line, code = 0) => {
+          child.Output.fire("stdout", line)
+          child.exit({ code })
+        }
+        host.spawned.push(child)
+        return child
+      },
+    },
+    Composer: { Active: () => true, InsertText: (text) => host.inserted.push(text), Focus() {} },
+    Commands: { Keybind: () => "" },
+    Toast: { Error: (_title, text) => host.toasts.push(text), Info: (_title, text) => host.toasts.push(text) },
+  }
+  const context = {
+    GetService: (name) => services[name],
+    AddCommand: (command) => {
+      host.commands[command.id] = command.run
+    },
+    AddComposerPill: (pill) => {
+      host.pill = pill
+      return { Refresh() {} }
+    },
+  }
+  global.task = {
+    spawn: (fn) => fn(),
+    delay: (seconds, fn) => {
+      const timer = { at: host.now + seconds, fn }
+      host.timers.push(timer)
+      return timer
+    },
+    cancel: (timer) => {
+      host.timers = host.timers.filter((other) => other !== timer)
+    },
+  }
+  host.settle = async () => {
+    for (let turn = 0; turn < 5; turn += 1) await new Promise(setImmediate)
+  }
+  /** Runs what is due in the next `seconds`, in order, letting promises settle after each. */
+  host.pass = async (seconds) => {
+    const until = host.now + seconds
+    for (;;) {
+      await host.settle()
+      const [timer] = host.timers.filter((other) => other.at <= until + 1e-9).sort((a, b) => a.at - b.at)
+      if (!timer) break
+      host.now = timer.at
+      global.task.cancel(timer)
+      timer.fn()
+    }
+    host.now = until
+  }
+  host.press = async () => {
+    host.commands.toggle()
+    await host.settle()
+  }
+  host.label = () => host.pill.show().label
+  host.warm = () => host.spawned.filter((child) => child.warm)
+  host.dictations = () => host.spawned.filter((child) => !child.warm)
+
+  const load = Module._load
+  Module._load = (request, ...rest) =>
+    request === "@opencode/plugin" ? { defineWindow: (define) => define } : load(request, ...rest)
+  try {
+    delete require.cache[require.resolve("../init.js")]
+    require("../init.js")(context)
+  } finally {
+    Module._load = load
+  }
+  return host
+}
+
+test("a recording warms the model once, and a clip of a loaded model never names a load", async () => {
+  const host = openWindow()
+  await host.press()
+  assert.equal(host.captures, 1)
+  assert.equal(host.spawned.length, 1)
+  host.warm()[0].answer('{"model":"ready"}')
+  await host.press()
+  assert.deepEqual(host.spawned.map((child) => child.warm), [true, false])
+  await host.pass(10)
+  assert.equal(host.label(), "Transcribing…")
+  host.dictations()[0].answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual(host.inserted, ["hello"])
+  assert.equal(host.label(), "Dictate")
+})
+
+test("a wait for a model that is loading is named after 2 s, for that dictation only", async () => {
+  const host = openWindow()
+  await host.press()
+  host.warm()[0].answer('{"model":"loading"}')
+  await host.press()
+  assert.equal(host.label(), "Transcribing…")
+  await host.pass(1.9)
+  assert.equal(host.label(), "Transcribing…")
+  await host.pass(0.2)
+  assert.equal(host.label(), "Loading the model…")
+  await host.pass(90)
+  host.dictations()[0].answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual([host.inserted, host.toasts], [["hello"], []])
+
+  await host.press()
+  await host.press()
+  await host.pass(5)
+  assert.equal(host.label(), "Transcribing…", "its own warm-up said nothing yet")
+  host.warm()[1].answer('{"model":"loading"}')
+  assert.equal(host.label(), "Loading the model…", "a late answer still counts for its dictation")
+  host.commands.cancel()
+  await host.settle()
+})
+
+test("a warm-up that fails, whatever way, changes nothing in the dictation", async () => {
+  const failures = [
+    (host) => host.warm()[0].answer('{"error":"empty_audio"}', 1), // a binary from before it
+    (host) => host.warm()[0].answer('{"error":"not_found"}', 1), // a server from before it
+    (host) => host.warm()[0].exit({ code: null, error: "No such file or directory" }),
+    (host) => host.warm()[0].exit({ code: null, timedOut: true }),
+    () => {}, // it never ends
+  ]
+  for (const fail of failures) {
+    const host = openWindow()
+    await host.press()
+    fail(host)
+    await host.press()
+    await host.pass(5)
+    assert.equal(host.label(), "Transcribing…")
+    host.dictations()[0].answer('{"text":"hello"}')
+    await host.settle()
+    assert.deepEqual([host.inserted, host.toasts], [["hello"], []])
+  }
+  const host = openWindow({
+    spawnWarmUp: () => {
+      throw new Error("no process for you")
+    },
+  })
+  await host.press()
+  await host.press()
+  host.dictations()[0].answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual([host.inserted, host.toasts], [["hello"], []])
+})
+
+test("a cancel kills the dictation's process and never the warm-up's", async () => {
+  const host = openWindow()
+  await host.press()
+  host.commands.cancel()
+  await host.settle()
+  assert.equal(host.warm()[0].kills, 0, "discarding a recording kills no process")
+
+  await host.press()
+  await host.press()
+  host.commands.cancel()
+  await host.settle()
+  assert.deepEqual(host.warm().map((child) => child.kills), [0, 0])
+  assert.deepEqual(host.dictations().map((child) => child.kills), [1])
+  assert.deepEqual(host.toasts, [])
+})
+
+test("a clip the host never takes still ends in 5 s, with a warm-up running or not", async () => {
+  for (const running of [true, false]) {
+    const host = openWindow({ takesClip: false })
+    await host.press()
+    if (!running) host.warm()[0].answer('{"model":"loading"}')
+    await host.press()
+    await host.pass(4.9)
+    assert.deepEqual(host.toasts, [])
+    await host.pass(0.2)
+    assert.deepEqual(host.toasts, [dictation.messageFor("clip_not_delivered")])
+    assert.equal(host.label(), "Dictate")
+    assert.deepEqual([host.warm()[0].kills, host.dictations()[0].kills], [0, 1])
+  }
+})
+
+test("the plugin's own answer limit kills the dictation alone, and a warm-up's end ends nothing", async () => {
+  const host = openWindow()
+  await host.press()
+  await host.press()
+  await host.pass(100)
+  host.warm()[0].exit({ code: null, timedOut: true })
+  await host.settle()
+  assert.equal(host.dictations()[0].kills, 0)
+  await host.pass(304)
+  assert.deepEqual(host.toasts, [])
+  await host.pass(2)
+  assert.deepEqual(host.toasts, [dictation.messageFor("timeout")])
+  assert.deepEqual([host.warm()[0].kills, host.dictations()[0].kills], [0, 1])
+})
+
+test("five minutes are recorded, handed over whole and waited for as long as the server does", async () => {
+  const host = openWindow({ clipBytes: 9_600_044 })
+  await host.press()
+  assert.equal(host.captureOptions.maxSeconds, 300)
+  await host.pass(299)
+  assert.match(host.label(), /^Dictating /)
+  assert.equal(host.dictations().length, 0, "it records until the ceiling")
+  await host.pass(1.5)
+  const [child] = host.dictations()
+  assert.deepEqual([child.writes, child.written], [1, 9_600_044])
+  await host.pass(299)
+  child.answer('{"text":"five minutes of speech"}')
+  await host.settle()
+  assert.deepEqual([host.inserted, host.toasts], [["five minutes of speech"], []])
 })

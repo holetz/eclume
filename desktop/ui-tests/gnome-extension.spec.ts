@@ -108,6 +108,8 @@ test('Esc cancels, and nothing else on the keyboard does', () => {
 test('the watchdog ends a hold that never saw a release', () => {
   const hold = new HoldTracker()
   hold.press(binding('dictate-5'), 1000)
+  // The app ends a dictation at 300 s: the watchdog never cuts one short.
+  expect(hold.tick(1000 + 300_000)).toEqual([])
   expect(hold.tick(1000 + WATCHDOG_MS - 1)).toEqual([])
   expect(hold.tick(1000 + WATCHDOG_MS)).toEqual([{ type: 'stop' }])
   expect(hold.tick(1000 + WATCHDOG_MS + 1)).toEqual([])

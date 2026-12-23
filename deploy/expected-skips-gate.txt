@@ -7,6 +7,11 @@ worker-gpu/tests/test_gpu_e2e.py::test_missing_audio_yields_transcription_failed
 server/tests/test_agents_real.py::test_claude_cli_summarizes_the_fixture_transcript | no ECLUME_TEST_CLAUDE
 server/tests/test_agents_real.py::test_chat_reads_the_transcript_when_the_request_depends_on_it | no ECLUME_TEST_CLAUDE
 server/tests/test_agents_real.py::test_chat_about_form_does_not_read_the_transcript | no ECLUME_TEST_CLAUDE
-# The pillar container has no Docker socket (deploy/gate-host.sh): the AOF reload proof runs in CI (#398).
+# The pillar container has no Docker socket (deploy/gate-host.sh): the proofs on the production Redis and
+# Caddy images run in CI (#398).
 deploy/test_redis_aof_reload.py::test_aof_transaction_survives_restart_under_the_acl | docker daemon unreachable
 deploy/test_redis_aof_reload.py::test_deploy_probe_is_granted_by_the_acl | docker daemon unreachable
+deploy/test_redis_aof_reload.py::test_the_acl_covers_the_warm_up_and_the_restart | docker daemon unreachable
+deploy/test_redis_aof_reload.py::test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk | docker daemon unreachable
+deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone[docker-compose.prod.yml] | docker daemon unreachable
+deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone[docker-compose.e2e.yml] | docker daemon unreachable

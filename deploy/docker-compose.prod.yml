@@ -394,11 +394,15 @@ configs:
   # user cannot authenticate, so the grant is unreachable from a connection (#398).
   # `eclume-gpu` gets pub/sub only on the dictation channels: audio and text travel there because a
   # published message, unlike a key or a job, never reaches the AOF (docs/standards/api/dictation.md).
+  # `client-output-buffer-limit pubsub`: a clip has up to 10 MiB, and a GPU worker that is importing its
+  # libraries reads nothing meanwhile. The default drops a subscription, with the clips in it, over 32 MB
+  # or after 60 s over 8 MB: one clip. 64 MB hold six unread clips, far from `maxmemory`.
   redis-conf:
     content: |
       appendonly yes
       maxmemory ${ECLUME_REDIS_MAXMEMORY:-160mb}
       maxmemory-policy noeviction
+      client-output-buffer-limit pubsub 64mb 0 0
       user default off ~* &* +@all
       user eclume-server on >${ECLUME_REDIS_SERVER_PASSWORD} ~* &* +@all -@dangerous +info
       user eclume-gpu on >${ECLUME_REDIS_GPU_PASSWORD} resetchannels ~arq:* ~eclume:gpu* ~eclume:default ~eclume:progress:* %R~eclume:cancel:* &eclume:gpu:dictation* +@all -@dangerous -@admin -@pubsub +subscribe +unsubscribe +publish +info
@@ -468,6 +472,13 @@ configs:
           ?X-Content-Type-Options nosniff
           ?Referrer-Policy no-referrer
           ?Content-Security-Policy "frame-ancestors 'none'"
+        }
+        handle /api/v1/dictation/transcriptions {
+          # The one body above the net below: five minutes of dictation are 9.6 MB, and the server takes 10 MiB.
+          request_body {
+            max_size 11MiB
+          }
+          reverse_proxy server:8000
         }
         handle /api/* {
           # Coarse net: the server refuses earlier, with problem+json, above each route's ceiling.

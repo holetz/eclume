@@ -631,6 +631,20 @@ pub struct DictationTemplateInput {
     pub shortcut: Option<u8>,
 }
 
+/// The reply of `POST /api/v1/dictation/warm-up` (contract 2.40.0).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DictationWarmUp {
+    /// `ready`, `loading` or `unavailable`; a newer server may say more, so it stays a text.
+    pub model: String,
+}
+
+impl DictationWarmUp {
+    /// Whether a dictation sent now waits for the model to load.
+    pub fn is_loading(&self) -> bool {
+        self.model == "loading"
+    }
+}
+
 /// `POST /api/v1/dictation/transcriptions`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DictationTranscription {

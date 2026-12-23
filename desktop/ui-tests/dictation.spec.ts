@@ -74,7 +74,7 @@ test("the window names the stage and keeps Cancel visible while working", async 
   const state = page.locator('#dictation-state')
   const emit = (payload: object) =>
     page.evaluate((status) => (window as any).__mock.emit('dictation-changed', status), payload)
-  const base = { phase: 'recording', slot: 2, hold: true, listening_since_ms: null, max_ms: 100000, template: null }
+  const base = { phase: 'recording', slot: 2, hold: true, listening_since_ms: null, max_ms: 300000, template: null }
   await emit({ ...base, stage: 'opening' })
   await expect(state).toHaveAttribute('data-stage', 'opening')
   await expect(state).toContainText(/Abrindo o microfone|Opening the microphone/)
@@ -84,6 +84,8 @@ test("the window names the stage and keeps Cancel visible while working", async 
   await expect(state).toHaveAttribute('data-stage', 'transcribing')
   await expect(state).toContainText(/Transcrevendo|Transcribing/)
   await expect(page.locator('#dictation-cancel')).toBeVisible()
+  await emit({ ...base, phase: 'working', stage: 'loading_model' })
+  await expect(state).toHaveText(/^(Carregando o modelo|Loading the model)…$/)
   await emit({ ...base, phase: 'working', stage: 'rewriting', template: 'E-mail' })
   await expect(state).toContainText(/Aplicando «E-mail»|Applying “E-mail”/)
   await expect(page.locator('#dictation-cancel')).toBeVisible()
@@ -91,6 +93,6 @@ test("the window names the stage and keeps Cancel visible while working", async 
   expect((await calls(page)).some((c) => c.command === 'dictation_cancel')).toBe(true)
   await emit({ ...base, phase: 'working', stage: 'pasting' })
   await expect(state).toContainText(/Colando|Pasting/)
-  await emit({ phase: 'idle', slot: null, hold: false, stage: null, listening_since_ms: null, max_ms: 100000, template: null })
+  await emit({ phase: 'idle', slot: null, hold: false, stage: null, listening_since_ms: null, max_ms: 300000, template: null })
   await expect(page.locator('#dictation-cancel')).toBeHidden()
 })

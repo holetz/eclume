@@ -291,6 +291,7 @@ export default {
       "working": "Escrevendo…",
       "opening": "Abrindo o microfone…",
       "transcribing": "Transcrevendo…",
+      "loadingModel": "Carregando o modelo…",
       "rewriting": "Aplicando «{name}»…",
       "pasting": "Colando…",
       "hold": "Solte o atalho para colar.",

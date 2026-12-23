@@ -90,6 +90,8 @@ function texts(state) {
       return [t("dictation.window.opening"), template];
     case "listening":
       return [t("dictation.window.recording"), root.hasAttribute("data-silent") ? t("dictation.indicator.silent") : template];
+    case "loading_model":
+      return [t("dictation.window.loadingModel"), template];
     case "rewriting":
       return [t("dictation.window.rewriting", { name: status.template ?? "" }), ""];
     case "pasting":

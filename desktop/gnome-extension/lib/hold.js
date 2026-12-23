@@ -2,8 +2,8 @@
 // down. It decides; the extension acts. Pure, so the grab that follows a hold can be proved to
 // end on every path: release of the key, release of a modifier, Esc, the watchdog, or a new press.
 
-/** A hold never outlives the app's own cap (100 s) by more than this. */
-export const WATCHDOG_MS = 105_000;
+/** A hold never outlives the app's own cap (300 s) by more than 5 s. */
+export const WATCHDOG_MS = 305_000;
 
 const MODIFIER_KEYS = {
   ctrl: ["control_l", "control_r"],

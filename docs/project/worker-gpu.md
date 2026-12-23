@@ -4,7 +4,7 @@ title: GPU worker on the GTX 1660 SUPER
 description: How the eclume GPU worker (WhisperX large-v3-turbo, pt wav2vec2 alignment, pyannote community-1 diarization) runs on the host 192.168.15.199 — compute type, measured benchmark, image, preprocessing with the RNNoise model, model cache, Hugging Face token and operation.
 resource: worker-gpu/**, engines/src/eclume_engines/**, deploy/docker-compose.gpu-test.yml
 tags: [worker-gpu, whisperx, gpu, benchmark, runbook]
-timestamp: 2026-10-01
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#8, holetz/eclume#12, holetz/eclume#26, holetz/eclume#33, holetz/eclume#476
@@ -444,7 +444,7 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
 | `ECLUME_ENGINE` | empty | forces the process's engine (`cpu` in dev and E2E); empty, `options.engine` applies. Forced, it ignores the admin's model, compute type and batch |
 | `ECLUME_DEVICE` | `cuda` | torch and CTranslate2 device |
 | `ECLUME_BATCH_SIZE` | empty | fixed initial ASR batch; empty, it comes from the free VRAM |
-| `ECLUME_MODEL_IDLE_SECONDS` | `300` | unloads the models after this time without a job |
+| `ECLUME_MODEL_IDLE_SECONDS` | `300` | unloads the models after this time without a job or a dictation; a dictation warm-up keeps the model for up to 420 s, and one that it loaded and nothing used goes then, whatever this says |
 | `ECLUME_RECYCLE_ON_IDLE` | `1` | after the idle unload, exits the process if torch was imported (the container comes back up without it); `0` keeps the process |
 | `ECLUME_KEEP_ASR_RESIDENT` | `1` | keeps the ASR loaded between steps and between jobs; `0` goes back to one model at a time |
 | `ECLUME_RESIDENT_MIN_FREE_MB` | `2500` | minimum free VRAM, with the ASR loaded, for it to stay when loading the aligner or pyannote |
@@ -459,6 +459,8 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
   host: `valkey-cli HGETALL eclume:gpu:health` in the stack's Valkey (the `redis` service).
   Measured on the GTX 1660 SUPER on 2026-09-25: name, 6,144 MiB total and the production stack's VRAM (3,659 MiB) read correctly; the
   hash disappears within 45 s after a `kill` and immediately on a `docker stop`.
+- **Cold load.** Two lines say where the time of a first job or dictation goes: `cold load: imports in
+  <n> ms` (torch, CTranslate2 and WhisperX, once per process) and `loaded asr <model> in <n> ms`.
 - **Lost GPU device.** A host `systemctl daemon-reload` drops `/dev/nvidia*` from the container's
   cgroup: new opens fail with `EPERM` while NVML's already-open handle keeps answering, so the
   heartbeat looks healthy and the next job fails with "no CUDA-capable device". Each heartbeat round
@@ -483,7 +485,9 @@ docker --context gpu-host compose -p eclume-gpu-test -f deploy/docker-compose.gp
   taking jobs, runs the `shutdown` (removes the heartbeat) and exits; `restart: unless-stopped` brings up a new
   process that does not import torch until the next job (`healthcheck.start_period` covers the
   return). A light process, which never imported torch, does not restart. The cost is reloading the
-  models on the job after the idle period, which was already the case after the unload. `MALLOC_ARENA_MAX=2` in the image and
+  models on the job after the idle period, which was already the case after the unload. A dictation that
+  arrives meanwhile waits for the new process, because the old one leaves `eclume:gpu:restarting`
+  ([dictation.md](../standards/api/dictation.md#the-model-that-is-not-loaded)). `MALLOC_ARENA_MAX=2` in the image and
   a 2 s `poll_delay` in arq complement it. `watchdog.sh` does not alert on this
   restart: the container only counts as bad in two consecutive rounds, and the absent heartbeat
   likewise.

@@ -8,9 +8,9 @@ use eclume_audio_capture::AudioSource;
 
 use crate::wav;
 
-/// The longest clip: the server refuses 120 s and 4 MiB, and a person holding a key longer is
-/// almost certainly not dictating.
-pub const MAX_CLIP: Duration = Duration::from_secs(100);
+/// The longest clip: five minutes, 9.6 MB as WAV. The server takes a little more (305 s, 10 MiB), for
+/// the read that follows a release at the last moment.
+pub const MAX_CLIP: Duration = Duration::from_secs(300);
 /// A clip shorter than this holds no speech worth sending.
 pub const MIN_CLIP_MS: u64 = 300;
 
@@ -261,6 +261,16 @@ mod tests {
         let clip = record(&mut source, &control, Duration::from_secs(2), &mut |_| {});
         assert_eq!(clip.ended, Ended::MaxDuration);
         assert_eq!(clip.duration_ms(), 2000);
+    }
+
+    #[test]
+    fn five_minutes_are_recorded_and_fit_the_servers_ceiling() {
+        let control = Control::default();
+        let mut source = fake(16_000, vec![Some(vec![0.0; 16_000]); 310]);
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
+        assert_eq!(clip.ended, Ended::MaxDuration);
+        assert_eq!(clip.duration_ms(), 300_000);
+        assert_eq!(clip.to_wav().len(), 9_600_044);
     }
 
     #[test]

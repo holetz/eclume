@@ -189,6 +189,13 @@ configs:
           ?Referrer-Policy no-referrer
           ?Content-Security-Policy "frame-ancestors 'none'"
         }
+        handle /api/v1/dictation/transcriptions {
+          # The one body above the net below: five minutes of dictation are 9.6 MB, and the server takes 10 MiB.
+          request_body {
+            max_size 11MiB
+          }
+          reverse_proxy server:8000
+        }
         handle /api/* {
           # Coarse net: the server refuses earlier, with problem+json, above each route's ceiling.
           request_body {

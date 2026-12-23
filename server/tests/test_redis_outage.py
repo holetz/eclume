@@ -144,14 +144,17 @@ def test_the_admin_user_list_still_reports_the_usage_with_redis_up(
 class _LostReply:
     """A Redis whose script runs for real and whose reply never arrives (a connection that dropped after the send)."""
 
-    def __init__(self, real: ArqRedis) -> None:
+    def __init__(self, real: ArqRedis, lost: asyncio.Event | None = None) -> None:
         self.real = real
+        self.lost = lost  # set once the script ran and the wait for its reply begins
 
     def register_script(self, body: str) -> Any:  # noqa: ANN401
         script = self.real.register_script(body)
 
         async def call(**kwargs: Any) -> int:  # noqa: ANN401
             await script(**kwargs)
+            if self.lost is not None:
+                self.lost.set()
             await asyncio.sleep(60)
             return 0
 
@@ -491,9 +494,19 @@ def _request_of(path: _Path, ctx: Any, account: _Account) -> Callable[[], Any]: 
     )
 
 
-async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool:
-    """Run `request()` and cancel it `after` seconds in (`how`: asyncio task cancel or anyio scope); True if cancelled."""
+async def _cancelled(request: Callable[[], Any], how: str, at: float | asyncio.Event) -> bool:
+    """Run `request()` and cancel it; True if it ended cancelled.
+
+    `at`: so many seconds in, or when the request sets the event, whatever the host's load. `how`: asyncio task
+    cancel or anyio scope.
+    """
     import anyio  # noqa: PLC0415
+
+    async def moment() -> None:
+        if isinstance(at, asyncio.Event):
+            await asyncio.wait_for(at.wait(), timeout=10)
+        else:
+            await asyncio.sleep(at)
 
     if how == "none":  # not cancelled at all: the request ends by itself, with its own error
         try:
@@ -503,7 +516,7 @@ async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool
         return False
     if how == "asyncio":
         task = asyncio.ensure_future(request())
-        await asyncio.sleep(after)
+        await moment()
         task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=10)
@@ -511,8 +524,16 @@ async def _cancelled(request: Callable[[], Any], how: str, after: float) -> bool
             return True
         return False
     with anyio.CancelScope() as scope:
-        asyncio.get_running_loop().call_later(after, scope.cancel)
-        await asyncio.wait_for(request(), timeout=10)
+
+        async def cancel() -> None:
+            await moment()
+            scope.cancel()
+
+        canceller = asyncio.ensure_future(cancel())
+        try:
+            await asyncio.wait_for(request(), timeout=10)
+        finally:
+            canceller.cancel()
     return scope.cancelled_caught
 
 
@@ -523,20 +544,23 @@ def _cancel_at(  # noqa: C901, PLR0913, PLR0917
     import importlib  # noqa: PLC0415
 
     landed: list[str] = []
-    monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)  # the limit of the enqueue, short for the tests
+    if point in {"enqueue-hangs", "enqueue-lost-reply"}:
+        # The limit of the enqueue, short for the tests that wait for it. The others keep the real one: an enqueue
+        # that takes 0.4 s would pass a limit of 0.5 s on a loaded host.
+        monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
 
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
     real = ctx.queue.pool
-    after = 0.15
+    reached = asyncio.Event()  # the request got to `point`: the cancellation goes out now
     if point == "take":
         # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
-        monkeypatch.setattr(ctx.queue, "pool", _LostReply(real))
-        after = 0.3
+        monkeypatch.setattr(ctx.queue, "pool", _LostReply(real, reached))
     if point in {"save", "failed-save"}:
         module = importlib.import_module(path.module)
         original = getattr(module, path.save)
 
         async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            reached.set()
             await asyncio.sleep(0.4)  # the cancellation arrives meanwhile
             if point == "failed-save":
                 raise not_found("the transcript went away")
@@ -549,6 +573,7 @@ def _cancel_at(  # noqa: C901, PLR0913, PLR0917
         original_enqueue = getattr(ctx.queue, path.enqueue)
 
         async def enqueue(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            reached.set()
             if point == "enqueue-hangs":
                 await asyncio.sleep(12)  # Redis accepted the connection and does not answer (past every bound here)
             if point == "enqueue-lost-reply":
@@ -563,7 +588,7 @@ def _cancel_at(  # noqa: C901, PLR0913, PLR0917
             landed.append(path.enqueue)
 
         monkeypatch.setattr(ctx.queue, path.enqueue, enqueue)
-    cancelled = client.portal.call(_cancelled, _request_of(path, ctx, account), how, after)  # type: ignore[attr-defined]
+    cancelled = client.portal.call(_cancelled, _request_of(path, ctx, account), how, reached)  # type: ignore[attr-defined]
     return bool(cancelled), landed
 
 

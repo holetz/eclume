@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.39.0
+  version: 2.40.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -26,16 +26,17 @@ info:
     \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
     \  labelled as an estimate and whether the processor is up.\n- **Dictation** (since 2.32.0): `/dictation/*`\
     \ turns a short clip into text synchronously and\n  rewrites it with the user's templates; nothing\
-    \ becomes a recording and neither the audio nor\n  the text is stored.\n- Each user has their own\
-    \ isolated account; there is no organization. The admin panel uses\n  its own account and session\
-    \ (`adminSessionCookie`), which only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The\
-    \ client ignores properties it does not know and tolerates\n  new enum values in responses. 2.0.0\
-    \ is the only break under `/api/v1` (end of the\n  organization); the next incompatible change becomes\
-    \ `/api/v2`.\n- **MCP server at `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n\
-    \  HTTP Model Context Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…`\
-    \ (personal or device PAT); each tool requires the scopes of\n  the equivalent operation of this API,\
-    \ and a scope refusal comes back as a tool error that\n  names the scope. Without a valid credential,\
-    \ 401 `unauthorized`. Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
+    \ becomes a recording and neither the audio nor\n  the text is stored. Since 2.40.0, `/dictation/warm-up`\
+    \ loads the model while the person speaks.\n- Each user has their own isolated account; there is no\
+    \ organization. The admin panel uses\n  its own account and session (`adminSessionCookie`), which\
+    \ only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The client ignores properties it does\
+    \ not know and tolerates\n  new enum values in responses. 2.0.0 is the only break under `/api/v1`\
+    \ (end of the\n  organization); the next incompatible change becomes `/api/v2`.\n- **MCP server at\
+    \ `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n  HTTP Model Context\
+    \ Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…` (personal or device\
+    \ PAT); each tool requires the scopes of\n  the equivalent operation of this API, and a scope refusal\
+    \ comes back as a tool error that\n  names the scope. Without a valid credential, 401 `unauthorized`.\
+    \ Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
   license:
     name: GNU General Public License v3.0 or later
     identifier: GPL-3.0-or-later
@@ -5025,6 +5026,53 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+  /api/v1/dictation/warm-up:
+    post:
+      tags:
+      - dictation
+      operationId: warmUpDictation
+      summary: Load the dictation model ahead of the clip
+      description: 'Since 2.40.0. A client calls it when a recording starts, so the model loads while
+        the person
+
+        speaks, or stays if it is loaded. It has no body and answers at once with the state of the
+
+        model at that moment. It is optional: a dictation without it, or after a failed one, loads
+
+        the model itself and answers the same, only later.
+
+
+        Limits: the per-minute dictation number, counted apart from the dictations (429
+
+        `rate_limited`); an account out of its 24 h GPU minutes gets 403 `quota_exceeded`. A model
+
+        loaded here and not used by a dictation is unloaded within minutes, and an account whose last
+
+        warm-up was followed by no dictation gets no other for 15 min: the answer is still 202.
+
+        '
+      security:
+      - sessionCookie: []
+      - pat:
+        - recordings:write
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '202':
+          description: The state of the model when the request arrived.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationWarmUp'
+              examples:
+                loading:
+                  $ref: '#/components/examples/DictationWarmUp'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/dictation/transcriptions:
     post:
       tags:
@@ -5034,15 +5082,21 @@ paths:
       description: 'Since 2.32.0. The body is the audio itself (WAV, Ogg, WebM, MP4, MP3, AAC or FLAC),
         at most
 
-        4 MiB and 120 s. The server answers synchronously, without creating a recording, and does not
+        10 MiB and 300 s (4 MiB and 120 s before 2.40.0). The server answers synchronously, without
 
-        wait behind meeting jobs. It uses the account''s transcription language (`/me/transcription`,
+        creating a recording, and does not wait behind meeting jobs. Since 2.40.0 it waits up to 300 s
 
-        then the server default; `auto` detects) and vocabulary. With `template_id`, the text is also
+        for the text, a model that is still loading included (45 s before), and up to 240 s more for
 
-        rewritten by that template; if only the rewrite fails, the answer is still 200, with the raw
+        the rewrite of a long text with `template_id`, so a client''s own timeout must be longer. It
 
-        text and `rewrite_error`. Neither the audio nor the text is stored.
+        uses the account''s transcription language (`/me/transcription`, then the server default;
+
+        `auto` detects) and vocabulary. With `template_id`, the text is also rewritten by that
+
+        template; if only the rewrite fails, the answer is still 200, with the raw text and
+
+        `rewrite_error`. Neither the audio nor the text is stored.
 
 
         Limits: a per-account number of requests per minute (429 `rate_limited`); an account out of
@@ -11722,6 +11776,21 @@ components:
             $ref: '#/components/schemas/AgentProvider'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
+    DictationWarmUp:
+      description: Since 2.40.0. Whether the next dictation will wait for the model.
+      type: object
+      required:
+      - model
+      properties:
+        model:
+          description: '`ready`: loaded, or a transcription engine with nothing to load. `loading`: a
+            dictation sent now waits for the load. `unavailable`: no GPU worker to transcribe. New values
+            may come; a client that does not know one treats it as no information.'
+          type: string
+          enum:
+          - ready
+          - loading
+          - unavailable
     DictationTranscription:
       description: Since 2.32.0. The text of a clip, and its rewrite when a template was asked.
       type: object
@@ -16254,6 +16323,10 @@ components:
           context_window: 64000
         used_for:
         - agenda_detection
+    DictationWarmUp:
+      summary: The model was unloaded and is loading
+      value:
+        model: loading
     DictationTranscription:
       summary: A dictation rewritten as an e-mail
       value:

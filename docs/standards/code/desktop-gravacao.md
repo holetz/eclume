@@ -4,7 +4,7 @@ title: Recording in the desktop app
 description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-13
+timestamp: 2026-12-22
 audience: both
 authority: current
 source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637
@@ -313,8 +313,9 @@ Implemented by `holetz/eclume#13`; the detail is in
 
 - **Capture.** A dictation opens its own microphone stream (`MicSource::open_named`), so it
   coexists with a meeting recording; if the device refuses, a notice says so and the meeting is
-  untouched. The clip is WAV 16 kHz mono 16-bit, capped at 100 s (the server limit is 120 s and
-  4 MiB); a clip with no usable audio is discarded silently.
+  untouched. The clip is WAV 16 kHz mono 16-bit, capped at 300 s, 9.6 MB (the server takes 305 s and
+  10 MiB, [dictation.md](../api/dictation.md#the-clip-and-the-ceilings-it-crosses)); a clip with no
+  usable audio is discarded silently.
 - **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
@@ -349,12 +350,19 @@ Implemented by `holetz/eclume#13`; the detail is in
 - **Progress.** The session reports where a dictation is, so a surface can answer "what is
   happening" without guessing. `dictation-changed` carries the `Status`: `phase` (`idle`,
   `recording`, `working`), `stage` (`opening` while the microphone is being opened, `listening`
-  from the first audio, then `transcribing`, `rewriting`, `pasting`; none while idle),
+  from the first audio, then `transcribing`, `loading_model`, `rewriting`, `pasting`; none while idle),
   `listening_since_ms` (Unix milliseconds of the first audio, so elapsed time is now minus it),
-  `max_ms` (the 100 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
+  `max_ms` (the 300 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
   slot's template name once it is known). Stage and level are measured, never inferred: the
   capture thread computes the level from the samples it already reads (RMS from -60..0 dBFS
   mapped to 0..1, read every 50 ms), and no second stream is opened.
+- **Warm-up.** Starting a capture, or a retry, sends `POST /dictation/warm-up` from a thread of its own
+  (`Client::for_warm_up`, 10 s), so the server loads the model while the person speaks
+  ([dictation.md](../api/dictation.md#the-model-that-is-not-loaded)). The dictation neither waits for
+  it nor fails with it. When it answered that the model was loading and the text has not come 2 s after
+  the clip was sent, the stage goes from `transcribing` to `loading_model` and both windows read
+  "Carregando o modelo…". The answer lives in the session (`Inner::model_loading`), so a late one never
+  touches the next dictation.
 - **Events and privacy.** `dictation-level` is a number from 0 to 1 and nothing else, sent at most
   30 times a second with `emit_to` only to the dictation windows (`dictation` and
   `dictation-indicator`), never broadcast: unthrottled events grew WebKit memory in Handy #1279.
@@ -364,7 +372,7 @@ Implemented by `holetz/eclume#13`; the detail is in
   `dictation-changed` to idle. **Neither event carries dictated text or audio**; the text stays in
   the clipboard and the local history.
 - **Retry** (spec 628). The session keeps, **in memory only**, the last usable clip that was not
-  delivered — one whose dictation failed (the server was unavailable, the 45 s timeout, the rate
+  delivered — one whose dictation failed (the server was unavailable, the 300 s timeout, the rate
   limit, a network drop) or that the person cancelled while recording or working — with its slot
   (`eclume_dictation::kept::Keeper`, held by the session; the template is looked up again from the
   slot). It is never written to disk and the server stores nothing. It is dropped when a dictation
