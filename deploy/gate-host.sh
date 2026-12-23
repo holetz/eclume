@@ -475,26 +475,33 @@ if [[ "$PUBLISH" -eq 0 ]]; then
 fi
 mapfile -t out < <(printf '%s' "$results" | python3 deploy/gate.py describe --duration "$((SECONDS - start))" --log "$LOG" \
   --skipped "$(IFS=,; echo "${SKIPPED[*]:-}")" --since "$SINCE" --reused-from "$REUSED_FROM")
+
+# --- proof record of the tree --------------------------------------------------------------------
+# A failure takes the proof of the tree back, before the status, which may wait for GitHub; an error (a busy
+# GPU, no disk) says nothing about it. When GitHub does not say which tree failed, any record may be the one,
+# and a later commit would reuse that green: all of them go, which only costs running again.
+[[ -n "$TREE" ]] || TREE="$(tree_of "$SHA")"
+if [[ "${out[0]}" == failure && -n "$TREE" ]]; then
+  rm -f "$PROOFS/$TREE.json"
+elif [[ "${out[0]}" == failure ]]; then
+  rm -f "$PROOFS"/*.json
+  echo "GitHub did not tell the tree of $SHA: every proof record was taken back."
+fi
 publish "${out[0]}" "${out[1]}"
 published=1
 
-# --- proof record of the tree --------------------------------------------------------------------
 # A green says where each pillar ran: the ones left out come from the record of the tree the run was
-# reduced from, and without one nothing is written. A failure takes the proof of the tree back; an error
-# (a busy GPU, no disk) says nothing about it.
-[[ -n "$TREE" ]] || TREE="$(tree_of "$SHA")"
-if [[ -n "$TREE" && "${out[0]}" == failure ]]; then
-  rm -f "$PROOFS/$TREE.json"
-elif [[ -n "$TREE" && "${out[0]}" == success && ( -z "$REUSED_FROM" || ${#PILLARS[@]} -gt 0 ) ]]; then
+# reduced from, and without one nothing is written.
+if [[ -n "$TREE" && "${out[0]}" == success && ( -z "$REUSED_FROM" || ${#PILLARS[@]} -gt 0 ) ]]; then
   base=""
   [[ -z "$REUSED_FROM" ]] || base="$TREE"
   [[ -z "$SINCE" ]] || base="$(tree_of "$SINCE")"
   if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]} ${WHERE[$pillar]:-host}"; done \
-      | python3 deploy/gate.py record --tree "$TREE" --sha "$SHA" --base "$PROOFS/$base.json" > "$PROOFS/.new-$SLOT"; then
-    mv "$PROOFS/.new-$SLOT" "$PROOFS/$TREE.json"
+      | python3 deploy/gate.py record --tree "$TREE" --sha "$SHA" --base "$PROOFS/$base.json" > "$PROOFS/.new-$$"; then
+    mv "$PROOFS/.new-$$" "$PROOFS/$TREE.json"
     echo "Proof of the tree $TREE recorded."
   else
-    rm -f "$PROOFS/.new-$SLOT"
+    rm -f "$PROOFS/.new-$$"
     echo "No proof record for the tree $TREE: its base has none."
   fi
 fi

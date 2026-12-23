@@ -55,6 +55,7 @@ path="${2#repos/holetz/eclume/}"
 case "$path" in
   statuses/*)
     for arg in "$@"; do case "$arg" in state=*) new="${arg#state=}" ;; description=*) text="${arg#description=}" ;; esac; done
+    ls "$HOME/eclume-gate/proofs" > "$STATE/records-at-$new"
     echo "$new" > "$STATE/status/${path#statuses/}"
     echo "$new $text" >> "$STATE/published" ;;
   git/commits/*)
@@ -377,10 +378,12 @@ def test_a_failure_drops_the_record_and_an_inconclusive_run_keeps_it(merged: Hos
     merged.answer("rc/gpu-e2e", "1")
     assert merged.gate(MERGE, "--all", "--host")[0].startswith("failure")
     assert not merged.record(TREE).exists()
+    # Before the status: publishing may wait half an hour for GitHub, and another gate would use the record.
+    assert (merged.state / "records-at-failure").read_text(encoding="utf-8") == ""
 
 
 def test_a_partial_run_records_nothing(host: Host) -> None:
-    """Even one that asked for the eleven: it publishes no status to rest on."""
+    """Even one that asked for all of them: it publishes no status to rest on."""
     host.answer(f"trees/{HEAD}", TREE)
     assert sorted(host.gate(HEAD, "--pillars", ",".join(gate.PILLARS))[1]) == EVERY
     assert not host.record(TREE).exists()
@@ -419,6 +422,25 @@ def test_a_reduced_run_over_a_base_without_a_record_proves_nothing(host: Host) -
     assert _reduced(host) == ["docs"]
     assert not host.record(TREE).exists()
     assert sorted(host.gate(MERGE, "--host")[1]) == EVERY
+
+
+def test_a_failure_of_an_unknown_tree_takes_every_record_back(merged: Host) -> None:
+    """GitHub does not say which tree failed: any record may be of it, and a later commit would reuse that green."""
+    other = merged.record("9" * 40)
+    other.write_text("{}", encoding="utf-8")
+    (merged.state / "trees" / MERGE).unlink()
+    merged.answer("rc/web", "1")
+    assert merged.gate(MERGE, "--all", "--host")[0] == "failure failed: web"
+    assert not merged.record(TREE).exists()
+    assert not other.exists()
+
+
+def test_an_error_of_an_unknown_tree_takes_no_record_back(merged: Host) -> None:
+    """A busy GPU says nothing about any tree."""
+    (merged.state / "trees" / MERGE).unlink()
+    merged.answer("rc/gpu-e2e", "75")
+    assert merged.gate(MERGE, "--all", "--host")[0].startswith("error no proof: gpu-e2e")
+    assert merged.record(TREE).exists()
 
 
 def test_old_records_are_pruned(merged: Host) -> None:
@@ -566,6 +588,19 @@ def test_ci_owes_only_what_the_diff_requires(
         pushed.ci(HEAD, jobs=jobs)
     assert pushed.gate(HEAD) == (status, [])
     assert not (pushed.gate_dir / ".trava-0").exists()
+
+
+def test_gates_without_a_slot_do_not_share_the_file_of_their_record(pushed: Host) -> None:
+    """Two that run nothing here may write their records at the same time; a folder stands for the file of the other."""
+    pushed.answer(f"trees/{BASE}", BASE_TREE)
+    pushed.gate(BASE, "--all", "--host")
+    pushed.answer("history", f"{HEAD}\n{BASE}\n")
+    pushed.answer(f"diff/{BASE}...{HEAD}", "docs/index.md\n")
+    pushed.ci(HEAD, jobs={"docs": "success"})
+    (pushed.gate_dir / "proofs" / ".new-").mkdir()
+    assert pushed.gate(HEAD) == ("success 1 green (docs); 11 skipped since aaaaaaa", [])
+    pillars = json.loads(pushed.record(TREE).read_text(encoding="utf-8"))["pillars"]
+    assert (pillars["docs"]["where"], pillars["web"]["where"]) == (ci_url(), "host")
 
 
 def test_the_host_runs_audit_when_ci_has_none_of_today(pushed: Host) -> None:
