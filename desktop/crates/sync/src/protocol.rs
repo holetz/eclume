@@ -498,16 +498,22 @@ impl Client {
         Ok(page.items)
     }
 
-    /// A recording's transcript: `GET /api/v1/transcripts?recording_id=` (`transcripts:read`,
-    /// granted to device credentials since contract 2.8.0). `Ok(None)` without a transcript.
+    /// A recording's full transcript (`transcripts:read`, granted to device credentials since
+    /// contract 2.8.0): the listing by recording gives the id, and only the read by id has the
+    /// segments. `Ok(None)` without a transcript.
     pub fn transcript(&self, recording_id: &str) -> Result<Option<api::Transcript>> {
-        let transcripts = self.paged(
-            "falha ao ler a transcrição",
+        const WHAT: &str = "falha ao ler a transcrição";
+        let listed = self.paged(
+            WHAT,
             "/transcripts",
             &[("recording_id", recording_id)],
             |page: api::TranscriptPage| (page.items, page.next_cursor),
         )?;
-        Ok(transcripts.into_iter().next())
+        let Some(found) = listed.into_iter().next() else {
+            return Ok(None);
+        };
+        let url = self.endpoint(&format!("/transcripts/{}", found.id));
+        self.call_json(WHAT, HttpRequest::new("GET", url)).map(Some)
     }
 
     fn get_upload(&self, upload_id: &str) -> Result<Option<Upload>> {
@@ -1245,35 +1251,94 @@ mod tests {
             .is_none());
     }
 
+    /// An item of the transcript listing, in the contract's shape (`TranscriptSummary`): it has
+    /// speakers and no segments.
+    fn listed_transcript(id: &str, recording_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "recording_id": recording_id, "title": "Alinhamento", "language": "pt",
+            "recorded_at": "2026-09-18T14:00:05Z", "duration_ms": 61000, "source": "upload",
+            "content_hash": format!("sha256:{}", "0".repeat(64)), "revision": 2,
+            "created_at": "2026-09-18T15:00:00Z", "updated_at": "2026-09-18T15:00:00Z",
+            "owner": {"id": "u1", "name": "Owner"},
+            "speakers": [{"id": "S1", "label": "Speaker 1", "person": null}]
+        })
+    }
+
     #[test]
-    fn recording_transcript_comes_from_recording_filter() {
-        let transcript = serde_json::json!({
-            "id": "t1", "recording_id": "r1", "title": "Alinhamento", "language": "pt",
-            "recorded_at": "2026-09-18T14:00:05Z", "duration_ms": 61000, "revision": 2,
-            "speakers": [{"id": "S1", "label": "Mariana"}],
-            "segments": [{"id": "g1", "speaker_id": "S1", "start_ms": 0, "end_ms": 4200, "text": "Bom dia."}]
-        });
+    fn recording_transcript_is_found_in_the_listing_and_read_by_id() {
+        let mut full = listed_transcript("t1", "r1");
+        full["segments"] = serde_json::json!([
+            {"id": "g1", "speaker_id": "S1", "start_ms": 0, "end_ms": 4200, "text": "Bom dia."},
+            {"id": "g2", "speaker_id": "S1", "start_ms": 4200, "end_ms": 6000, "text": "Vamos lá."}
+        ]);
         let script = Script::default()
             .expect(
                 "GET /api/v1/transcripts?limit=200&recording_id=r1",
                 json(
                     200,
-                    serde_json::json!({"items": [transcript], "next_cursor": null}),
+                    serde_json::json!({"items": [listed_transcript("t1", "r1")], "next_cursor": null}),
                 ),
             )
+            .expect(
+                "GET /api/v1/transcripts/t1",
+                Ok(HttpResponse {
+                    status: 429,
+                    headers: vec![("retry-after".into(), "7".into())],
+                    body: Vec::new(),
+                }),
+            )
+            .expect("GET /api/v1/transcripts/t1", json(200, full))
             .expect(
                 "GET /api/v1/transcripts?limit=200&recording_id=r2",
                 json(200, serde_json::json!({"items": [], "next_cursor": null})),
             );
-        let (client, _, _) = make_client(script);
+        let (client, _, sleeps) = make_client(script);
         let read = client.transcript("r1").unwrap().unwrap();
         assert_eq!(
             (read.revision, read.speakers[0].label.as_str()),
-            (2, "Mariana")
+            (2, "Speaker 1")
         );
-        assert_eq!(read.segments[0].text, "Bom dia.");
+        let texts: Vec<&str> = read.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["Bom dia.", "Vamos lá."]);
         assert_eq!(read.segments[0].end_ms, 4200);
+        // A busy server sets the pace of the second read too.
+        assert_eq!(*sleeps.lock().unwrap(), [Duration::from_secs(7)]);
         assert!(client.transcript("r2").unwrap().is_none());
+    }
+
+    #[test]
+    fn transcript_without_segments_is_an_error() {
+        let mut silent = listed_transcript("t2", "r2");
+        silent["segments"] = serde_json::json!([]);
+        let list = |id: &str, recording_id: &str| {
+            json(
+                200,
+                serde_json::json!({"items": [listed_transcript(id, recording_id)], "next_cursor": null}),
+            )
+        };
+        let script = Script::default()
+            .expect(
+                "GET /api/v1/transcripts?limit=200&recording_id=r1",
+                list("t1", "r1"),
+            )
+            .expect(
+                "GET /api/v1/transcripts/t1",
+                json(200, listed_transcript("t1", "r1")),
+            )
+            .expect(
+                "GET /api/v1/transcripts?limit=200&recording_id=r2",
+                list("t2", "r2"),
+            )
+            .expect("GET /api/v1/transcripts/t2", json(200, silent));
+        let (client, _, _) = make_client(script);
+        assert!(client.transcript("r1").is_err());
+        // An empty list is an answer: the recording has no speech.
+        assert!(client
+            .transcript("r2")
+            .unwrap()
+            .unwrap()
+            .segments
+            .is_empty());
     }
 
     #[test]

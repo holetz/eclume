@@ -8,6 +8,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Corrigido
+
+- The synced folder has the speech again: each `.jsonl` was written with only its first line, the
+  recording's data, and none of what was said. The files already in the folder are repaired on the first
+  sync after the update, with nothing for you to do; in a large library it may take a while. A transcript
+  the app cannot read in full is now reported and tried again, never written empty (spec 803).
+
 ## [0.12.0] - 2026-12-23
 
 ### Alterado

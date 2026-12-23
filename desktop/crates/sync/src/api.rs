@@ -364,7 +364,8 @@ pub struct TranscriptSegment {
     pub text: String,
 }
 
-/// The transcript from `GET /api/v1/transcripts`.
+/// The full transcript from `GET /api/v1/transcripts/{id}`. `segments` has no default: the contract
+/// requires it, and a response without it must not pass for a recording with no speech.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Transcript {
     pub id: String,
@@ -381,7 +382,6 @@ pub struct Transcript {
     pub revision: u64,
     #[serde(default)]
     pub speakers: Vec<TranscriptSpeaker>,
-    #[serde(default)]
     pub segments: Vec<TranscriptSegment>,
 }
 
@@ -400,11 +400,17 @@ pub struct MarkerPage {
     pub items: Vec<Marker>,
 }
 
+/// An item of `GET /api/v1/transcripts`: only the id, because the listing has no segments.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TranscriptRef {
+    pub id: String,
+}
+
 /// A page of `GET /api/v1/transcripts`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TranscriptPage {
     #[serde(default)]
-    pub items: Vec<Transcript>,
+    pub items: Vec<TranscriptRef>,
     #[serde(default)]
     pub next_cursor: Option<String>,
 }

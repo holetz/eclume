@@ -27,6 +27,10 @@ pub struct Entry {
     /// Mirrored transcript revision, when there is a `.jsonl`.
     #[serde(default)]
     pub transcript_revision: Option<u64>,
+    /// Segments written to the `.jsonl` (`0`: no speech). Absent beside a `transcript_revision`: the
+    /// file is from an app version that wrote only the `meta` line, and the sweep reads it again.
+    #[serde(default)]
+    pub transcript_segments: Option<u64>,
     /// Paths relative to the root, with `/`.
     #[serde(default)]
     pub files: Vec<String>,
@@ -126,6 +130,7 @@ mod tests {
             Entry {
                 summary_version: Some(2),
                 transcript_revision: Some(1),
+                transcript_segments: Some(3),
                 files: vec!["Clientes/a.md".into()],
             },
         );
