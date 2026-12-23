@@ -47,7 +47,9 @@ v1) has its own line and each entry cites it.
 - The deploy installs a user service on the host, `eclume-game-hold`, which sees a game by GameMode or by
   Steam and holds the GPU for it; `/srv/eclume/bin/game-hold.py hold`, `release` and `status` do it by
   hand. It needs lingering for the user (`loginctl enable-linger`), or it runs only during a session. A host
-  with no games notices nothing. A new Redis user, `eclume-hold`, writes that one key: the deploy generates
+  with no games notices nothing. The deploy warns when the service does not work, and `watchdog.sh` alerts
+  when it stops. Run a `--rollback` to a version from before it with the new `deploy.sh`, or the service stays
+  on the host. A new Redis user, `eclume-hold`, writes that one key: the deploy generates
   `ECLUME_REDIS_HOLD_PASSWORD` and recreates the Redis container, and a compose of your own needs both
   (spec 775).
 - The GPU worker starts with `python -m eclume_worker`, no longer with the `arq` command. The image already

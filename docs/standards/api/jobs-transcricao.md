@@ -128,7 +128,8 @@ manual hold and the service are in
 
 - **No job starts.** arq cannot pause a queue, so the image runs `python -m eclume_worker`: arq's
   `Worker` with `start_jobs` gated. Started by the `arq` command, the worker would pick again the job
-  it has just given back.
+  it has just given back. The gate goes by a look at the lease up to 2 s old, so a job reads it again
+  before it does anything and, if there is one, goes back.
 - **The running job goes back to the queue.** It is asked to stop as a cancellation is, at the same
   checkpoints, and then one `MULTI` leaves it as it was before it was picked: `arq:retry:<id>` (the
   attempt arq counted, which with `max_tries=1` would end the next run before it starts),
@@ -144,15 +145,19 @@ manual hold and the service are in
   have no checkpoint, and the alignment grows with the recording. A job or a dictation still running
   15 s after the first request (`STOP_WAIT_S`) ends the process (`os._exit`), the only thing sure to
   give the card back; the container starts it again, on hold and with no model. One that stops in time
-  has its models unloaded and the process recycled, as an idle unload does.
+  has its models unloaded and the process recycled, as an idle unload does. arq's clean end waits for
+  the job it has, for up to 6 h: the worker obeys the lease until the process is gone, and does not end it
+  while arq is taking a job, which would stay marked as taken until that mark expires.
 - **The owner's cancellation wins** over the hold: a job cancelled while it stops ends as cancelled.
 - **A failure is not believed.** The game may take the memory before the worker sees the lease: a job
   that fails reads it again and, during a hold, goes back to the queue. A failure of its own happens
-  again after the hold.
+  again after the hold. The log keeps the types and codes of the exceptions and the stage, never their
+  messages, which may quote the recording.
 - **The last act is not interrupted.** After its last upload, a job only enqueues its result, and the
   hold waits for it.
 - **A queued job does not expire.** arq drops one 24 h after it was enqueued; every 10 min the worker
-  puts the life of each back to 24 h.
+  puts the life of each back to 24 h. With or without a hold, a job that starts gets 24 h too: one that
+  expired while it ran could not go back.
 - **`ECLUME_RECYCLE_ON_IDLE=0`** (dev) ends no process: the stop waits for the next checkpoint.
 
 **The server** reads the lease on demand:

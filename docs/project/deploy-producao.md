@@ -189,8 +189,10 @@ context's `ssh://` endpoint) for what belongs to the host. In order:
    (`docker builder prune --filter until=168h`) and checks the health (with the SHA's `commit`) through the published
    CA.
 9. It installs the [game watcher](#lending-the-gpu-to-a-game), before the line in `deploys.log`: the script
-   in `bin/`, the user service `eclume-game-hold.service`, enabled and restarted. A problem there is a
-   warning, never a failed deploy. A target without the watcher (a `--rollback`) and `--no-gpu` remove it.
+   in `bin/`, the user service `eclume-game-hold.service`, enabled and restarted. Then it waits, about 10 s
+   and at most 45 s, until one process of the watcher has looked for games and reached Redis for 8 s in a row
+   (`game-hold.py check`). A problem in any of it is a warning that names the service and the reason, never
+   a failed deploy. A target without the watcher (a `--rollback`) and `--no-gpu` remove it.
 
 ### One-time cutover from Redis to Valkey
 
@@ -236,7 +238,9 @@ protocol, arq, the ACL users and every key stay the same.
   plain Caddy, and `--remove-orphans` removes the single `worker`. One step back works even with a new
   migration, by the expand/contract rule
   ([server-nucleo.md](../standards/code/server-nucleo.md)); more than one step with migrations the
-  target does not know refuses and points to the pre-deploy dump to restore the database first.
+  target does not know refuses and points to the pre-deploy dump to restore the database first. To a SHA
+  from before the [game watcher](#lending-the-gpu-to-a-game), run it with the new `deploy.sh`, not with
+  that SHA's own, or the watcher stays installed.
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
@@ -760,7 +764,8 @@ bash deploy/deploy.sh --context gpu-host --services "server caddy"   # only serv
   daemon unreachable (`docker info` failing; the run ends there); a job dispatched to the GPU queue more than 2 h ago
   and still waiting (time held in the database by the fair queue does not count); 3 or more failures in 24 h or any `provider_auth`; Claude
   token expiring in 30 days; `nvidia-smi` failing or no GPU worker heartbeat; `saude --json`
-  not responding. Each alert goes out once, repeats every 6 h and sends the back-to-normal notice;
+  not responding; the [game watcher](#lending-the-gpu-to-a-game), where its service is enabled, not running,
+  without a look for games for a minute or without Redis, in two consecutive rounds. Each alert goes out once, repeats every 6 h and sends the back-to-normal notice;
   state in `/srv/eclume/estado/vigia/`. Limits per environment (`WATCHDOG_DISK_PCT`,
   `WATCHDOG_BACKUP_HOURS`, `WATCHDOG_TOKEN_DAYS`, `WATCHDOG_REPEAT_HOURS`; the `VIGIA_*` names are still read). To see without sending:
   `ssh holetz@192.168.15.199 /srv/eclume/bin/watchdog.sh --simulate`. **Channel:** not yet decided
@@ -791,7 +796,8 @@ do not stop.
 
 - **What counts as a game:** a client registered in GameMode (`gamemoderun`), or a process Steam launched
   (`SteamLaunch AppId=`). An open Steam or Sunshine does not. Either signal is enough, and without GameMode
-  the other goes on alone.
+  the other goes on alone. A GameMode that stops answering is not "no game": its last answer counts for
+  60 s more.
 - **The watcher** is `/srv/eclume/bin/game-hold.py`, run by the user service
   `~/.config/systemd/user/eclume-game-hold.service` of `holetz`. It needs lingering on (it is:
   `loginctl show-user holetz -p Linger`; the deploy warns when it is off and does not change it), Python
@@ -800,14 +806,16 @@ do not stop.
 - **By hand, on the host:**
 
   ```bash
-  /srv/eclume/bin/game-hold.py status    # what it sees, and until when it holds
+  /srv/eclume/bin/game-hold.py status    # what it sees, and until when it holds; exit 1 when it does no good
   /srv/eclume/bin/game-hold.py hold      # a game neither signal sees; until `release` or a reboot
   /srv/eclume/bin/game-hold.py release   # lets go now, without the 5 minutes
   journalctl --user -u eclume-game-hold -n 50
   ```
 
   A `release` with a game open ignores that game until it closes: it is also the way out of a Steam
-  process that got stuck. Without the watcher (stopped, or a fault of its own), hold with the same user
+  process that got stuck. Another game opened meanwhile holds again: Steam's are told apart by their
+  `AppId`, and GameMode's by the systemd scope of the program that started them, so two games of one
+  launcher other than Steam count as one. Without the watcher (stopped, or a fault of its own), hold with the same user
   of Redis; the key expires by itself, at most in the seconds given:
 
   ```bash
@@ -817,6 +825,16 @@ do not stop.
 - **The 5 minutes** are `ECLUME_GAME_HOLD_COOLDOWN_SECONDS`, for a drop-in of the service
   (`systemctl --user edit eclume-game-hold`); the deploy does not touch drop-ins.
 - **To turn it off:** `systemctl --user disable --now eclume-game-hold`. The next deploy turns it on again.
+  `watchdog.sh` says nothing of a watcher that is disabled, and alerts on one that is only stopped.
+- **Going back to a version from before the watcher:** run the `--rollback` with the new `deploy.sh`, from a
+  checkout of `main`. An older one knows nothing of the watcher and leaves it installed and running, without
+  its user in Redis. To remove it by hand, on the host:
+
+  ```bash
+  systemctl --user disable --now eclume-game-hold
+  rm ~/.config/systemd/user/eclume-game-hold.service /srv/eclume/bin/game-hold.py
+  systemctl --user daemon-reload
+  ```
 - **`watchdog.sh`** raises no alert for a held queue, nor for the 2 h after it. `gpu-e2e` of the gate knows
   nothing of the hold: it waits for free VRAM, as always, and fails if the game outlasts its wait.
 
@@ -837,7 +855,8 @@ date '+%T.%3N'; /srv/eclume/bin/game-hold.py hold
 ```
 
 The stage of each try is in the log: `back in the queue at <stage>` for a stop that reached a
-checkpoint, `did not stop within 15 s` for one that did not. Then, with a real game: `status` names its
+checkpoint, `did not stop within 15 s` for one that did not. `failed at <stage> during a game` is a job
+that broke before it was asked to stop, most likely for lack of memory. Then, with a real game: `status` names its
 signal within a few seconds, and the game loads without running out of memory. If it does run out, lower
 `STOP_WAIT_S` (`worker-gpu/src/eclume_worker/hold.py`).
 
