@@ -7,7 +7,16 @@
 # load. A second run only checks and prints "nothing to do".
 #
 # Usage: ssh <user>@<host> 'bash -s' < mobile/scripts/android-sdk.sh
+#        bash mobile/scripts/android-sdk.sh --build-only   only the tools, JDK, SDK and NDK the APK build
+#                                                          uses, at these versions (the CI `android` job)
 set -euo pipefail
+
+BUILD_ONLY=0
+case "${1:-}" in
+  "") ;;
+  --build-only) BUILD_ONLY=1 ;;
+  *) echo "Unknown flag: $1" >&2; exit 2 ;;
+esac
 
 SDK="${ANDROID_HOME:-$HOME/android-sdk}"
 JDK="$HOME/jdk-21"
@@ -31,9 +40,12 @@ PACKAGES=(
   "platforms;android-36"
   "build-tools;36.0.0"
   "ndk;28.2.13676358"
-  "emulator"
-  "system-images;android-35;google_apis;x86_64"
 )
+if (( BUILD_ONLY )); then
+  SIZE_GIB=4
+else
+  PACKAGES+=("emulator" "system-images;android-35;google_apis;x86_64")
+fi
 TARGETS=(aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)
 
 changed=0
@@ -93,6 +105,11 @@ if (( ${#missing[@]} )); then
   done
   echo "packages instalados: ${missing[*]}"
   changed=1
+fi
+
+if (( BUILD_ONLY )); then
+  echo "build tools, JDK, SDK and NDK ready in $SDK and $JDK"
+  exit 0
 fi
 
 RUSTUP="$HOME/.cargo/bin/rustup"
