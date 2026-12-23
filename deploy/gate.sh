@@ -24,7 +24,7 @@
 #   --context       the host's Docker context; else $ECLUME_DOCKER_CONTEXT; else `git config eclume.gateContext`
 #                   (set once per clone: git config eclume.gateContext <name>). Required, no default.
 # Variables: ECLUME_SSH (when the context is not ssh://); ECLUME_DISK_LIMIT and ECLUME_GPU_E2E_WAIT
-#            (minutes gpu-e2e waits for a free GPU; the deprecated ECLUME_GPU_E2E_ESPERA still works)
+#            (minutes gpu-e2e waits for a free GPU, 75 or, with --pillars, 20; also ECLUME_GPU_E2E_ESPERA, deprecated)
 #            go on to the host.
 # A pre-rename SHA (one with deploy/pilares.sh) carries the old host script: prove it from its own checkout.
 set -euo pipefail

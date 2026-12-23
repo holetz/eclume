@@ -130,6 +130,7 @@ def test_free_vram_below_the_minimum_counts_as_busy(tmp_path: Path) -> None:
     result = case.run()
     assert result.returncode == 75, result.stderr
     assert "VRAM" in result.stderr
+    assert "production worker-gpu" in result.stderr
     assert not case.started()
     assert not case.stopped_something()
 

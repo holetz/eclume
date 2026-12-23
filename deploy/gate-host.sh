@@ -38,7 +38,8 @@
 #            ECLUME_GATE_CACHE_GB (cache budget, 25), ECLUME_GATE_DIR (~/eclume-gate),
 #            ECLUME_GATE_SLOTS (gates at once, 2), ECLUME_GATE_JOBS (pillars at once per gate, 2),
 #            ECLUME_GATE_CPUS (CPUs per pillar container, 3), ECLUME_GATE_CI_WAIT (minutes for CI to end, 45),
-#            ECLUME_GATE_CI_INTERVAL (seconds between two questions, 30).
+#            ECLUME_GATE_CI_INTERVAL (seconds between two questions, 30), ECLUME_GPU_E2E_WAIT (minutes gpu-e2e
+#            waits for the GPU: 75, or 20 with --pillars).
 # Measured on 2026-10-01 (holetz/eclume#89), with every pillar here and production up: 16 to 21 minutes; memory peak of
 # ~2.6 GiB (windows and desktop, at link time), ~1.7 GiB in web-browser and < 1 GiB in the others;
 # ~15 GB of caches after two runs.
@@ -92,6 +93,9 @@ else
   PILLARS=("${EVERY[@]}")
   PUBLISH=1
 fi
+# The production worker may hold its model for an hour after a job, so the gate that publishes outlasts it; a
+# partial run, which someone is watching, gives up sooner.
+GPU_WAIT="${ECLUME_GPU_E2E_WAIT:-${ECLUME_GPU_E2E_ESPERA:-$(( PUBLISH ? 75 : 20 ))}}"
 SKIPPED=()
 SINCE=""
 REUSED_FROM=""
@@ -106,21 +110,26 @@ mkdir -p "$CACHE/registry" "$CACHE/home" "$CACHE/gradle" "$GATE_DIR/logs" "$PROO
 echo "Gate of $SHA · $(date -Is)"
 start=$SECONDS
 
-# Publishes the status through the host's gh, retrying until the commit exists on GitHub (the
-# pre-push hook fires the gate before the push finishes). Failing for 30 minutes, the result stays in the log.
+# Publishes the status once, through the host's gh.
+post() {
+  [[ "$PUBLISH" -eq 1 ]] || return 0
+  gh api "repos/$REPO/statuses/$SHA" -f state="$1" -f context="$CONTEXT" -f description="$2" --silent 2>/dev/null \
+    || return 1
+  echo "Published $CONTEXT = $1: $2"
+}
+
+# Retries until the commit exists on GitHub (the pre-push hook fires the gate before the push finishes).
+# Failing for 30 minutes, the result stays in the log.
 published=0
 publish() {
-  local state="$1" description="$2" deadline=$((SECONDS + 1800))
-  [[ "$PUBLISH" -eq 1 ]] || return 0
-  until gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context="$CONTEXT" \
-      -f description="$description" --silent 2>/dev/null; do
+  local deadline=$((SECONDS + 1800))
+  until post "$1" "$2"; do
     if (( SECONDS >= deadline )); then
-      echo "Could not publish $CONTEXT = $state in 30 minutes; the result stays in this log."
+      echo "Could not publish $CONTEXT = $1 in 30 minutes; the result stays in this log."
       return 0
     fi
     sleep 15
   done
-  echo "Published $CONTEXT = $state: $description"
 }
 
 compose() {
@@ -413,6 +422,31 @@ run_pillar() {
   echo "$code" > "$PARTS/$pillar.rc"
 }
 
+# What gpu-e2e.sh does, with the GPU held. One limit covers both waits: for the other gate to leave the GPU and
+# for production to free it.
+gpu_e2e() {
+  local limit=$((SECONDS + GPU_WAIT * 60))
+  if ! flock -n 8; then
+    echo "GPU busy (the other gate is using it); waiting (up to $GPU_WAIT min)…"
+    flock -w $((GPU_WAIT * 60)) 8 || { echo "gpu-e2e inconclusive: the other gate kept the GPU for $GPU_WAIT min."; return 75; }
+  fi
+  ECLUME_GPU_E2E_WAIT=$(((limit - SECONDS + 59) / 60)) ECLUME_GATE_IMAGE="$IMG" ECLUME_GATE_CACHE_HOME="$CACHE/home" \
+    bash deploy/gpu-e2e.sh 2>&1
+}
+
+# Passes its output on, and says in the status that it waits for the GPU and that it no longer does. Only once
+# each, without the retries of `publish`: they would hold the output, and the result comes right after.
+gpu_status() {
+  local line waited=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%s\n' "$line"
+    case "$waited $line" in
+      "0 GPU busy "*) waited=1; post pending "waiting for the GPU, up to $GPU_WAIT min · log $LOG" || true ;;
+      "1 ::group::compose up"*) waited=2; post pending "running gpu-e2e on the host · log $LOG" || true ;;
+    esac
+  done
+}
+
 GPU=0
 RUNNING=()
 for pillar in "${ON_HOST[@]}"; do
@@ -441,11 +475,8 @@ if [[ "$GPU" -eq 1 ]]; then
   t0=$SECONDS
   STARTED[$pillar]="$(date -u +%FT%TZ)"
   set +e
-  (
-    flock 8
-    ECLUME_GATE_IMAGE="$IMG" ECLUME_GATE_CACHE_HOME="$CACHE/home" bash deploy/gpu-e2e.sh
-  ) 8>"$GATE_DIR/.trava-gpu"
-  RESULT[$pillar]=$?
+  gpu_e2e 8>"$GATE_DIR/.trava-gpu" | gpu_status
+  RESULT[$pillar]=${PIPESTATUS[0]}
   set -e
   echo "=== pillar $pillar: exit ${RESULT[$pillar]} in $((SECONDS - t0))s ==="
 fi

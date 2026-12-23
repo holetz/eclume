@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -33,6 +34,7 @@ BASE_TREE, TREE = "1" * 40, "2" * 40
 DOCKER = r"""#!/bin/bash
 [[ "$1" != compose ]] || echo "$*" >> "$STATE/compose"
 [[ "$1" == run ]] || exit 0
+[[ "$*" != *" eclume-gpu-test-pytest "* ]] || { echo "gpu-e2e newer alone" >> "$STATE/runs"; exit 0; }
 pillar="${@: -1}"
 for arg in "$@"; do
   case "$arg" in *:/src) src="${arg%:/src}" ;; *:/target) target="${arg%:/target}" ;; esac
@@ -77,6 +79,12 @@ case "$path" in
   "commits?sha="*) cat "$STATE/history" ;;
   compare/*) cat "$STATE/diff/${path#compare/}" 2>/dev/null || exit 1 ;;
 esac
+"""
+
+
+# The free VRAM: one answer per question, from the lines of vram.
+NVIDIA_SMI = r"""#!/bin/bash
+head -n 1 "$STATE/vram"; sed -i 1d "$STATE/vram"
 """
 
 
@@ -196,7 +204,7 @@ def _new_host(root: Path) -> Host:
         (root / "state" / folder).mkdir(parents=True)
     for folder in ("bin", "home/eclume-gate"):
         (root / folder).mkdir(parents=True)
-    for name, text in (("docker", DOCKER), ("gh", GH)):
+    for name, text in (("docker", DOCKER), ("gh", GH), ("nvidia-smi", NVIDIA_SMI)):
         (root / "bin" / name).write_text(text, encoding="utf-8")
         (root / "bin" / name).chmod(0o755)
     return _host(root)
@@ -649,3 +657,88 @@ def test_a_commit_main_left_behind_while_waiting_is_abandoned(pushed: Host) -> N
     pushed.end(pushed.start(HEAD, "--all", "--supersedable"))
     assert (pushed.state / "published").read_text(encoding="utf-8").endswith("error superseded by ccccccc\n")
     assert len(pushed.runs()) == len(ON_HOST)
+
+
+# --- the wait for the GPU -------------------------------------------------------------------------------
+
+
+def _with_gpu(host: Host, vram: str, **env: str) -> Host:
+    """HEAD extracted with the real `gpu-e2e.sh`, over a GPU with these MiB free, one line per question."""
+    host.extract(HEAD)
+    for name in ("gpu-e2e.sh", "gpu-lib.sh"):
+        shutil.copy(DEPLOY / name, host.gate_dir / f"src-{HEAD}-1" / "deploy" / name)
+    host.answer("vram", vram)
+    return Host(host.root, host.env | {"ECLUME_GPU_E2E_INTERVAL": "0"} | env)
+
+
+def _statuses(host: Host) -> list[str]:
+    """Every status published, without time and log."""
+    published = host.state / "published"
+    return [line.split(" · ")[0].removesuffix("…") for line in published.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_published_gate_waits_for_the_gpu_and_says_so(pushed: Host) -> None:
+    """Production keeps its model for up to an hour after a job: the wait outlasts it, and the log gives the reason."""
+    pushed.ci(HEAD)
+    host = _with_gpu(pushed, "2000\n2000\n6000\n")
+    output = host.end(host.start(HEAD, "--all"))
+    assert _statuses(host) == [
+        "pending running 2 pillars on the host",
+        "pending waiting for the GPU, up to 75 min",
+        "pending running gpu-e2e on the host",
+        "success 12 pillars green",
+    ]
+    log = (host.gate_dir / "logs" / f"{HEAD}.log").read_text(encoding="utf-8")
+    assert "free VRAM 2000 MiB, below the minimum of 4096 MiB" in log, output
+    assert "production worker" in log
+
+
+def test_a_free_gpu_changes_no_status(pushed: Host) -> None:
+    """Without a wait there is nothing to say."""
+    pushed.ci(HEAD)
+    host = _with_gpu(pushed, "6000\n")
+    host.end(host.start(HEAD, "--all"))
+    assert _statuses(host) == ["pending running 2 pillars on the host", "success 12 pillars green"]
+
+
+def test_a_partial_run_waits_less_and_publishes_nothing(pushed: Host) -> None:
+    """Someone is watching it."""
+    host = _with_gpu(pushed, "2000\n6000\n")
+    gate_run = host.start(HEAD, "--pillars", "gpu-e2e")
+    assert "waiting (up to 20 min)" in host.end(gate_run)
+    assert gate_run.returncode == 0
+    assert not (host.state / "published").exists()
+
+
+def test_the_wait_asked_for_wins(pushed: Host) -> None:
+    """`ECLUME_GPU_E2E_WAIT` holds for both kinds of run; past it the GPU is no proof."""
+    pushed.ci(HEAD)
+    host = _with_gpu(pushed, "2000\n", ECLUME_GPU_E2E_WAIT="0")
+    host.end(host.start(HEAD, "--all"))
+    assert _statuses(host)[-1] == "error no proof: gpu-e2e (inconclusive: GPU busy)"
+    assert "gpu-e2e" not in [run[0] for run in host.runs()]
+
+
+def test_the_gpu_of_another_gate_is_the_same_wait(pushed: Host) -> None:
+    """The limit covers the turn of the other gate too, and the status says it from the start."""
+    pushed.ci(HEAD)
+    lock = pushed.gate_dir / ".trava-gpu"
+    with lock.open("w", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        host = _with_gpu(pushed, "6000\n", ECLUME_GPU_E2E_WAIT="0")
+        host.end(host.start(HEAD, "--all"))
+        assert _statuses(host)[-1] == "error no proof: gpu-e2e (inconclusive: GPU busy)"
+        assert "gpu-e2e" not in [run[0] for run in host.runs()]
+        (host.state / "published").unlink()
+        host = _with_gpu(pushed, "6000\n")
+        waiting = host.start(HEAD, "--all")
+        while not (host.state / "published").exists() or "waiting" not in _statuses(host)[-1]:
+            assert waiting.poll() is None
+            time.sleep(0.05)
+        assert "gpu-e2e" not in [run[0] for run in host.runs()]
+    host.end(waiting)
+    assert _statuses(host)[1:] == [
+        "pending waiting for the GPU, up to 75 min",
+        "pending running gpu-e2e on the host",
+        "success 12 pillars green",
+    ]
