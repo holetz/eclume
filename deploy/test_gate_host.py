@@ -41,8 +41,10 @@ for arg in "$@"; do
 done
 age=older; [[ "$src/desktop/src/lib.rs" -nt "$target/last-build" ]] && age=newer
 alone=alone; mkdir "$target/busy" 2>/dev/null || alone=shared
+echo "$pillar starts" >> "$STATE/order"
 sleep "$(cat "$STATE/seconds-$pillar" 2>/dev/null || echo 0)"
 rmdir "$target/busy" 2>/dev/null
+echo "$pillar ends" >> "$STATE/order"
 echo "$pillar $age $alone" >> "$STATE/runs"
 echo "$*" > "$STATE/args/$pillar"
 exit "$(cat "$STATE/rc/$pillar" 2>/dev/null || echo 0)"
@@ -266,6 +268,39 @@ def test_pruning_leaves_the_target_folder_another_gate_builds_in(host: Host) -> 
     over_budget.extract("c" * 40)
     over_budget.end(over_budget.start("c" * 40, "--pillars", "docs"))
     assert not (cache / "target-desktop").exists()
+
+
+# --- the speed bound of web-browser ---------------------------------------------------------------------
+
+
+def _order(host: Host) -> list[str]:
+    """`<pillar> starts` and `<pillar> ends`, as they happened."""
+    return (host.state / "order").read_text(encoding="utf-8").splitlines()
+
+
+def test_web_browser_starts_last_and_never_beside_python(host: Host) -> None:
+    """It measures a time bound, and `python` keeps three processes busy; the other pillars do not wait for it."""
+    host.answer("seconds-python", "1")
+    host.gate("a" * 40, "--pillars", "python,web-browser,docs,contracts")
+    order = _order(host)
+    assert order.index("python ends") < order.index("web-browser starts")
+    assert order.index("contracts ends") < order.index("python ends")
+
+
+def test_web_browser_and_the_python_of_another_gate_take_turns(host: Host) -> None:
+    """Two gates share the CPUs of the host."""
+    host.answer("seconds-python", "1.5")
+    shas = {"python": "a" * 40, "web-browser": "b" * 40}
+    for sha in shas.values():
+        host.extract(sha)
+    first = host.start(shas["python"], "--pillars", "python")
+    while not (host.state / "order").exists():
+        assert first.poll() is None
+        time.sleep(0.05)
+    second = host.start(shas["web-browser"], "--pillars", "web-browser")
+    outputs = [host.end(first), host.end(second)]
+    assert [first.returncode, second.returncode] == [0, 0], outputs
+    assert _order(host) == ["python starts", "python ends", "web-browser starts", "web-browser ends"]
 
 
 # --- the Claude credential ------------------------------------------------------------------------------

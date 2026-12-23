@@ -388,6 +388,12 @@ run_pillar() {
     desktop|mobile|windows|android)
       exec 7>"$GATE_DIR/.trava-target-$pillar"
       flock -n 7 || { echo "Waiting for the other gate to leave target-$pillar…"; flock 7; } ;;
+    # web-browser measures a time bound, and pytest keeps $CPUS processes busy: never at the same time, in
+    # this gate or in the other. Two pythons do not disturb each other.
+    python|web-browser)
+      exec 7>"$GATE_DIR/.trava-speed"
+      local turn=-x; [[ "$pillar" == web-browser ]] || turn=-s
+      flock -n "$turn" 7 || { echo "Waiting for python and web-browser to take turns…"; flock "$turn" 7; } ;;
   esac
   # After the lock: the pruning of another gate may have just deleted it, and docker would create it as root.
   mkdir -p "$CACHE/target-$pillar"
@@ -449,6 +455,8 @@ gpu_status() {
 
 GPU=0
 RUNNING=()
+# web-browser starts last: waiting for python, it would hold one of the $JOBS places.
+mapfile -t ON_HOST < <(printf '%s\n' "${ON_HOST[@]}" | awk '$0 == "web-browser" { last = $0; next } { print } END { if (last) print last }')
 for pillar in "${ON_HOST[@]}"; do
   if [[ "$pillar" == gpu-e2e ]]; then GPU=1; continue; fi
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n || true; done
