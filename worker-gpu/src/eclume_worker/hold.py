@@ -84,8 +84,9 @@ class Hold:
         """Read the lease; a Redis that does not answer keeps the last state."""
         try:
             self.active = bool(await self.redis.exists(HOLD_KEY))
-        except Exception:
-            logger.exception("the lease of the GPU hold could not be read")
+        except Exception as exc:  # noqa: BLE001 — whatever Redis fails of, the last state stands
+            # Only its type: a job that is failing looks here too, and a traceback would take its message along.
+            logger.error("the lease of the GPU hold could not be read: %s", type(exc).__name__)  # noqa: TRY400
         return self.active
 
     async def recover(self) -> None:

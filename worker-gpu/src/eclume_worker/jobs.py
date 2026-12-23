@@ -522,7 +522,8 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
                 if await _returned(redis, job, cancel):
                     stage = reporter.stage or "the start"
                     logger.info("recording %s: back in the queue at %s, for a game", recording_id, stage)
-                    raise Retry from exc
+                    # Without its cause, which whatever fails from here on would take to the log, message included.
+                    raise Retry from None
                 stopped = True
             if stopped:
                 return await _cancelled(redis, reporter)
@@ -587,8 +588,10 @@ async def _returned(redis: Any, job: RunningJob, cancel: str) -> bool:  # noqa: 
                 await redis.srem(RETURNING_KEY, job.job_id)
                 return False
             await give_back(redis, job.job_id, job.recording_id, job.revision)
-        except (RedisError, OSError):
-            logger.exception("recording %s: the job could not go back to the queue; trying again", job.recording_id)
+        except (RedisError, OSError) as exc:
+            # Only its type: a traceback would take along the exception the job is failing of, and its message.
+            kind = type(exc).__name__
+            logger.error("recording %s: not back in the queue, trying again: %s", job.recording_id, kind)  # noqa: TRY400
             await asyncio.sleep(RETURN_RETRY_S)
         else:
             return True

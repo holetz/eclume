@@ -755,6 +755,45 @@ def test_a_failure_that_goes_back_to_the_queue_says_what_it_was_and_not_what_was
     assert failure.exc_info is None
 
 
+@pytest.mark.parametrize("call", ["the look at the hold", "the return to the queue", "the note of the running job"])
+def test_a_redis_that_fails_while_the_job_is_failing_does_not_bring_its_message_to_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, call: str
+):
+    """An error logged while another one is handled takes that one along, message included."""
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = hold = Hold(ctx["redis"])
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
+    monkeypatch.setattr(jobs, "RETURN_RETRY_S", 0)
+    failures = [RedisConnectionError("redis is restarting")]
+    exists, hdel = ctx["redis"].exists, ctx["redis"].hdel
+
+    async def give_back(*_args: Any) -> None:
+        if call == "the return to the queue" and failures:
+            raise failures.pop()
+
+    async def failing_exists(key: str) -> int:
+        # The one before the job began went well; the hold loop had seen the game since.
+        if call == "the look at the hold" and HOLD_KEY in ctx["redis"].keys and key == HOLD_KEY and failures:
+            hold.active = True
+            raise failures.pop()
+        return await exists(key)
+
+    async def failing_hdel(key: str, field: str) -> int:
+        if call == "the note of the running job" and failures:
+            raise failures.pop()
+        return await hdel(key, field)
+
+    monkeypatch.setattr(jobs, "give_back", give_back)
+    ctx["redis"].exists, ctx["redis"].hdel = failing_exists, failing_hdel
+    with caplog.at_level("INFO"), pytest.raises(Retry):
+        run_job(ctx)
+    assert failures == []
+    assert "ConnectionError" in caplog.text
+    assert GameThenOom.SAID not in caplog.text
+
+
 @pytest.mark.parametrize("loop", ["its own cause", "two that cause each other"])
 def test_a_failure_whose_causes_go_round_is_told_once(loop: str, caplog: pytest.LogCaptureFixture):
     """Followed to the end, it would hang the worker and fill its memory."""
