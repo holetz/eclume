@@ -336,11 +336,14 @@ publish pending "running ${#ON_HOST[@]} pillars on the host · log $LOG"
 pct="$(df --output=pcent / | tail -n 1 | tr -dc 0-9)"
 echo "Host disk: ${pct}% (limit ${DISK_LIMIT}%) · memory ceiling per pillar: $MEMORY"
 (( pct < DISK_LIMIT )) || { echo "Host disk at ${pct}%: gate refused."; exit 3; }
-# Cache budget: above it, the cargo target/ folders (most of it) start from scratch.
+# Cache budget: above it, the cargo target/ folders (most of it) start from scratch, except one the other
+# gate is building in.
 cache_gb="$(du -s --block-size=1G "$CACHE" | cut -f1)"
 if (( cache_gb > CACHE_GB )); then
   echo "Caches at ${cache_gb} GB, above ${CACHE_GB} GB: deleting the cargo target/ folders."
-  rm -rf "$CACHE"/target-*
+  for target in "$CACHE"/target-*; do
+    ( flock -n 7 && rm -rf "$target" ) 7>"$GATE_DIR/.trava-${target##*/}" || echo "Kept ${target##*/}, in use."
+  done
 fi
 
 # --- images: the release base images, if missing, and the gate's (layers cached) -----------------
@@ -369,7 +372,6 @@ run_pillar() {
   set +e
   date -u +%FT%TZ > "$PARTS/$pillar.at"
   echo "=== pillar $pillar · $(date -Is) ==="
-  mkdir -p "$CACHE/target-$pillar"
   # cargo takes a source for built when it is older than the artifacts in target/, which the slots
   # share: the other gate must not build there during this pillar, and the copy is dated after its
   # last build, not at the extraction, which came before the wait for a slot.
@@ -378,6 +380,8 @@ run_pillar() {
       exec 7>"$GATE_DIR/.trava-target-$pillar"
       flock -n 7 || { echo "Waiting for the other gate to leave target-$pillar…"; flock 7; } ;;
   esac
+  # After the lock: the pruning of another gate may have just deleted it, and docker would create it as root.
+  mkdir -p "$CACHE/target-$pillar"
   rm -rf "$tree" && cp -a --no-preserve=timestamps "$SRC" "$tree"
   # The mock only for the pillars that have it in CI: with ECLUME_MOCK_URL, the eclume-sync test in
   # desktop would stop skipping, and some fixture URLs (127.0.0.1:4010) do not reach the mock.

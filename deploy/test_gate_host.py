@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,7 +39,7 @@ for arg in "$@"; do
 done
 age=older; [[ "$src/desktop/src/lib.rs" -nt "$target/last-build" ]] && age=newer
 alone=alone; mkdir "$target/busy" 2>/dev/null || alone=shared
-sleep "$(cat "$STATE/pillar-seconds" 2>/dev/null || echo 0)"
+sleep "$(cat "$STATE/seconds-$pillar" 2>/dev/null || echo 0)"
 rmdir "$target/busy" 2>/dev/null
 echo "$pillar $age $alone" >> "$STATE/runs"
 echo "$*" > "$STATE/args/$pillar"
@@ -225,7 +226,7 @@ def test_cargo_pillars_get_sources_newer_than_the_last_build(host: Host) -> None
 
 def test_two_gates_take_turns_on_a_cargo_target_folder(host: Host) -> None:
     """A build of the other gate between two cargo commands would date artifacts after this tree."""
-    (host.state / "pillar-seconds").write_text("0.7", encoding="utf-8")
+    host.answer("seconds-desktop", "0.7")
     shas = ["a" * 40, "b" * 40]
     for sha in shas:
         host.extract(sha)
@@ -233,6 +234,29 @@ def test_two_gates_take_turns_on_a_cargo_target_folder(host: Host) -> None:
     outputs = [host.end(gate) for gate in gates]
     assert [gate.returncode for gate in gates] == [0, 0], outputs
     assert [run[2] for run in host.runs()] == ["alone", "alone"]
+
+
+def test_pruning_leaves_the_target_folder_another_gate_builds_in(host: Host) -> None:
+    """Over the cache budget the cargo folders start from scratch, except one in use: cargo would lose its files."""
+    over_budget = Host(host.root, host.env | {"ECLUME_GATE_CACHE_GB": "-1"})
+    host.answer("seconds-desktop", "3")
+    host.extract("a" * 40)
+    building = host.start("a" * 40, "--pillars", "desktop")
+    cache = host.gate_dir / "cache"
+    while not (cache / "target-desktop" / "busy").exists():
+        assert building.poll() is None
+        time.sleep(0.05)
+    (cache / "target-mobile").mkdir()
+    over_budget.extract("b" * 40)
+    pruning = over_budget.start("b" * 40, "--pillars", "docs")
+    over_budget.end(pruning)
+    assert (cache / "target-desktop" / "busy").exists()
+    assert not (cache / "target-mobile").exists()
+    host.end(building)
+    assert [building.returncode, pruning.returncode] == [0, 0]
+    over_budget.extract("c" * 40)
+    over_budget.end(over_budget.start("c" * 40, "--pillars", "docs"))
+    assert not (cache / "target-desktop").exists()
 
 
 # --- the Claude credential ------------------------------------------------------------------------------
