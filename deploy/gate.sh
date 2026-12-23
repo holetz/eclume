@@ -7,9 +7,11 @@
 # Usage: bash deploy/gate.sh [<ref>] [--pillars a,b | --all] [--background] [--supersedable] [--plan] [--context NAME]
 #        bash deploy/gate.sh --status [<ref>]
 #   <ref>           the commit proved (default: HEAD); the full gate needs the commit on GitHub.
-#   --pillars       only these pillars (comma-separated), without publishing a status; no GitHub commit needed.
-#   --all           publishes the status running every pillar; without it, the host runs only the pillars
-#                   the diff since the last green SHA requires (deploy/gate.py) and the status names the skipped.
+#   --pillars       only these pillars (comma-separated), without publishing a status, so it never counts as a proof
+#                   for another commit; no GitHub commit needed.
+#   --all           publishes the status running every pillar; without it, the host reuses the proof of a
+#                   commit with the same tree, if it has one, or runs only the pillars the diff since the
+#                   last green SHA requires (deploy/gate.py), and the status names the reused or the skipped.
 #   --background    lets the run go on the host and returns in seconds (the pre-push hook uses this mode,
 #                   with the push still in flight); an unreachable host becomes a warning.
 #   --supersedable  the host abandons the SHA if `main` has already moved past it (publishes `error`
@@ -51,7 +53,7 @@ while [[ $# -gt 0 ]]; do
     --context)
       [[ $# -ge 2 && -n "$2" ]] || { echo "--context needs the name of a Docker context." >&2; exit 2; }
       CONTEXT="$2"; shift 2 ;;
-    --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
     -*) echo "Unknown flag: $1 (see --help)" >&2; exit 2 ;;
     *) REF="$1"; shift ;;
   esac

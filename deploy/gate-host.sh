@@ -10,18 +10,22 @@
 # deploy/gate.py, the same as the CI filters); the others are skipped and the status names them.
 # With no green SHA to find (first run, rewritten history), it runs them all.
 #
+# A published green leaves a proof record, proofs/<tree>.json: on which commit and when each pillar ran.
+# The gate of another commit with that same tree publishes `success` from it, without running, while
+# every commit the record names is still green; `audit` runs again if its proof is of another UTC day.
+#
 # A gate the pre-push hook fires (`--supersedable`) exits without running when `main` has already
 # moved past the SHA (publishes `eclume/gate` = error "superseded by <sha>"; the deploy uses the tip);
 # a gate requested by hand for a SHA is never abandoned.
 # The gpu-e2e pillar (gate only) runs on the host, outside the container, through deploy/gpu-e2e.sh.
 # Every gate container carries `--cpu-shares 256`: production shares the host with the gate and wins the CPU.
-# Each run prunes logs older than 30 days, build images of old Rust versions and abandoned
+# Each run prunes logs and proof records older than 30 days, build images of old Rust versions and abandoned
 # `src-*` trees.
 #
 # Usage: bash <tree>/deploy/gate-host.sh --sha <sha> [--pillars a,b] [--all] [--supersedable]
 #   --pillars       runs only these pillars and publishes no status (partial run).
 #   --supersedable  abandons the SHA if `main` has moved past it (pre-push uses it; a manual request does not).
-#   --all           publishes the status running every pillar, without looking at the diff.
+#   --all           publishes the status running every pillar, without looking at the diff or at a proof.
 # Variables: ECLUME_DISK_LIMIT (90), ECLUME_GATE_MEMORY (ceiling per container, 4g),
 #            ECLUME_GATE_CACHE_GB (cache budget, 25), ECLUME_GATE_DIR (~/eclume-gate),
 #            ECLUME_GATE_SLOTS (gates at once, 2), ECLUME_GATE_JOBS (pillars at once per gate, 2),
@@ -76,10 +80,12 @@ else
 fi
 SKIPPED=()
 SINCE=""
+REUSED_FROM=""
 
 CACHE="$GATE_DIR/cache"
+PROOFS="$GATE_DIR/proofs"
 LOG="$GATE_DIR/logs/$SHA.log"
-mkdir -p "$CACHE/registry" "$CACHE/home" "$CACHE/gradle" "$GATE_DIR/logs"
+mkdir -p "$CACHE/registry" "$CACHE/home" "$CACHE/gradle" "$GATE_DIR/logs" "$PROOFS"
 
 # Up to $SLOTS gates run at once, each holding one slot lock; the next one waits for a free slot.
 # The slot names the compose project and offsets its ports, so concurrent gates never share services.
@@ -168,8 +174,37 @@ last_green() {
   done < <(gh api "repos/$REPO/commits?sha=$1&per_page=30" --jq '.[].sha' 2>/dev/null)
 }
 
+# The git tree of a commit; empty when GitHub does not say (gh prints the error body on stdout).
+tree_of() {
+  local tree
+  tree="$(gh api "repos/$REPO/git/commits/$1" --jq .tree.sha 2>/dev/null || true)"
+  [[ ! "$tree" =~ ^[0-9a-f]{40}$ ]] || echo "$tree"
+}
+
+# Takes the proof of this SHA's tree from another commit's gate: what is left to run goes to PILLARS and
+# the rest to SKIPPED. Fails, saying why, when the record proves nothing: then the gate runs.
+reuse_proof() {
+  local record="$PROOFS/$TREE.json" answer line p
+  [[ -n "$TREE" && -s "$record" ]] || { echo "No proof of the tree ${TREE:-GitHub did not tell}."; return 1; }
+  answer="$(python3 deploy/gate.py proof --tree "$TREE" --sha "$SHA" --day "$(date -u +%F)" < "$record")" \
+    || { echo "Proof of the tree $TREE not used: $answer."; return 1; }
+  mapfile -t line <<< "$answer"
+  for p in "${line[@]:2}"; do
+    gh api "repos/$REPO/commits/$p/status" 2>/dev/null | python3 deploy/gate.py decide >/dev/null \
+      || { echo "Proof of the tree $TREE not used: $CONTEXT is no longer success on $p."; return 1; }
+  done
+  REUSED_FROM="${line[0]}"
+  IFS=, read -r -a PILLARS <<< "${line[1]}"
+  for p in "${EVERY[@]}"; do
+    [[ " ${PILLARS[*]} " == *" $p "* ]] || SKIPPED+=("$p")
+  done
+  echo "Same tree as $REUSED_FROM ($TREE): reused ${SKIPPED[*]}; runs again ${PILLARS[*]:-none}. Where each one ran:"
+  cat "$record"
+}
+
 # The pillars the diff from the last green SHA to the SHA requires, decided after the lock (the
 # previous run may have just published a newer green). Any failure to know the diff runs them all.
+TREE=""
 if [[ "$PUBLISH" -eq 1 && "$FORCE_ALL" -eq 0 ]]; then
   # The hook fires the gate before the push reaches GitHub: without the commit there, the history
   # would not find the green and would run them all.
@@ -177,8 +212,10 @@ if [[ "$PUBLISH" -eq 1 && "$FORCE_ALL" -eq 0 ]]; then
     gh api "repos/$REPO/commits/$SHA" --silent 2>/dev/null && break
     sleep 15
   done
-  green="$(last_green "$SHA" || true)"
-  if [[ -z "$green" ]]; then
+  TREE="$(tree_of "$SHA")"
+  if reuse_proof; then
+    :
+  elif green="$(last_green "$SHA" || true)"; [[ -z "$green" ]]; then
     echo "No green SHA in the history of $SHA: running every pillar."
   elif files="$(gh api "repos/$REPO/compare/$green...$SHA" --paginate \
       --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null)" \
@@ -188,6 +225,9 @@ if [[ "$PUBLISH" -eq 1 && "$FORCE_ALL" -eq 0 ]]; then
     # GitHub's compare lists at most 300 files: from there on the diff may be truncated.
     if (( $(printf '%s\n' "$files" | grep -c .) >= 300 )); then
       echo "Diff from $green to $SHA too large to list: running every pillar."
+    elif [[ -z "$files" ]]; then
+      # The same tree as the green one: only its proof record, refused above, could stand for a run.
+      echo "No change since the green $green, and no proof of its tree: running every pillar."
     else
       PILLARS=("${required[@]}")
       SINCE="$green"
@@ -206,6 +246,7 @@ publish pending "running ${#PILLARS[@]} pillars · log $LOG"
 
 # --- pruning: what the gate leaves behind -------------------------------------------------------
 find "$GATE_DIR/logs" -name '*.log' -mtime +30 -delete 2>/dev/null || true
+find "$PROOFS" -name '*.json' -mtime +30 -delete 2>/dev/null || true
 find "$GATE_DIR" -maxdepth 1 -name 'src-*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
 # Build images of old Rust versions (not the current one); docker refuses to remove the ones in use.
 docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
@@ -222,7 +263,7 @@ if (( cache_gb > CACHE_GB )); then
   rm -rf "$CACHE"/target-*
 fi
 
-declare -A RESULT=()
+declare -A RESULT=() STARTED=()
 start=$SECONDS
 if (( ${#PILLARS[@]} > 0 )); then
 # --- images: the release base images, if missing, and the gate's (layers cached) -----------------
@@ -244,6 +285,7 @@ rm -rf "$PARTS" && mkdir -p "$PARTS"
 run_pillar() {
   local pillar="$1" tree="$SRC.p-$1" t0=$SECONDS
   set +e
+  date -u +%FT%TZ > "$PARTS/$pillar.at"
   echo "=== pillar $pillar · $(date -Is) ==="
   mkdir -p "$CACHE/target-$pillar"
   # cargo takes a source for built when it is older than the artifacts in target/, which the slots
@@ -288,17 +330,21 @@ run_pillar() {
 }
 
 GPU=0
+RUNNING=()
 for pillar in "${PILLARS[@]}"; do
   if [[ "$pillar" == gpu-e2e ]]; then GPU=1; continue; fi
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n || true; done
   echo "=== pillar $pillar started · $(date -Is) ==="
   run_pillar "$pillar" > "$PARTS/$pillar.log" 2>&1 &
+  RUNNING+=("$!")
 done
-wait || true
+# By PID: in bash 5.2 a bare `wait` also waits for the log's `tee`, which only ends with this script.
+wait "${RUNNING[@]}" || true
 for pillar in "${PILLARS[@]}"; do
   [[ "$pillar" != gpu-e2e ]] || continue
   cat "$PARTS/$pillar.log"
   RESULT[$pillar]="$(cat "$PARTS/$pillar.rc" 2>/dev/null || echo 1)"
+  STARTED[$pillar]="$(cat "$PARTS/$pillar.at" 2>/dev/null || true)"
 done
 rm -rf "$PARTS"
 
@@ -309,6 +355,7 @@ if [[ "$GPU" -eq 1 ]]; then
   pillar=gpu-e2e
   echo "=== pillar $pillar · $(date -Is) ==="
   t0=$SECONDS
+  STARTED[$pillar]="$(date -u +%FT%TZ)"
   set +e
   (
     flock 8
@@ -340,7 +387,28 @@ if [[ "$PUBLISH" -eq 0 ]]; then
   exit 0
 fi
 mapfile -t out < <(printf '%s' "$results" | python3 deploy/gate.py describe --duration "$((SECONDS - start))" --log "$LOG" \
-  --skipped "$(IFS=,; echo "${SKIPPED[*]:-}")" --since "$SINCE")
+  --skipped "$(IFS=,; echo "${SKIPPED[*]:-}")" --since "$SINCE" --reused-from "$REUSED_FROM")
 publish "${out[0]}" "${out[1]}"
 published=1
+
+# --- proof record of the tree --------------------------------------------------------------------
+# A green says where each pillar ran: the ones left out come from the record of the tree the run was
+# reduced from, and without one nothing is written. A failure takes the proof of the tree back; an error
+# (a busy GPU, no disk) says nothing about it.
+[[ -n "$TREE" ]] || TREE="$(tree_of "$SHA")"
+if [[ -n "$TREE" && "${out[0]}" == failure ]]; then
+  rm -f "$PROOFS/$TREE.json"
+elif [[ -n "$TREE" && "${out[0]}" == success && ( -z "$REUSED_FROM" || ${#PILLARS[@]} -gt 0 ) ]]; then
+  base=""
+  [[ -z "$REUSED_FROM" ]] || base="$TREE"
+  [[ -z "$SINCE" ]] || base="$(tree_of "$SINCE")"
+  if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]}"; done \
+      | python3 deploy/gate.py record --tree "$TREE" --sha "$SHA" --base "$PROOFS/$base.json" > "$PROOFS/.new-$SLOT"; then
+    mv "$PROOFS/.new-$SLOT" "$PROOFS/$TREE.json"
+    echo "Proof of the tree $TREE recorded."
+  else
+    rm -f "$PROOFS/.new-$SLOT"
+    echo "No proof record for the tree $TREE: its base has none."
+  fi
+fi
 [[ "${out[0]}" == success ]]
