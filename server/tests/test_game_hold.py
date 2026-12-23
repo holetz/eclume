@@ -6,12 +6,14 @@ The lease is the one the host's watcher writes (`deploy/game-hold.py`).
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import redis as redis_sync
 from arq.constants import in_progress_key_prefix, job_key_prefix
 
+from eclume_server import dictation
 from eclume_server.queue import GPU_HEALTH_KEY, GPU_HOLD_KEY, GPU_QUEUE
 from eclume_server.queue_status import PACE_KEY
 from eclume_server_testing.api import audio_bytes, upload_file
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
+
+    type Install = Callable[..., Worker]
 
 SINCE = "2026-12-23T20:10:00Z"
 UNTIL = "2026-12-23T22:35:00Z"
@@ -101,3 +105,100 @@ def test_the_health_screen_shows_the_hold_and_no_fault(admin: Api, keys: redis_s
     assert health["hold"] == {"since": SINCE, "resumes_at": None, "source": "manual"}
     [worker] = [service for service in health["services"] if service["name"] == "gpu_worker"]
     assert worker["status"] == "healthy"
+
+
+@dataclass
+class Worker:
+    """What the GPU worker answers over pub/sub; `open_game` is what happens while the clip is with it."""
+
+    outcome: dict[str, Any] | Exception
+    open_game: Callable[[], None] = lambda: None
+    clips: int = 0
+    warm_ups: int = 0
+
+    async def call(self, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        """Take a clip."""
+        self.clips += 1
+        self.open_game()
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+    async def notify(self, *_args: object) -> bool:
+        """Take a warm-up."""
+        self.warm_ups += 1
+        return True
+
+
+@pytest.fixture
+def worker(monkeypatch: pytest.MonkeyPatch) -> Install:
+    def install(outcome: dict[str, Any] | Exception, open_game: Callable[[], None] = lambda: None) -> Worker:
+        found = Worker(outcome, open_game)
+        monkeypatch.setattr(dictation.rpc, "call", found.call)
+        monkeypatch.setattr(dictation.rpc, "notify", found.notify)
+        return found
+
+    return install
+
+
+SAID = {"ok": True, "text": "oi", "language": "pt", "duration_ms": 900}
+
+
+def _dictate(api: Api) -> tuple[int, str | None]:
+    answer = api.post(
+        "/api/v1/dictation/transcriptions", content=b"OggS" + b"\x01" * 500, headers={"content-type": "audio/wav"}
+    )
+    return answer.status_code, answer.json().get("code")
+
+
+def test_a_dictation_during_a_game_is_refused_without_asking_the_worker(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], keys: redis_sync.Redis, worker: Install
+):
+    api, gpu = as_user(make_user()), worker(SAID)
+    keys.hset(GPU_HEALTH_KEY, mapping={"updated_at": SINCE, "busy": "0", "engine": "whisperx-local"})
+    play(keys)
+    assert _dictate(api) == (503, "host_in_use")
+    assert api.post("/api/v1/dictation/warm-up").json() == {"model": "on_hold"}
+    assert (gpu.clips, gpu.warm_ups) == (0, 0)
+
+    # The game over, the refused warm-up was not counted as one that no dictation followed.
+    keys.delete(GPU_HOLD_KEY)
+    assert api.post("/api/v1/dictation/warm-up").json() == {"model": "loading"}
+    assert _dictate(api) == (200, None)
+    assert (gpu.clips, gpu.warm_ups) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        dictation.rpc.NoListenerError("gone"),
+        dictation.rpc.ReplyTimeoutError("died with the clip"),
+        {"ok": False, "error_code": "host_in_use"},
+        {"ok": False, "error_code": "out_of_memory"},
+    ],
+    ids=lambda outcome: outcome["error_code"] if isinstance(outcome, dict) else type(outcome).__name__,
+)
+def test_a_game_that_opens_during_a_dictation_is_what_it_failed_for(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    keys: redis_sync.Redis,
+    worker: Install,
+    outcome: dict[str, Any] | Exception,
+):
+    worker(outcome, lambda: play(keys))
+    assert _dictate(as_user(make_user())) == (503, "host_in_use")
+
+
+def test_the_refusal_of_the_worker_counts_when_the_lease_already_ended(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], keys: redis_sync.Redis, worker: Install
+):
+    worker({"ok": False, "error_code": "host_in_use"})
+    assert not keys.exists(GPU_HOLD_KEY)
+    assert _dictate(as_user(make_user())) == (503, "host_in_use")
+
+
+def test_a_clip_that_does_not_open_says_so_during_a_game_too(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], keys: redis_sync.Redis, worker: Install
+):
+    worker({"ok": False, "error_code": "audio_decode_failed"}, lambda: play(keys))
+    assert _dictate(as_user(make_user())) == (415, "unsupported_media_type")
