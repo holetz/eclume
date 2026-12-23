@@ -142,11 +142,13 @@ const OUTSIDE: Record<Locale, string[]> = {
     'subpastas',
     'vault',
     '×',
+    'Um jogo na máquina que transcreve',
   ],
   en: [
     '"The server certificate changed"',
     '1:1',
     '24-hour minutes used up',
+    'A game on the machine that transcribes',
     'Accepted',
     'Agent not configured',
     'Agent offline or with an invalid response',
