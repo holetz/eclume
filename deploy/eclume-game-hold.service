@@ -1,0 +1,14 @@
+# User service of the production host, installed by deploy/deploy.sh in ~/.config/systemd/user, with
+# @DATA_DIR@ replaced by the host's ECLUME_DATA_DIR. What it does is in game-hold.py. It runs outside a
+# session only with lingering on for the user (`loginctl enable-linger`).
+[Unit]
+Description=eclume: lend the GPU to a game while one runs
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/env python3 @DATA_DIR@/bin/game-hold.py watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
