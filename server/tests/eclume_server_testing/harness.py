@@ -1,8 +1,9 @@
 """Service harness of the server suite: real Postgres, Redis and MinIO.
 
 The services come from `deploy/docker-compose.test.yml`. Each test session creates its own database
-and bucket and picks its own Redis database, and undoes everything at the end. The migrations run as
+and bucket and claims its own Redis database, and undoes everything at the end. The migrations run as
 the superuser (the migrator); the suite connects as `eclume_server`, the production connection role.
+Two sessions may share the services: the workers of pytest-xdist, or the runs of two worktrees.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ S3_ACCESS_KEY = os.environ.get("ECLUME_TEST_S3_ACCESS_KEY", "eclume")
 S3_SECRET_KEY = os.environ.get("ECLUME_TEST_S3_SECRET_KEY", "eclume-test-secret")
 REQUIRE_SERVICES = os.environ.get("ECLUME_TEST_REQUIRE_SERVICES") == "1"
 RUNTIME_PASSWORD = "eclume-test-runtime"  # test password of the connection role
+REDIS_DATABASES = 15  # Redis has 16; number 0 keeps the claims and no session flushes it
+REDIS_CLAIM_KEY = "eclume-test:redis-database:{}"
 
 
 def run[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -54,11 +57,54 @@ def unreachable_services() -> list[str]:
 
 
 @dataclass(frozen=True)
+class RedisClaim:
+    """The Redis database of one session, its own while `holder` stays connected."""
+
+    database: int
+    holder: redis.Redis
+    client_id: int
+
+    def release(self) -> None:
+        """Gives the database back."""
+        self.holder.delete(REDIS_CLAIM_KEY.format(self.database))
+        self.holder.close()
+
+
+# Takes the claim only if it is still the one read as dead: two sessions may be looking at it.
+_TAKE_OVER = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0"
+
+
+def claim_redis_database() -> RedisClaim:
+    """Claims a Redis database: N+1 for the xdist worker `gwN`, 1 without xdist, the next free one if it is held.
+
+    The claim is a key with the id of a connection kept open, so the claim of a killed session is void
+    and the next session takes it over.
+    """
+    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    holder = redis.Redis.from_url(REDIS_URL, single_connection_client=True)
+    client_id = holder.client_id()
+    for step in range(REDIS_DATABASES):
+        database = (worker + step) % REDIS_DATABASES + 1
+        key = REDIS_CLAIM_KEY.format(database)
+        if holder.set(key, client_id, nx=True):
+            return RedisClaim(database, holder, client_id)
+        owner = holder.get(key)
+        if owner is None or holder.client_list(client_id=[owner.decode()]):
+            continue
+        if holder.eval(_TAKE_OVER, 1, key, owner, client_id):
+            return RedisClaim(database, holder, client_id)
+    holder.close()
+    msg = f"every Redis database is held by a live test session ({REDIS_DATABASES} of them)"
+    raise RuntimeError(msg)
+
+
+@dataclass(frozen=True)
 class Services:
     """Test resources of this session."""
 
     settings: Settings
     database: str
+    redis_claim: RedisClaim
 
     def s3(self) -> Any:  # noqa: ANN401 — boto3 client without stubs
         """S3 client of the test MinIO."""
@@ -129,7 +175,7 @@ async def _admin(statement: str) -> None:
 
 
 def provision() -> Services:
-    """Creates the database (with the migrations) and the bucket, and picks the Redis database of this session."""
+    """Creates the database (with the migrations) and the bucket, and claims the Redis database of this session."""
     suffix = secrets.token_hex(4)
     database = f"eclume_test_{suffix}"
     owner_url = DATABASE_URL.rsplit("/", 1)[0] + f"/{database}"
@@ -147,9 +193,10 @@ def provision() -> Services:
             await engine.dispose()
 
     run(create_database())
+    redis_claim = claim_redis_database()
     settings = Settings(
         database_url=runtime_url,
-        redis_url=f"{REDIS_URL.rstrip('/')}/{secrets.randbelow(15) + 1}",
+        redis_url=f"{REDIS_URL.rstrip('/')}/{redis_claim.database}",
         s3_endpoint=S3_ENDPOINT,
         s3_access_key=S3_ACCESS_KEY,
         s3_secret_key=S3_SECRET_KEY,
@@ -162,7 +209,7 @@ def provision() -> Services:
         # Parts at the contract minimum (5 MiB) make the upload tests lighter.
         upload_part_size=5 * 1024 * 1024,
     )
-    services = Services(settings=settings, database=database)
+    services = Services(settings=settings, database=database, redis_claim=redis_claim)
     services.s3().create_bucket(Bucket=settings.s3_bucket)
     # Queues of an earlier session in the same Redis database would hang the workers in burst mode.
     redis.Redis.from_url(settings.redis_url).flushdb()
@@ -173,6 +220,7 @@ def teardown(services: Services) -> None:
     """Drops the database and the bucket of the session."""
     run(_admin(f'DROP DATABASE IF EXISTS "{services.database}" WITH (FORCE)'))
     redis.Redis.from_url(services.settings.redis_url).flushdb()
+    services.redis_claim.release()
     s3 = services.s3()
     bucket = services.settings.s3_bucket
     for upload in s3.list_multipart_uploads(Bucket=bucket).get("Uploads", []):
