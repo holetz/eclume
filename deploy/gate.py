@@ -52,10 +52,11 @@ PILLARS = (
     "windows",
     "audit",
     "android",
+    "claude",
     "gpu-e2e",
 )
-# Pillars only the host can run, for what it has and GitHub must not get: the GPU.
-GATE_ONLY = ("gpu-e2e",)
+# Pillars only the host can run, for what it has and GitHub must not get: the Claude credential and the GPU.
+GATE_ONLY = ("claude", "gpu-e2e")
 # Exit code of a pillar that could not prove (GPU busy past the wait): no proof, never green nor failure.
 INCONCLUSIVE = 75
 DESCRIPTION_LIMIT = 140
@@ -63,6 +64,26 @@ DESCRIPTION_LIMIT = 140
 # Paths that require each pillar, besides `TRIGGERS_OF_ALL`: the same map as the filters of
 # `.github/workflows/ci.yml` (`deploy/test_gate.py` fails if the two diverge) plus the pillars only the
 # host runs. Without a CI job that ran, the gate has no proof of a pillar this map requires.
+_PYTHON = (
+    "engines/**",
+    "server/**",
+    "worker-gpu/**",
+    "contracts/**",
+    "mobile/scripts/**",
+    "design-system/**",
+    "web/src/styles/eclume.css",
+    "desktop/ui/eclume.css",
+    "mobile/ui/src/styles/eclume.css",
+    ".github/workflows/desktop-release.yml",
+    "CHANGELOG.md",
+    "desktop/CHANGELOG.md",
+    "mobile/CHANGELOG.md",
+    "web/package.json",
+    "desktop/**/Cargo.toml",
+    "desktop/src-tauri/tauri.conf.json",
+    "mobile/**/Cargo.toml",
+    "mobile/src-tauri/tauri.conf.json",
+)
 _DESKTOP = (
     "desktop/**",
     "web/src/styles/eclume.css",
@@ -76,26 +97,7 @@ _MOBILE = (
     "web/src/lib/vocabulario.d.ts",
 )
 FILTERS: dict[str, tuple[str, ...]] = {
-    "python": (
-        "engines/**",
-        "server/**",
-        "worker-gpu/**",
-        "contracts/**",
-        "mobile/scripts/**",
-        "design-system/**",
-        "web/src/styles/eclume.css",
-        "desktop/ui/eclume.css",
-        "mobile/ui/src/styles/eclume.css",
-        ".github/workflows/desktop-release.yml",
-        "CHANGELOG.md",
-        "desktop/CHANGELOG.md",
-        "mobile/CHANGELOG.md",
-        "web/package.json",
-        "desktop/**/Cargo.toml",
-        "desktop/src-tauri/tauri.conf.json",
-        "mobile/**/Cargo.toml",
-        "mobile/src-tauri/tauri.conf.json",
-    ),
+    "python": _PYTHON,
     "contracts": ("contracts/**",),
     "web": ("web/**", "contracts/**"),
     "web-browser": ("web/**", "contracts/**"),
@@ -114,6 +116,8 @@ FILTERS: dict[str, tuple[str, ...]] = {
         "mobile/deny.toml",
     ),
     "android": _MOBILE,
+    # The three tests with the real claude, which `python` skips: whatever requires it requires them.
+    "claude": _PYTHON,
     # The CUDA proof: worker-gpu, the engines and the transcript schema.
     "gpu-e2e": (
         "worker-gpu/**",

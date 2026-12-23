@@ -6,14 +6,15 @@
 #
 # Usage: bash deploy/pillars.sh <pillar>   runs the pillar's commands, stopping at the first failure
 #        bash deploy/pillars.sh --list     lists the pillars, one per line
-# Pillars: python contracts web web-browser desktop mobile docs windows audit android gpu-e2e (the
-# last one runs only on the host, through deploy/gpu-e2e.sh; the others have a job in CI).
+# Pillars: python contracts web web-browser desktop mobile docs windows audit android claude gpu-e2e
+# (the last two run only on the host: claude needs its credential, and gpu-e2e its GPU, through
+# deploy/gpu-e2e.sh; the others have a job in CI).
 # Contract: docs/standards/code/monorepo.md.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PILLARS=(python contracts web web-browser desktop mobile docs windows audit android gpu-e2e)
+PILLARS=(python contracts web web-browser desktop mobile docs windows audit android claude gpu-e2e)
 
 # One foldable group per command in the CI log; on the gate, just a header.
 run() {
@@ -235,6 +236,15 @@ PY
   rm -rf "$keys" "$gradle/keystore.properties"
 }
 
+# The summary and the chat with the real `claude`, logged in with the caller's credential: the tests the
+# python pillar skips everywhere. One at a time, because they share that login; a skip is a failure.
+pillar_claude() {
+  local junit="${TMPDIR:-/tmp}/eclume-claude-junit.xml"
+  run uv sync --all-packages --locked
+  ECLUME_TEST_CLAUDE=1 run uv run pytest server/tests/test_agents_real.py --junitxml="$junit"
+  run python3 deploy/skips.py "$junit" deploy/expected-skips-claude.txt
+}
+
 # The CUDA proof needs the host's docker and GPU, which the other pillars' container lacks:
 # gate-host.sh handles it separately; here it only delegates to the script, and fails clearly off the host.
 pillar_gpu_e2e() {
@@ -245,6 +255,6 @@ pillar_gpu_e2e() {
 
 case "${1:-}" in
   --list) printf '%s\n' "${PILLARS[@]}" ;;
-  python|contracts|web|web-browser|desktop|mobile|docs|windows|audit|android|gpu-e2e) "pillar_${1//-/_}" ;;
+  python|contracts|web|web-browser|desktop|mobile|docs|windows|audit|android|claude|gpu-e2e) "pillar_${1//-/_}" ;;
   *) echo "Usage: bash deploy/pillars.sh <$(IFS='|'; echo "${PILLARS[*]}")> | --list" >&2; exit 2 ;;
 esac

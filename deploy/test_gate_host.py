@@ -40,6 +40,7 @@ alone=alone; mkdir "$target/busy" 2>/dev/null || alone=shared
 sleep "$(cat "$STATE/pillar-seconds" 2>/dev/null || echo 0)"
 rmdir "$target/busy" 2>/dev/null
 echo "$pillar $age $alone" >> "$STATE/runs"
+echo "$*" > "$STATE/args/$pillar"
 exit "$(cat "$STATE/rc/$pillar" 2>/dev/null || echo 0)"
 """
 
@@ -152,7 +153,7 @@ def _host(root: Path) -> Host:
 
 def _new_host(root: Path) -> Host:
     """A host with nothing run yet."""
-    for folder in ("bin", "state/rc", "state/trees", "state/status", "state/diff", "home/eclume-gate"):
+    for folder in ("bin", "state/rc", "state/args", "state/trees", "state/status", "state/diff", "home/eclume-gate"):
         (root / folder).mkdir(parents=True)
     for name, text in (("docker", DOCKER), ("gh", GH)):
         (root / "bin" / name).write_text(text, encoding="utf-8")
@@ -195,6 +196,21 @@ def test_two_gates_take_turns_on_a_cargo_target_folder(host: Host) -> None:
     assert [run[2] for run in host.runs()] == ["alone", "alone"]
 
 
+# --- the Claude credential ------------------------------------------------------------------------------
+
+
+def test_only_the_claude_pillar_receives_the_credential(host: Host) -> None:
+    """Read-only, in the one container whose tests use it: no other pillar sees the file or the CLI."""
+    others = [p for p in gate.PILLARS if p not in ("claude", "gpu-e2e")]
+    host.gate("a" * 40, "--pillars", ",".join(["claude", *others]))
+    args = {p: (host.state / "args" / p).read_text(encoding="utf-8") for p in ("claude", *others)}
+    home = host.root / "home"
+    assert f"-v {home}/.claude/.credentials.json:/tmp/.claude/.credentials.json:ro" in args["claude"]
+    assert "/usr/local/bin/claude:ro" in args["claude"]
+    assert [p for p in others if ".credentials" in args[p] or "/bin/claude" in args[p]] == []
+    assert "ECLUME_SKIPS=gate" in args["python"]
+
+
 # --- proof of a tree --------------------------------------------------------------------------------
 
 EVERY = sorted(gate.PILLARS)
@@ -209,7 +225,7 @@ def _proved(tmp_path_factory: pytest.TempPathFactory) -> Path:
         host.answer(f"trees/{sha}", tree)
     host.answer(f"diff/{HEAD}...{MERGE}", "")
     last, ran = host.gate(HEAD, "--all")
-    assert (last, sorted(ran)) == ("success 11 pillars green", EVERY)
+    assert (last, sorted(ran)) == ("success 12 pillars green", EVERY)
     return host.root
 
 
@@ -223,7 +239,7 @@ def test_the_merge_of_a_proved_tree_publishes_without_running(merged: Host) -> N
     """The status names the commit that proved the tree, and the log says where each pillar ran."""
     last, ran = merged.gate(MERGE)
     assert ran == []
-    assert last == "success same tree as bbbbbbb: 11 pillars reused"
+    assert last == "success same tree as bbbbbbb: 12 pillars reused"
     log = (merged.gate_dir / "logs" / f"{MERGE}.log").read_text(encoding="utf-8")
     assert log.count(HEAD) >= len(EVERY)
 
@@ -231,7 +247,7 @@ def test_the_merge_of_a_proved_tree_publishes_without_running(merged: Host) -> N
 def test_all_runs_every_pillar_of_a_proved_tree(merged: Host) -> None:
     """`--all` is the way to prove again."""
     last, ran = merged.gate(MERGE, "--all")
-    assert last == "success 11 pillars green"
+    assert last == "success 12 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -247,7 +263,7 @@ def test_audit_of_another_day_runs_alone(merged: Host) -> None:
     merged.record(TREE).write_text(json.dumps(record), encoding="utf-8")
     last, ran = merged.gate(MERGE)
     assert ran == ["audit"]
-    assert last == "success 1 green (audit); 10 reused from bbbbbbb, same tree"
+    assert last == "success 1 green (audit); 11 reused from bbbbbbb, same tree"
     pillars = json.loads(merged.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["sha"] for p, entry in pillars.items()} == dict.fromkeys(EVERY, HEAD) | {"audit": MERGE}
 
@@ -257,7 +273,7 @@ def test_a_proof_whose_commit_is_no_longer_green_is_not_used(merged: Host, state
     """The record is the host's; the status on GitHub still has the last word."""
     merged.answer(f"status/{HEAD}", state)
     last, ran = merged.gate(MERGE)
-    assert last == "success 11 pillars green"
+    assert last == "success 12 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -277,7 +293,7 @@ def test_a_green_commit_without_a_record_does_not_prove_the_same_tree(merged: Ho
     """The diff to HEAD is empty, but nothing says that its green covered every pillar."""
     merged.record(TREE).unlink()
     last, ran = merged.gate(MERGE)
-    assert last == "success 11 pillars green"
+    assert last == "success 12 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -314,7 +330,7 @@ def _reduced(host: Host) -> list[str]:
     host.answer(f"trees/{MERGE}", TREE)
     host.answer(f"diff/{BASE}...{HEAD}", "docs/index.md\n")
     last, ran = host.gate(HEAD)
-    assert last == "success 1 green (docs); 10 skipped since aaaaaaa"
+    assert last == "success 1 green (docs); 11 skipped since aaaaaaa"
     host.answer("history", f"{MERGE}\n{HEAD}\n{BASE}\n")
     host.answer(f"diff/{HEAD}...{MERGE}", "")
     return ran
@@ -328,7 +344,7 @@ def test_a_reduced_run_proves_the_tree_through_the_record_of_its_base(host: Host
     pillars = json.loads(host.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["sha"] for p, entry in pillars.items()} == dict.fromkeys(EVERY, BASE) | {"docs": HEAD}
     last, ran = host.gate(MERGE)
-    assert (last, ran) == ("success same tree as bbbbbbb: 11 pillars reused", [])
+    assert (last, ran) == ("success same tree as bbbbbbb: 12 pillars reused", [])
     host.answer(f"status/{BASE}", "failure")
     assert sorted(host.gate(MERGE)[1]) == EVERY
 

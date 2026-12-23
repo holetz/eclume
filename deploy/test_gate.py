@@ -178,8 +178,13 @@ def test_each_ci_job_calls_its_pillar() -> None:
 
 def test_only_what_needs_the_host_is_gate_only() -> None:
     """Every other pillar has its CI job, whose green the gate accepts; the CUDA proof comes last."""
-    assert gate.GATE_ONLY == ("gpu-e2e",)
+    assert gate.GATE_ONLY == ("claude", "gpu-e2e")
     assert gate.PILLARS[-1] == "gpu-e2e"
+
+
+def test_the_real_claude_is_required_whenever_python_is() -> None:
+    """Its tests left the `python` pillar of the gate: nothing that ran them there may pass without them."""
+    assert gate.FILTERS["claude"] == gate.FILTERS["python"]
 
 
 @pytest.mark.parametrize("name", sorted(set(gate.PILLARS) - set(gate.GATE_ONLY)))
@@ -339,8 +344,8 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
         (["web/src/App.jsx"], ["web", "web-browser"]),
         (["docs/index.md"], ["docs"]),
         (["README.md"], ["docs"]),
-        (["server/eclume_server/app.py"], ["python"]),
-        (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser"]),
+        (["server/eclume_server/app.py"], ["python", "claude"]),
+        (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser", "claude"]),
         (["desktop/src-tauri/src/main.rs"], ["desktop", "windows"]),
         (["mobile/src-tauri/src/lib.rs"], ["mobile", "android"]),
         (["desktop/crates/core/src/lib.rs"], ["desktop", "mobile", "windows", "android"]),
@@ -370,7 +375,7 @@ def test_required_pillars_by_the_path_map(files: list[str], expected: list[str])
     ],
 )
 def test_deploy_lock_and_toolchain_run_everything(path: str) -> None:
-    """A change in `deploy/`, a lock or the toolchain runs the eleven pillars, with any other file."""
+    """A change in `deploy/`, a lock or the toolchain runs every pillar, with any other file."""
     assert gate.required_pillars([path]) == list(gate.PILLARS)
     assert gate.required_pillars(["docs/index.md", path]) == list(gate.PILLARS)
 
@@ -426,7 +431,7 @@ def test_describe_with_skipped_counts_only_the_required() -> None:
     skipped = tuple(p for p in gate.PILLARS if p not in ("web", "docs"))
     state, text = gate.describe({"web": 0, "docs": 0}, 90, LOG, skipped, "b" * 40)
     assert state == "success"
-    assert text.startswith("2 green (web, docs); 9 skipped since bbbbbbb · 1min30s")
+    assert text.startswith("2 green (web, docs); 10 skipped since bbbbbbb · 1min30s")
     assert len(text) <= gate.DESCRIPTION_LIMIT
 
 
@@ -442,7 +447,7 @@ def test_describe_with_no_required_pillar_is_success() -> None:
     """A diff that touches no pillar (only `.design/`) is `success` and says nothing was required."""
     state, text = gate.describe({}, 0, LOG, gate.PILLARS, "b" * 40)
     assert state == "success"
-    assert text.startswith("no pillar required; 11 skipped")
+    assert text.startswith("no pillar required; 12 skipped")
 
 
 def test_describe_with_skipped_from_the_command_line(
@@ -453,7 +458,7 @@ def test_describe_with_skipped_from_the_command_line(
     argv = ["describe", "--log", LOG, "--skipped", skipped, "--since", "c" * 40]
     _, out = run(argv, "docs 0\n", monkeypatch, capsys)
     assert out.splitlines()[0] == "success"
-    assert "10 skipped since ccccccc" in out
+    assert "11 skipped since ccccccc" in out
 
 
 # --- proof of a tree ------------------------------------------------------------------------------
@@ -465,7 +470,7 @@ TODAY = "2026-12-22"
 
 
 def record(**changes: object) -> dict[str, object]:
-    """The record of a tree whose eleven pillars ran today, on the commit that proved it."""
+    """The record of a tree whose pillars all ran today, on the commit that proved it."""
     pillars = {p: {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"} for p in gate.PILLARS}
     return {"tree": TREE, "sha": PROVED, "pillars": pillars} | changes
 
@@ -565,10 +570,10 @@ def test_record_from_the_command_line(
 def test_describe_names_the_commit_whose_tree_was_already_proved() -> None:
     """Reused is neither skipped nor missing, and a failure of what ran again is still a failure."""
     state, text = gate.describe({}, 9, LOG, gate.PILLARS, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 11 pillars reused")
+    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 12 pillars reused")
     others = tuple(p for p in gate.PILLARS if p != "audit")
     state, text = gate.describe({"audit": 0}, 9, LOG, others, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 10 reused from ddddddd, same tree")
+    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 11 reused from ddddddd, same tree")
     assert gate.describe({"audit": 1}, 9, LOG, others, reused_from=PROVED)[0] == "failure"
     assert gate.describe({}, 9, LOG, others, reused_from=PROVED)[0] == "error"
 

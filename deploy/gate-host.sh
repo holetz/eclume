@@ -301,18 +301,16 @@ run_pillar() {
   # desktop would stop skipping, and some fixture URLs (127.0.0.1:4010) do not reach the mock.
   local mock=()
   case "$pillar" in contracts|web-browser) mock=(-e ECLUME_MOCK_URL=http://mock:4010) ;; esac
-  # The real claude (test_agents_real) runs only in the python pillar, with the host's Claude
-  # credential mounted read-only and the CLI binary; without it the pillar fails the skip check.
+  # The host's Claude credential, read-only, and the CLI binary go into the claude pillar and no other.
   local claude=()
-  if [[ "$pillar" == python ]]; then
-    claude=(-e ECLUME_SKIPS=gate -e ECLUME_TEST_CLAUDE=1
-      -v "$HOME/.claude/.credentials.json:/tmp/.claude/.credentials.json:ro"
+  if [[ "$pillar" == claude ]]; then
+    claude=(-v "$HOME/.claude/.credentials.json:/tmp/.claude/.credentials.json:ro"
       -v "$(readlink -f "$HOME/.local/bin/claude"):/usr/local/bin/claude:ro")
   fi
   docker run --rm --name "$PROJECT-$pillar" --network "${PROJECT}_default" \
     --cpus "$CPUS" --cpu-shares "$CPU_SHARES" --memory "$MEMORY" --memory-swap "$MEMORY" --shm-size 1g -u 1000:1000 \
     -e HOME=/tmp -e CI=1 -e CARGO_BUILD_JOBS="$CPUS" -e CARGO_TARGET_DIR=/target \
-    -e ECLUME_E2E_WORKERS="$CPUS" -e ECLUME_PYTEST_WORKERS="$CPUS" \
+    -e ECLUME_E2E_WORKERS="$CPUS" -e ECLUME_PYTEST_WORKERS="$CPUS" -e ECLUME_SKIPS=gate \
     -e npm_config_cache=/tmp/.cache/npm -e UV_PYTHON_INSTALL_DIR=/tmp/.cache/uv-python \
     -e UV_LINK_MODE=copy -e ECLUME_ANDROID_NDK=/opt/ndk \
     -e ECLUME_ANDROID_SDK=/opt/android-sdk -e ECLUME_ANDROID_JDK=/opt/jdk -e GRADLE_USER_HOME=/opt/gradle \
