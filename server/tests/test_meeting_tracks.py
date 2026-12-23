@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -17,7 +15,7 @@ import pytest
 from sqlalchemy import Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import meeting_matching, meeting_tracks
+from eclume_server import meeting_tracks
 from eclume_server.db.session import make_engine
 from eclume_server.splits import run_split
 from eclume_server.storage import Storage
@@ -578,76 +576,6 @@ def test_an_edit_and_a_track_apply_on_one_speaker_do_not_deadlock(
         edited, applied = _overlapping(services, gate, edit, complete)
     assert (applied.status_code, edited.status_code) == (200, 200), (applied.text, edited.text)
     assert _speakers(api, recording)[0]["person"]["id"] == other
-
-
-@pytest.mark.skipif("ECLUME_MEASURE" not in os.environ, reason="a measurement, run by hand with ECLUME_MEASURE=1")
-def test_measure_how_long_an_edit_waits_for_the_largest_track(
-    as_user: Callable[[Account], Api],
-    make_user: Callable[..., Account],
-    services: Services,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    segments, speakers, names, spoken_ms = 20_000, 30, meeting_matching.MAX_NAMES, 4_000
-    api = as_user(make_user())
-    recording = _transcribed(api, services)
-    ids = {"r": recording["id"], "t": recording["transcript_id"]}
-    _sql(services, "UPDATE recordings SET duration_ms = :ms WHERE id = :r", ms=segments * spoken_ms, r=ids["r"])
-    _sql(
-        services,
-        "INSERT INTO speakers (transcript_id, owner_id, speaker_id, position, label) "
-        "SELECT transcript_id, owner_id, 'S' || n, n, 'Speaker ' || n "
-        "FROM speakers, generate_series(4, :count) n WHERE transcript_id = :t AND speaker_id = 'S1'",
-        t=ids["t"],
-        count=speakers,
-    )
-    _sql(
-        services,
-        "INSERT INTO segments (transcript_id, owner_id, segment_id, position, speaker_id, start_ms, end_ms, "
-        "text) SELECT transcript_id, owner_id, 'm' || n, 100 + n, 'S' || (1 + n % :count), "
-        "n * :ms, n * :ms + 3500, 'x' FROM speakers, generate_series(0, :last) n "
-        "WHERE transcript_id = :t AND speaker_id = 'S1'",
-        t=ids["t"],
-        count=speakers,
-        ms=spoken_ms,
-        last=segments - 1,
-    )
-    url = _url()
-    start = datetime.fromisoformat(RECORDED_AT)
-    api.put(url, json={"platform": "teams", "title": "Long", "started_at": start.isoformat()})
-    turns = [_turn(f"Person {n % names}", n * spoken_ms, n * spoken_ms + 3500) for n in range(meeting_tracks.MAX_TURNS)]
-    for part in range(meeting_tracks.MAX_TURNS // 1000):
-        assert (
-            api.put(f"{url}/parts/{part + 1}", json={"turns": turns[part * 1000 : part * 1000 + 1000]}).status_code
-            == 200
-        )
-    ended_at = (start + timedelta(milliseconds=segments * spoken_ms)).isoformat()
-    speaker = f"/api/v1/transcripts/{ids['t']}/speakers/S1"
-
-    def timed(call: Callable[[], httpx.Response]) -> tuple[httpx.Response, float]:
-        began = time.monotonic()
-        return call(), time.monotonic() - began
-
-    # Two edits: one sent as the matching starts, one as the apply holds the recording.
-    matching = _Gate(monkeypatch, meeting_tracks, "_hear")
-    locked = _Gate(monkeypatch, meeting_tracks, "_apply_title")
-    with ThreadPoolExecutor(2) as pool:
-        applied = pool.submit(timed, lambda: _complete(api, url, meeting_tracks.MAX_TURNS // 1000, ended_at))
-        assert matching.reached.wait(60)
-        matching.release.set()
-        during, during_wait = timed(lambda: api.patch(speaker, json={"label": "First edit"}))
-        assert locked.reached.wait(60)
-        edited = pool.submit(timed, lambda: api.patch(speaker, json={"label": "The guest"}))
-        _finished_or_blocked(services, edited)
-        released = time.monotonic()
-        locked.release.set()
-        response, _ = edited.result(300)
-        waited = time.monotonic() - released
-        complete, total = applied.result(300)
-    assert (during.status_code, response.status_code, complete.status_code) == (200, 200, 200), complete.text
-    sys.stdout.write(
-        f"\n{segments=} {speakers=} {names=} turns={len(turns)} apply={total:.2f}s "
-        f"edit_during_matching={during_wait:.2f}s edit_waiting_for_the_lock={waited:.2f}s\n"
-    )
 
 
 def test_a_refused_edit_does_not_mark_the_speakers_as_edited(
