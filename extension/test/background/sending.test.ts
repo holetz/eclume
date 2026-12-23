@@ -1,0 +1,420 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { Database } from '../../src/core/db.ts'
+import type { Turn } from '../../src/core/model.ts'
+import { FakeServer, type Hit } from '../server.ts'
+import { Harness, ORIGIN } from '../harness.ts'
+
+let h: Harness
+beforeEach(async () => {
+  h = await Harness.ready()
+})
+afterEach(() => vi.restoreAllMocks())
+
+const page = () => ({ kind: 'page' as const, site: h.site, tabId: 5, documentId: 'doc' })
+const turns = (count: number, text = (i: number) => `Sentence ${i}.`): Turn[] =>
+  Array.from({ length: count }, (_, i) => ({ seq: i + 1, name: i % 2 ? 'Sam Sample' : 'Alex Example', text: text(i), startAt: h.now + i * 10, endAt: h.now + i * 10 + 5 }))
+
+/** A call read and ended, straight through the worker. */
+async function call(list: Turn[], title: string | null = 'Weekly'): Promise<void> {
+  h.openTabs.set(5, undefined as never)
+  const reply = await h.service.page({ type: 'call/start', turns: [] }, page())
+  if (!('call' in reply)) throw new Error('not started')
+  const rest = { epoch: 1, title, reading: 'reading' as const, captionsSeen: true }
+  for (let i = 0; i < list.length; i += 500) await h.service.page({ type: 'call/report', call: reply.call, turns: list.slice(i, i + 500), ...rest }, page())
+  h.now += Math.max(1_000, list.length * 10)
+  void h.service.page({ type: 'call/end', call: reply.call, at: h.now, turns: [], ...rest }, page())
+  await rested()
+}
+/** Lets everything that can go on go on, when the worker may be stopped for good. */
+async function rested(activity = () => h.server.hits.length): Promise<void> {
+  for (let before = -1; before !== activity(); ) {
+    before = activity()
+    await new Promise((resolve) => setTimeout(resolve, 80))
+  }
+}
+const said = () => h.server.closed.flatMap((t) => FakeServer.turns(t).map((turn) => turn.text))
+const tracks = async () => (await h.state()).tracks
+const once = (step: Hit['step'], fault: NonNullable<ReturnType<NonNullable<FakeServer['fault']>>>) => {
+  let left = 1
+  h.server.fault = (hit) => (hit.step === step && left-- > 0 ? fault : null)
+}
+
+describe('the answer is lost', () => {
+  test.each(['open', 'part', 'complete'] as const)('of %s: sent again, once at the server', async (step) => {
+    once(step, 'lost')
+    await call(turns(3))
+    expect(await tracks()).toMatchObject([{ problem: 'network' }])
+    await h.tick()
+    expect(h.server.tracks.size).toBe(1)
+    expect(said()).toHaveLength(3)
+    expect(await tracks()).toEqual([])
+    expect(h.awake).toBe(false)
+  })
+})
+
+describe('the worker is stopped', () => {
+  test('after each answer and before each request: one whole track at the end', async () => {
+    for (const moment of ['before', 'after'] as const) {
+      for (const at of [0, 1, 2, 3]) {
+        h = await Harness.ready()
+        h.server.hits.length = 0
+        h.server.fault = () => {
+          if (h.server.hits.length - 1 !== at) return null
+          h.server.fault = null
+          h.restartWorker()
+          return moment === 'before' ? 'down' : null
+        }
+        await call(turns(1_500))
+        await vi.waitFor(() => expect(h.server.fault).toBeNull())
+        await h.tick()
+        expect(h.server.tracks.size, `${moment} ${at}`).toBe(1)
+        expect(said(), `${moment} ${at}`).toHaveLength(1_500)
+        expect(await tracks()).toEqual([])
+      }
+    }
+  }, 30_000)
+
+  test('between any two writes to the disk: nothing lost, nothing twice', async () => {
+    const run = Database.prototype.run
+    for (let at = 0, stopped = true; stopped; at += 1) {
+      h = await Harness.ready()
+      let count = 0
+      stopped = false
+      const list = turns(3)
+      h.openTabs.set(5, undefined as never)
+      const reply = await h.service.page({ type: 'call/start', turns: [] }, page())
+      const spy = vi.spyOn(Database.prototype, 'run').mockImplementation(async function (this: Database, mode, work) {
+        const result = await run.call(this, mode, work as never)
+        if (count++ === at) {
+          stopped = true
+          return new Promise<never>(() => undefined)
+        }
+        return result as never
+      })
+      const end = { type: 'call/end' as const, call: 'call' in reply ? reply.call : '', at: h.now + 100, turns: list, epoch: 1, title: 'Weekly', reading: 'reading' as const, captionsSeen: true }
+      h.now += 1_000
+      void h.service.page(end, page())
+      await rested(() => count)
+      spy.mockRestore()
+      h.restartWorker()
+      h.openTabs.clear()
+      // The page script had no answer, so it sends the end again.
+      await h.service.page(end, page())
+      await h.tick()
+      expect(h.server.tracks.size, `stopped after write ${at}`).toBe(1)
+      expect(said(), `stopped after write ${at}`).toHaveLength(3)
+      expect(await tracks()).toEqual([])
+    }
+  }, 30_000)
+
+  test('with the browser closed in a call: the call ends where it was last read, and goes when it opens', async () => {
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    tab.page.say('Alex Example', 'Before the crash.')
+    await h.wait(3_000)
+    h.openTabs.clear()
+    h.restartWorker()
+    await h.tick(8 * 3_600_000)
+    expect(said()).toEqual(['Before the crash.'])
+    const [track] = h.server.closed
+    expect(Date.parse(track?.ended_at ?? '') - Date.parse(track?.started_at ?? '')).toBeLessThan(10_000)
+  })
+
+  test('a tab closed a moment after a caption: the caption is in the track', async () => {
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    tab.page.say('Alex Example', 'The last words.')
+    await h.closeTab(tab)
+    expect(said()).toEqual(['The last words.'])
+  })
+
+  test('a page silent for longer than a sleep: what it read meanwhile goes in a new track', async () => {
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    tab.page.say('Alex Example', 'Before the sleep.')
+    await h.wait(2_000)
+    await h.tick(6 * 60_000)
+    tab.page.say('Sam Sample', 'After the sleep.')
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(said().sort()).toEqual(['After the sleep.', 'Before the sleep.'])
+  })
+})
+
+describe('the worker cannot save', () => {
+  test('the page keeps the captions, says so, and hands them over when it can', async () => {
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    h.workerFails = true
+    tab.page.say('Alex Example', 'Not saved yet.')
+    await h.wait(3_000)
+    expect(tab.badge?.state).toBe('problem')
+    h.workerFails = false
+    await h.wait(2_000)
+    expect(tab.badge?.state).toBe('on')
+    await h.leave(tab)
+    expect(said()).toEqual(['Not saved yet.'])
+  })
+})
+
+test('two flushes at once send each request once', async () => {
+  h.server.fault = () => 'down'
+  await call(turns(1_500))
+  h.server.fault = null
+  h.server.hits.length = 0
+  h.now += 3_600_000
+  await Promise.all([h.service.idle(), h.service.idle(), h.service.tick(), h.service.idle()])
+  await rested()
+  expect(h.server.steps()).toEqual(['open', 'part', 'part', 'complete'])
+})
+
+test('two workers at once, as while the extension is updated: one track', async () => {
+  h.server.fault = () => 'down'
+  await call(turns(1_500))
+  h.server.fault = null
+  h.now += 3_600_000
+  await Promise.all([h.service.idle(), h.worker().idle()])
+  expect(h.server.steps().filter((step) => step === 'complete').length).toBeGreaterThan(1)
+  expect(h.server.tracks.size).toBe(1)
+  expect(said()).toHaveLength(1_500)
+})
+
+describe('the server refuses', () => {
+  test('down: waits longer each time, says so, and sends when it is back', async () => {
+    h.server.fault = () => 'down'
+    await call(turns(3))
+    expect(h.icons.all).toBe('problem')
+    expect(h.awake).toBe(true)
+    h.server.hits.length = 0
+    for (let i = 0; i < 120; i += 1) {
+      h.now += 60_000
+      await h.service.idle()
+    }
+    // Two hours: 30 s, 1, 2, 4, 8, 16 min and then every 30.
+    expect(h.server.hits.length).toBeGreaterThan(5)
+    expect(h.server.hits.length).toBeLessThan(12)
+    h.server.fault = null
+    await h.tick(1_800_000)
+    expect(said()).toHaveLength(3)
+    expect(h.icons.all).toBe('waiting')
+  })
+
+  test.each([401, 403])('%i: stops, keeps, says to connect again, and goes with the new token', async (status) => {
+    h.server.fault = (hit) => (hit.step === 'part' ? { status, body: { code: 'unauthorized' } } : null)
+    await call(turns(3))
+    expect(await h.state()).toMatchObject({ connection: { rejected: true }, tracks: [{ problem: 'rejected' }] })
+    h.server.hits.length = 0
+    await h.tick(3_600_000)
+    expect(h.server.hits).toEqual([])
+    h.server.fault = null
+    h.server.account('eclp_renewed')
+    await h.connect('eclp_renewed')
+    await h.tick(0)
+    expect(said()).toHaveLength(3)
+  })
+
+  test('404 in the middle: the track is sent from the start', async () => {
+    let gone = true
+    h.server.fault = (hit) => {
+      if (hit.step === 'complete' && gone) {
+        gone = false
+        h.server.tracks.clear()
+      }
+      return null
+    }
+    await call(turns(1_500))
+    await h.tick()
+    expect(said()).toHaveLength(1_500)
+  })
+
+  test('409 parts_missing: the parts are sent again', async () => {
+    let lose = true
+    h.server.fault = (hit) => {
+      if (hit.step === 'complete' && lose) {
+        lose = false
+        for (const track of h.server.tracks.values()) track.parts.delete(1)
+      }
+      return null
+    }
+    await call(turns(1_500))
+    await h.tick()
+    expect(said()).toHaveLength(1_500)
+  })
+
+  test('409 track_closed: stopped and shown; trying again sends it as a new one', async () => {
+    once('part', { status: 409, body: { code: 'track_closed' } })
+    await call(turns(3))
+    h.server.fault = null
+    await h.tick(3_600_000)
+    expect(said()).toEqual([])
+    const [track] = await tracks()
+    expect(track).toMatchObject({ problem: 'closed', stopped: true })
+    const before = [...h.server.tracks.keys()]
+    await h.ui({ type: 'ui/track', track: track?.id, action: 'retry' })
+    await h.tick(0)
+    expect(said()).toHaveLength(3)
+    expect(h.server.tracks.size).toBe(before.length + 1)
+  })
+
+  test('409 track_limit: shown, the others go on, and it is tried again hours later', async () => {
+    let full = true
+    h.server.fault = (hit) => (full && hit.step === 'open' && (hit.body as { title: string }).title === 'Full' ? { status: 409, body: { code: 'track_limit' } } : null)
+    await call(turns(1), 'Full')
+    await call(turns(1), 'Fits')
+    expect(h.server.closed.map((t) => t.title)).toEqual(['Fits'])
+    expect(await tracks()).toMatchObject([{ title: 'Full', problem: 'track_limit', stopped: false }])
+    full = false
+    await h.tick(7 * 3_600_000)
+    expect(await tracks()).toEqual([])
+  })
+
+  test('413: the same turns in smaller parts', async () => {
+    h.server.bodyLimit = 60_000
+    await call(turns(1_500, (i) => `${i} ${'x'.repeat(200)}`))
+    await h.tick(0)
+    expect(said()).toHaveLength(1_500)
+    expect(h.server.closed[0]?.parts.size).toBeGreaterThan(5)
+  })
+
+  test('413 however small: stopped and shown, never dropped', async () => {
+    h.server.bodyLimit = 200
+    await call(turns(500))
+    expect(await tracks()).toMatchObject([{ problem: 'too_large', stopped: true, turns: 500 }])
+    expect(h.icons.all).toBe('problem')
+    h.server.bodyLimit = 1024 * 1024
+    await h.ui({ type: 'ui/track', track: (await tracks())[0]?.id, action: 'retry' })
+    await h.tick(0)
+    expect(said()).toHaveLength(500)
+  })
+
+  test('422: stopped and shown, the others go on, and it can be tried again', async () => {
+    h.server.fault = (hit) => (hit.step === 'open' && (hit.body as { title: string }).title === 'Odd' ? { status: 422, body: { code: 'validation_failed' } } : null)
+    await call(turns(1), 'Odd')
+    await call(turns(1), 'Fine')
+    expect(h.server.closed.map((t) => t.title)).toEqual(['Fine'])
+    const [track] = await tracks()
+    expect(track).toMatchObject({ problem: 'refused', stopped: true })
+    h.server.fault = null
+    await h.ui({ type: 'ui/track', track: track?.id, action: 'retry' })
+    await h.tick(0)
+    expect(h.server.closed).toHaveLength(2)
+  })
+
+  test('429: waits as long as the server says', async () => {
+    once('part', { status: 429, body: { code: 'rate_limited' }, headers: { 'Retry-After': '600' } })
+    await call(turns(3))
+    h.server.hits.length = 0
+    await h.tick(500_000)
+    expect(h.server.hits).toEqual([])
+    await h.tick(110_000)
+    expect(said()).toHaveLength(3)
+  })
+
+  test.each([
+    ['503', { status: 503 }],
+    ['a page of the network that answers 200', { status: 200, body: { login: true } }],
+    ['a redirect', { status: 302 }],
+  ])('%s: tried again, and nothing is taken as confirmed', async (_, reply) => {
+    once('complete', reply)
+    await call(turns(3))
+    expect(await tracks()).toHaveLength(1)
+    await h.tick()
+    expect(said()).toHaveLength(3)
+  })
+})
+
+describe('limits', () => {
+  test('20,001 turns: two tracks, nothing lost', async () => {
+    await call(turns(20_001))
+    await rested()
+    await h.service.idle()
+    expect(h.server.closed.map((t) => FakeServer.turns(t).length).sort()).toEqual([1, 20_000])
+  }, 30_000)
+
+  test('text, name and title longer than a field, and characters the server cannot store', async () => {
+    const list = turns(1, () => 'long '.repeat(1_000))
+    await call([{ ...list[0] as Turn, name: 'N'.repeat(400) }], `T${'\u{1F600}'.repeat(400)}`)
+    const [track] = h.server.closed
+    expect(Array.from(track?.title ?? '')).toHaveLength(300)
+    expect(FakeServer.turns(track as never)).toHaveLength(3)
+    h.openTabs.clear()
+    const tab = h.open()
+    tab.page.join('Odd', { captions: true })
+    tab.page.say('Alex\u0000 Example', 'Nul \u0000 and half \ud83d')
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toContain('Alex Example: Nul and half \ufffd')
+  })
+})
+
+test('a call with neither title nor captions is not sent, and is said', async () => {
+  await call([], null)
+  expect(h.server.tracks.size).toBe(0)
+  expect((await h.state()).outcomes).toMatchObject([{ result: 'nothing-read' }])
+})
+
+describe('connecting', () => {
+  const connect = (over: object) => h.ui({ type: 'ui/connect', address: ORIGIN, code: '', token: '', ...over })
+  beforeEach(async () => {
+    await h.ui({ type: 'ui/disconnect' })
+    h.granted.add(`${ORIGIN}/*`)
+    h.server.fault = null
+  })
+
+  test('with a pairing code, alone or in the link', async () => {
+    for (const over of [{ code: 'k7q-4mx' }, { address: `${ORIGIN}/parear?codigo=K7Q4MX` }]) {
+      h.server.codes.set('K7Q4MX', 'eclp_first')
+      expect(await connect(over)).toEqual({ ok: true })
+      expect((await h.state()).connection).toMatchObject({ origin: ORIGIN, rejected: false, allowed: true })
+    }
+  })
+
+  test('the token never leaves the worker', async () => {
+    await connect({ token: 'eclp_first' })
+    expect(JSON.stringify(await h.state())).not.toContain('eclp_first')
+    const tab = h.open()
+    const replies: unknown[] = []
+    const real = h.service.page.bind(h.service)
+    vi.spyOn(h.service, 'page').mockImplementation(async (message, from) => {
+      const reply = await real(message, from)
+      replies.push(reply)
+      return reply
+    })
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(2_000)
+    await h.leave(tab)
+    expect(replies.length).toBeGreaterThan(1)
+    expect(JSON.stringify(replies)).not.toContain('eclp')
+    expect(JSON.stringify(replies)).not.toContain(ORIGIN)
+  })
+
+  test.each([
+    ['address', () => undefined, { address: 'nope nope' }],
+    ['insecure', () => undefined, { address: 'http://eclume.example.com' }],
+    ['permission', () => h.granted.clear(), { token: 'eclp_first' }],
+    ['unreachable', () => (h.server.fault = () => 'down'), { token: 'eclp_first' }],
+    ['redirect', () => (h.server.fault = () => ({ status: 301 })), { token: 'eclp_first' }],
+    ['not-eclume', () => (h.server.fault = () => ({ status: 200, body: { hello: 1 } })), { token: 'eclp_first' }],
+    ['old-server', () => (h.server.contract = '2.40.0'), { token: 'eclp_first' }],
+    ['missing', () => undefined, {}],
+    ['code', () => undefined, { code: 'WRONG1' }],
+    ['too-many', () => (h.server.fault = (hit) => (hit.step === 'pair' ? { status: 429 } : null)), { code: 'K7Q4MX' }],
+    ['answer-lost', () => (h.server.fault = (hit) => (hit.step === 'pair' ? 'lost' : null)), { code: 'K7Q4MX' }],
+    ['token', () => undefined, { token: 'eclp_unknown' }],
+    ['scope', () => h.server.account('eclp_reader', undefined, ['recordings:read']), { token: 'eclp_reader' }],
+  ] as [string, () => unknown, object][])('%s', async (error, arrange, over) => {
+    arrange()
+    expect(await connect(over)).toEqual({ error })
+    expect((await h.state()).connection).toBeNull()
+  })
+
+  test('a failed attempt leaves the connection there was', async () => {
+    await connect({ token: 'eclp_first' })
+    expect(await connect({ token: 'eclp_unknown' })).toEqual({ error: 'token' })
+    expect((await h.state()).connection).toMatchObject({ rejected: false })
+  })
+})
