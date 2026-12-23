@@ -113,6 +113,9 @@ export class Extension {
     }
     const extension = new Extension(folder, language)
     await extension.open()
+    // The settings page opens by itself on install, and may take over a tab a test is opening.
+    await expect.poll(() => extension.settingsPages().length).toBeGreaterThan(0)
+    if (granted) for (const page of extension.settingsPages()) await page.close()
     return extension
   }
 
@@ -136,6 +139,10 @@ export class Extension {
         body: '<!doctype html><title>Microsoft Teams</title><body><script src="/site.js"></script></body>',
       })
     })
+  }
+
+  private settingsPages(): Page[] {
+    return this.context.pages().filter((page) => page.url().endsWith('/settings.html'))
   }
 
   async close(): Promise<void> {
