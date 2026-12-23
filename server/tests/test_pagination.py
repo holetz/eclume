@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 
     from eclume_server_testing.api import Account, Api
 
+# Fixed: it goes into the parameters, and the parallel workers must collect the same test ids.
+ROW_ID = "00000000-0000-4000-8000-000000000001"
+
 
 def _raw(value: object) -> str:
     return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
@@ -34,13 +37,13 @@ def test_valid_cursor_round_trips():
     [
         _raw(["2026-01-01T00:00:00", 5]),
         _raw(["2026-01-01T00:00:00", []]),
-        _raw([5, str(uuid4())]),
+        _raw([5, ROW_ID]),
         _raw(["2026-01-01T00:00:00"]),
-        _raw(["2026-01-01T00:00:00", str(uuid4()), "x"]),
+        _raw(["2026-01-01T00:00:00", ROW_ID, "x"]),
         _raw({"a": 1}),
         _raw("texto"),
         _raw(None),
-        _raw(["nao-e-data", str(uuid4())]),
+        _raw(["nao-e-data", ROW_ID]),
         _raw(["2026-01-01T00:00:00", "nao-e-uuid"]),
         "WyIyMDI2LTAxLTAxVDAwOjAwOjAwIiwgNV0",
         "lixo",

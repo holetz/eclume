@@ -355,7 +355,8 @@ def test_a_purge_waiting_for_the_lock_honours_a_job_committed_meanwhile(
                     await asyncio.sleep(0.05)
                     waiting = await holder.execute(
                         text(
-                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE OF r%'"
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND datname = current_database() AND query LIKE '%FOR UPDATE OF r%'"
                         )
                     )
                     if waiting.scalar_one():
