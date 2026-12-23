@@ -451,7 +451,7 @@ def test_gates_and_pillars_run_in_parallel_without_sharing_state() -> None:
     assert 'PROJECT="eclume-gate-$SLOT"' in host
     assert "cpu-shares-$SLOT.yml" in host
     assert "$((55633 + SLOT))" in host
-    assert 'cp -a "$SRC" "$tree"' in host
+    assert 'cp -a --no-preserve=timestamps "$SRC" "$tree"' in host
     assert '-v "$tree:/src"' in host
     assert "jobs -rp | wc -l) >= JOBS" in host
     # gpu-e2e never runs beside another gate's gpu-e2e: one GPU, one compose project.

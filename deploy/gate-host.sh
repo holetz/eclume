@@ -246,7 +246,15 @@ run_pillar() {
   set +e
   echo "=== pillar $pillar · $(date -Is) ==="
   mkdir -p "$CACHE/target-$pillar"
-  rm -rf "$tree" && cp -a "$SRC" "$tree"
+  # cargo takes a source for built when it is older than the artifacts in target/, which the slots
+  # share: the other gate must not build there during this pillar, and the copy is dated after its
+  # last build, not at the extraction, which came before the wait for a slot (#791).
+  case "$pillar" in
+    desktop|mobile|windows|android)
+      exec 7>"$GATE_DIR/.trava-target-$pillar"
+      flock -n 7 || { echo "Waiting for the other gate to leave target-$pillar…"; flock 7; } ;;
+  esac
+  rm -rf "$tree" && cp -a --no-preserve=timestamps "$SRC" "$tree"
   # The mock only for the pillars that have it in CI: with ECLUME_MOCK_URL, the eclume-sync test in
   # desktop would stop skipping, and some fixture URLs (127.0.0.1:4010) do not reach the mock.
   local mock=()
