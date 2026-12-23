@@ -626,6 +626,8 @@ def test_gate_sh_exposes_all_and_the_host_decides_the_diff() -> None:
     host = (ROOT / "deploy" / "gate-host.sh").read_text(encoding="utf-8")
     assert "args+=(--all)" in sh
     assert "--all) FORCE_ALL=1" in host
+    assert "args+=(--host)" in sh
+    assert "--host) HOST=1" in host
     assert "gate.py pillars --stdin" in host
     assert "--skipped" in host
 

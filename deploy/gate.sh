@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # The eclume quality gate, from the workstation: sends the commit's `git archive` to the GPU host
-# and runs deploy/gate-host.sh there, which proves the pillars of deploy/pillars.sh and publishes the
-# `eclume/gate` status on the commit. Deploys and releases refuse a SHA without that status in `success`.
+# and runs deploy/gate-host.sh there, which takes the pillars GitHub CI proved, runs the ones that need the
+# host and publishes the `eclume/gate` status on the commit. Deploys and releases refuse a SHA without that
+# status in `success`.
 # Contract: docs/standards/code/monorepo.md; runbook: docs/project/host-setup.md.
 #
-# Usage: bash deploy/gate.sh [<ref>] [--pillars a,b | --all] [--background] [--supersedable] [--plan] [--context NAME]
+# Usage: bash deploy/gate.sh [<ref>] [--pillars a,b | [--all] [--host]] [--background] [--supersedable] [--plan] [--context NAME]
 #        bash deploy/gate.sh --status [<ref>]
 #   <ref>           the commit proved (default: HEAD); the full gate needs the commit on GitHub.
-#   --pillars       only these pillars (comma-separated), without publishing a status, so it never counts as a proof
-#                   for another commit; no GitHub commit needed.
-#   --all           publishes the status running every pillar; without it, the host reuses the proof of a
-#                   commit with the same tree, if it has one, or runs only the pillars the diff since the
-#                   last green SHA requires (deploy/gate.py), and the status names the reused or the skipped.
+#   --pillars       only these pillars (comma-separated), on the host, without publishing a status, so it never
+#                   counts as a proof for another commit; no GitHub commit needed.
+#   --all           requires every pillar; without it, the host reuses the proof of a commit with the same
+#                   tree, if it has one, or requires only the pillars the diff since the last green SHA asks
+#                   for (deploy/gate.py), and the status names the reused or the skipped.
+#   --host          asks CI nothing and runs every required pillar on the host, for when GitHub Actions is
+#                   down; the same status. `--all --host` is the full gate.
 #   --background    lets the run go on the host and returns in seconds (the pre-push hook uses this mode,
 #                   with the push still in flight); an unreachable host becomes a warning.
 #   --supersedable  the host abandons the SHA if `main` has already moved past it (publishes `error`
@@ -35,6 +38,7 @@ REPO=holetz/eclume
 REF=HEAD
 PILLARS=""
 ALL=0
+HOST=0
 SUPERSEDABLE=0
 BACKGROUND=0
 STATUS=0
@@ -46,6 +50,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && -n "$2" ]] || { echo "--pillars needs the list (python,web…)." >&2; exit 2; }
       PILLARS="$2"; shift 2 ;;
     --all) ALL=1; shift ;;
+    --host) HOST=1; shift ;;
     --background) BACKGROUND=1; shift ;;
     --supersedable) SUPERSEDABLE=1; shift ;;
     --status) STATUS=1; shift ;;
@@ -53,7 +58,7 @@ while [[ $# -gt 0 ]]; do
     --context)
       [[ $# -ge 2 && -n "$2" ]] || { echo "--context needs the name of a Docker context." >&2; exit 2; }
       CONTEXT="$2"; shift 2 ;;
-    --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,29p' "$0"; exit 0 ;;
     -*) echo "Unknown flag: $1 (see --help)" >&2; exit 2 ;;
     *) REF="$1"; shift ;;
   esac
@@ -89,7 +94,7 @@ fi
 
 on_gh=1  # 1 = the commit is on GitHub
 gh api "repos/$REPO/commits/$SHA" --silent 2>/dev/null || on_gh=0
-mode="$([[ "$ALL" -eq 1 ]] && echo full || echo "by diff"), publishes $([[ "$BACKGROUND" -eq 1 ]] && echo "in the background" || echo "in the foreground")"
+mode="$([[ "$ALL" -eq 1 ]] && echo full || echo "by diff"), $([[ "$HOST" -eq 1 ]] && echo "all of it on the host" || echo "CI and the host"), publishes $([[ "$BACKGROUND" -eq 1 ]] && echo "in the background" || echo "in the foreground")"
 [[ -z "$PILLARS" ]] || mode="partial ($PILLARS), unpublished"
 echo "Commit $SHA · gate $mode · host $SSH (context $CONTEXT)" >&2
 if [[ "$PLAN_ONLY" -eq 1 ]]; then
@@ -115,6 +120,7 @@ envs=""
 args=(--sha "$SHA")
 [[ -z "$PILLARS" ]] || args+=(--pillars "$PILLARS")
 [[ "$ALL" -eq 0 ]] || args+=(--all)
+[[ "$HOST" -eq 0 ]] || args+=(--host)
 [[ "$SUPERSEDABLE" -eq 0 ]] || args+=(--supersedable)
 if [[ "$BACKGROUND" -eq 1 ]]; then
   host "${envs}setsid nohup bash '$DIR/deploy/gate-host.sh' ${args[*]} >/dev/null 2>&1 < /dev/null &"

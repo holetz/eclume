@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # The eclume quality gate, the part that runs on the GPU host from the tree extracted from the
-# commit's `git archive` (deploy/gate.sh sends it and calls this script). Runs the pillars of
-# deploy/pillars.sh, each in a container of the eclume-gate:<Rust> image (CPU, memory and priority
-# limited, uid 1000, no Docker socket and no gh token), against the test services and the mock of
-# the eclume-gate compose project, and publishes the result on the commit as the `eclume/gate` status.
+# commit's `git archive` (deploy/gate.sh sends it and calls this script). Publishes on the commit, as the
+# `eclume/gate` status, whether every pillar of deploy/pillars.sh is proved: by its job of ci.yml on
+# GitHub, or here when it needs what only this host has (`GATE_ONLY` in deploy/gate.py).
 # Contract: docs/standards/code/monorepo.md.
+#
+# CI comes first: while a run of this tree is going the gate waits, holding no slot, and what CI failed or
+# did not prove ends it there, with nothing run on the host. `audit`, whose proof lasts one UTC day, runs
+# here when CI has none of today. `--host` asks CI nothing and runs every pillar here.
+#
+# Here each pillar runs in a container of the eclume-gate:<Rust> image (CPU, memory and priority limited,
+# uid 1000, no Docker socket and no gh token), against the test services and the mock of the eclume-gate
+# compose project.
 #
 # The pillars are the ones the diff since the last green SHA in the history requires (path map in
 # deploy/gate.py, the same as the CI filters); the others are skipped and the status names them.
 # With no green SHA to find (first run, rewritten history), it runs them all.
 #
-# A published green leaves a proof record, proofs/<tree>.json: on which commit and when each pillar ran.
+# A published green leaves a proof record, proofs/<tree>.json: when and where each pillar ran.
 # The gate of another commit with that same tree publishes `success` from it, without running, while
 # every commit the record names is still green; `audit` runs again if its proof is of another UTC day.
 #
@@ -22,15 +29,17 @@
 # Each run prunes logs and proof records older than 30 days, build images of old Rust versions and abandoned
 # `src-*` trees.
 #
-# Usage: bash <tree>/deploy/gate-host.sh --sha <sha> [--pillars a,b] [--all] [--supersedable]
-#   --pillars       runs only these pillars and publishes no status (partial run).
+# Usage: bash <tree>/deploy/gate-host.sh --sha <sha> [--pillars a,b] [--all] [--host] [--supersedable]
+#   --pillars       runs only these pillars, here, and publishes no status (partial run).
 #   --supersedable  abandons the SHA if `main` has moved past it (pre-push uses it; a manual request does not).
-#   --all           publishes the status running every pillar, without looking at the diff or at a proof.
+#   --all           requires every pillar, without looking at the diff or at the proof of another commit.
+#   --host          runs here the pillars of CI too, for when GitHub Actions is down.
 # Variables: ECLUME_DISK_LIMIT (90), ECLUME_GATE_MEMORY (ceiling per container, 4g),
 #            ECLUME_GATE_CACHE_GB (cache budget, 25), ECLUME_GATE_DIR (~/eclume-gate),
 #            ECLUME_GATE_SLOTS (gates at once, 2), ECLUME_GATE_JOBS (pillars at once per gate, 2),
-#            ECLUME_GATE_CPUS (CPUs per pillar container, 3).
-# Measured on 2026-10-01 (holetz/eclume#89), with production up: 16 to 21 minutes; memory peak of
+#            ECLUME_GATE_CPUS (CPUs per pillar container, 3), ECLUME_GATE_CI_WAIT (minutes for CI to end, 45),
+#            ECLUME_GATE_CI_INTERVAL (seconds between two questions, 30).
+# Measured on 2026-10-01 (holetz/eclume#89), with every pillar here and production up: 16 to 21 minutes; memory peak of
 # ~2.6 GiB (windows and desktop, at link time), ~1.7 GiB in web-browser and < 1 GiB in the others;
 # ~15 GB of caches after two runs.
 set -euo pipefail
@@ -46,6 +55,8 @@ CACHE_GB="${ECLUME_GATE_CACHE_GB:-25}"
 SLOTS="${ECLUME_GATE_SLOTS:-2}"
 JOBS="${ECLUME_GATE_JOBS:-2}"
 CPUS="${ECLUME_GATE_CPUS:-3}"
+CI_WAIT="${ECLUME_GATE_CI_WAIT:-45}"
+CI_INTERVAL="${ECLUME_GATE_CI_INTERVAL:-30}"
 NDK="${ECLUME_GATE_NDK:-$HOME/android-sdk/ndk/28.2.13676358}"
 # The SDK and JDK of mobile/scripts/android-sdk.sh, read-only, for the android pillar.
 ANDROID_SDK="${ECLUME_GATE_ANDROID_SDK:-$HOME/android-sdk}"
@@ -56,6 +67,7 @@ IMG="eclume-gate:$RUST"
 SHA=""
 REQUESTED=""
 FORCE_ALL=0
+HOST=0
 SUPERSEDABLE=0
 CPU_SHARES=256
 
@@ -64,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --sha) SHA="${2:?--sha needs the commit}"; shift 2 ;;
     --pillars) REQUESTED="${2:?--pillars needs the list}"; shift 2 ;;
     --all) FORCE_ALL=1; shift ;;
+    --host) HOST=1; shift ;;
     --supersedable) SUPERSEDABLE=1; shift ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
@@ -74,6 +87,7 @@ mapfile -t EVERY < <(bash deploy/pillars.sh --list)
 if [[ -n "$REQUESTED" ]]; then
   IFS=, read -r -a PILLARS <<< "$REQUESTED"
   PUBLISH=0
+  HOST=1
 else
   PILLARS=("${EVERY[@]}")
   PUBLISH=1
@@ -87,27 +101,10 @@ PROOFS="$GATE_DIR/proofs"
 LOG="$GATE_DIR/logs/$SHA.log"
 mkdir -p "$CACHE/registry" "$CACHE/home" "$CACHE/gradle" "$GATE_DIR/logs" "$PROOFS"
 
-# Up to $SLOTS gates run at once, each holding one slot lock; the next one waits for a free slot.
-# The slot names the compose project and offsets its ports, so concurrent gates never share services.
-# The lock files keep their `.trava-*` names: gates of older SHAs, running the older script, take the
-# same locks, so the name must not change between versions.
-SLOT=""
-while [[ -z "$SLOT" ]]; do
-  for ((i = 0; i < SLOTS; i++)); do
-    exec 9>"$GATE_DIR/.trava-$i"
-    if flock -n 9; then SLOT=$i; break; fi
-    exec 9>&-
-  done
-  if [[ -z "$SLOT" ]]; then
-    echo "Waiting for a free gate slot ($SLOTS busy)…" >&2
-    sleep 15
-  fi
-done
-PROJECT="eclume-gate-$SLOT"
-echo "Gate slot $SLOT (project $PROJECT)" >&2
-
-[[ "$PUBLISH" -eq 0 ]] || exec > >(tee "$LOG") 2>&1
+# Appended: another gate of this SHA may be writing here, and the earlier ones say why it was asked again.
+[[ "$PUBLISH" -eq 0 ]] || exec > >(tee -a "$LOG") 2>&1
 echo "Gate of $SHA · $(date -Is)"
+start=$SECONDS
 
 # Publishes the status through the host's gh, retrying until the commit exists on GitHub (the
 # pre-push hook fires the gate before the push finishes). Failing for 30 minutes, the result stays in the log.
@@ -126,13 +123,6 @@ publish() {
   echo "Published $CONTEXT = $state: $description"
 }
 
-# The CPU weight of the test services and the mock comes in through an extra file, without touching
-# the compose files CI also uses.
-CPU_YML="$GATE_DIR/cpu-shares-$SLOT.yml"
-printf 'services:\n' > "$CPU_YML"
-for service in postgres redis minio mock; do
-  printf '  %s:\n    cpu_shares: %s\n' "$service" "$CPU_SHARES" >> "$CPU_YML"
-done
 compose() {
   ECLUME_TEST_PG_PORT=$((55633 + SLOT)) ECLUME_TEST_REDIS_PORT=$((56580 + SLOT)) \
     ECLUME_TEST_MINIO_PORT=$((59201 + SLOT)) ECLUME_MOCK_BIND=127.0.0.1 ECLUME_MOCK_PORT=$((4211 + SLOT)) \
@@ -145,23 +135,59 @@ finish() {
   if [[ "$PUBLISH" -eq 1 && "$published" -eq 0 ]]; then
     publish error "the gate could not prove (exit $code) · log $LOG"
   fi
-  compose down -v --remove-orphans >/dev/null 2>&1 || true
+  [[ -z "$SLOT" ]] || compose down -v --remove-orphans >/dev/null 2>&1 || true
   cd / && rm -rf "$SRC" "$SRC".p-*
 }
 trap finish EXIT
 
-# A gate fired by pre-push that `main` has already passed does not run: the tip has its own gate
-# (and its diff since the last green covers this SHA). A tip that is equal, behind, diverged or
-# unreadable (the push still in flight) abandons nothing.
-if [[ "$SUPERSEDABLE" -eq 1 && "$PUBLISH" -eq 1 ]]; then
-  tip="$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha 2>/dev/null || true)"
-  if [[ -n "$tip" && "$tip" != "$SHA" ]] \
-      && [[ "$(gh api "repos/$REPO/compare/$SHA...$tip" --jq .status 2>/dev/null || true)" == ahead ]]; then
-    publish error "superseded by ${tip:0:7}"
-    published=1
-    exit 0
+# Up to $SLOTS gates run at once, each holding one slot lock; the next one waits for a free slot.
+# The slot names the compose project and offsets its ports, so concurrent gates never share services.
+# The lock files keep their `.trava-*` names: gates of older SHAs, running the older script, take the
+# same locks, so the name must not change between versions.
+SLOT=""
+take_slot() {
+  local i waiting=0 tip
+  while [[ -z "$SLOT" ]]; do
+    for ((i = 0; i < SLOTS; i++)); do
+      exec 9>"$GATE_DIR/.trava-$i"
+      if flock -n 9; then SLOT=$i; break; fi
+      exec 9>&-
+    done
+    if [[ -z "$SLOT" ]]; then
+      if (( ! waiting )); then
+        waiting=1
+        echo "Waiting for a free gate slot ($SLOTS busy)…"
+        publish pending "waiting for a free gate slot · log $LOG"
+      fi
+      sleep 15
+    fi
+  done
+  PROJECT="eclume-gate-$SLOT"
+  echo "Gate slot $SLOT (project $PROJECT)"
+  start=$SECONDS
+
+  # The CPU weight of the test services and the mock comes in through an extra file, without touching
+  # the compose files CI also uses.
+  CPU_YML="$GATE_DIR/cpu-shares-$SLOT.yml"
+  printf 'services:\n' > "$CPU_YML"
+  local service
+  for service in postgres redis minio mock; do
+    printf '  %s:\n    cpu_shares: %s\n' "$service" "$CPU_SHARES" >> "$CPU_YML"
+  done
+
+  # A gate fired by pre-push that `main` has already passed does not run: the tip has its own gate
+  # (and its diff since the last green covers this SHA). A tip that is equal, behind, diverged or
+  # unreadable (the push still in flight) abandons nothing.
+  if [[ "$SUPERSEDABLE" -eq 1 && "$PUBLISH" -eq 1 ]]; then
+    tip="$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha 2>/dev/null || true)"
+    if [[ -n "$tip" && "$tip" != "$SHA" ]] \
+        && [[ "$(gh api "repos/$REPO/compare/$SHA...$tip" --jq .status 2>/dev/null || true)" == ahead ]]; then
+      publish error "superseded by ${tip:0:7}"
+      published=1
+      exit 0
+    fi
   fi
-fi
+}
 
 # The nearest green SHA in the history of $1 (the `eclume/gate` status in success); empty if none.
 last_green() {
@@ -202,8 +228,57 @@ reuse_proof() {
   cat "$record"
 }
 
-# The pillars the diff from the last green SHA to the SHA requires, decided after the lock (the
-# previous run may have just published a newer green). Any failure to know the diff runs them all.
+# What CI proves of the pillars it has a job for (deploy/ci_proof.py): the proved and the failed ones get
+# their result, and ON_HOST keeps what is left to run here. While a run of this tree is going, or GitHub
+# does not answer, asks again until the wait is over; without any run, only for five minutes, the time for
+# one to appear after a push. What CI failed or did not prove leaves nothing to run here: no GPU for a
+# commit CI did not clear, and the pillar without a result makes the status an `error`.
+ask_ci() {
+  local asked=() pillar state at url answer code waiting=0 none_since="" refused=0
+  ON_HOST=()
+  for pillar in "${PILLARS[@]}"; do
+    if grep -qx "$pillar" <<< "$GATE_ONLY"; then ON_HOST+=("$pillar"); else asked+=("$pillar"); fi
+  done
+  (( ${#asked[@]} > 0 )) || return 0
+  while true; do
+    code=0
+    answer="$(python3 deploy/ci_proof.py --repo "$REPO" --sha "$SHA" --pillars "$(IFS=,; echo "${asked[*]}")")" || code=$?
+    [[ "$code" -ne 0 ]] || break
+    if [[ "$code" -eq 1 ]]; then
+      [[ -n "$none_since" ]] || none_since=$SECONDS
+      (( SECONDS - none_since < 300 )) || break
+    fi
+    (( SECONDS - start < CI_WAIT * 60 )) || break
+    if (( ! waiting )); then
+      waiting=1
+      echo "Waiting up to $CI_WAIT minutes for CI, asking every $CI_INTERVAL s:"; echo "$answer"
+      publish pending "waiting for CI · log $LOG"
+    fi
+    sleep "$CI_INTERVAL"
+  done
+  echo "CI on this tree:"; echo "$answer"
+  while read -r pillar state at url _; do
+    case "$state" in
+      proved) RESULT[$pillar]=0; STARTED[$pillar]="$at"; WHERE[$pillar]="$url" ;;
+      failed) RESULT[$pillar]=1; refused=1 ;;
+      *) if [[ "$pillar" == audit ]]; then ON_HOST=(audit "${ON_HOST[@]}"); else refused=1; fi ;;
+    esac
+  done <<< "$answer"
+  (( refused )) || return 0
+  ON_HOST=()
+  echo "CI did not clear this commit, so nothing runs on the host. After fixing what failed, or for what has no proof:"
+  echo "  gh workflow run ci.yml -R $REPO --ref <a branch whose tip is this commit>, then this gate again;"
+  echo "  with GitHub Actions down, every pillar here: bash deploy/gate.sh --host $SHA"
+}
+
+GATE_ONLY="$(python3 deploy/gate.py pillars --gate-only)"
+declare -A RESULT=() STARTED=() WHERE=()
+# With every pillar here the gate chooses them holding the slot: the previous run may have just published a
+# newer green, and saved this one most of its time.
+[[ "$HOST" -eq 0 ]] || take_slot
+
+# The pillars the diff from the last green SHA to the SHA requires. Any failure to know the diff requires
+# them all.
 TREE=""
 if [[ "$PUBLISH" -eq 1 && "$FORCE_ALL" -eq 0 ]]; then
   # The hook fires the gate before the push reaches GitHub: without the commit there, the history
@@ -241,8 +316,8 @@ if [[ "$PUBLISH" -eq 1 && "$FORCE_ALL" -eq 0 ]]; then
   fi
 fi
 echo "Pillars: ${PILLARS[*]:-none}"
-
-publish pending "running ${#PILLARS[@]} pillars · log $LOG"
+ON_HOST=("${PILLARS[@]}")
+[[ "$HOST" -eq 1 ]] || ask_ci
 
 # --- pruning: what the gate leaves behind -------------------------------------------------------
 find "$GATE_DIR/logs" -name '*.log' -mtime +30 -delete 2>/dev/null || true
@@ -252,6 +327,11 @@ find "$GATE_DIR" -maxdepth 1 -name 'src-*' -mtime +1 -exec rm -rf {} + 2>/dev/nu
 docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
   | grep -E '^eclume-(gate|desktop-build|desktop-build-windows|mobile-build):' \
   | grep -vF ":$RUST" | xargs -r docker rmi >/dev/null 2>&1 || true
+
+if (( ${#ON_HOST[@]} > 0 )); then
+[[ -n "$SLOT" ]] || take_slot
+echo "On the host: ${ON_HOST[*]}"
+publish pending "running ${#ON_HOST[@]} pillars on the host · log $LOG"
 
 pct="$(df --output=pcent / | tail -n 1 | tr -dc 0-9)"
 echo "Host disk: ${pct}% (limit ${DISK_LIMIT}%) · memory ceiling per pillar: $MEMORY"
@@ -263,9 +343,6 @@ if (( cache_gb > CACHE_GB )); then
   rm -rf "$CACHE"/target-*
 fi
 
-declare -A RESULT=() STARTED=()
-start=$SECONDS
-if (( ${#PILLARS[@]} > 0 )); then
 # --- images: the release base images, if missing, and the gate's (layers cached) -----------------
 export BUILDKIT_PROGRESS=plain
 docker image inspect "eclume-desktop-build:$RUST" >/dev/null 2>&1 \
@@ -275,7 +352,12 @@ docker image inspect "eclume-desktop-build-windows:$RUST" >/dev/null 2>&1 \
 docker build -q --build-arg "RUST=$RUST" -t "$IMG" - < deploy/gate.Dockerfile
 
 # --- services: Postgres, Redis, MinIO and the mock, on the project network ----------------------
-compose up -d --wait
+# Not for the short gate: these pillars use none of them.
+NETWORK=bridge
+for pillar in "${ON_HOST[@]}"; do
+  case "$pillar" in audit|claude|gpu-e2e) ;; *) NETWORK="${PROJECT}_default" ;; esac
+done
+[[ "$NETWORK" == bridge ]] || compose up -d --wait
 
 # Each pillar runs from its own copy of the tree: npm ci, uv sync and the builds write into it, and
 # two pillars sharing one tree would race. Up to $JOBS run at once; gpu-e2e runs alone at the end,
@@ -307,7 +389,7 @@ run_pillar() {
     claude=(-v "$HOME/.claude/.credentials.json:/tmp/.claude/.credentials.json:ro"
       -v "$(readlink -f "$HOME/.local/bin/claude"):/usr/local/bin/claude:ro")
   fi
-  docker run --rm --name "$PROJECT-$pillar" --network "${PROJECT}_default" \
+  docker run --rm --name "$PROJECT-$pillar" --network "$NETWORK" \
     --cpus "$CPUS" --cpu-shares "$CPU_SHARES" --memory "$MEMORY" --memory-swap "$MEMORY" --shm-size 1g -u 1000:1000 \
     -e HOME=/tmp -e CI=1 -e CARGO_BUILD_JOBS="$CPUS" -e CARGO_TARGET_DIR=/target \
     -e ECLUME_E2E_WORKERS="$CPUS" -e ECLUME_PYTEST_WORKERS="$CPUS" -e ECLUME_SKIPS=gate \
@@ -329,7 +411,7 @@ run_pillar() {
 
 GPU=0
 RUNNING=()
-for pillar in "${PILLARS[@]}"; do
+for pillar in "${ON_HOST[@]}"; do
   if [[ "$pillar" == gpu-e2e ]]; then GPU=1; continue; fi
   while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n || true; done
   echo "=== pillar $pillar started · $(date -Is) ==="
@@ -337,8 +419,8 @@ for pillar in "${PILLARS[@]}"; do
   RUNNING+=("$!")
 done
 # By PID: in bash 5.2 a bare `wait` also waits for the log's `tee`, which only ends with this script.
-wait "${RUNNING[@]}" || true
-for pillar in "${PILLARS[@]}"; do
+(( ${#RUNNING[@]} == 0 )) || wait "${RUNNING[@]}" || true
+for pillar in "${ON_HOST[@]}"; do
   [[ "$pillar" != gpu-e2e ]] || continue
   cat "$PARTS/$pillar.log"
   RESULT[$pillar]="$(cat "$PARTS/$pillar.rc" 2>/dev/null || echo 1)"
@@ -366,7 +448,10 @@ fi
 fi
 
 results=""
-for pillar in "${PILLARS[@]}"; do results+="$pillar ${RESULT[$pillar]}"$'\n'; done
+for pillar in "${PILLARS[@]}"; do
+  # One without a result has no proof, and `describe` says so.
+  [[ -z "${RESULT[$pillar]:-}" ]] || results+="$pillar ${RESULT[$pillar]}"$'\n'
+done
 echo "Result:"; printf '%s' "$results"
 
 if [[ "$PUBLISH" -eq 0 ]]; then
@@ -400,7 +485,7 @@ elif [[ -n "$TREE" && "${out[0]}" == success && ( -z "$REUSED_FROM" || ${#PILLAR
   base=""
   [[ -z "$REUSED_FROM" ]] || base="$TREE"
   [[ -z "$SINCE" ]] || base="$(tree_of "$SINCE")"
-  if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]} host"; done \
+  if for pillar in "${PILLARS[@]}"; do echo "$pillar ${STARTED[$pillar]} ${WHERE[$pillar]:-host}"; done \
       | python3 deploy/gate.py record --tree "$TREE" --sha "$SHA" --base "$PROOFS/$base.json" > "$PROOFS/.new-$SLOT"; then
     mv "$PROOFS/.new-$SLOT" "$PROOFS/$TREE.json"
     echo "Proof of the tree $TREE recorded."
