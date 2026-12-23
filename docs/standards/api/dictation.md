@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Dictation (synchronous transcription and rewrite templates)
-description: The synchronous path of push-to-talk dictation — clips of up to 5 minutes, the `/dictation/*` routes, their limits and errors, the warm-up that loads the model while the person speaks, the wait for a cold load or a restarting GPU worker, the order of the time limits and every ceiling a clip crosses, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
+description: The synchronous path of push-to-talk dictation — clips of up to 5 minutes, the `/dictation/*` routes, their limits and errors, the warm-up that loads the model while the person speaks, the wait for a cold load or a restarting GPU worker, the refusal during a game on the host, the order of the time limits and every ceiling a clip crosses, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
 resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs, server/tests/test_dictation_limits.py
 tags: [api, dictation, redis, pubsub, privacy, templates, warm-up, timeouts]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760
+source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760, holetz/eclume#775
 maintainer: holetz
 ---
 
@@ -42,7 +42,7 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 
 | Route | Scope | Answer |
 |---|---|---|
-| `POST /dictation/warm-up` | `recordings:write` | 202 at once with `model`: `ready`, `loading` or `unavailable` |
+| `POST /dictation/warm-up` | `recordings:write` | 202 at once with `model`: `ready`, `loading`, `unavailable` or `on_hold` |
 | `POST /dictation/transcriptions[?template_id]` | `recordings:write` | the text, its language, `duration_ms`, `processing_ms` and the rewrite |
 | `POST /dictation/rewrite` | `recordings:write` | the text rewritten by a template |
 | `GET /dictation/templates` | `recordings:read` | every template, in `position` order |
@@ -61,6 +61,8 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
   `ECLUME_DICTATION_ASR_TIMEOUT_S` (300) or `ECLUME_DICTATION_REWRITE_TIMEOUT_S` (60) is the same 503.
   A long text gets longer to be rewritten: a second for every 40 characters, up to 240 s
   (`dictation.rewrite_wait`).
+- While a game holds the GPU, a transcription is an immediate 503 `host_in_use`
+  ([below](#during-a-game)). A rewrite does not use the GPU and goes on.
 
 ## The clip and the ceilings it crosses
 
@@ -111,8 +113,9 @@ A model kept resident is **not** the answer: the GPU is shared.
   dictation goes on as without it. The server reads the heartbeat
   ([jobs-transcricao.md](jobs-transcricao.md#gpu-worker-heartbeat)), publishes on
   `eclume:gpu:dictation:warm-up`, and answers without waiting for the load.
-- **The state is the answer's `model`**: `ready` (loaded, or an engine that loads nothing), `loading`
-  or `unavailable` (no worker, and none coming back). There is no polling. The enum may grow: a client
+- **The state is the answer's `model`**: `ready` (loaded, or an engine that loads nothing), `loading`,
+  `unavailable` (no worker, and none coming back) or `on_hold` (2.41.0: a game holds the GPU, and
+  nothing is passed on). There is no polling. The enum may grow: a client
   treats a value it does not know as no news.
 - **What the person reads.** With `loading` at the start, a client that has waited 2 s for the text
   says that the model is loading instead of that it is transcribing: a loaded model answers in less,
@@ -129,7 +132,7 @@ A model kept resident is **not** the answer: the GPU is shared.
   move the idle clock. After a warm-up was passed on, the account's next one is not for 15 min
   (`eclume:dictation:warmed:<user>`) unless a dictation was transcribed in between; it still answers the
   model's state.
-- **Restarting is not down.** A worker that ends to be started again (idle recycle, lost GPU device)
+- **Restarting is not down.** A worker that ends to be started again (idle recycle, lost GPU device, a game)
   leaves `eclume:gpu:restarting` for 120 s
   ([jobs-transcricao.md](jobs-transcricao.md#gpu-worker-heartbeat)). With nobody subscribed and that
   key present, the server looks for a subscriber every second, inside the same 300 s, and sends the clip
@@ -160,6 +163,23 @@ reverse proxy sets no response timeout. Beside the chain: a claim lives 360 s
 (`eclume_engines.rpc.CLAIM_TTL_S`), above the longest wait, or a late listener would answer a clip
 twice; and a worker that stops finishes the dictation in flight for up to 300 s. A client's warm-up
 gives up at 10 s.
+
+## During a game
+
+While a game runs on the GPU's host, the card is its
+([the hold](jobs-transcricao.md#the-game-hold)). A dictation is refused instead of waiting: nobody
+knows when a game ends.
+
+- **The server refuses it from the lease**, before it asks the worker: 503 `host_in_use`. The worker
+  refuses too, for the moment between the two reads.
+- **A dictation in progress has 15 s to end.** Most do, and are delivered. One that does not goes with
+  the worker's process and is answered `host_in_use`.
+- **Any failure during a game is the game's**: with the lease there, a clip that ran out of memory, or
+  that nobody answered, is `host_in_use` too. Only what is wrong with the clip keeps its own code
+  (`audio_decode_failed`, `audio_too_long`).
+- **What the person reads.** The desktop app says that a game uses the machine that transcribes and
+  that dictation returns some minutes after it, in the app's language, and keeps the clip for 10 minutes
+  to send again; the OpenCode plugin says the same. An app from before 2.41.0 shows the server's own text.
 
 ## Limits
 

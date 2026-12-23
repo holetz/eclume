@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Transcription job contract (server ↔ GPU worker)
-description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
-resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
+description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the game hold (a lease in Redis that sends the running job back to the queue and gives the GPU away while a game runs on the host), the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
+resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**, deploy/game-hold.py
 tags: [api, jobs, arq, redis, worker, transcricao]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
+source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471, holetz/eclume#775
 maintainer: holetz
 ---
 
@@ -106,6 +106,73 @@ running in the thread and frees the `max_jobs=1` slot with the GPU still busy.
   `transcription_failed`, `transcription_cancelled`) finds the row gone and queues the prefix again, in its own
   transaction (always a new row: the one the drain holds still looks waiting until its batch commits, and a duplicate is harmless), so a storage failure is retried by the drain. A recording that
   still exists never loses an artifact to a failure or a cancellation.
+
+## The game hold
+
+The production host is also a gaming machine with one 6 GB card. While a game runs there, the GPU
+worker takes no job, sends the running one back to the queue and leaves the card; the queue resumes
+by itself 5 minutes after the last game closes (spec 775).
+
+**The lease.** `eclume:gpu:hold` is a key with JSON `{"since", "until", "source"}` and a TTL of 90 s.
+Its existence is the hold, whatever it says: content nobody can read still holds. `since` is when the
+hold began, `until` the instant it ends once the game closed (`null` while one runs) and `source` is
+`game` or `manual`. The host's watcher (`deploy/game-hold.py`, a user service) writes it, renews it
+every 20 s and deletes it at `until`; a watcher that dies releases the GPU within 90 s. The game's name
+never leaves the host. Only the watcher writes it, as the Redis user `eclume-hold`
+([server-nucleo.md](../code/server-nucleo.md#redis-and-minio-credentials)). What counts as a game, the
+manual hold and the service are in
+[deploy-producao.md](../../project/deploy-producao.md#lending-the-gpu-to-a-game).
+
+**The worker** (`eclume_worker/hold.py`) reads the lease before its first poll of the queue and every
+2 s after that. During a hold:
+
+- **No job starts.** arq cannot pause a queue, so the image runs `python -m eclume_worker`: arq's
+  `Worker` with `start_jobs` gated. Started by the `arq` command, the worker would pick again the job
+  it has just given back.
+- **The running job goes back to the queue.** It is asked to stop as a cancellation is, at the same
+  checkpoints, and then one `MULTI` leaves it as it was before it was picked: `arq:retry:<id>` (the
+  attempt arq counted, which with `max_tries=1` would end the next run before it starts),
+  `arq:in-progress:<id>`, the progress hash and the note in `eclume:gpu:running` go, and
+  `arq:job:<id>` lives 24 h more. Its score in the ZSET, the time it was enqueued, does not change: it
+  is ahead of everything queued after it, however many games interrupt it. In Postgres nothing changes
+  either, so it is neither `failed` nor `cancelled`, and no turn or quota is spent twice. It starts
+  over from the beginning, on the artifacts' same `r{revision}/` keys.
+- **The mark.** Before the job is asked to stop, its id goes to the set `eclume:gpu:returning`, which
+  that `MULTI` clears. Whatever a killed process leaves in the set and in the queue, the next one gives
+  back before it takes any job. A job that cannot be marked (Redis down) is neither stopped nor killed.
+- **15 s, then the process ends.** A model loading, the alignment, the clustering and the ffmpeg passes
+  have no checkpoint, and the alignment grows with the recording. A job or a dictation still running
+  15 s after the first request (`STOP_WAIT_S`) ends the process (`os._exit`), the only thing sure to
+  give the card back; the container starts it again, on hold and with no model. One that stops in time
+  has its models unloaded and the process recycled, as an idle unload does.
+- **The owner's cancellation wins** over the hold: a job cancelled while it stops ends as cancelled.
+- **A failure is not believed.** The game may take the memory before the worker sees the lease: a job
+  that fails reads it again and, during a hold, goes back to the queue. A failure of its own happens
+  again after the hold.
+- **The last act is not interrupted.** After its last upload, a job only enqueues its result, and the
+  hold waits for it.
+- **A queued job does not expire.** arq drops one 24 h after it was enqueued; every 10 min the worker
+  puts the life of each back to 24 h.
+- **`ECLUME_RECYCLE_ON_IDLE=0`** (dev) ends no process: the stop waits for the next checkpoint.
+
+**The server** reads the lease on demand:
+
+- `Job.queue.processor.hold` and `AdminHealth.hold` carry `{since, resumes_at, source}` (contract
+  2.41.0), absent without a hold. The three values of `reason` do not change: a job that waits for the
+  account's turn also waits for the game. There is no start estimate during one.
+- The clients say it before "the processor is down": the worker restarts when it obeys, and its
+  heartbeat is gone for some seconds.
+- A dictation is refused with `host_in_use` ([dictation.md](dictation.md#during-a-game)).
+- The reaper gives no verdict on a job in `eclume:gpu:returning`, and its cron writes the last instant
+  it saw a lease to `eclume:gpu:hold:last_seen`. `saude --json` counts `queued_over_2h` only when there
+  is no hold and the last one seen is over 2 h old, so neither the wait for a game nor the queue that
+  runs after it raises an alert.
+
+An older worker ignores the lease and finishes its job; an older server shows the position in the
+queue, and its dictation answers `dictation_unavailable` at once. Without a watcher there is no lease,
+and nothing changes. Proof: `worker-gpu/tests/test_hold.py`, `worker-gpu/tests/test_hold_queue.py` (arq
+and Redis for real, with a killed process), `server/tests/test_game_hold.py` and
+`deploy/test_game_hold.py`.
 
 ## `transcribe` — the server enqueues
 
@@ -331,9 +398,10 @@ Missing hash = worker stopped for more than 45 s. Fields, all text:
 | `busy` | `1` from start to end of a `transcribe` (download, preprocessing, ASR, upload and enqueueing the return), `0` idle |
 | `job_id` | the `_job_id` of the `transcribe` in progress (`transcribe:{recording_id}:{revision}`); absent when idle and on an old worker |
 | `models` | JSON `[{name, kind, loaded_at, vram_mb}]` of the resident model (`kind` in `asr`, `alignment`, `diarization`); `[]` with no model |
+| `hold` | `1` while the worker obeys [a game's hold](#the-game-hold); absent otherwise |
 | `gpu_name`, `vram_total_mb`, `vram_used_mb`, `utilization_pct` | NVML reading of the whole device; absent without NVML (`cpu` engine) |
 
-**Restarting.** A worker that ends to be started again (idle recycle, lost GPU device) writes
+**Restarting.** A worker that ends to be started again (idle recycle, lost GPU device, a game) writes
 `eclume:gpu:restarting` (TTL 120 s; the longest gap measured is 69 s) before it stops listening for
 dictations, and the new process deletes it once it listens. Any other clean stop deletes it, so a
 missing key with no heartbeat is a worker that is down. Only dictation reads it
@@ -410,6 +478,7 @@ the job's state in arq, the progress hash and the heartbeat:
 |---|---|
 | held in the database, without `dispatched_at` (waiting for the account's turn or the minutes window) | nothing — it is not in arq, it is not a dead job |
 | in arq `queued`/`deferred` (delayed queue) | nothing — a queue is not a failure |
+| in the set `eclume:gpu:returning` (stopped for [a game](#the-game-hold)) | nothing — the worker, or the next one, puts it back in the queue |
 | arq `complete` with success up to `ECLUME_JOB_STALL_SECONDS` ago (the ingestion may be in the `eclume:default` queue) | nothing |
 | arq `complete` with a result that is not `status: failed`, more than `ECLUME_JOB_STALL_SECONDS` ago and the job still open in the database (the ingestion was lost) | `ingest_failed` |
 | arq `complete` with success and `status: failed` (the GPU worker's own failure; `transcription_failed` never ran) more than `ECLUME_JOB_STALL_SECONDS` ago and the job still open | the result's own `error_code` and `message`; retryable only if the code is in `RETRYABLE_CODES`, as `transcription_failed` records it |
@@ -445,8 +514,9 @@ stalling.
   admin retries any user's recording through `POST /admin/jobs/{job_id}/retry`
   ([server-admin.md](../code/server-admin.md)). Both create the next revision with the current
   settings. There is no automatic retry of `transcribe`: it would repeat an OOM or a bad audio in a
-  loop; only the return jobs retry transient failures. The exception is the `transcribe` whose
-  enqueueing was lost: it never ran, so it goes back to the queue once (table above).
+  loop; only the return jobs retry transient failures. The exceptions are the `transcribe` whose
+  enqueueing was lost, which never ran and goes back to the queue once (table above), and the one a
+  game stopped, which was not at fault ([above](#the-game-hold)).
 - **Proof.** `server/tests/test_stalled.py`, one test per table row; the ingestion that fails in
   `server/tests/test_pipeline.py`.
 
@@ -493,7 +563,7 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   or `?include=words`. With the job already `succeeded`, `ingest_transcript` does nothing.
 - **Queue wait** (`queue_status.py`, holetz/eclume#117). `Job.queue` is computed on read
   (`render`), only for the recordings with a `queued` job without progress, once per response: a
-  `ZRANGE` of `eclume:gpu`, the presence of the heartbeat, the last seen and, for the held ones, a
+  `ZRANGE` of `eclume:gpu`, the presence of the heartbeat, the last seen, the lease of a game and, for the held ones, a
   query of the account. Dispatched (`dispatched_at`): `processor_queue` with `ahead` = the position
   of the `_job_id` in the ZSET, which includes the running job. Held: `quota_window` with
   `resumes_at` when the account, with no dispatched job, is outside its 24 h minutes (the instant
@@ -505,13 +575,13 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   and the median processing time; kept 5 min in `eclume:queue:pace`; with fewer than 5 samples, no
   estimate. Estimated start = now + the sum, for each job ahead, of `duration_ms × ritmo` (without a
   duration, the median processing time), minus, for the running one, the time elapsed since the
-  progress hash's `started_at` (never negative). Processor offline: `null`.
+  progress hash's `started_at` (never negative). Processor offline or on hold: `null`.
 - **Proof.** `server/tests/test_pipeline.py` runs the cycle with the fake GPU worker of
   `server/tests/eclume_server_testing/fakes.py` and the real CPU worker.
 
 ## How the worker does its part
 
-- **Execution.** `max_jobs=1` and `max_tries=1`. A failure does not re-raise the exception: the
+- **Execution.** `python -m eclume_worker`, with `max_jobs=1` and `max_tries=1`. A failure does not re-raise the exception: the
   worker enqueues `transcription_failed` and ends the job, and the retry is the server's decision.
   The `revision` is read from the `_job_id`; without it, 1 applies. It goes to the progress hash,
   to the `r{revision}/` keys and to the `_job_id` of both returns. The job in progress stays marked

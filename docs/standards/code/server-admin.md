@@ -4,10 +4,10 @@ title: Admin panel in the server — admin account, settings, secrets, users and
 description: How the server serves the administration panel — the admin account and session separate from the user accounts, the platform's runtime settings (platform_settings with preprocessing, automatic language and the identification ⇒ diarization rule; per-field merge, validation and delivery to the worker through the transcribe options), the default agenda types, write-only encrypted secrets (platform_secrets; the HF token goes encrypted to the GPU worker), users with activate, deactivate and the password reset link, health with the queues, the GPU worker, the pipeline steps and the service probes, and the admin account CLI.
 resource: server/src/eclume_server/settings_admin.py, server/src/eclume_server/health.py, server/src/eclume_server/accounts.py, server/src/eclume_server/cli.py, server/src/eclume_server/routes/admin*.py, server/src/eclume_server/db/migrations/008_conta_por_usuario.sql, server/src/eclume_server/db/migrations/027_redefinicao_de_senha.sql, worker-gpu/src/eclume_worker/health.py, worker-gpu/src/eclume_worker/secrets.py
 tags: [code, server, admin, configuracao, segredos, usuarios, saude, cli]
-timestamp: 2026-10-01
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121, holetz/eclume#471
+source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121, holetz/eclume#471, holetz/eclume#775
 maintainer: holetz
 ---
 
@@ -187,6 +187,9 @@ have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
   name, used and total VRAM and utilization; on SIGTERM, it deletes the hash. Hash missing = worker stopped
   for more than 45 s → `worker: null` and `gpu: null`. The fields are in the
   [jobs contract](../api/jobs-transcricao.md).
+- **Game hold (`hold`, 2.41.0):** `{since, resumes_at, source}` while a game holds the GPU, absent
+  otherwise ([jobs contract](../api/jobs-transcricao.md#the-game-hold)). The screen shows it in place of
+  "idle", with when the queue resumes; a worker with no heartbeat is still a fault during one.
 - **Queues:** per arq queue (`eclume:gpu`, `eclume:default`, `eclume:agents`), `running` = ids of the zset with
   `arq:in-progress:<id>`, `queued` = the rest. They are instance numbers, with no ids or content.
 - **Held jobs (`held_jobs`, holetz/eclume#98):** numbers only — `account_turn`, the jobs that
@@ -230,7 +233,7 @@ have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
   `python -m eclume_server.sonda fila default agents`) and `worker-gpu` (60 s, 3 attempts,
   `start_interval` of 2 s; `start_period` of 120 s on the GPU).
 - **`eclume-server saude --json`:** the same `admin_health()` as the screen, plus a `summary`
-  (`queued_over_2h`, counted from `dispatched_at`, `failed_last_24h`, `provider_auth_last_24h`, `services_down`) and the
+  (`queued_over_2h`, counted from `dispatched_at` and 0 during a game and for 2 h after it, `failed_last_24h`, `provider_auth_last_24h`, `services_down`) and the
   `claude_token` (`status` `ok`/`unknown`, `expires_at`, `days_left`). It is what the host's `watchdog.sh`
   reads through `docker exec`, so that Health and the alert never disagree; the CLI log goes to stderr.
 - **Claude token expiry:** `agent_providers.key_set_at` (migration 025) changes whenever the

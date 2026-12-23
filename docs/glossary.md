@@ -4,7 +4,7 @@ title: Glossary
 description: The single A–Z lookup of terms, acronyms and domain vocabulary of eclume — one entry per term, linking to the full doc when there is one.
 resource: docs/**
 tags: [glossary, vocabulary, terminology]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
 source: claude-quenching skeleton
@@ -78,6 +78,7 @@ translation targets of this glossary.
 - [fill rule](standards/code/processamento-automatico.md) — The "how to identify" of a field: the instruction the agent follows to fill it from the transcript. pt-BR UI label: "Como identificar".
 - [filter panel](standards/code/frontend-web.md#library-timeline) — The collapsible `.filters` on the right of the library (type, status, tags, people, collections and user fields), whose filters go in the URL and the query. pt-BR UI label: "Filtros".
 - [first run](standards/code/desktop-deteccao-e-sync.md#first-run-discovery-and-pinned-ca) — The desktop app's "Bem-vindo" screen with no credential: the installer's server, found on the network or typed, the CA pinned by fingerprint and sign-in by e-mail and password or pairing code. pt-BR UI label: "Bem-vindo".
+- [game hold](standards/api/jobs-transcricao.md#the-game-hold) — The time a game holds the production host's GPU, kept as a lease in Redis by a watcher on that host: the GPU worker leaves the card, the queue waits, dictation is refused, and everything resumes by itself 5 minutes after the last game closes.
 - [global shortcut](standards/code/desktop-interface.md#shortcuts) — A key combination the desktop app registers system-wide to record, start a note and mark, `Ctrl+Alt+R/N/M` on Windows and Linux and `⌘⇧R/N/K` on macOS, changed in Settings · Audio.
 - [GNOME Shell extension](standards/code/desktop-interface.md#gnome-shell-extension) — The extension in `desktop/gnome-extension/` that, on GNOME 46 or newer in Wayland, hears the dictation keys go down and up, types the paste key into the focused window, places the dictation window and, from D-Bus `Version` 3, places the app's dictation indicator and gives the focus back; it draws nothing of its own. pt-BR UI label: "Extensão do GNOME Shell".
 - [GPU host](project/host-setup.md) — The server of the reference deployment (the maintainer's, a GTX 1660 Super with 6 GB), reached through an `ssh://` Docker context.
