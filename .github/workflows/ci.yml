@@ -367,7 +367,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/plan/793-ci-clears-pillars' }}
       - id: xwin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -375,7 +375,7 @@ jobs:
           key: xwin-${{ env.CARGO_XWIN }}-${{ env.XWIN_ARCH }}
       - run: bash deploy/pillars.sh windows
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.xwin.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/plan/793-ci-clears-pillars' && steps.xwin.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-${{ env.CARGO_XWIN }}-${{ env.XWIN_ARCH }}
@@ -445,5 +445,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: mobile
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/plan/793-ci-clears-pillars' }}
       - run: bash deploy/pillars.sh android
