@@ -29,6 +29,10 @@ GPU_HEALTH_KEY = "eclume:gpu:health"
 GPU_LAST_SEEN_KEY = "eclume:gpu:last_seen"
 # The lease of a game on the GPU's host, renewed by the watcher there: while it exists, the worker takes no job.
 GPU_HOLD_KEY = "eclume:gpu:hold"
+# The last instant the `reap_stalled_jobs` cron saw that lease: the wait up to it was the game's.
+GPU_HOLD_LAST_SEEN_KEY = "eclume:gpu:hold:last_seen"
+# The `_job_id`s the worker is giving back to the queue, or left for its next process to.
+GPU_RETURNING_KEY = "eclume:gpu:returning"
 DEFAULT_LANGUAGE = "pt"
 AUTO_LANGUAGE = "auto"
 

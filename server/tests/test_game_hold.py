@@ -7,16 +7,30 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import redis as redis_sync
+from arq import create_pool
+from arq.connections import RedisSettings
 from arq.constants import in_progress_key_prefix, job_key_prefix
+from sqlalchemy import text
 
-from eclume_server import dictation
-from eclume_server.queue import GPU_HEALTH_KEY, GPU_HOLD_KEY, GPU_QUEUE
+from eclume_server import cli, dictation
+from eclume_server.db.session import make_engine
+from eclume_server.queue import (
+    GPU_HEALTH_KEY,
+    GPU_HOLD_KEY,
+    GPU_QUEUE,
+    GPU_RETURNING_KEY,
+    progress_key,
+    transcribe_job_id,
+)
 from eclume_server.queue_status import PACE_KEY
+from eclume_server.stalled import reap
 from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -202,3 +216,77 @@ def test_a_clip_that_does_not_open_says_so_during_a_game_too(
 ):
     worker({"ok": False, "error_code": "audio_decode_failed"}, lambda: play(keys))
     assert _dictate(as_user(make_user())) == (415, "unsupported_media_type")
+
+
+def _reap(services: Services, now: datetime) -> list[str]:
+    async def go() -> list[str]:
+        engine = make_engine(services.settings.database_url)
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        try:
+            return await reap(engine, pool, services.settings, now=now)
+        finally:
+            await pool.aclose()
+            await engine.dispose()
+
+    return run(go())
+
+
+def test_a_job_on_its_way_back_to_the_queue_is_not_a_lost_one(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, keys: redis_sync.Redis
+):
+    """The worker ended its process to free the card: no heartbeat, and a job nobody seems to run."""
+    recording = upload_file(as_user(make_user()), audio_bytes(2000))
+    job_id = transcribe_job_id(recording["id"], 1)
+    keys.set(in_progress_key_prefix + job_id, 1, ex=3600)
+    start = datetime.now(UTC)
+    progress = {"stage": "asr", "pct": "40", "updated_at": start.isoformat()}
+    keys.hset(progress_key(recording["id"]), mapping=progress)
+    keys.sadd(GPU_RETURNING_KEY, job_id)
+
+    def verdicts(first: timedelta) -> list[str]:
+        lines = _reap(services, start + first) + _reap(services, start + first + timedelta(minutes=13))
+        return [line for line in lines if line.startswith(recording["id"])]
+
+    assert verdicts(timedelta(minutes=10)) == []
+    # Without the mark, the same signals are a dead worker's.
+    keys.srem(GPU_RETURNING_KEY, job_id)
+    assert verdicts(timedelta(minutes=10)) == [f"{recording['id']}: worker_lost"]
+
+
+@pytest.fixture
+def stale(monkeypatch: pytest.MonkeyPatch, services: Services, capsys: pytest.CaptureFixture[str]) -> Callable[[], int]:
+    """The jobs `saude --json` counts as waiting for over 2 h: the watchdog's `fila` line."""
+    monkeypatch.setattr(cli, "get_settings", lambda: services.settings)
+
+    def count() -> int:
+        assert cli.main(["saude", "--json"]) == 0
+        return json.loads(capsys.readouterr().out)["summary"]["queued_over_2h"]
+
+    return count
+
+
+def test_the_time_a_game_took_is_not_a_queue_that_stopped(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    keys: redis_sync.Redis,
+    stale: Callable[[], int],
+):
+    recording = upload_file(as_user(make_user()), audio_bytes(2000))
+    dispatched = text(
+        "UPDATE transcription_jobs SET dispatched_at = now() - interval '3 hours' WHERE recording_id = :r"
+    )
+    run(services.sql(lambda conn: conn.execute(dispatched, {"r": recording["id"]})))
+
+    counted = stale()
+    assert counted >= 1
+    play(keys)
+    assert stale() == 0
+    _reap(services, datetime.now(UTC) - timedelta(minutes=90))
+    keys.delete(GPU_HOLD_KEY)
+    # The queue has had an hour and a half to run since the last time the hold was seen.
+    assert stale() == 0
+    play(keys)
+    _reap(services, datetime.now(UTC) - timedelta(minutes=150))
+    keys.delete(GPU_HOLD_KEY)
+    assert stale() == counted
