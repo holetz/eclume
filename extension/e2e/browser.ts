@@ -1,0 +1,237 @@
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type BrowserContext, type Page, type Worker, test as base, chromium, expect } from '@playwright/test'
+import { build } from 'esbuild'
+import type { SyntheticCaption, SyntheticPage } from '../test/pages/page.ts'
+import { FakeServer } from '../test/server.ts'
+
+const PACKAGE = 'dist/eclume-extension'
+export const TOKEN = 'eclp_browser'
+export const TEAMS = 'https://teams.microsoft.com'
+
+/** The mock server on a port of this machine. */
+export class Mock extends FakeServer {
+  origin = ''
+  private readonly http = createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => {
+      const path = (request.url ?? '').replace('/api/v1', '')
+      const token = request.headers.authorization?.replace('Bearer ', '') ?? null
+      const reply = this.handle(request.method ?? '', path, token, Buffer.concat(chunks).toString('utf8'))
+      if (reply === 'down' || reply === 'lost') return void request.socket.destroy()
+      response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers })
+      response.end(reply.body === undefined ? undefined : JSON.stringify(reply.body))
+    })
+  })
+
+  async start(): Promise<this> {
+    this.account(TOKEN)
+    await new Promise<void>((resolve) => this.http.listen(0, '127.0.0.1', resolve))
+    this.origin = `http://127.0.0.1:${(this.http.address() as AddressInfo).port}`
+    return this
+  }
+
+  stop(): void {
+    this.http.closeAllConnections()
+    this.http.close()
+  }
+
+  said(): string[] {
+    return this.closed.flatMap((track) => FakeServer.turns(track)).map((turn) => `${turn.name}: ${turn.text}`)
+  }
+}
+
+type Wired = Window & { site: SyntheticPage; captions: SyntheticCaption[] }
+
+/** A Teams page made here, at the site's address, with the strict policies a real site has. */
+export class Call {
+  readonly page: Page
+  constructor(page: Page) {
+    this.page = page
+  }
+  join(title: string, captions = true) {
+    return this.page.evaluate(([name, on]) => (window as unknown as Wired).site.join(name, { captions: on }), [title, captions] as const)
+  }
+  say(name: string, text: string) {
+    return this.page.evaluate(([who, what]) => void ((window as unknown as Wired).captions = [(window as unknown as Wired).site.say(who, what)]), [name, text] as const)
+  }
+  grow(text: string) {
+    return this.page.evaluate((what) => (window as unknown as Wired).captions[0]?.becomes(what), text)
+  }
+  leave() {
+    return this.page.evaluate(() => (window as unknown as Wired).site.leave())
+  }
+  captionsOn() {
+    return this.page.evaluate(() => (window as unknown as Wired).site.captionsOn())
+  }
+  get badge() {
+    return this.page.locator('eclume-badge')
+  }
+}
+
+let script: Promise<string> | null = null
+const pageScript = () =>
+  (script ??= build({
+    stdin: {
+      contents: "import { TeamsPage } from './test/pages/teams.ts'; Object.assign(window, { site: new TeamsPage(document), captions: [] })",
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true, format: 'iife', write: false,
+  }).then((result) => result.outputFiles[0]?.text ?? ''))
+
+/** The extension in a browser of its own, with a profile that lives as long as the test. */
+export class Extension {
+  context!: BrowserContext
+  /** Every request a page or the worker made outside the mock server. */
+  readonly outside: { url: string; headers: Record<string, string> }[] = []
+  private side: Page | null = null
+  private id = ''
+  private readonly folder: string
+  private readonly language: string
+
+  private constructor(folder: string, language: string) {
+    this.folder = folder
+    this.language = language
+  }
+
+  /**
+   * `granted: false` loads the package as it was built. Otherwise the copy already has the permissions of
+   * the site and of this machine: nobody can press the browser's own permission prompt in a test.
+   */
+  static async launch({ granted = true, language = 'en' } = {}): Promise<Extension> {
+    const folder = await mkdtemp(join(tmpdir(), 'eclume-extension-'))
+    await cp(PACKAGE, join(folder, 'package'), { recursive: true })
+    if (granted) {
+      const file = join(folder, 'package/manifest.json')
+      const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+      await writeFile(file, JSON.stringify({ ...manifest, host_permissions: [`${TEAMS}/*`, 'https://teams.cloud.microsoft/*', 'https://teams.live.com/*', 'http://127.0.0.1/*', 'https://127.0.0.1/*'] }))
+    }
+    const extension = new Extension(folder, language)
+    await extension.open()
+    return extension
+  }
+
+  async open(): Promise<void> {
+    const extension = join(this.folder, 'package')
+    this.context = await chromium.launchPersistentContext(join(this.folder, 'profile'), {
+      channel: 'chromium',
+      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      env: { ...process.env, LANGUAGE: this.language } as Record<string, string>,
+    })
+    const source = await pageScript()
+    await this.context.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      this.outside.push({ url: request.url(), headers: request.headers() })
+      if (url.origin !== TEAMS) return route.abort()
+      if (url.pathname === '/site.js') return route.fulfill({ contentType: 'text/javascript', body: source })
+      return route.fulfill({
+        contentType: 'text/html',
+        headers: { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; require-trusted-types-for 'script'" },
+        body: '<!doctype html><title>Microsoft Teams</title><body><script src="/site.js"></script></body>',
+      })
+    })
+  }
+
+  async close(): Promise<void> {
+    await this.context.close()
+  }
+
+  async dispose(): Promise<void> {
+    await this.context.close().catch(() => undefined)
+    await rm(this.folder, { recursive: true, force: true, maxRetries: 5 })
+  }
+
+  async worker(): Promise<Worker> {
+    return this.context.serviceWorkers()[0] ?? (await this.context.waitForEvent('serviceworker'))
+  }
+
+  async url(file: string): Promise<string> {
+    this.id ||= (await this.worker()).url()
+    return new URL(file, this.id).href
+  }
+
+  async settings(): Promise<Page> {
+    const page = await this.context.newPage()
+    await page.goto(await this.url('settings.html'))
+    return page
+  }
+
+  /** The popup reads the active tab, so `call` is brought to the front of it. */
+  async popup(call: Call): Promise<Page> {
+    const page = await this.context.newPage()
+    await page.setViewportSize({ width: 340, height: 600 })
+    await page.goto(await this.url('popup.html'))
+    await call.page.bringToFront()
+    return page
+  }
+
+  /** The connect flow and the site, as a person does them. */
+  async setUp(origin: string, { captions = false } = {}): Promise<void> {
+    const page = await this.settings()
+    await page.getByLabel('Server address or pairing link').fill(origin)
+    await page.getByText('Use an access token instead').click()
+    await page.getByLabel('Access token with').fill(TOKEN)
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(page.getByText(`Connected to ${origin}`)).toBeVisible()
+    await page.getByLabel('Read calls on Microsoft Teams').click()
+    await expect(page.getByLabel('Read calls on Microsoft Teams')).toBeChecked()
+    if (captions) {
+      await page.getByLabel('Turn captions on when a call starts').click()
+      await expect(page.getByLabel('Turn captions on when a call starts')).toBeChecked()
+    }
+    await page.close()
+  }
+
+  async teams(): Promise<Call> {
+    const page = await this.context.newPage()
+    await page.goto(TEAMS)
+    return new Call(page)
+  }
+
+  /** What the icon says over a tab, asked from a file of the extension so the worker is not woken. */
+  async icon(call: Call): Promise<string> {
+    if (!this.side || this.side.isClosed()) {
+      this.side = await this.context.newPage()
+      await this.side.goto(await this.url('manifest.json'))
+    }
+    return this.side.evaluate(async (url) => {
+      const tab = (await chrome.tabs.query({ url: `${url}/*` }))[0]
+      return tab?.id === undefined ? 'no tab' : chrome.action.getBadgeText({ tabId: tab.id })
+    }, new URL(call.page.url()).origin)
+  }
+
+  /** Stops the worker as the browser does when it is idle: its memory is gone. */
+  async stopWorker(): Promise<void> {
+    const page = await this.context.newPage()
+    const session = await this.context.newCDPSession(page)
+    const running = async () => (await session.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'service_worker').map((t) => t.targetId)
+    const [targetId] = await running()
+    if (targetId) {
+      await session.send('Target.closeTarget', { targetId })
+      await expect.poll(async () => (await running()).includes(targetId)).toBe(false)
+    }
+    await page.close()
+  }
+}
+
+export const test = base.extend<{ server: Mock; extension: Extension }>({
+  // eslint-disable-next-line no-empty-pattern
+  server: async ({}, use) => {
+    const server = await new Mock().start()
+    await use(server)
+    server.stop()
+  },
+  // eslint-disable-next-line no-empty-pattern
+  extension: async ({}, use) => {
+    const extension = await Extension.launch()
+    await use(extension)
+    await extension.dispose()
+  },
+})
+export { expect }
