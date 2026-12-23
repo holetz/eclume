@@ -24,6 +24,8 @@ from eclume_server.audio_cut import AUDIO_CUT_FAILED, cut
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
+from eclume_server.fields import LOCKED, builtin_fields, mark_edited
+from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, release_tracks, settle
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.recordings import insert_job, lock_recording
@@ -42,8 +44,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("eclume_server.splits")
 
-# Each part keeps at least this much audio.
-MIN_PART_MS = 30_000
 # An open split silent for longer than this belongs to a dead worker: the next request, at the same cut
 # point or another, fails it and starts over. The clock starts when the worker claims it (`started_at`);
 # a split still queued counts from `created_at`.
@@ -248,8 +248,23 @@ async def _move_markers(conn: AsyncConnection, original: Row, split: Row) -> Non
         )
 
 
+async def _keep_written_title(conn: AsyncConnection, original: Row, split: Row) -> None:
+    """A title the user wrote stays the user's on the parts, so no meeting title replaces it."""
+    field = (await builtin_fields(conn, original["owner_id"])).get("title")
+    if field is None:
+        return
+    fv = t.field_values.c
+    origin = await conn.execute(select(fv.origin).where(fv.recording_id == original["id"], fv.field_id == field["id"]))
+    if origin.scalar_one_or_none() not in LOCKED:
+        return
+    for part_id in split["part_ids"]:
+        title = await conn.execute(select(t.recordings.c.title).where(t.recordings.c.id == part_id))
+        await mark_edited(conn, part_id, original["owner_id"], {"title": title.scalar_one()})
+
+
 async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> None:
     """Re-check the original, insert the parts, their markers and jobs, delete it and close the split."""
+    await lock_account(conn, split["owner_id"])
     original = await _original(conn, split, lock=True)
     state = (
         await conn.execute(
@@ -261,10 +276,17 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     for index, path in enumerate(parts):
         await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
     await _move_markers(conn, original, split)
+    had_tracks = await release_tracks(conn, original["owner_id"], original["id"])
+    if had_tracks:
+        await _keep_written_title(conn, original, split)
     for part_id in split["part_ids"]:
         await insert_job(conn, {"id": part_id, "owner_id": original["owner_id"], "language": original["language"]}, 1)
     # The trigger queues the original's audio and artifacts for deletion in this transaction.
     await conn.execute(delete(t.recordings).where(t.recordings.c.id == original["id"]))
+    if had_tracks:
+        # Each part finds its own call.
+        ends = original["recorded_at"] + timedelta(milliseconds=original["duration_ms"])
+        await settle(conn, original["owner_id"], original["recorded_at"], ends)
     await conn.execute(
         update(t.recording_splits)
         .where(t.recording_splits.c.id == split["id"])

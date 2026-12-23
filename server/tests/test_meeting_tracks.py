@@ -4,10 +4,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from sqlalchemy import text
+
 from eclume_server import meeting_tracks
+from eclume_server.db.session import make_engine
+from eclume_server.splits import run_split
+from eclume_server.storage import Storage
 from eclume_server.worker import purge_stale_rows
+from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
+from eclume_server_testing.fakes import fake_cut, run_cpu, run_gpu
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
@@ -124,3 +132,183 @@ def test_unmatched_tracks_expire(
     assert api.get(url).status_code == 200
     run(services.sql(lambda conn: purge_stale_rows(conn, now + timedelta(days=8))))
     assert api.get(url).status_code == 404
+
+
+# --- matching and use ---------------------------------------------------------------------------------
+
+RECORDED_AT = "2026-01-15T13:00:00Z"
+
+
+def _transcribed(api: Api, services: Services, *, seed: str = "", **fields: Any) -> dict[str, Any]:  # noqa: ANN401
+    """An upload of the call of `RECORDED_AT`, transcribed by the fake worker."""
+    fields = {"recorded_at": RECORDED_AT, "source": "desktop", **fields}
+    recording = upload_file(api, audio_bytes(3000, seed), **fields)
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    return api.get(f"/api/v1/recordings/{recording['id']}").json()
+
+
+def _speakers(api: Api, recording: dict[str, Any]) -> list[dict[str, Any]]:
+    return api.get(f"/api/v1/transcripts/{recording['transcript_id']}").json()["speakers"]
+
+
+def _captions(api: Api, services: Services, names: dict[str, str]) -> list[dict[str, Any]]:
+    """Turns that follow the fake transcript's speech, as a page with captions 3 s behind would show it."""
+    recording = _transcribed(api, services, seed="probe", recorded_at="2025-06-01T10:00:00Z")
+    transcript = api.get(f"/api/v1/transcripts/{recording['transcript_id']}").json()
+    api.delete(f"/api/v1/recordings/{recording['id']}")
+    return [
+        _turn(names[seg["speaker_id"]], seg["start_ms"] + 3000, seg["end_ms"] + 3000)
+        for seg in transcript["segments"]
+        if seg["speaker_id"] in names
+    ]
+
+
+def _send(api: Api, turns: list[dict[str, Any]], *, title: str | None = "Project weekly", at: int = 0) -> str:
+    """A closed track of a call starting `at` seconds after `RECORDED_AT`, long enough for its turns."""
+    url = _url()
+    start = datetime.fromisoformat(RECORDED_AT) + timedelta(seconds=at)
+    api.put(url, json={"platform": "teams", "title": title, "started_at": start.isoformat()})
+    api.put(f"{url}/parts/1", json={"turns": turns})
+    seconds = max(turn["end_ms"] for turn in turns) / 1000 + 1
+    assert _complete(api, url, 1, (start + timedelta(seconds=seconds)).isoformat()).status_code == 200
+    return url
+
+
+def _sql(services: Services, sql: str, **params: Any) -> None:  # noqa: ANN401
+    run(services.sql(lambda conn: conn.execute(text(sql), params)))
+
+
+def test_track_before_or_after_the_audio_gives_the_same_result(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    results = []
+    for track_first in (True, False):
+        api = as_user(make_user())
+        turns = _captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+        person = api.post("/api/v1/people", json={"name": "alex  example"}).json()
+        if track_first:
+            url = _send(api, turns)
+            recording = _transcribed(api, services)
+        else:
+            recording = _transcribed(api, services)
+            url = _send(api, turns)
+        recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
+        track = api.get(url).json()
+        assert (track["recording_id"], track["title_applied"], track["expires_at"]) == (recording["id"], True, None)
+        first, second = _speakers(api, recording)[:2]
+        assert first["person"]["id"] == person["id"]
+        assert first["auto_score"] >= 0.5
+        assert second["person"] is None
+        assert api.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json() == {"items": [track]}
+        report = [(s["speaker_id"], s["name"], s["outcome"]) for s in track["speakers"]]
+        results.append((recording["title"], report))
+    assert results[0] == results[1]
+    assert results[0] == (
+        "Project weekly",
+        [("S1", "Alex Example", "linked"), ("S2", "Sam Sample", "suggested")],
+    )
+
+
+def test_what_the_person_wrote_is_never_replaced(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns = _captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+    api.post("/api/v1/people", json={"name": "Alex Example"})
+    api.post("/api/v1/people", json={"name": "Sam Sample"})
+    other = api.post("/api/v1/people", json={"name": "Other Person"}).json()
+    recording = _transcribed(api, services, title="My own title")
+    speakers = f"/api/v1/transcripts/{recording['transcript_id']}/speakers"
+    api.patch(f"{speakers}/S1", json={"person_id": other["id"]})
+    api.patch(f"{speakers}/S2", json={"label": "The guest"})
+    url = _send(api, turns)
+    assert api.get(url).json()["title_applied"] is False
+    assert api.get(f"/api/v1/recordings/{recording['id']}").json()["title"] == "My own title"
+    first, second = _speakers(api, recording)[:2]
+    assert (first["person"]["id"], second["person"], second["label"]) == (other["id"], None, "The guest")
+
+
+def test_one_name_for_two_voices_or_two_people_is_only_suggested(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns = _captions(api, services, {"S1": "Meeting Room", "S2": "Meeting Room"})
+    api.post("/api/v1/people", json={"name": "Meeting Room"})
+    url = _send(api, turns)
+    recording = _transcribed(api, services)
+    assert [s["person"] for s in _speakers(api, recording)[:2]] == [None, None]
+    assert [s["outcome"] for s in api.get(url).json()["speakers"]] == ["suggested", "suggested"]
+
+
+def test_a_recording_dated_by_its_upload_is_not_matched(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    api = as_user(make_user())
+    url = _url()
+    now = datetime.now(UTC)
+    api.put(url, json={**START, "started_at": (now - timedelta(minutes=1)).isoformat()})
+    _complete(api, url, 0, (now + timedelta(minutes=1)).isoformat())
+    upload_file(api, audio_bytes(300), duration_ms=60_000)
+    assert api.get(url).json()["recording_id"] is None
+
+
+def test_another_accounts_track_never_touches_a_recording(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account]
+):
+    owner, other = as_user(make_user()), as_user(make_user())
+    url = _send(other, [_turn(end=60_000)])
+    recording = upload_file(owner, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=60_000)
+    assert other.get(url).json()["recording_id"] is None
+    assert owner.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json() == {"items": []}
+    assert other.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").status_code == 404
+
+
+def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    first = _send(api, [_turn(end=200_000)], title="First call")
+    second = _send(api, [_turn(end=300_000)], title="Second call", at=300)
+    upload = upload_file(api, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=600_000)
+    listed = api.get(f"/api/v1/recordings/{upload['id']}/meeting-tracks").json()["items"]
+    assert [(track["title"], track["split_at_ms"]) for track in listed] == [
+        ("First call", None),
+        ("Second call", 250_500),
+    ]
+    _sql(services, "UPDATE transcription_jobs SET state = 'succeeded' WHERE recording_id = :id", id=upload["id"])
+    _sql(services, "UPDATE recordings SET status = 'transcribed' WHERE id = :id", id=upload["id"])
+    split = api.post(f"/api/v1/recordings/{upload['id']}/split", json={"at_ms": 250_500}).json()
+
+    async def cut() -> str:
+        engine = make_engine(services.settings.database_url)
+        try:
+            return await run_split(engine, Storage(services.settings), AsyncMock(), split["id"], fake_cut)
+        finally:
+            await engine.dispose()
+
+    assert run(cut()) == "done"
+    parts = api.get(f"/api/v1/recording-splits/{split['id']}").json()["recording_ids"]
+    assert [api.get(url).json()["recording_id"] for url in (first, second)] == parts
+    assert [api.get(f"/api/v1/recordings/{part}").json()["title"] for part in parts] == ["First call", "Second call"]
+
+
+def test_deleting_the_recording_or_the_account_deletes_the_track(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    url = _send(api, [_turn(end=60_000)])
+    recording = upload_file(api, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=60_000)
+    assert api.get(url).json()["recording_id"] == recording["id"]
+    assert api.delete(f"/api/v1/recordings/{recording['id']}").status_code == 204
+    assert api.get(url).status_code == 404
+    waiting = _send(api, [_turn(end=60_000)])
+    assert api.post("/api/v1/me/delete", json={"password": PASSWORD}).status_code == 204
+    count: list[int] = []
+
+    async def read(conn: Any) -> None:  # noqa: ANN401
+        sql = "SELECT count(*) FROM meeting_tracks WHERE id = :id"
+        count.append((await conn.execute(text(sql), {"id": waiting.rsplit("/", 1)[1]})).scalar_one())
+
+    run(services.sql(read))
+    assert count == [0]

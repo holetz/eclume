@@ -6,15 +6,32 @@ docs/standards/code/server-nucleo.md `§Meeting tracks`.
 
 from __future__ import annotations
 
+import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
 
+from eclume_server.agenda_types import refresh_title
 from eclume_server.db import tables as t
+from eclume_server.fields import LOCKED, builtin_fields, set_value
+from eclume_server.meeting_matching import (
+    TOLERANCE_MS,
+    estimate_delay,
+    match_recording,
+    name_speakers,
+    split_points,
+)
+from eclume_server.meeting_matching import (
+    Turn as CaptionTurn,
+)
 from eclume_server.pagination import iso
+from eclume_server.people import normalized
+from eclume_server.pipeline import current_revision, mark_recording_changed
 from eclume_server.problems import conflict, invalid_field, not_found
+from eclume_server.speaker_naming import release_if_named
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -30,10 +47,14 @@ MAX_TITLE = 300
 MAX_NAME = 200
 MAX_TEXT = 2000
 MAX_CALL_MS = 24 * 3600 * 1000
+# A split keeps at least this much audio on each side.
+MIN_PART_MS = 30_000
 # Tracks of one account still waiting for a recording.
 MAX_UNMATCHED = 100
 # A track with no recording is deleted this long after its last change.
 UNMATCHED_RETENTION = timedelta(days=7)
+# The label diarization gives a speaker; any other one was written by a person.
+_DEFAULT_LABEL = re.compile(r"(Locutor|Speaker) \d+")
 
 Offset = Annotated[int, Field(ge=0, le=MAX_CALL_MS)]
 
@@ -209,6 +230,23 @@ async def track_json(conn: AsyncConnection, row: Row, *, split_at_ms: int | None
     }
 
 
+async def recording_tracks_json(conn: AsyncConnection, owner_id: UUID, recording: Row) -> list[dict[str, Any]]:
+    """The recording's tracks, each later one with the point where its call begins."""
+    rows = await recording_tracks(conn, owner_id, recording["id"])
+    duration = recording["duration_ms"]
+    points: list[int | None] = [None] * len(rows)
+    if duration is not None:
+        spans = [
+            (
+                (_ms(row["started_at"] - recording["recorded_at"]), _ms(row["ended_at"] - recording["recorded_at"])),
+                row["delay_ms"],
+            )
+            for row in rows
+        ]
+        points = split_points(spans, duration, MIN_PART_MS)
+    return [await track_json(conn, row, split_at_ms=point) for row, point in zip(rows, points, strict=True)]
+
+
 async def recording_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> list[Row]:
     """The tracks matched to the recording, in order of start."""
     tr = t.meeting_tracks.c
@@ -227,3 +265,243 @@ async def purge_unmatched(conn: AsyncConnection, now: datetime) -> int:
         delete(t.meeting_tracks).where(tr.recording_id.is_(None), tr.updated_at < now - UNMATCHED_RETENTION)
     )
     return result.rowcount
+
+
+# --- matching and use ---------------------------------------------------------------------------------
+
+
+def _ms(delta: timedelta) -> int:
+    return delta // timedelta(milliseconds=1)
+
+
+async def lock_recording_account(conn: AsyncConnection, recording_id: UUID) -> None:
+    """`lock_account` of the recording's owner, when it still exists (the worker knows only the recording)."""
+    query = select(t.recordings.c.owner_id).where(t.recordings.c.id == recording_id)
+    if (owner_id := (await conn.execute(query)).scalar_one_or_none()) is not None:
+        await lock_account(conn, owner_id)
+
+
+async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
+    """Serialize, until the commit, everything that matches the account's tracks and recordings.
+
+    Without it, a track closed while its recording is being written would miss it, and the reverse.
+    Taken before any row lock of the transaction.
+    """
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('meeting_tracks:' || :owner, 0))"), {"owner": str(owner_id)}
+    )
+
+
+async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | None:
+    """The recording of the track's call; a date that is the upload time says nothing about the call."""
+    r = t.recordings.c
+    tolerance = timedelta(milliseconds=TOLERANCE_MS)
+    longest = timedelta(milliseconds=2 * MAX_CALL_MS)
+    query = select(r.id, r.recorded_at, r.duration_ms).where(
+        r.owner_id == owner_id,
+        r.recorded_at_source != "upload",
+        r.duration_ms.is_not(None),
+        r.recorded_at <= track["ended_at"] + tolerance,
+        r.recorded_at >= track["started_at"] - longest,
+    )
+    origin = track["started_at"]
+    spans = {
+        row.id: (_ms(row.recorded_at - origin), _ms(row.recorded_at - origin) + row.duration_ms)
+        for row in await conn.execute(query)
+    }
+    return match_recording((0, _ms(track["ended_at"] - origin)), spans)
+
+
+_UNMATCHED = {"title_applied": False, "applied_revision": None, "speakers": [], "delay_ms": 0}
+
+
+async def release_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> bool:
+    """Take the tracks off a recording about to be replaced by its parts; `True` when there were any."""
+    tr = t.meeting_tracks.c
+    result = await conn.execute(
+        update(t.meeting_tracks)
+        .where(tr.owner_id == owner_id, tr.recording_id == recording_id)
+        .values(recording_id=None, updated_at=datetime.now(UTC), **_UNMATCHED)
+    )
+    return result.rowcount > 0
+
+
+async def rematch(conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime) -> list[UUID]:
+    """Match again the closed tracks around `[start, end]`; return the recordings that have one."""
+    tr = t.meeting_tracks.c
+    tolerance = timedelta(milliseconds=TOLERANCE_MS)
+    query = select(t.meeting_tracks).where(
+        tr.owner_id == owner_id,
+        tr.ended_at.is_not(None),
+        tr.started_at <= end + tolerance,
+        tr.ended_at >= start - tolerance,
+    )
+    matched: dict[UUID, None] = {}
+    for track in (await conn.execute(query.order_by(tr.started_at, tr.id))).mappings().all():
+        recording_id = await _match(conn, owner_id, track)
+        if recording_id != track["recording_id"]:
+            await _update(conn, owner_id, track["id"], recording_id=recording_id, **_UNMATCHED)
+        if recording_id is not None:
+            matched[recording_id] = None
+    return list(matched)
+
+
+async def _title_locked(conn: AsyncConnection, recording_id: UUID, field_id: UUID) -> str | None:
+    fv = t.field_values.c
+    query = select(fv.origin).where(fv.recording_id == recording_id, fv.field_id == field_id)
+    return (await conn.execute(query)).scalar_one_or_none()
+
+
+async def _apply_title(conn: AsyncConnection, owner_id: UUID, recording: Row, tracks: list[Row]) -> bool:
+    """Give an automatic title the meeting's one, from the track that shares most with the recording."""
+    titled = [track for track in tracks if track["title"]]
+    if not titled:
+        return False
+    start = recording["recorded_at"]
+    end = start + timedelta(milliseconds=recording["duration_ms"])
+    chosen = max(titled, key=lambda tr: min(end, tr["ended_at"]) - max(start, tr["started_at"]))
+    field = (await builtin_fields(conn, owner_id)).get("title")
+    if field is None or await _title_locked(conn, recording["id"], field["id"]) in LOCKED:
+        return False
+    if not chosen["title_applied"]:
+        await set_value(conn, recording["id"], field, chosen["title"], "auto")
+        await _update(conn, owner_id, chosen["id"], title_applied=True)
+        await refresh_title(conn, recording["id"])
+        return True
+    return False
+
+
+async def _turns(conn: AsyncConnection, owner_id: UUID, track: Row, recorded_at: datetime) -> list[CaptionTurn]:
+    p = t.meeting_track_parts.c
+    query = select(p.turns).where(p.owner_id == owner_id, p.track_id == track["id"]).order_by(p.number)
+    base = _ms(track["started_at"] - recorded_at)
+    return [
+        CaptionTurn(" ".join(turn["name"].split()), base + turn["start_ms"], base + turn["end_ms"])
+        for part in (await conn.execute(query)).scalars()
+        for turn in part
+        if turn["name"].strip() and turn["end_ms"] > turn["start_ms"]
+    ]
+
+
+async def _people_named(conn: AsyncConnection, owner_id: UUID, name: str) -> list[Row]:
+    p = t.people.c
+    collapsed = func.regexp_replace(func.btrim(p.name), r"\s+", " ", "g")
+    query = select(p.id, p.name).where(p.owner_id == owner_id, normalized(collapsed) == normalized(name)).limit(5)
+    return list((await conn.execute(query)).mappings().all())
+
+
+async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transcript: tuple[UUID, int]) -> bool:
+    """Name the unnamed speakers of `transcript` (id and revision) from the track; `True` when one was linked."""
+    owner_id, (transcript_id, revision) = recording["owner_id"], transcript
+    turns = await _turns(conn, owner_id, track, recording["recorded_at"])
+    speakers = (
+        (await conn.execute(select(t.speakers).where(t.speakers.c.transcript_id == transcript_id))).mappings().all()
+    )
+    s = t.segments.c
+    speech: dict[str, list[tuple[int, int]]] = {}
+    for row in await conn.execute(select(s.speaker_id, s.start_ms, s.end_ms).where(s.transcript_id == transcript_id)):
+        speech.setdefault(row.speaker_id, []).append((row.start_ms, row.end_ms))
+    window = (
+        _ms(track["started_at"] - recording["recorded_at"]),
+        _ms(track["ended_at"] - recording["recorded_at"]),
+    )
+    delay = await asyncio.to_thread(estimate_delay, turns, speech)
+    winners = await asyncio.to_thread(name_speakers, turns, speech, window, delay)
+    # A name that won two speakers is two voices (a room, say): it is linked to neither.
+    won: dict[str, int] = {}
+    for winner in winners.values():
+        won[winner.name] = won.get(winner.name, 0) + 1
+    linked = {row["person_id"] for row in speakers if row["person_id"] is not None}
+    report, changed = [], False
+    for row in sorted(speakers, key=lambda sp: sp["position"]):
+        winner = winners.get(row["speaker_id"])
+        if winner is None or row["person_id"] is not None or not _DEFAULT_LABEL.fullmatch(row["label"]):
+            continue
+        people = await _people_named(conn, owner_id, winner.name)
+        person = people[0] if len(people) == 1 and won[winner.name] == 1 and people[0]["id"] not in linked else None
+        if person is not None:
+            linked.add(person["id"])
+            sp = t.speakers.c
+            # An automatic link (`auto_score`): it never feeds a voiceprint until a person confirms it.
+            await conn.execute(
+                update(t.speakers)
+                .where(sp.transcript_id == transcript_id, sp.speaker_id == row["speaker_id"])
+                .values(person_id=person["id"], label=person["name"], auto_score=winner.share)
+            )
+            changed = True
+        report.append(
+            {
+                "speaker_id": row["speaker_id"],
+                "name": winner.name,
+                "outcome": "linked" if person is not None else "suggested",
+                "person_id": None if person is None else str(person["id"]),
+                "candidate_ids": [] if person is not None else [str(p["id"]) for p in people],
+                "share": winner.share,
+            }
+        )
+    await _update(conn, owner_id, track["id"], applied_revision=revision, speakers=report, delay_ms=delay)
+    return changed
+
+
+async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> bool:
+    """Use the recording's tracks: the title and, once per transcription revision, the speaker names.
+
+    `True` when a speaker was linked.
+    """
+    query = select(t.recordings).where(t.recordings.c.owner_id == owner_id, t.recordings.c.id == recording_id)
+    recording = (await conn.execute(query)).mappings().first()
+    tracks = await recording_tracks(conn, owner_id, recording_id)
+    if recording is None or not tracks or recording["duration_ms"] is None:
+        return False
+    changed = await _apply_title(conn, owner_id, recording, tracks)
+    revision = await current_revision(conn, recording_id)
+    jobs = t.transcription_jobs.c
+    state = await conn.execute(select(jobs.state).where(jobs.recording_id == recording_id, jobs.revision == revision))
+    transcript_id = (
+        await conn.execute(select(t.transcripts.c.id).where(t.transcripts.c.recording_id == recording_id))
+    ).scalar_one_or_none()
+    linked = False
+    if transcript_id is not None and state.scalar_one_or_none() == "succeeded":
+        for track in tracks:
+            if track["applied_revision"] != revision:
+                linked |= await _apply_names(conn, recording, track, (transcript_id, revision))
+    if changed or linked:
+        await mark_recording_changed(conn, recording_id)
+    return linked
+
+
+async def settle(conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime) -> list[tuple[UUID, bool]]:
+    """Match and use the tracks around `[start, end]`: `(recording_id, linked a speaker)` of each match."""
+    await lock_account(conn, owner_id)
+    return [
+        (recording_id, await apply_tracks(conn, owner_id, recording_id))
+        for recording_id in await rematch(conn, owner_id, start, end)
+    ]
+
+
+async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> None:
+    """`settle` around a recording that gained a date and a duration."""
+    r = t.recordings.c
+    query = select(r.recorded_at, r.duration_ms).where(r.owner_id == owner_id, r.id == recording_id)
+    row = (await conn.execute(query)).first()
+    if row is not None and row.duration_ms is not None:
+        await settle(conn, owner_id, row.recorded_at, row.recorded_at + timedelta(milliseconds=row.duration_ms))
+
+
+async def use_closed_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID) -> list[tuple[UUID, int]]:
+    """Match the just-closed track; return `(recording_id, revision)` of the chains its names released."""
+    track = await require_track(conn, owner_id, track_id)
+    released = []
+    for recording_id, linked in await settle(conn, owner_id, track["started_at"], track["ended_at"]):
+        if not linked:
+            continue
+        transcripts = t.transcripts.c
+        await conn.execute(
+            update(t.transcripts)
+            .where(transcripts.recording_id == recording_id)
+            .values(revision=transcripts.revision + 1, updated_at=datetime.now(UTC))
+        )
+        revision = await release_if_named(conn, recording_id)
+        if revision is not None:
+            released.append((recording_id, revision))
+    return released

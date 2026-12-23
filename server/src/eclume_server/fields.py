@@ -281,9 +281,17 @@ async def eligible_fields(conn: AsyncConnection, recording_id: UUID, owner_id: U
     """Fields to fill: the `auto_fill` ones whose value the user neither wrote nor accepted."""
     fv = t.field_values.c
     locked = select(fv.field_id).where(fv.recording_id == recording_id, fv.origin.in_(LOCKED))
+    tr = t.meeting_tracks.c
+    # The title a meeting track gave is what the call was named: the agent leaves it.
+    from_meeting = exists().where(tr.owner_id == owner_id, tr.recording_id == recording_id, tr.title_applied)
     query = (
         select(t.fields)
-        .where(t.fields.c.owner_id == owner_id, t.fields.c.auto_fill, t.fields.c.id.not_in(locked))
+        .where(
+            t.fields.c.owner_id == owner_id,
+            t.fields.c.auto_fill,
+            t.fields.c.id.not_in(locked),
+            or_(t.fields.c.builtin.is_distinct_from("title"), ~from_meeting),
+        )
         .order_by(t.fields.c.position, t.fields.c.id)
     )
     return list((await conn.execute(query)).mappings().all())

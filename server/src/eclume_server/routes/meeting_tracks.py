@@ -20,11 +20,13 @@ from eclume_server.meeting_tracks import (
     TrackStart,
     complete,
     delete_track,
+    lock_account,
     put_part,
     put_track,
-    recording_tracks,
+    recording_tracks_json,
     require_track,
     track_json,
+    use_closed_track,
 )
 from eclume_server.recordings import get_visible
 
@@ -58,10 +60,17 @@ async def put_meeting_track_part(
 
 @router.post("/meeting-tracks/{track_id}/complete")
 async def complete_meeting_track(track_id: UUID, body: TrackComplete, principal: Writer, ctx: Ctx) -> dict[str, Any]:
-    """Close the track."""
+    """Close the track and use it on the recording of the same period, when there is one."""
+    released: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        await complete(conn, principal.user_id, track_id, body)
-        return await track_json(conn, await require_track(conn, principal.user_id, track_id))
+        await lock_account(conn, principal.user_id)
+        if await complete(conn, principal.user_id, track_id, body):
+            released = await use_closed_track(conn, principal.user_id, track_id)
+        response = await track_json(conn, await require_track(conn, principal.user_id, track_id))
+    # After the commit, the chain that waited for names goes on.
+    for recording_id, revision in released:
+        await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
+    return response
 
 
 @router.get("/meeting-tracks/{track_id}")
@@ -82,6 +91,5 @@ async def delete_meeting_track(track_id: UUID, principal: Writer, ctx: Ctx) -> N
 async def list_meeting_tracks(recording_id: UUID, principal: Reader, ctx: Ctx) -> dict[str, Any]:
     """The tracks matched to the recording, in order of start."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        await get_visible(conn, recording_id)
-        rows = await recording_tracks(conn, principal.user_id, recording_id)
-        return {"items": [await track_json(conn, row) for row in rows]}
+        recording = await get_visible(conn, recording_id)
+        return {"items": await recording_tracks_json(conn, principal.user_id, recording)}

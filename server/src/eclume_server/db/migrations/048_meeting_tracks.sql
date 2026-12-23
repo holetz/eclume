@@ -17,6 +17,8 @@ CREATE TABLE meeting_tracks (
     -- The transcription revision the track's names were applied to, and what came of them.
     applied_revision  integer,
     speakers          jsonb NOT NULL DEFAULT '[]',
+    -- How late the captions are against the matched recording's audio.
+    delay_ms          integer NOT NULL DEFAULT 0,
     created_at        timestamptz NOT NULL DEFAULT now(),
     updated_at        timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (owner_id, id)

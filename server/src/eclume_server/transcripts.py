@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, insert, select, text, update
 
 from eclume_server.db import tables as t
+from eclume_server.meeting_tracks import lock_recording_account, settle_recording
 from eclume_server.pagination import iso
 from eclume_server.pipeline import FAILED_STEP, gpu_started, record_gpu_steps, set_step
 from eclume_server.problems import not_found
@@ -342,6 +343,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     applies. A job already completed or failed (by the reaper, for example), or from a revision that
     is no longer open, is not written: the message is stale.
     """
+    await lock_recording_account(conn, recording_id)
     recording, job = await _lock_open_job(conn, recording_id, revision)
     if recording is None:
         await queue_gone_artifacts(conn, recording_id)
@@ -430,6 +432,13 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         )
     )
     await record_gpu_steps(conn, job, engine_info, now)
+    # The meeting track names speakers before the chain asks whether someone is missing.
+    await conn.execute(
+        update(t.recordings)
+        .where(t.recordings.c.id == recording_id)
+        .values(duration_ms=recording["duration_ms"] or duration_ms)
+    )
+    await settle_recording(conn, owner, recording_id)
     # After the restored links and the voice attribution: someone is missing, the chain stops here.
     waiting = await gate_speakers(conn, {"id": recording_id, "owner_id": owner}, job["revision"], transcript_id)
     rendition = await _swap_rendition(conn, recording, listening_key(engine_info, recording_id, job["revision"]))

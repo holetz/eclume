@@ -486,6 +486,7 @@ meeting_tracks = Table(
     Column("title_applied", Boolean, server_default=FetchedValue()),
     Column("applied_revision", Integer),
     Column("speakers", JSONB, server_default=FetchedValue()),
+    Column("delay_ms", Integer, server_default=FetchedValue()),
     _ts("created_at", server_default=FetchedValue()),
     _ts("updated_at", server_default=FetchedValue()),
 )

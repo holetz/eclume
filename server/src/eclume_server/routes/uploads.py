@@ -29,6 +29,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
 from eclume_server.fields import mark_edited
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
+from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
 from eclume_server.pagination import iso
 from eclume_server.problems import (
@@ -624,6 +625,7 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     if agenda_type is not None:
         inserted = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
         await apply_type(conn, inserted, agenda_type, "edited")
+    await settle_recording(conn, principal.user_id, recording_id)
     recording = {"id": recording_id, "owner_id": principal.user_id, "language": values["language"]}
     error = None if matches else ("hash_mismatch", "O SHA-256 do arquivo recebido difere do declarado no upload.")
     await insert_job(conn, recording, 1, error=error)
