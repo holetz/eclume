@@ -269,6 +269,42 @@ def test_a_warm_up_is_refused_while_a_meeting_or_a_dictation_runs(setup: Setup):
     assert engine.warmed == []
 
 
+def test_a_dictation_and_a_warm_up_are_refused_while_a_game_holds_the_gpu(setup: Setup):
+    config, registry, engine = setup
+    registry.on_hold = True
+
+    assert ask(config, registry, clip(1)) == {"ok": False, "error_code": "host_in_use"}
+    assert registry.warm_up("whisperx-local", EngineOptions()) is False
+    assert (engine.calls, engine.warmed) == ([], [])
+
+    registry.on_hold = False
+    assert ask(config, registry, clip(1))["ok"] is True
+
+
+def test_a_game_takes_the_model_a_recording_in_progress_was_keeping(setup: Setup):
+    _, registry, engine = setup
+    registry.warm_up("whisperx-local", EngineOptions())
+    assert registry.unload_if_idle(0) is False
+
+    assert registry.free() is True
+    assert engine.unloads == 1
+    # Nothing left to unload, and nothing in use either.
+    assert registry.free() is True
+    assert engine.unloads == 1
+
+
+def test_the_gpu_is_not_freed_under_a_dictation_nor_under_a_meeting(setup: Setup):
+    config, registry, engine = setup
+    freed: list[bool] = []
+    engine.dictation_hook = lambda: freed.append(registry.free())
+    ask(config, registry, clip(1))
+    registry.current_job = "transcribe:r1:1"
+    freed.append(registry.free())
+
+    assert freed == [False, False]
+    assert engine.unloads == 0
+
+
 def test_a_warm_up_does_nothing_on_an_engine_that_has_no_model_to_load(setup: Setup):
     config, _, _ = setup
     plain = SimpleNamespace(transcribe=None, unload=lambda: None)

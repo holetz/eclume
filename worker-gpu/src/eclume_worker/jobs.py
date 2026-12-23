@@ -13,6 +13,10 @@ checks the key at the start and every `CANCEL_POLL_S` while it runs, and stops a
 checkpoint — the engine's progress callback (per ASR and diarization batch) and between download,
 preprocessing, ASR and upload. When cancelled, it enqueues no return and deletes the progress hash
 and the working directory before freeing the slot.
+
+A game that opens on the host stops the job at the same checkpoints (`hold.py`), and there the job goes
+back to the queue instead: nothing is reported, no attempt is spent. A failure while the game runs goes
+back too, because the game may have taken the memory before the worker saw it.
 """
 
 from __future__ import annotations
@@ -28,11 +32,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from arq.worker import Retry
+from redis.exceptions import RedisError
+
 from eclume_engines import DEFAULT_ENGINE, EngineError, EngineOptions, get_engine
 from eclume_engines.hf_token import resolve_hf_token
 from eclume_engines.logs import job_context
 from eclume_worker import __version__
 from eclume_worker.config import DEFAULT_QUEUE
+from eclume_worker.hold import RETURNING_KEY, Hold, RunningJob, give_back
 from eclume_worker.listening import CONTENT_TYPE, render
 from eclume_worker.preprocess import PreprocessError, PreprocessResult, preprocess
 from eclume_worker.progress import PROGRESS_REFRESH_SECONDS, ProgressReporter, overall_pct, progress_key
@@ -59,6 +67,10 @@ _ERROR_TAIL = 600
 # How often the running job checks for the cancellation request.
 CANCEL_POLL_S = 5.0
 ENGINE_BUSY = "engine_busy"
+# A game runs on the host, and the GPU is its.
+HOST_IN_USE = "host_in_use"
+# How long a job waits to try its return again while Redis does not answer.
+RETURN_RETRY_S = 1.0
 # How long a dictation waits to switch the engine while a meeting holds another one.
 ENGINE_SWITCH_WAIT_S = 5.0
 # How long a model waits for the dictation being recorded, whatever `ECLUME_MODEL_IDLE_SECONDS` says: the
@@ -145,6 +157,8 @@ class EngineRegistry:
         # The engine stays in the registry after the idle unload (it reloads on the next job); this
         # says whether its models have been unloaded since the last use.
         self._unloaded = False
+        # A game holds the GPU: no dictation and no warm-up starts. Set by the hold loop.
+        self.on_hold = False
 
     def resolve_name(self, options: dict[str, Any]) -> str:
         """`ECLUME_ENGINE` forces the process's engine; otherwise `options.engine` applies."""
@@ -243,6 +257,8 @@ class EngineRegistry:
     ) -> tuple[str, str]:
         """`(text, language)` of a short clip, beside whatever `transcribe` is running."""
         with self._counter_lock:
+            if self.on_hold:
+                raise JobFailedError(HOST_IN_USE, "a game holds the GPU")
             self._dictating += 1
         try:
             engine = self._dictation_engine(name, base_url)
@@ -267,6 +283,8 @@ class EngineRegistry:
         model for a dictation that has not come yet is refused here.
         """
         with self._counter_lock:
+            if self.on_hold:
+                return False
             if any(model["kind"] == "asr" for model in self.loaded_models()):
                 self._held_until = self.clock() + WARM_HOLD_S
                 return False
@@ -309,6 +327,20 @@ class EngineRegistry:
             return True
         finally:
             self._lock.release()
+
+    def free(self) -> bool:
+        """Unload for a game, whatever a warm-up asked to keep; `False` while something uses the engine.
+
+        With `on_hold` set, a dictation that got in before it has counted itself once the lock is taken,
+        and none comes after.
+        """
+        with self._counter_lock:
+            if self.busy or self._dictating:
+                return False
+            self._held_until = None
+        if self.unload_if_idle(0):
+            logger.info("models unloaded for a game")
+        return True
 
     def unload(self) -> None:
         """Unload unconditionally (worker shutdown)."""
@@ -445,10 +477,12 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
     config: WorkerConfig = ctx["config"]
     registry: EngineRegistry = ctx["engines"]
     redis = ctx["redis"]
+    hold: Hold = ctx.get("hold") or Hold(redis)
     revision = parse_revision(ctx.get("job_id"))
     registry.current_job = ctx.get("job_id") or return_job_id("transcribe", recording_id, revision)
     job_context(registry.current_job, recording_id, revision)
-    stop = threading.Event()
+    hold.job = job = RunningJob(registry.current_job, recording_id, revision)
+    stop = job.stop
     try:
         cancel = cancel_key(recording_id, revision)
         if await redis.exists(cancel):
@@ -468,7 +502,7 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
                 dict(options or {}),
                 workdir,
                 reporter=reporter,
-                stop=stop,
+                job=job,
                 uploads=uploads,
             )
         except asyncio.CancelledError:
@@ -481,7 +515,13 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             raise
         except Exception as exc:
             # When cancelled, the engine may have wrapped the interruption in an error of its own: the request wins.
-            if stop.is_set() or isinstance(exc, JobCancelledError):
+            stopped = stop.is_set() or isinstance(exc, JobCancelledError)
+            if job.held or (not stopped and await hold.refresh()):
+                if await _returned(redis, job, cancel):
+                    logger.info("recording %s: back in the queue at %s, for a game", recording_id, reporter.stage)
+                    raise Retry from exc
+                stopped = True
+            if stopped:
                 return await _cancelled(redis, reporter)
             if isinstance(exc, JobFailedError):
                 return await _fail(redis, reporter, exc)
@@ -496,6 +536,25 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
             await unregister(redis, recording_id, revision)
     finally:
         registry.current_job = None
+        hold.job = None
+
+
+async def _returned(redis: Any, job: RunningJob, cancel: str) -> bool:  # noqa: ANN401 — ArqRedis
+    """Give the job back to the queue; `False` when its owner cancelled it, which wins over the game.
+
+    A Redis that restarts in the middle is waited for: returning without this would end the job.
+    """
+    while True:
+        try:
+            if await redis.exists(cancel):
+                await redis.srem(RETURNING_KEY, job.job_id)
+                return False
+            await give_back(redis, job.job_id, job.recording_id, job.revision)
+        except (RedisError, OSError):
+            logger.exception("recording %s: the job could not go back to the queue; trying again", job.recording_id)
+            await asyncio.sleep(RETURN_RETRY_S)
+        else:
+            return True
 
 
 async def _cancelled(redis: Any, reporter: ProgressReporter) -> dict:  # noqa: ANN401 — ArqRedis
@@ -536,10 +595,11 @@ async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the
     workdir: Path,
     *,
     reporter: ProgressReporter,
-    stop: threading.Event,
+    job: RunningJob,
     uploads: Uploads,
 ) -> dict:
     started = time.monotonic()
+    stop = job.stop
     redis = ctx["redis"]
     store: ArtifactStore = ctx["store"]
     registry: EngineRegistry = ctx["engines"]
@@ -625,6 +685,7 @@ async def _run(  # noqa: PLR0913, PLR0915 — the job, the progress reporter the
         rendition=rendition,
     )
     _checkpoint(stop)
+    job.closing = True
     # 100 before the return: the server deletes the hash on ingest, and a later write would recreate it.
     await reporter.report("upload", 100)
     await redis.enqueue_job(
