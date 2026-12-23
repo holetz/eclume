@@ -468,6 +468,11 @@ def test_playwright_workers_follow_the_gate_cpu_share() -> None:
     assert 'run npm --prefix desktop/ui-tests test -- "${E2E_WORKERS[@]}"' in pillars
 
 
+def test_pytest_workers_follow_the_gate_cpu_share() -> None:
+    """A gate container sees every host CPU, so the gate says how many processes the suite may use."""
+    assert '-e ECLUME_PYTEST_WORKERS="$CPUS"' in _host()
+
+
 def test_every_gate_container_carries_cpu_shares() -> None:
     """The pillars and the test services run with `--cpu-shares 256`, below production."""
     host = _host()

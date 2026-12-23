@@ -261,7 +261,8 @@ run_pillar() {
   fi
   docker run --rm --name "$PROJECT-$pillar" --network "${PROJECT}_default" \
     --cpus "$CPUS" --cpu-shares "$CPU_SHARES" --memory "$MEMORY" --memory-swap "$MEMORY" --shm-size 1g -u 1000:1000 \
-    -e HOME=/tmp -e CI=1 -e CARGO_BUILD_JOBS="$CPUS" -e ECLUME_E2E_WORKERS="$CPUS" -e CARGO_TARGET_DIR=/target \
+    -e HOME=/tmp -e CI=1 -e CARGO_BUILD_JOBS="$CPUS" -e CARGO_TARGET_DIR=/target \
+    -e ECLUME_E2E_WORKERS="$CPUS" -e ECLUME_PYTEST_WORKERS="$CPUS" \
     -e npm_config_cache=/tmp/.cache/npm -e UV_PYTHON_INSTALL_DIR=/tmp/.cache/uv-python \
     -e UV_LINK_MODE=copy -e ECLUME_ANDROID_NDK=/opt/ndk \
     -e ECLUME_ANDROID_SDK=/opt/android-sdk -e ECLUME_ANDROID_JDK=/opt/jdk -e GRADLE_USER_HOME=/opt/gradle \
