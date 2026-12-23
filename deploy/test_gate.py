@@ -296,6 +296,15 @@ def test_pillars_sh_lists_the_same_pillars_as_the_gate() -> None:
     assert f"PILLARS=({' '.join(gate.PILLARS)})" in text
 
 
+def test_pillars_sh_runs_every_pillar_it_lists() -> None:
+    """A pillar in the list with no command in the `case`, or no function, would only print the usage."""
+    text = (ROOT / "deploy" / "pillars.sh").read_text(encoding="utf-8")
+    accepted = re.search(r'^  (\S+)\) "pillar_', text, re.MULTILINE)
+    assert accepted
+    assert accepted[1].split("|") == list(gate.PILLARS)
+    assert not [p for p in gate.PILLARS if f"\npillar_{p.replace('-', '_')}() {{" not in text]
+
+
 @pytest.mark.parametrize("name", ["desktop-release.yml"])
 def test_release_workflows_check_the_gate_before_publishing(name: str) -> None:
     """When they publish, the Actions releases check the commit's `eclume/gate`, with no waiver."""

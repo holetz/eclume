@@ -266,6 +266,6 @@ pillar_gpu_e2e() {
 
 case "${1:-}" in
   --list) printf '%s\n' "${PILLARS[@]}" ;;
-  python|contracts|web|web-browser|desktop|mobile|docs|windows|audit|android|claude|gpu-e2e) "pillar_${1//-/_}" ;;
+  python|contracts|web|web-browser|extension|desktop|mobile|docs|windows|audit|android|claude|gpu-e2e) "pillar_${1//-/_}" ;;
   *) echo "Usage: bash deploy/pillars.sh <$(IFS='|'; echo "${PILLARS[*]}")> | --list" >&2; exit 2 ;;
 esac
