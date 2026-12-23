@@ -203,10 +203,15 @@ async def _deliver(
 
 
 async def _until_listening(redis: Any, channel: str, deadline: float, returning: Check) -> None:  # noqa: ANN401
-    """Return once somebody listens, nobody is coming any more or the time is almost over."""
+    """Return once somebody listens, nobody is coming any more or the time is almost over.
+
+    It never sleeps into the last `RETRY_S`: the send that follows, of megabytes, has that long to finish.
+    """
+    loop = asyncio.get_running_loop()
+    last_try = deadline - RETRY_S
     while True:
-        await asyncio.sleep(RETRY_S)
-        almost_over = asyncio.get_running_loop().time() + RETRY_S >= deadline
+        await asyncio.sleep(min(RETRY_S, last_try - loop.time()))
+        almost_over = loop.time() >= last_try
         if almost_over or await _listening(redis, channel) or not await returning():
             return
 

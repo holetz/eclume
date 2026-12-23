@@ -79,6 +79,13 @@ async def _subscribed(redis: FakeRedis, count: int) -> None:
             await asyncio.sleep(0)
 
 
+async def _until(condition: Callable[[], bool]) -> None:
+    """Wait for what the test needs next, however busy the host is."""
+    async with asyncio.timeout(10):
+        while not condition():  # noqa: ASYNC110 — plain lists, no event
+            await asyncio.sleep(0.001)
+
+
 def test_header_and_binary_body_round_trip():
     assert rpc.unpack(rpc.pack({"a": 1}, b"\x00\xff")) == ({"a": 1}, b"\x00\xff")
 
@@ -225,12 +232,21 @@ def test_a_listener_that_subscribed_between_the_two_questions_is_heard():
 
 
 def test_the_wait_for_a_listener_on_its_way_back_is_bounded(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(rpc, "RETRY_S", 0.01)
+    """The last try is sent whole: it starts `RETRY_S` before the deadline, not in what a pause left of it."""
 
     async def scenario() -> None:
-        async with asyncio.timeout(2):
-            with pytest.raises(rpc.NoListenerError):
-                await rpc.call(FakeRedis(), "work", {}, timeout=0.1, returning=_yes)
+        redis, tries = FakeRedis(), []
+
+        async def unheard(channel: str, _message: bytes) -> int:
+            tries.append(channel)
+            if len(tries) == 2:
+                await asyncio.sleep(0.5)  # longer than the 0.3 s that a whole pause would leave
+            return 0
+
+        monkeypatch.setattr(redis, "publish", unheard)
+        with pytest.raises(rpc.NoListenerError):
+            await rpc.call(redis, "work", {}, timeout=rpc.RETRY_S + 0.3, returning=_yes)
+        assert tries == ["work", "work"]
 
     asyncio.run(scenario())
 
@@ -397,16 +413,20 @@ def test_the_request_is_not_sent_again_while_nobody_listens(monkeypatch: pytest.
     monkeypatch.setattr(rpc, "RETRY_S", 0.01)
 
     async def scenario() -> None:
-        redis, stop, sent = FakeRedis(), asyncio.Event(), []
+        redis, stop, sent, asked = FakeRedis(), asyncio.Event(), [], []
         publish = redis.publish
+
+        async def returning() -> bool:
+            asked.append(1)
+            return True
 
         async def counted(channel: str, message: bytes) -> int:
             sent.append(channel)
             return await publish(channel, message)
 
         monkeypatch.setattr(redis, "publish", counted)
-        call = asyncio.create_task(rpc.call(redis, "work", {"say": "oi"}, timeout=5, returning=_yes))
-        await asyncio.sleep(0.2)
+        call = asyncio.create_task(rpc.call(redis, "work", {"say": "oi"}, timeout=5, returning=returning))
+        await _until(lambda: len(asked) >= 10)
         assert sent == ["work"]
         server = asyncio.create_task(rpc.serve(redis, "work", _echo, stop=stop))
         assert await call == {"heard": "oi"}
@@ -442,17 +462,23 @@ def test_large_requests_wait_for_the_listener_to_read_the_ones_before(monkeypatc
         [listener] = redis.subscribers
         reads = listener.get_message
 
+        held = asyncio.Event()
+
         async def reads_nothing(**_kwargs: Any) -> None:
+            held.set()
             await asyncio.sleep(0.01)
 
         monkeypatch.setattr(listener, "get_message", reads_nothing)
-        await asyncio.sleep(0.05)
+        await held.wait()
         calls = [asyncio.create_task(rpc.call(redis, "work", {"say": n}, timeout=5, sending=sending)) for n in range(8)]
+        # All eight listen for their reply, which is what a call does before it waits for its turn.
+        await _until(lambda: len(redis.subscribers) == 9 and len(sent) >= 2)
         await asyncio.sleep(0.1)
         assert len(sent) == 2, "nobody read the first two"
         monkeypatch.setattr(listener, "get_message", reads)
-        await asyncio.sleep(0.3)
-        assert len(sent) == 8, "read is enough: none of them was answered yet"
+        await _until(lambda: len(sent) >= 8)
+        assert len(sent) == 8
+        assert not any(call.done() for call in calls), "read is enough: none of them was answered yet"
         release.set()
         assert await asyncio.gather(*calls) == [{"heard": n} for n in range(8)]
         stop.set()
