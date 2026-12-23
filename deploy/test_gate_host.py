@@ -370,7 +370,7 @@ def test_audit_of_another_day_runs_alone(merged: Host) -> None:
     merged.record(TREE).write_text(json.dumps(record), encoding="utf-8")
     last, ran = merged.gate(MERGE)
     assert ran == ["audit"]
-    assert last == "success 1 green (audit); 11 reused from bbbbbbb, same tree"
+    assert last == "success 1 green (audit); 12 reused from bbbbbbb, same tree"
     pillars = json.loads(merged.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["sha"] for p, entry in pillars.items()} == dict.fromkeys(EVERY, HEAD) | {"audit": MERGE}
 

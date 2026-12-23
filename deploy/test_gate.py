@@ -617,7 +617,7 @@ def test_describe_names_the_commit_whose_tree_was_already_proved() -> None:
     assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 13 pillars reused")
     others = tuple(p for p in gate.PILLARS if p != "audit")
     state, text = gate.describe({"audit": 0}, 9, LOG, others, reused_from=PROVED)
-    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 11 reused from ddddddd, same tree")
+    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 12 reused from ddddddd, same tree")
     assert gate.describe({"audit": 1}, 9, LOG, others, reused_from=PROVED)[0] == "failure"
     assert gate.describe({}, 9, LOG, others, reused_from=PROVED)[0] == "error"
 
