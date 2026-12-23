@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import functools
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from arq.connections import RedisSettings, create_pool
 from arq.worker import get_kwargs
+from redis.asyncio.client import Pipeline
 
 from eclume_engines import EngineOptions, EngineResult, Segment
 from eclume_engines.queue_codec import deserialize, serialize
@@ -238,6 +240,109 @@ def test_an_interrupted_job_is_the_next_one_however_many_games(
             await until("the queue ran", empty)
             assert engine.started == [*[FIRST] * (games + 1), SECOND]
             assert await sent(pool) == ["ingest_transcript"] * 2
+
+    asyncio.run(scenario())
+
+
+def test_a_job_arq_picked_before_it_heard_of_the_game_goes_back_untouched(
+    redis_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The lease lands between the last look at it and the pick."""
+    engine = Engine()
+    pick = worker.Worker.start_jobs
+    looked: list[bool] = []
+
+    async def scenario() -> None:
+        async with queue(redis_url) as pool:
+
+            async def game_opens(self: Any, job_ids: list[bytes]) -> None:
+                if job_ids and not looked:
+                    looked.append(self.ctx["hold"].active)
+                    await pool.set(HOLD_KEY, "{}", ex=90)
+                await pick(self, job_ids)
+
+            monkeypatch.setattr(worker.Worker, "start_jobs", game_opens)
+            async with running(monkeypatch, redis_url, tmp_path, engine):
+                await enqueue(pool, FIRST)
+
+                async def picked() -> bool:
+                    return bool(looked)
+
+                await until("arq picked the job", picked)
+                await until("the job is back", functools.partial(is_back, pool, FIRST))
+                await asyncio.sleep(0.3)
+                assert (looked, engine.started) == ([False], [])
+                await pool.delete(HOLD_KEY)
+                await started(engine, FIRST)
+                assert await sent(pool) == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("step", ["marking it as taken", "starting it"])
+def test_a_job_arq_was_picking_as_the_game_opened_does_not_run_through_it(
+    redis_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+):
+    """The hold finds no job and ends the process, and arq's clean end waits for the one it had just picked.
+
+    Ended while arq marks a job as taken, the process would leave it so until the mark expires, hours later.
+    """
+    engine = Engine()
+    run_job = worker.Worker.run_job
+    execute = Pipeline.execute
+
+    async def scenario() -> None:
+        picked, begin = asyncio.Event(), asyncio.Event()
+
+        async def wait_here() -> None:
+            picked.set()
+            await begin.wait()
+
+        async def slow_run_job(self: Any, job_id: str, score: int) -> None:
+            await wait_here()
+            await run_job(self, job_id, score)
+
+        async def slow_execute(self: Pipeline, *args: Any, **kwargs: Any) -> Any:
+            marks = any(command[0][0] == "PSETEX" and "in-progress" in command[0][1] for command in self.command_stack)
+            found = await execute(self, *args, **kwargs)
+            if marks:
+                await wait_here()
+            return found
+
+        if step == "starting it":
+            monkeypatch.setattr(worker.Worker, "run_job", slow_run_job)
+        else:
+            monkeypatch.setattr(Pipeline, "execute", slow_execute)
+        monkeypatch.setitem(sys.modules, "torch", object())
+        async with queue(redis_url) as pool:
+            found = make_worker(monkeypatch, redis_url, tmp_path, engine)
+            # What the SIGTERM does in the product.
+            monkeypatch.setattr(
+                worker, "_terminate_process", lambda: found.handle_sig_wait_for_completion(signal.SIGTERM)
+            )
+            process = asyncio.create_task(found.async_run())
+            try:
+                await enqueue(pool, FIRST)
+                await asyncio.wait_for(picked.wait(), WAIT_S)
+                await pool.set(HOLD_KEY, "{}", ex=90)
+
+                async def ending() -> bool:
+                    return not found.allow_pick_jobs
+
+                if step == "starting it":
+                    await until("the process is told to end", ending)
+                else:
+                    await asyncio.sleep(0.3)
+                    assert not await ending()
+                begin.set()
+                await asyncio.wait([process], timeout=WAIT_S)
+                assert (process.done(), engine.started) == (True, [])
+                assert await is_back(pool, FIRST)
+            finally:
+                engine.release.set()
+                process.cancel()
+                await asyncio.gather(process, return_exceptions=True)
+                await found.close()
 
     asyncio.run(scenario())
 

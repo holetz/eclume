@@ -71,6 +71,8 @@ class Hold:
         self.redis = redis
         self.active = False
         self.job: RunningJob | None = None
+        # arq is taking a job off the queue: cut in the middle, it leaves the job marked as taken.
+        self.picking = False
         self._recovered = False
 
     @property
@@ -166,41 +168,46 @@ class Enforcer:
         self.clock = clock
         self._in_use_since: float | None = None
         self._kept_at: float | None = None
+        self._ending = False
 
-    async def round(self) -> bool:
-        """Obey the lease as last read; `True` once the process is ending."""
+    async def round(self) -> None:
+        """Obey the lease as last read."""
         self.registry.on_hold = self.hold.active
         if not self.hold.active:
             self._in_use_since = self._kept_at = None
-            return False
+            return
         await self.hold.stop_job()
         now = self.clock()
         if self._kept_at is None or now - self._kept_at >= KEEP_WAITING_EVERY_S:
             await keep_waiting(self.hold.redis)
             self._kept_at = now
+        if self.hold.picking:
+            # No other pick starts during the hold: the next round finds this job, or nothing.
+            return
         if await asyncio.to_thread(self.registry.free):
             self._in_use_since = None
-            if not (self.recycle and "torch" in sys.modules):
-                return False
-            # Unloaded models leave the CUDA context on the card, and the process in the RAM the game wants.
-            logger.info("recycling the process, for a game")
-            self.terminate()
-            return True
+            if self.recycle and not self._ending and "torch" in sys.modules:
+                # Unloaded models leave the CUDA context on the card, and the process in the RAM the game wants.
+                logger.info("recycling the process, for a game")
+                self._ending = True
+                self.terminate()
+            return
         if self._in_use_since is None:
             self._in_use_since = now
         job = self.hold.job
         if not self.recycle or now - self._in_use_since < STOP_WAIT_S or (job is not None and job.closing):
-            return False
+            return
         await self.end()
-        return True
 
 
 async def hold_loop(enforcer: Enforcer, every: float = HOLD_POLL_S) -> None:
-    """Obey the lease until cancelled; a failure only goes to the log, and the next round tries again."""
+    """Obey the lease until cancelled; a failure only goes to the log, and the next round tries again.
+
+    A process that was told to end is obeyed for too: arq waits for the job it has, for up to its timeout.
+    """
     while True:
         try:
-            if await enforcer.round():
-                return
+            await enforcer.round()
         except Exception:
             logger.exception("the GPU hold could not be obeyed; trying again")
         await asyncio.sleep(every)

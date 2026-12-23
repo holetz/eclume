@@ -180,8 +180,14 @@ class GpuWorker(Worker):
 
     async def start_jobs(self, job_ids: list[bytes]) -> None:
         """Start the jobs, unless the queue has to wait."""
-        if self.ctx["hold"].picks:
+        hold: Hold = self.ctx["hold"]
+        if not hold.picks:
+            return
+        hold.picking = True
+        try:
             await super().start_jobs(job_ids)
+        finally:
+            hold.picking = False
 
 
 class WorkerSettings:

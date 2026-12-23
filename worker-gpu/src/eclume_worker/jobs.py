@@ -495,6 +495,10 @@ async def transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str, opt
         uploads = Uploads()
         await register(redis, recording_id, revision)
         try:
+            # arq picked the job by a look at the lease that may be 2 s old, or just before it was told to end.
+            if await hold.refresh():
+                await hold.stop_job()
+                _checkpoint(stop)
             return await _run(
                 ctx,
                 recording_id,

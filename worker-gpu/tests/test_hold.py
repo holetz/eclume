@@ -255,11 +255,15 @@ class Process:
         self.ended.append("at once")
 
     def round(self) -> bool:
-        async def refreshed() -> bool:
-            await self.hold.refresh()
-            return await self.enforcer.round()
+        """One look at the lease and what it asks for; whether that was the end of the process."""
+        before = len(self.ended)
 
-        return asyncio.run(refreshed())
+        async def refreshed() -> None:
+            await self.hold.refresh()
+            await self.enforcer.round()
+
+        asyncio.run(refreshed())
+        return len(self.ended) > before
 
 
 @pytest.fixture
@@ -289,6 +293,56 @@ def test_an_idle_worker_unloads_and_starts_again_without_the_card(held: Redis):
     process = Process(held)
     assert process.round() is True
     assert (process.registry.frees, process.ended) == (1, ["clean"])
+
+
+@pytest.mark.usefixtures("torch")
+def test_a_job_picked_while_the_process_was_being_ended_is_stopped_too(held: Redis):
+    """The drain waits for the job arq has, for up to its timeout: the hold goes on until the process is gone."""
+    process = Process(held)
+    process.round()
+    assert process.ended == ["clean"]
+    process.registry.in_use = True
+    process.hold.job = job = RunningJob(JOB, RECORDING, 2)
+    process.round()
+    assert (job.held, job.stop.is_set()) == (True, True)
+    process.now += STOP_WAIT_S
+    process.round()
+    assert process.ended == ["clean", "at once"]
+
+
+@pytest.mark.usefixtures("torch")
+def test_a_process_being_ended_is_asked_only_once(held: Redis):
+    process = Process(held)
+    for _ in range(3):
+        process.round()
+    assert process.ended == ["clean"]
+
+
+@pytest.mark.usefixtures("torch")
+def test_the_process_does_not_end_while_arq_is_taking_a_job(held: Redis):
+    """Cut in the middle, arq leaves the job marked as taken, and nobody picks it before that expires."""
+    process = Process(held)
+    process.hold.picking = True
+    assert process.round() is False
+    process.hold.picking = False
+    assert process.round() is True
+
+
+@pytest.mark.usefixtures("torch")
+def test_the_loop_goes_on_after_it_asked_the_process_to_end(held: Redis):
+    process = Process(held)
+
+    async def scenario() -> None:
+        await process.hold.refresh()
+        loop = asyncio.create_task(hold_loop(process.enforcer, every=0))
+        await asyncio.sleep(0.02)
+        assert process.ended == ["clean"]
+        process.hold.job = job = RunningJob(JOB, RECORDING, 2)
+        await asyncio.sleep(0.02)
+        assert job.held
+        loop.cancel()
+
+    asyncio.run(scenario())
 
 
 def test_a_worker_with_nothing_loaded_waits_where_it_is(held: Redis, monkeypatch: pytest.MonkeyPatch):

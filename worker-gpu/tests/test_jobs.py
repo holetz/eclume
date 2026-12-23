@@ -115,6 +115,10 @@ class FakeRedis:
         self.history: list[tuple[str, int]] = []
         self.jobs: list[tuple[str, tuple, dict]] = []
         self.keys: set[str] = set()
+        self.marked: list[tuple[str, str]] = []
+
+    async def sadd(self, key: str, member: str) -> None:
+        self.marked.append((key, member))
 
     async def exists(self, key: str) -> int:
         return int(key in self.keys)
@@ -635,6 +639,18 @@ class HeldEngine(FakeEngine):
         return super().transcribe(audio_path, options, progress)
 
 
+class GameThenOom(FakeEngine):
+    """A game opens during the ASR and takes the VRAM."""
+
+    def __init__(self, name: str, redis: FakeRedis) -> None:
+        super().__init__(name, error=EngineError("out_of_memory", "VRAM"))
+        self.redis = redis
+
+    def transcribe(self, audio_path: Path, options: EngineOptions, progress: Any) -> EngineResult:
+        self.redis.keys.add(HOLD_KEY)
+        return super().transcribe(audio_path, options, progress)
+
+
 @pytest.fixture
 def given_back(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, int]]:
     """The jobs given back to the queue; the transaction itself is in `test_hold.py`."""
@@ -690,13 +706,39 @@ def test_the_cancellation_of_the_owner_wins_over_the_game(tmp_path: Path, given_
 
 def test_a_failure_while_a_game_runs_goes_back_to_the_queue(tmp_path: Path, given_back: list):
     """The game takes the VRAM before the worker sees the hold: the job did nothing wrong."""
-    ctx = make_ctx(tmp_path, factory=Factory(error=EngineError("out_of_memory", "VRAM")))
+    ctx = make_ctx(tmp_path)
     ctx["hold"] = Hold(ctx["redis"])
-    ctx["redis"].keys.add(HOLD_KEY)
+    ctx["engines"] = EngineRegistry(
+        ctx["config"], factory=lambda name, **_kw: GameThenOom(name, ctx["redis"]), hf_token=lambda: None
+    )
     with pytest.raises(Retry):
         run_job(ctx)
     assert given_back == [(f"transcribe:{RECORDING}:3", RECORDING, 3)]
     assert ctx["redis"].jobs == []
+
+
+def test_a_job_picked_in_the_instant_a_game_opens_does_nothing(tmp_path: Path, given_back: list):
+    """The pick goes by what the worker last read of the lease: the job reads it again before it starts."""
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["redis"].keys.add(HOLD_KEY)
+    downloads: list[str] = []
+    ctx["store"].download = lambda key, _dest: downloads.append(key)
+    with pytest.raises(Retry):
+        run_job(ctx)
+    assert downloads == []
+    # Marked before anything else: a kill from here on leaves it to the next process.
+    assert ctx["redis"].marked == [(RETURNING_KEY, f"transcribe:{RECORDING}:3")]
+    assert given_back == [(f"transcribe:{RECORDING}:3", RECORDING, 3)]
+    assert ctx["redis"].jobs == []
+
+
+def test_a_job_picked_in_the_instant_a_game_opens_and_cancelled_ends(tmp_path: Path, given_back: list):
+    ctx = make_ctx(tmp_path)
+    ctx["hold"] = Hold(ctx["redis"])
+    ctx["redis"].keys |= {HOLD_KEY, CANCEL}
+    assert run_job(ctx) == {"status": "cancelled"}
+    assert given_back == []
 
 
 def test_the_return_waits_for_a_redis_that_is_restarting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
