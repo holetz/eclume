@@ -411,6 +411,123 @@ def test_describe_with_skipped_from_the_command_line(
     assert "10 skipped since ccccccc" in out
 
 
+# --- proof of a tree ------------------------------------------------------------------------------
+
+TREE = "c" * 40
+PROVED = "d" * 40
+BASE = "e" * 40
+TODAY = "2026-12-22"
+
+
+def record(**changes: object) -> dict[str, object]:
+    """The record of a tree whose eleven pillars ran today, on the commit that proved it."""
+    pillars = {p: {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"} for p in gate.PILLARS}
+    return {"tree": TREE, "sha": PROVED, "pillars": pillars} | changes
+
+
+def pillars_with(**entries: dict[str, str] | None) -> dict[str, object]:
+    """The pillars of `record()` with some entries replaced, or removed when None."""
+    pillars = record()["pillars"]
+    assert isinstance(pillars, dict)
+    changed = {p.replace("_", "-"): entry for p, entry in entries.items()}
+    return {p: entry for p, entry in (pillars | changed).items() if entry is not None}
+
+
+def test_a_complete_record_of_the_tree_is_a_proof() -> None:
+    """Nothing runs again, and the commit that proved it is the one whose status is checked."""
+    assert gate.read_proof(record(), TREE, SHA, TODAY) == (PROVED, [], [PROVED])
+
+
+def test_a_proof_names_every_commit_it_rests_on() -> None:
+    """A run reduced by the diff rests on the commits where the waived pillars ran: each must still be green."""
+    pillars = pillars_with(web={"sha": BASE, "at": "2026-12-01T10:00:00Z"})
+    assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, [], [PROVED, BASE])
+
+
+@pytest.mark.parametrize("at", ["2026-12-21T23:59:59Z", "2026-12-23T00:00:01Z"])
+def test_audit_of_another_day_runs_again_alone(at: str) -> None:
+    """The deadlines of the exceptions count in UTC days: audit proves its tree only on the day it ran."""
+    pillars = pillars_with(audit={"sha": BASE, "at": at})
+    assert gate.read_proof(record(pillars=pillars), TREE, SHA, TODAY) == (PROVED, ["audit"], [PROVED])
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (record(tree="f" * 40), "another tree"),
+        (record(sha=SHA), "this same commit"),
+        (record(pillars=pillars_with(gpu_e2e=None)), "gpu-e2e"),
+        (record(pillars=pillars_with(web={"sha": "short", "at": f"{TODAY}T10:00:00Z"})), "web"),
+        (record(pillars=pillars_with(web={"sha": PROVED, "at": "yesterday"})), "web"),
+        (record(pillars=pillars_with() | {"new-pillar": {"sha": PROVED, "at": f"{TODAY}T10:00:00Z"}}), "new-pillar"),
+        (record(sha=None), "unreadable"),
+        ({}, "another tree"),
+        ([], "unreadable"),
+    ],
+)
+def test_a_record_that_does_not_prove_the_tree_is_refused(content: object, reason: str) -> None:
+    """Another tree, the commit being gated, a missing or unknown pillar and a broken record prove nothing."""
+    with pytest.raises(ValueError, match=reason):
+        gate.read_proof(content, TREE, SHA, TODAY)
+
+
+def test_proof_from_the_command_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The commit that proved it, the pillars to run again and the commits to check, one line each; or the reason."""
+    argv = ["proof", "--tree", TREE, "--sha", SHA, "--day", "2026-12-23"]
+    assert run(argv, json.dumps(record()), monkeypatch, capsys) == (0, f"{PROVED}\naudit\n{PROVED}\n")
+    argv[-1] = TODAY
+    assert run(argv, json.dumps(record()), monkeypatch, capsys) == (0, f"{PROVED}\n\n{PROVED}\n")
+    code, out = run(argv, "not json", monkeypatch, capsys)
+    assert code == 1
+    assert "unreadable" in out
+
+
+def test_a_full_run_records_every_pillar_on_its_commit() -> None:
+    """Each pillar with the commit and the time where it ran, and nothing inherited."""
+    started = dict.fromkeys(gate.PILLARS, f"{TODAY}T10:00:00Z")
+    assert gate.new_record(TREE, PROVED, started, {}) == record()
+
+
+def test_a_reduced_run_takes_the_waived_pillars_from_its_base() -> None:
+    """The waived pillars keep the commit where they really ran; the base's own web is replaced."""
+    base = {p: {"sha": BASE, "at": "2026-12-01T10:00:00Z"} for p in gate.PILLARS}
+    written = gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, base)
+    assert written is not None
+    assert written["sha"] == PROVED
+    assert {p: e["sha"] for p, e in written["pillars"].items()} == dict.fromkeys(gate.PILLARS, BASE) | {"web": PROVED}
+
+
+def test_a_reduced_run_without_a_base_is_not_recorded() -> None:
+    """Without the record of the base there is no way to say where the waived pillars ran."""
+    assert gate.new_record(TREE, PROVED, {"web": f"{TODAY}T10:00:00Z"}, {}) is None
+
+
+def test_record_from_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """`--base` is the record file of the base tree; one of another tree, or missing, is no base."""
+    base = tmp_path / f"{'f' * 40}.json"
+    argv = ["record", "--tree", TREE, "--sha", PROVED, "--base", str(base)]
+    started = f"web {TODAY}T10:00:00Z\n"
+    assert run(argv, started, monkeypatch, capsys) == (1, "")
+    base.write_text(json.dumps(record(tree="9" * 40)), encoding="utf-8")
+    assert run(argv, started, monkeypatch, capsys) == (1, "")
+    base.write_text(json.dumps(record(tree="f" * 40)), encoding="utf-8")
+    code, out = run(argv, started, monkeypatch, capsys)
+    assert (code, json.loads(out)) == (0, record())
+
+
+def test_describe_names_the_commit_whose_tree_was_already_proved() -> None:
+    """Reused is neither skipped nor missing, and a failure of what ran again is still a failure."""
+    state, text = gate.describe({}, 9, LOG, gate.PILLARS, reused_from=PROVED)
+    assert (state, text.split(" · ")[0]) == ("success", "same tree as ddddddd: 11 pillars reused")
+    others = tuple(p for p in gate.PILLARS if p != "audit")
+    state, text = gate.describe({"audit": 0}, 9, LOG, others, reused_from=PROVED)
+    assert (state, text.split(" · ")[0]) == ("success", "1 green (audit); 10 reused from ddddddd, same tree")
+    assert gate.describe({"audit": 1}, 9, LOG, others, reused_from=PROVED)[0] == "failure"
+    assert gate.describe({}, 9, LOG, others, reused_from=PROVED)[0] == "error"
+
+
 def test_gate_sh_exposes_all_and_the_host_decides_the_diff() -> None:
     """`--all` goes from `gate.sh` to the host; the host decides the pillars by diff when it publishes."""
     sh = (ROOT / "deploy" / "gate.sh").read_text(encoding="utf-8")

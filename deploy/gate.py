@@ -1,14 +1,25 @@
 # ruff: noqa: INP001  # loose script, called by the deploy scripts and the workflows; deploy/ is not a package
 """Logic of the eclume quality gate (the `eclume/gate` status on the commit), stdlib only.
 
+A proof record says, for one git tree, on which commit and when each pillar really ran and passed. The
+host keeps one file per tree and, through it, does not run the same content twice.
+
 Subcommands, all reading stdin:
 
 - `decide` — the commit's combined status (`gh api repos/<repo>/commits/<sha>/status`); exits 0 only
   when the latest `eclume/gate` is `success` and otherwise states the state and exits 1;
 - `describe` — one `<pillar> <exit code>` line per pillar run (`--duration <s>`, `--log <path>`,
-  `--skipped a,b` and `--since <sha>` for the pillars the diff did not require); prints the final
-  state (`success`, `failure` or `error`) and, on the next line, the status description, at most
-  140 characters;
+  `--skipped a,b` and `--since <sha>` for the pillars the diff did not require, or `--reused-from
+  <sha>` when the skipped ones were proved there on the same tree); prints the final state
+  (`success`, `failure` or `error`) and, on the next line, the status description, at most 140
+  characters;
+- `proof` — the proof record of `--tree`, for the gate of `--sha` on the UTC day `--day`; prints the
+  commit that proved the tree, the pillars to run again (comma-separated, or an empty line) and, one
+  per line, the commits whose `eclume/gate` must still be `success`; exits 1 with the reason when the
+  record proves nothing;
+- `record` — one `<pillar> <UTC time it started>` line per pillar that ran green; prints the proof
+  record of `--tree` on `--sha`, with the other pillars taken from the record file `--base`; exits 1,
+  silent, when that leaves a pillar without a proof;
 - `pillars` — the pillars the diff `--since <green-sha>` to `--sha` requires (`--repo` points at the
   git root), or that the stdin paths require (`--stdin`, one per line, for callers without git);
   `--all` or an impossible diff runs all of them; one pillar per line, in `PILLARS` order;
@@ -21,10 +32,12 @@ Contract: docs/standards/code/monorepo.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 CONTEXT = "eclume/gate"
@@ -144,6 +157,11 @@ TRIGGERS_OF_ALL = (
     "**/Cargo.lock",
     "**/package-lock.json",
 )
+# Pillars whose result depends on the day besides the tree: the deadlines in deploy/audit-exceptions.txt
+# count in UTC days, so `audit` proves a tree only on the day it ran.
+PROVED_FOR_THE_DAY = ("audit",)
+_SHA = re.compile(r"[0-9a-f]{40}")
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 TARGET = "refs/heads/main"
 NULL_SHA = "0" * 40
 
@@ -219,17 +237,79 @@ def changed_files(since: str, until: str, repo: str = ".") -> list[str] | None:
     return [f for f in out.decode("utf-8", "replace").split("\0") if f]
 
 
-def describe(
+def _proved_pillars(record: Any, tree: str) -> dict[str, dict[str, str]]:  # noqa: ANN401 — any JSON
+    """Where and when each pillar ran, from a complete record of the tree; ValueError says what is wrong with it."""
+    if not isinstance(record, dict):
+        raise ValueError("unreadable record")  # noqa: TRY004 — the content of a file, not an argument's type
+    if record.get("tree") != tree:
+        raise ValueError("record of another tree")
+    pillars = record.get("pillars")
+    if not isinstance(pillars, dict) or not _SHA.fullmatch(str(record.get("sha"))):
+        raise ValueError("unreadable record")
+    wrong = [p for p in PILLARS if not _is_proof(pillars.get(p))] + [p for p in pillars if p not in PILLARS]
+    if wrong:
+        raise ValueError(f"record without a proof of today's pillars: {', '.join(wrong)}")
+    return pillars
+
+
+def _is_proof(entry: Any) -> bool:  # noqa: ANN401 — any JSON
+    return (
+        isinstance(entry, dict)
+        and _SHA.fullmatch(str(entry.get("sha"))) is not None
+        and _TIME.fullmatch(str(entry.get("at"))) is not None
+    )
+
+
+def read_proof(record: Any, tree: str, sha: str, day: str) -> tuple[str, list[str], list[str]]:  # noqa: ANN401 — any JSON
+    """What the record of a tree is worth for the gate of `sha`, or ValueError with the reason it is worth nothing.
+
+    Returns the commit that proved the tree, the pillars to run again on this `day` and the commits
+    whose `eclume/gate` the proof rests on: the one that proved it and the ones where a pillar ran.
+    """
+    pillars = _proved_pillars(record, tree)
+    proved = record["sha"]
+    if proved == sha:
+        raise ValueError("record written by this same commit")
+    again = [p for p in PILLARS if p in PROVED_FOR_THE_DAY and pillars[p]["at"][:10] != day]
+    ran_on = [pillars[p]["sha"] for p in PILLARS if p not in again]
+    return proved, again, list(dict.fromkeys([proved, *ran_on]))
+
+
+def new_record(
+    tree: str, sha: str, started: dict[str, str], inherited: dict[str, dict[str, str]]
+) -> dict[str, Any] | None:
+    """The record of a tree whose gate ended green on `sha`, or None if a pillar has no proof to point at.
+
+    `started` has the pillars that ran, with their UTC time; the others come from `inherited`, the
+    pillars of the record the run was reduced from.
+    """
+    pillars = inherited | {p: {"sha": sha, "at": at} for p, at in started.items()}
+    if set(pillars) != set(PILLARS):
+        return None
+    return {"tree": tree, "sha": sha, "pillars": {p: pillars[p] for p in PILLARS}}
+
+
+def _load(text: str) -> Any:  # noqa: ANN401 — any JSON
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def describe(  # noqa: PLR0913 — one keyword per flag of the subcommand
     results: dict[str, int],
     duration_s: int,
     log: str,
     skipped: tuple[str, ...] = (),
     since: str = "",
+    *,
+    reused_from: str = "",
 ) -> tuple[str, str]:
     """(state, description) of the status from each pillar's exit code.
 
-    The `skipped` pillars are the ones the diff since the last green SHA (`since`) did not require:
-    they do not count as missing, and the description says which ran and how many were left out.
+    The `skipped` pillars are the ones the diff since the last green SHA (`since`) did not require, or
+    the ones already proved on `reused_from`, a commit with this same tree: they do not count as
+    missing, and the description says which ran and how many were left out.
     """
     inconclusive = [p for p in PILLARS if results.get(p) == INCONCLUSIVE and p == "gpu-e2e"]
     failed = [p for p in PILLARS if results.get(p, 0) != 0 and p not in inconclusive]
@@ -241,6 +321,12 @@ def describe(
         state, summary = "error", "no proof: " + ", ".join(unproved)
         if inconclusive:
             summary += " (inconclusive: GPU busy)"
+    elif reused_from:
+        ran = [p for p in PILLARS if p in results]
+        summary = f"same tree as {reused_from[:7]}: {len(skipped)} pillars reused"
+        if ran:
+            summary = f"{len(ran)} green ({', '.join(ran)}); {len(skipped)} reused from {reused_from[:7]}, same tree"
+        state = "success"
     elif skipped:
         ran = [p for p in PILLARS if p in results]
         base = f"{len(ran)} green ({', '.join(ran)})" if ran else "no pillar required"
@@ -280,52 +366,93 @@ def push_targets(lines: list[str]) -> list[str]:
     return targets
 
 
+def _run_decide(_: argparse.Namespace) -> int:
+    combined = _load(sys.stdin.read() or "{}")
+    cleared, message = decide(combined if isinstance(combined, dict) else {})
+    sys.stdout.write(message + "\n")
+    return 0 if cleared else 1
+
+
+def _run_describe(args: argparse.Namespace) -> int:
+    results = read_results(sys.stdin.read().splitlines())
+    skipped = tuple(p for p in args.skipped.split(",") if p)
+    state, text = describe(results, args.duration, args.log, skipped, args.since, reused_from=args.reused_from)
+    sys.stdout.write(f"{state}\n{text}\n")
+    return 0
+
+
+def _run_proof(args: argparse.Namespace) -> int:
+    try:
+        proved, again, witnesses = read_proof(_load(sys.stdin.read()), args.tree, args.sha, args.day)
+    except ValueError as problem:
+        sys.stdout.write(f"{problem}\n")
+        return 1
+    sys.stdout.writelines(f"{line}\n" for line in (proved, ",".join(again), *witnesses))
+    return 0
+
+
+def _run_record(args: argparse.Namespace) -> int:
+    base, inherited = Path(args.base), {}
+    if base.is_file():
+        with contextlib.suppress(ValueError):
+            inherited = _proved_pillars(_load(base.read_text(encoding="utf-8")), base.stem)
+    started = dict(line.split() for line in sys.stdin.read().splitlines() if line.strip())
+    record = new_record(args.tree, args.sha, started, inherited)
+    if record is None:
+        return 1
+    sys.stdout.write(json.dumps(record, indent=1) + "\n")
+    return 0
+
+
+def _run_pillars(args: argparse.Namespace) -> int:
+    files: list[str] | None = None
+    if args.stdin and not args.all:
+        files = sys.stdin.read().splitlines()
+    elif args.since and not args.all:
+        files = changed_files(args.since, args.sha, args.repo)
+    sys.stdout.writelines(f"{p}\n" for p in required_pillars(files))
+    return 0
+
+
+def _run_push_targets(_: argparse.Namespace) -> int:
+    sys.stdout.writelines(f"{sha}\n" for sha in push_targets(sys.stdin.read().splitlines()))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("decide")
+    sub.add_parser("decide").set_defaults(run=_run_decide)
     desc = sub.add_parser("describe")
+    desc.set_defaults(run=_run_describe)
     desc.add_argument("--duration", type=int, default=0)
     desc.add_argument("--log", default="")
     desc.add_argument("--skipped", default="")
     desc.add_argument("--since", default="")
+    desc.add_argument("--reused-from", default="")
+    proof = sub.add_parser("proof")
+    proof.set_defaults(run=_run_proof)
+    proof.add_argument("--day", required=True)
+    record = sub.add_parser("record")
+    record.set_defaults(run=_run_record)
+    record.add_argument("--base", default="")
+    for command in (proof, record):
+        command.add_argument("--tree", required=True)
+        command.add_argument("--sha", required=True)
     pil = sub.add_parser("pillars")
+    pil.set_defaults(run=_run_pillars)
     pil.add_argument("--since", default="")
     pil.add_argument("--sha", default="HEAD")
     pil.add_argument("--repo", default=".")
     pil.add_argument("--all", action="store_true")
     pil.add_argument("--stdin", action="store_true")
-    sub.add_parser("push-targets")
+    sub.add_parser("push-targets").set_defaults(run=_run_push_targets)
     args = parser.parse_args(argv)
     # The Windows workstation's Python would write in the console's code page.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    if args.command == "pillars":
-        files: list[str] | None = None
-        if args.stdin and not args.all:
-            files = sys.stdin.read().splitlines()
-        elif args.since and not args.all:
-            files = changed_files(args.since, args.sha, args.repo)
-        sys.stdout.writelines(f"{p}\n" for p in required_pillars(files))
-        return 0
-    data = sys.stdin.read()
-
-    if args.command == "decide":
-        try:
-            combined = json.loads(data or "{}")
-        except json.JSONDecodeError:
-            combined = {}
-        cleared, message = decide(combined)
-        sys.stdout.write(message + "\n")
-        return 0 if cleared else 1
-    if args.command == "describe":
-        skipped = tuple(p for p in args.skipped.split(",") if p)
-        state, text = describe(read_results(data.splitlines()), args.duration, args.log, skipped, args.since)
-        sys.stdout.write(f"{state}\n{text}\n")
-        return 0
-    sys.stdout.writelines(f"{sha}\n" for sha in push_targets(data.splitlines()))
-    return 0
+    return args.run(args)
 
 
 if __name__ == "__main__":
