@@ -382,18 +382,20 @@ triggering the workflow by hand, runs every job; so does the nightly, but only w
 last green nightly. Each job has `timeout-minutes`, below the 45 minutes the gate waits. When creating a new
 dependency between pillars, add the path to the filter of the job that consumes it and to the map of the gate.
 
-**How long it takes**, measured on 2026-12-23 in four manual runs of every job (the cache was a copy saved for the
+**How long it takes**, measured on 2026-12-23 in five manual runs of every job (the cache was a copy saved for the
 measure):
 
 | | Without cache | With cache |
 |---|---|---|
-| `windows` | 228 s | 66 s |
-| `android` | 434 and 602 s | 394 s, twice |
-| `audit` | 35 to 38 s | keeps none |
+| `windows` | 228 and 244 s | 66 s |
+| `android` | 434 to 648 s | 394 s, twice |
+| `audit` | 35 to 40 s | keeps none |
 
 The other jobs took 6 to 473 s, `python` the longest. The jobs run at once, so a PR that requires all of them
-takes as long as the slowest, 7 to 8 minutes, and one of documentation alone about 15 s. On the host the short
-gate is `gpu-e2e`, 82 to 89 s with the GPU free, plus `claude`, not measured yet as a pillar of its own.
+takes as long as the slowest: 8 minutes with the caches and up to 11 without. One of documentation alone takes
+about 15 s. On the host the short gate is `gpu-e2e` plus `claude`, not measured yet as a pillar of its own.
+`gpu-e2e` takes 82 to 89 s with the GPU free and its image in the Docker cache, and 506 s when `uv.lock` changed
+and the GPU image installs its packages again.
 
 **Documented skips and flaky tests.** The `python` pillar runs pytest with `--junitxml` and passes the report
 to `deploy/skips.py`, which compares it with the environment's versioned list (`ECLUME_SKIPS`: `ci`, the
@@ -473,7 +475,8 @@ and without that record it writes none. The gate of another commit with the same
 - the record was written by another commit.
 
 `--pillars`, a waiver (`eclume/gate-dispensa`), an `error` and an inconclusive `gpu-e2e` never write a
-record. A `failure` deletes the one of its tree, and a record is pruned after 30 days. An empty diff since
+record. A `failure` deletes the one of its tree, or every record when GitHub does not say which tree it was, before it
+publishes. A record is pruned after 30 days. An empty diff since
 the green base is this same case: without a usable record every pillar is required, instead of none.
 
 `audit` depends on the day besides the tree: the deadlines of `deploy/audit-exceptions.txt` count in days,

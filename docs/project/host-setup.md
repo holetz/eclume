@@ -306,7 +306,9 @@ the test services and the cargo pillars is about that second case.
   (2 GiB) coexisted with the following `gradlew --no-daemon`, and Kotlin compiled in a second JVM. With
   `kotlin.compiler.execution.strategy=in-process`, `-Xmx1536m`, `org.gradle.workers.max=2` and the `--stop`
   in `deploy/pillars.sh`, two consecutive runs passed with `anon` of 2658 and 2870 MiB, cgroup peak of
-  3581 MiB (the rest is page cache) and `oom_kill` 0, without raising the ceiling. A run of every pillar on the host took 16 to 21 minutes with production up. The gate refuses with the
+  3581 MiB (the rest is page cache) and `oom_kill` 0, without raising the ceiling. A run of every pillar on the host took 16 to 21 minutes with production up. In a calm hour of
+  2026-12-22 `python` took 512 s, `android` 295 s and `gpu-e2e` 82 to 88 s, or 506 s when a change in `uv.lock` made
+  its image install the packages again. The gate refuses with the
   disk at 90%.
 - The `claude` pillar is the only one whose container receives `~/.claude/.credentials.json` and the `claude`
   binary of `~/.local/bin`, both read-only. When the login expires, the pillar fails: log in again on the host.
