@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -175,16 +176,60 @@ def test_each_ci_job_calls_its_pillar() -> None:
         assert f"pillars.sh {pillar}" not in (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
 
-def test_android_is_a_gate_only_pillar() -> None:
-    """The verified APK (host SDK, about 15 min) runs only on the gate, after the others."""
-    assert gate.PILLARS[-2] == "android"
-    assert "android" in gate.GATE_ONLY
-
-
-def test_gpu_e2e_is_the_last_pillar_and_gate_only() -> None:
-    """The CUDA proof needs the host GPU: it comes last and stays out of CI."""
+def test_only_what_needs_the_host_is_gate_only() -> None:
+    """Every other pillar has its CI job, whose green the gate accepts; the CUDA proof comes last."""
+    assert gate.GATE_ONLY == ("gpu-e2e",)
     assert gate.PILLARS[-1] == "gpu-e2e"
-    assert "gpu-e2e" in gate.GATE_ONLY
+
+
+@pytest.mark.parametrize("name", sorted(set(gate.PILLARS) - set(gate.GATE_ONLY)))
+def test_a_ci_job_is_green_only_if_its_pillar_is(name: str) -> None:
+    """The green of the job clears a deploy: its pillar runs in one plain step, and nothing forgives a failure."""
+    job = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"][name]
+    assert job["needs"] == "changes"
+    assert job["if"] == f"needs.changes.outputs.{name} == 'true'"
+    assert job["timeout-minutes"] <= 30  # noqa: PLR2004 — the gate waits 45 minutes for the whole run
+    assert "strategy" not in job
+    assert not [part for part in (job, *job["steps"]) if "continue-on-error" in part]
+    assert [step for step in job["steps"] if "pillars.sh" in str(step.get("run"))] == [
+        {"run": f"bash deploy/pillars.sh {name}"}
+    ]
+
+
+def test_ci_uses_the_tool_versions_of_the_gate_image() -> None:
+    """The two sides prove the same thing with the same tools; what CI downloads has its sum checked."""
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    image = (ROOT / "deploy/gate.Dockerfile").read_text(encoding="utf-8")
+    windows_image = (ROOT / "desktop/build-windows.Dockerfile").read_text(encoding="utf-8")
+    assert f"cargo-deny --version {jobs['audit']['env']['CARGO_DENY']} " in image
+    assert f"cargo-xwin --version {jobs['windows']['env']['CARGO_XWIN']} " in windows_image
+    [pip_audit] = re.findall(r"pip-audit==[\d.]+", commands(jobs["audit"]))
+    assert pip_audit in image
+    for job, tool in (("audit", "CARGO_DENY"), ("windows", "CARGO_XWIN")):
+        assert re.fullmatch(r"[0-9a-f]{64}", jobs[job]["env"][f"{tool}_SHA256"])
+        assert f'echo "${tool}_SHA256  $archive" | sha256sum -c -' in commands(jobs[job])
+    assert "bash mobile/scripts/android-sdk.sh --build-only" in commands(jobs["android"])
+
+
+@pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.yml")), ids=lambda path: path.name)
+def test_no_workflow_can_publish_the_gate_or_run_on_our_machines(path: Path) -> None:
+    """Only the host publishes `eclume/gate`, and the code of a fork never reaches the host or a write token."""
+    text = path.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "pull_request_target" not in text
+    assert "workflow_run" not in text
+    assert "self-hosted" not in text
+    granted = [job.get("permissions") or {} for job in workflow["jobs"].values()]
+    assert not [scopes for scopes in granted if not isinstance(scopes, dict) or scopes.get("statuses") == "write"]
+
+
+def test_ci_has_no_secret_and_only_reads() -> None:
+    """A pull request of a fork runs this workflow with the changes it wants."""
+    text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "secrets." not in text
+    granted = [job.get("permissions") or {} for job in yaml.safe_load(text)["jobs"].values()]
+    assert {access for scopes in granted for access in scopes.values()} == {"read"}
 
 
 @pytest.mark.parametrize(
@@ -270,11 +315,11 @@ def _ci_filters() -> dict[str, set[str]]:
 
 
 def test_gate_path_map_is_the_ci_filter_map() -> None:
-    """The seven CI pillars have, in the gate, exactly the paths of the `ci.yml` filters."""
+    """CI runs exactly the pillars the gate will ask it about: the paths of each one and the triggers of all."""
     from_ci = _ci_filters()
     assert set(from_ci) == set(gate.PILLARS) - set(gate.GATE_ONLY)
     for pillar, globs in from_ci.items():
-        assert set(gate.FILTERS[pillar]) == globs, pillar
+        assert set(gate.FILTERS[pillar]) | set(gate.TRIGGERS_OF_ALL) == globs, pillar
     assert set(gate.FILTERS) == set(gate.PILLARS)
 
 

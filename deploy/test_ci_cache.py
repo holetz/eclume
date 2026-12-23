@@ -23,8 +23,8 @@ STEPS = [
 
 
 def test_the_rust_workflows_are_covered() -> None:
-    """The two cargo jobs of CI are here: an empty list would pass without checking anything."""
-    assert {"ci.yml:desktop", "ci.yml:mobile"} <= {param.id for param in STEPS}
+    """The four cargo jobs of CI are here: an empty list would pass without checking anything."""
+    assert {"ci.yml:desktop", "ci.yml:mobile", "ci.yml:windows", "ci.yml:android"} <= {param.id for param in STEPS}
 
 
 @pytest.mark.parametrize("step", STEPS)

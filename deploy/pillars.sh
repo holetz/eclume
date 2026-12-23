@@ -7,7 +7,7 @@
 # Usage: bash deploy/pillars.sh <pillar>   runs the pillar's commands, stopping at the first failure
 #        bash deploy/pillars.sh --list     lists the pillars, one per line
 # Pillars: python contracts web web-browser desktop mobile docs windows audit android gpu-e2e (the
-# last four only on the gate; gpu-e2e runs only on the host, through deploy/gpu-e2e.sh).
+# last one runs only on the host, through deploy/gpu-e2e.sh; the others have a job in CI).
 # Contract: docs/standards/code/monorepo.md.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -131,8 +131,7 @@ pillar_docs() {
   run cq design build --check
 }
 
-# The desktop's Windows-only code, by cross-compilation (cargo-xwin). Only on the gate: in CI xwin
-# would download the SDK on every run.
+# The desktop's Windows-only code, by cross-compilation (cargo-xwin, which downloads the Microsoft SDK).
 pillar_windows() {
   cargo_env desktop
   run cargo xwin clippy --workspace --all-targets --locked \
@@ -144,7 +143,7 @@ pillar_windows() {
 # critical) in the projects that ship to users and cargo-deny (advisories) in the Rust workspaces.
 # An exception only with a reason and a deadline: deploy/audit-exceptions.txt (Python), `overrides`
 # in package.json (npm) and the [advisories] ignore of desktop/deny.toml and mobile/deny.toml (Rust).
-# Only on the gate: it needs the network and the eclume-gate image's tools.
+# It needs the network, and the tools at the versions of deploy/gate.Dockerfile.
 pillar_audit() {
   local req ignore=() id deadline
   req="$(mktemp)"
@@ -194,9 +193,8 @@ tauri_android_intruders() {
 
 # The phone's release APK, verified: minified (R8) and signed with a throwaway key from this run,
 # with the unit tests and lint of the plugin and the app, the JNI bridge symbols in the .so and the
-# EclumeCore class in the dex (mobile/scripts/jni_symbols.py). Only on the gate: the SDK, NDK and
-# JDK come from the host read-only (ECLUME_ANDROID_SDK, ECLUME_ANDROID_NDK, ECLUME_ANDROID_JDK), and
-# the build takes about 15 min.
+# EclumeCore class in the dex (mobile/scripts/jni_symbols.py). The SDK, NDK and JDK are the ones of
+# mobile/scripts/android-sdk.sh, from the caller (ECLUME_ANDROID_SDK, ECLUME_ANDROID_NDK, ECLUME_ANDROID_JDK).
 pillar_android() {
   local sdk="${ECLUME_ANDROID_SDK:?ECLUME_ANDROID_SDK points at the pinned SDK}"
   local ndk="${ECLUME_ANDROID_NDK:?ECLUME_ANDROID_NDK points at the pinned NDK}"

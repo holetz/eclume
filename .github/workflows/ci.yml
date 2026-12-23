@@ -1,19 +1,22 @@
-# eclume CI: lint and tests of the pillars and of the v1 contract on Linux for every PR and every push to main.
+# eclume CI: every pillar that does not need the GPU host, on Linux, for every PR and every push to main. The
+# host gate (`deploy/gate.sh`, status `eclume/gate`, which clears deploys and releases) takes the green of a
+# job here as the proof of its pillar.
 # macOS and Windows stay out (private repo: 10x and 2x minutes); the desktop installers come from
 # the host, through `deploy/release-desktop.sh`; `desktop-release.yml` is only the manual alternative.
 #
-# Saving minutes: the `changes` job turns on only the jobs of the pillars touched (a docs-only change
-# turns on only the `docs` job). Each job bills at least 1 minute; the filters follow the dependencies
-# between pillars (the server and the web read the contract, the desktop reads the web CSS and help
-# articles, the mobile compiles `desktop/crates`). Touching this file or `deploy/pillars.sh` runs everything;
+# The `changes` job turns on only the jobs of the pillars touched (a docs-only change turns on only the
+# `docs` job); the filters are the gate's path map (`deploy/gate.py`) and follow the dependencies between
+# pillars (the server and the web read the contract, the desktop reads the web CSS and help articles, the
+# mobile compiles `desktop/crates`). Touching this file, `deploy/`, a lock or a toolchain runs everything;
 # so does `workflow_dispatch`, and the nightly (`schedule`) runs everything only if `main` changed since
 # the last green nightly. A push to `main` leaves out the jobs that passed on its same tree in the pull
 # request it merges (`deploy/ci_proof.py`, which finds the tested commit at the end of the run's title).
 #
-# Each pillar's commands come from `deploy/pillars.sh`, the same source as the host gate
-# (`deploy/gate.sh`, status `eclume/gate`); each job here only prepares the environment and calls its pillar.
-# The gate-only pillars (`windows`, `audit`, `android`, `gpu-e2e`) stay out. `deploy/test_gate.py` fails if a
-# job stops calling its pillar or if a pytest `testpaths` folder falls outside the `python` filter.
+# Each pillar's commands come from `deploy/pillars.sh`, the same source as the host; each job here only
+# prepares the environment and calls its pillar. What needs the host (`GATE_ONLY` in `deploy/gate.py`) stays
+# out: no credential, key or host address comes here, because a fork's pull request runs this file with the
+# changes it wants. `deploy/test_gate.py` fails if a job can end green without its pillar, if the filters and
+# the gate's map differ or if a pytest `testpaths` folder falls outside the `python` filter.
 name: ci
 run-name: ${{ github.event_name == 'pull_request' && format('{0} · {1}', github.event.pull_request.title, github.sha) || '' }}
 
@@ -58,6 +61,9 @@ jobs:
       desktop: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'desktop') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.desktop == 'true') }}
       mobile: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'mobile') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.mobile == 'true') }}
       docs: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'docs') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.docs == 'true') }}
+      windows: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'windows') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.windows == 'true') }}
+      audit: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'audit') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.audit == 'true') }}
+      android: ${{ steps.nightly.outputs.skip != 'true' && !contains(fromJSON(steps.proof.outputs.jobs || '[]'), 'android') && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.android == 'true') }}
     steps:
       # On a PR the file list comes from the API; on a push to main the filter compares with the
       # commit before the push and needs the checkout.
@@ -84,17 +90,20 @@ jobs:
         with:
           base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
-            ci: &ci
+            # What the gate requires every pillar for (`TRIGGERS_OF_ALL`).
+            all: &all
               - ".github/workflows/ci.yml"
               - ".github/actions/**"
-              - "deploy/pillars.sh"
-            uv: &uv
+              - "deploy/**"
               - "pyproject.toml"
               - "uv.lock"
               - ".python-version"
+              - ".nvmrc"
+              - "**/rust-toolchain.toml"
+              - "**/Cargo.lock"
+              - "**/package-lock.json"
             python:
-              - *ci
-              - *uv
+              - *all
               - "engines/**"
               - "server/**"
               - "worker-gpu/**"
@@ -105,52 +114,56 @@ jobs:
               - "web/src/styles/eclume.css"
               - "desktop/ui/eclume.css"
               - "mobile/ui/src/styles/eclume.css"
-              - "deploy/**"
               - ".github/workflows/desktop-release.yml"
               # The three version lines and the CHANGELOGs that deploy/test_version.py ties together.
               - "CHANGELOG.md"
               - "desktop/CHANGELOG.md"
               - "mobile/CHANGELOG.md"
               - "web/package.json"
-              - "web/package-lock.json"
               - "desktop/**/Cargo.toml"
-              - "desktop/Cargo.lock"
               - "desktop/src-tauri/tauri.conf.json"
               - "mobile/**/Cargo.toml"
-              - "mobile/Cargo.lock"
               - "mobile/src-tauri/tauri.conf.json"
             contracts:
-              - *ci
-              - *uv
+              - *all
               - "contracts/**"
-              - "deploy/docker-compose.mock.yml"
             web:
-              - *ci
+              - *all
               - "web/**"
               - "contracts/**"
             web-browser:
-              - *ci
+              - *all
               - "web/**"
               - "contracts/**"
-              - "deploy/docker-compose.mock.yml"
-            desktop:
-              - *ci
+            desktop: &desktop
+              - *all
               - "desktop/**"
               - "web/src/styles/eclume.css"
               - "web/src/lib/vocabulario.js"
               - "web/src/features/help/articles/en/**"
-            mobile:
-              - *ci
+            mobile: &mobile
+              - *all
               - "mobile/**"
               - "desktop/crates/**"
               - "web/src/lib/vocabulario.js"
               - "web/src/lib/vocabulario.d.ts"
             docs:
-              - *ci
+              - *all
               - "docs/**"
               - "**/*.md"
-              - "deploy/docs_check.py"
-              - "deploy/test_docs_check.py"
+            # The Windows-only code is the desktop's, and the APK is the mobile's.
+            windows: *desktop
+            android: *mobile
+            # The dependencies; the locks and the exceptions are in `all`.
+            audit:
+              - *all
+              - "web/package.json"
+              - "mobile/package.json"
+              - "desktop/package.json"
+              - "desktop/**/Cargo.toml"
+              - "desktop/deny.toml"
+              - "mobile/**/Cargo.toml"
+              - "mobile/deny.toml"
 
   python:
     needs: changes
@@ -322,3 +335,103 @@ jobs:
           chmod +x "$RUNNER_TEMP/quenching/quenching/assets/bin/cq"
           echo "$RUNNER_TEMP/quenching/quenching/assets/bin" >> "$GITHUB_PATH"
       - run: bash deploy/pillars.sh docs
+
+  # The desktop's Windows-only code, cross-compiled with the packages and the cargo-xwin of
+  # desktop/build-windows.Dockerfile; cargo-xwin downloads the Microsoft CRT and SDK.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_XWIN: "0.23.1"
+      CARGO_XWIN_SHA256: c492c6dfb7e5ac0eee586b796e0fc950ba13077e7f0bbb046f445d71790d5360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: LLVM 18, Ninja and cargo-xwin
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 cmake ninja-build
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          archive="$RUNNER_TEMP/cargo-xwin.tar.gz"
+          curl -fsSLo "$archive" "https://github.com/rust-cross/cargo-xwin/releases/download/v$CARGO_XWIN/cargo-xwin-v$CARGO_XWIN.x86_64-unknown-linux-musl.tar.gz"
+          echo "$CARGO_XWIN_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-xwin
+      - name: Rust from desktop/rust-toolchain.toml, with the Windows target
+        working-directory: desktop
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bash deploy/pillars.sh windows
+
+  # Known vulnerabilities in the production dependencies, with the tools of deploy/gate.Dockerfile. The one
+  # job whose result depends on the day: its green holds for the UTC day it ran.
+  audit:
+    needs: changes
+    if: needs.changes.outputs.audit == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CARGO_DENY: "0.20.2"
+      CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+          version: "0.11.x"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: pip-audit and cargo-deny
+        run: |
+          uv tool install pip-audit==2.10.1
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          curl -fsSLo "$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/cargo-deny-$CARGO_DENY-x86_64-unknown-linux-musl.tar.gz"
+          echo "$CARGO_DENY_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" --strip-components=1 "cargo-deny-$CARGO_DENY-x86_64-unknown-linux-musl/cargo-deny"
+      - name: Rust from desktop/rust-toolchain.toml (the same as mobile's)
+        working-directory: desktop
+        run: rustup toolchain install
+      - run: bash deploy/pillars.sh audit
+
+  # The phone's release APK, minified and signed with a key made for the run. The command-line tools, SDK, NDK
+  # and JDK are the ones mobile/scripts/android-sdk.sh installs on the host, at the versions it pins.
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Ninja, for the libopus that cmake builds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+      - name: Rust from mobile/rust-toolchain.toml
+        working-directory: mobile
+        run: rustup toolchain install
+      # CARGO_HOME, because the pillar guards the cargo registry against what Gradle writes into it.
+      - name: SDK, NDK and JDK
+        run: |
+          bash mobile/scripts/android-sdk.sh --build-only
+          {
+            echo "ECLUME_ANDROID_SDK=$ANDROID_HOME"
+            echo "ECLUME_ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358"
+            echo "ECLUME_ANDROID_JDK=$HOME/jdk-21"
+            echo "CARGO_HOME=$HOME/.cargo"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mobile
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bash deploy/pillars.sh android

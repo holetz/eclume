@@ -54,43 +54,22 @@ PILLARS = (
     "android",
     "gpu-e2e",
 )
-# Pillars only the gate runs: CI has no xwin, no network for the audit, no Android SDK (the verified
-# APK build takes about 15 min) on every PR and no GPU for gpu-e2e.
-GATE_ONLY = ("windows", "audit", "android", "gpu-e2e")
+# Pillars only the host can run, for what it has and GitHub must not get: the GPU.
+GATE_ONLY = ("gpu-e2e",)
 # Exit code of a pillar that could not prove (GPU busy past the wait): no proof, never green nor failure.
 INCONCLUSIVE = 75
 DESCRIPTION_LIMIT = 140
 
-# Paths that require each pillar: the same map as the `.github/workflows/ci.yml` filters
-# (`deploy/test_gate.py` fails if the two diverge) plus the pillars only the gate runs.
-_CI = (".github/workflows/ci.yml", ".github/actions/**", "deploy/pillars.sh")
-_UV = ("pyproject.toml", "uv.lock", ".python-version")
-_DEPENDENCIES = (
-    "pyproject.toml",
-    "uv.lock",
-    "web/package.json",
-    "web/package-lock.json",
-    "mobile/package.json",
-    "mobile/package-lock.json",
-    "desktop/package.json",
-    "desktop/package-lock.json",
-    "desktop/**/Cargo.toml",
-    "desktop/Cargo.lock",
-    "desktop/deny.toml",
-    "mobile/**/Cargo.toml",
-    "mobile/Cargo.lock",
-    "mobile/deny.toml",
-    "deploy/audit-exceptions.txt",
-)
+# Paths that require each pillar, besides `TRIGGERS_OF_ALL`: the same map as the filters of
+# `.github/workflows/ci.yml` (`deploy/test_gate.py` fails if the two diverge) plus the pillars only the
+# host runs. Without a CI job that ran, the gate has no proof of a pillar this map requires.
 _DESKTOP = (
-    *_CI,
     "desktop/**",
     "web/src/styles/eclume.css",
     "web/src/lib/vocabulario.js",
     "web/src/features/help/articles/en/**",
 )
 _MOBILE = (
-    *_CI,
     "mobile/**",
     "desktop/crates/**",
     "web/src/lib/vocabulario.js",
@@ -98,8 +77,6 @@ _MOBILE = (
 )
 FILTERS: dict[str, tuple[str, ...]] = {
     "python": (
-        *_CI,
-        *_UV,
         "engines/**",
         "server/**",
         "worker-gpu/**",
@@ -109,39 +86,39 @@ FILTERS: dict[str, tuple[str, ...]] = {
         "web/src/styles/eclume.css",
         "desktop/ui/eclume.css",
         "mobile/ui/src/styles/eclume.css",
-        "deploy/**",
         ".github/workflows/desktop-release.yml",
         "CHANGELOG.md",
         "desktop/CHANGELOG.md",
         "mobile/CHANGELOG.md",
         "web/package.json",
-        "web/package-lock.json",
         "desktop/**/Cargo.toml",
-        "desktop/Cargo.lock",
         "desktop/src-tauri/tauri.conf.json",
         "mobile/**/Cargo.toml",
-        "mobile/Cargo.lock",
         "mobile/src-tauri/tauri.conf.json",
     ),
-    "contracts": (*_CI, *_UV, "contracts/**", "deploy/docker-compose.mock.yml"),
-    "web": (*_CI, "web/**", "contracts/**"),
-    "web-browser": (*_CI, "web/**", "contracts/**", "deploy/docker-compose.mock.yml"),
+    "contracts": ("contracts/**",),
+    "web": ("web/**", "contracts/**"),
+    "web-browser": ("web/**", "contracts/**"),
     "desktop": _DESKTOP,
     "mobile": _MOBILE,
-    "docs": (*_CI, "docs/**", "**/*.md", "deploy/docs_check.py", "deploy/test_docs_check.py"),
-    # Gate only: the Windows-only code is the desktop's; the APK is the mobile's; the audit reads the
-    # dependencies (and the exceptions).
+    "docs": ("docs/**", "**/*.md"),
+    # The Windows-only code is the desktop's; the APK is the mobile's; the audit reads the dependencies.
     "windows": _DESKTOP,
-    "audit": (*_CI, *_DEPENDENCIES),
+    "audit": (
+        "web/package.json",
+        "mobile/package.json",
+        "desktop/package.json",
+        "desktop/**/Cargo.toml",
+        "desktop/deny.toml",
+        "mobile/**/Cargo.toml",
+        "mobile/deny.toml",
+    ),
     "android": _MOBILE,
-    # The CUDA proof: worker-gpu, the engines, the transcript schema, the test compose and the script.
+    # The CUDA proof: worker-gpu, the engines and the transcript schema.
     "gpu-e2e": (
-        *_CI,
         "worker-gpu/**",
         "engines/**",
         "contracts/transcript.schema.json",
-        "deploy/docker-compose.gpu-test.yml",
-        "deploy/gpu-e2e.sh",
     ),
 }
 # When any of these changes, the gate runs every pillar: the gate itself and the deploy scripts, the
@@ -149,6 +126,7 @@ FILTERS: dict[str, tuple[str, ...]] = {
 TRIGGERS_OF_ALL = (
     "deploy/**",
     ".github/workflows/ci.yml",
+    ".github/actions/**",
     "pyproject.toml",
     "uv.lock",
     ".python-version",
