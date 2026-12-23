@@ -49,7 +49,7 @@ def services() -> Iterator[Services]:
     svc = provision()
     with pytest.MonkeyPatch.context() as patch:
         # Redis pub/sub ignores the database number, so two sessions would answer each other's requests.
-        for name in ("ASR_CHANNEL", "REWRITE_CHANNEL"):
+        for name in ("ASR_CHANNEL", "WARM_UP_CHANNEL", "REWRITE_CHANNEL"):
             patch.setattr(dictation, name, f"{getattr(dictation, name)}:{svc.database}")
         yield svc
     teardown(svc)
