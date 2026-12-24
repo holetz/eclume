@@ -324,29 +324,31 @@ def test_deleting_a_person_who_spoke_is_an_edit(
     _only_suggested(api, recording, url)
 
 
+@pytest.mark.parametrize("edit", ["rename", "link", "unlink", "merge"])
 def test_a_track_that_arrives_after_the_edit_only_suggests(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, edit: str
 ):
     api = as_user(make_user())
     turns, other = _two_known_people(api, services)
     recording = _transcribed(api, services)
-    _edit_speakers(api, recording, "rename", other)
+    _edit_speakers(api, recording, edit, other)
+    before = [(s["id"], s["label"], s["person"]) for s in _speakers(api, recording)]
     url = _send(api, turns)
-    first, second = _speakers(api, recording)[:2]
-    assert (first["label"], first["person"], second["person"]) == ("The guest", None, None)
-    assert [(s["speaker_id"], s["outcome"]) for s in api.get(url).json()["speakers"]] == [("S2", "suggested")]
+    assert [(s["id"], s["label"], s["person"]) for s in _speakers(api, recording)] == before
+    outcomes = {s["outcome"] for s in api.get(url).json()["speakers"]}
+    assert outcomes == {"suggested"}
 
 
-@pytest.mark.parametrize("edited", [True, False])
+@pytest.mark.parametrize("edit", [None, "rename", "link", "unlink", "merge"])
 def test_the_parts_of_a_split_recording_keep_the_edit(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, *, edited: bool
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, edit: str | None
 ):
     """Without an edit (the control) the track names the part's speakers on its own."""
     api = as_user(make_user())
     turns, other = _two_known_people(api, services)
     recording = _transcribed(api, services)
-    if edited:
-        _edit_speakers(api, recording, "rename", other)
+    if edit:
+        _edit_speakers(api, recording, edit, other)
     split = api.post(f"/api/v1/recordings/{recording['id']}/split", json={"at_ms": 60_000}).json()
     run_cpu(services.settings)
     for _ in range(2):  # one transcription of the account goes to the GPU queue at a time
@@ -357,7 +359,7 @@ def test_the_parts_of_a_split_recording_keep_the_edit(
     part_id = api.get(url).json()["recording_id"]
     assert part_id in part_ids
     part = api.get(f"/api/v1/recordings/{part_id}").json()
-    if edited:
+    if edit:
         _only_suggested(api, part, url)
     else:
         assert [s["person"]["name"] for s in _speakers(api, part)[:2]] == ["Alex Example", "Sam Sample"]

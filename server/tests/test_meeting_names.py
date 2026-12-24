@@ -7,12 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from eclume_server import meeting_tracks
+import test_meeting_tracks
+from eclume_server import meeting_names, meeting_tracks
 from eclume_server.routes import meeting_tracks as routes
+from eclume_server.routes import transcripts
 from eclume_server_testing.fakes import run_cpu, run_gpu
 from test_meeting_tracks import (
     _captions,
     _Gate,
+    _overlapping,
     _retranscribe,
     _send,
     _speakers,
@@ -252,14 +255,21 @@ def test_a_refused_name_is_neither_suggested_nor_linked_again(
     assert _offered(api, recording) == [("S2", "Sam Sample")]
 
 
+@pytest.mark.parametrize("how", ["refused", "unlinked"])
 def test_the_parts_of_a_split_keep_the_refusal(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, how: str
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
+    if how == "unlinked":
+        _person(api, "Alex Example")
     _send(api, turns)
-    assert _decide(api, recording, "refuse", "S1", "Alex Example").status_code == 200
-    _person(api, "Alex Example")
+    if how == "refused":
+        assert _decide(api, recording, "refuse", "S1", "Alex Example").status_code == 200
+        _person(api, "Alex Example")
+    else:
+        speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+        assert api.patch(speaker, json={"person_id": None}).status_code == 200
     parts = _split(api, services, recording)
     _send(api, turns)
     heard = [part for part in parts if _listing(api, part)["items"]]
@@ -268,6 +278,90 @@ def test_the_parts_of_a_split_keep_the_refusal(
         assert _named(api, part)[0][1] is None
         assert "Alex Example" not in [name for _, name in _offered(api, part)]
         assert "Sam Sample" in [name for _, name in _offered(api, part)]
+
+
+@pytest.mark.parametrize("person", [True, False], ids=["a person", "a name with no person"])
+def test_the_parts_of_a_split_do_not_keep_an_accepted_name(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, *, person: bool
+):
+    """A part is transcribed anew: the name is offered there again, and the accept stays an edit."""
+    api = as_user(make_user())
+    turns, recording = _call(api, services)
+    _send(api, turns)
+    chosen = {"person_id": _person(api, "Alex Example")} if person else {}
+    assert _decide(api, recording, "accept", "S1", "Alex Example", **chosen).status_code == 200
+    parts = _split(api, services, recording)
+    _send(api, turns)
+    heard = [part for part in parts if _listing(api, part)["items"]]
+    assert heard
+    for part in heard:
+        assert _unnamed(api, part)
+        assert "Alex Example" in [name for _, name in _offered(api, part)]
+
+
+@pytest.mark.parametrize("edit", ["rename", "link", "unlink"])
+def test_an_accept_and_an_edit_at_the_same_instant_keep_the_edit(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    """The accept is held after reading what is open; the edit waits for its recording lock and lands last."""
+    api = as_user(make_user())
+    turns, recording = _call(api, services)
+    _send(api, turns)
+    # The people exist only after the apply, so both names are still suggestions.
+    person, other = _person(api, "Alex Example"), _person(api, "Other Person")
+    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+    body = {"rename": {"label": "The guest"}, "link": {"person_id": other}, "unlink": {"person_id": None}}[edit]
+    gate = _Gate(monkeypatch, meeting_names, "people_named")
+    accepted, edited = _overlapping(
+        services,
+        gate,
+        lambda: _decide(api, recording, "accept", "S1", "Alex Example", person_id=person),
+        lambda: api.patch(speaker, json=body),
+    )
+    assert (accepted.status_code, edited.status_code) == (200, 200), (accepted.text, edited.text)
+    first = _speakers(api, recording)[0]
+    linked = first["person"] and first["person"]["id"]
+    if edit == "rename":
+        assert (linked, first["label"]) == (person, "The guest")
+    elif edit == "link":
+        assert linked == other
+    else:
+        assert linked is None
+        _retranscribe(api, services, recording)
+        recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
+        assert "Alex Example" not in [name for _, name in _offered(api, recording)]
+
+
+@pytest.mark.parametrize("when", ["before the split", "at the same instant as the matching"])
+def test_a_deleted_track_leaves_nothing_to_split_or_suggest(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+):
+    api = as_user(make_user())
+    turns, recording = _call(api, services)
+    _person(api, "Alex Example")
+    if when == "before the split":
+        assert api.delete(_send(api, turns)).status_code == 204
+        for part in _split(api, services, recording):
+            assert _listing(api, part) == {"items": [], "title_from_meeting": False, "names": []}
+            assert _unnamed(api, part)
+        return
+    url = test_meeting_tracks._url()  # noqa: SLF001
+    monkeypatch.setattr(test_meeting_tracks, "_url", lambda: url)
+    complete = _unclosed(api, turns, title=None)
+    gate = _Gate(monkeypatch, meeting_tracks, "_hear")
+    applied, deleted = _overlapping(services, gate, complete, lambda: api.delete(url))
+    assert (applied.status_code, deleted.status_code) == (200, 204), applied.text
+    assert _listing(api, recording) == {"items": [], "title_from_meeting": False, "names": []}
+    # The delete waited for the apply, so what it linked stays, as with any deleted track.
+    assert _named(api, recording)[0][0::2] == ("Alex Example", True)
 
 
 def test_a_refusal_made_during_the_matching_is_respected(
@@ -296,7 +390,7 @@ def test_a_refusal_made_during_the_matching_is_respected(
     assert _offered(again, recording) == []
 
 
-@pytest.mark.parametrize("what", ["accept", "refuse", "unlink"])
+@pytest.mark.parametrize("what", ["accept", "refuse", "rename", "unlink"])
 def test_a_failed_save_changes_nothing(
     as_user: Callable[[Account], Api],
     make_user: Callable[..., Account],
@@ -322,12 +416,11 @@ def test_a_failed_save_changes_nothing(
         monkeypatch.setattr(routes, "meeting_json", broken)
         send = lambda: _decide(api, recording, "refuse", "S1", "Alex Example")  # noqa: E731
     else:
-        from eclume_server.routes import transcripts  # noqa: PLC0415
-
         monkeypatch.setattr(transcripts, "bump_revision", broken)
         speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
         assert _named(api, recording)[0][1] == person
-        send = lambda: api.patch(speaker, json={"person_id": None})  # noqa: E731
+        body = {"label": "The guest"} if what == "rename" else {"person_id": None}
+        send = lambda: api.patch(speaker, json=body)  # noqa: E731
     try:
         status = send().status_code
     except RuntimeError:
