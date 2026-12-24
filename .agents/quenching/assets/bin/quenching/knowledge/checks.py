@@ -50,7 +50,7 @@ def _strict_yaml_findings(text: str) -> list[tuple[str, str, str]]:
     """Top-level plain scalars a strict YAML loader rejects, which this tolerant parser reads.
 
     Stdlib-only heuristic: a plain scalar containing `: ` (or ending in `:`), or opening with a
-    reserved indicator, is not valid YAML — zensical's strict loader fails the whole build on it."""
+    reserved indicator, is not valid YAML — a strict loader fails on it."""
     out: list[tuple[str, str, str]] = []
     block = text.split("\n---", 1)[0].splitlines()[1:]
     for line in block:

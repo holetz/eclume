@@ -27,16 +27,21 @@ from quenching.specs.commands.read import scope_filters
 from quenching.specs.config import load_config
 from quenching.specs.commands.output import Emitter, display_locator, front_fields, read_one
 from quenching.specs.commands import promote
+from quenching.specs.commands.steps import (holding_waits, unheld, unread_note, waits_by_spec,
+                                            waits_of)
 from quenching.specs.members import read_members
+from quenching.specs.completeness import derive
 from quenching.specs.parse import derive_info, spec_handle
 from quenching.specs.parse.derive import derive_stage
-from quenching.specs.parse.epics import (derive_composition, has_links, parse_items,
-                                         task_after_problems)
-from quenching.specs.parse.records import spec_records
+from quenching.specs.parse.epics import (given_up, has_links, is_declared_epic,
+                                         open_block, parse_items, task_after_problems,
+                                         still_open, unblock_command)
+from quenching.specs.parse.records import spec_records, unreadable_evidence
 from quenching.specs.parse.sections import ready_report
-from quenching.specs.parse.tasks import (_files_bad_annotation, operational_entries,
-                                         task_progress)
+from quenching.specs.parse.tasks import (_files_bad_annotation, malformed_field, malformed_tasks_error,
+                                         operational_entries, spec_progress)
 from quenching.specs.schema import load_schema
+from quenching.specs.steps import said
 
 
 CRITICALITY_RANK = {"critical": 0, "high": 1, "medium": 2, "normal": 2, "low": 3}
@@ -53,13 +58,16 @@ def _composition_row(i: dict) -> dict:
 STALE_DAYS = 90
 
 
-def _state(tasks: dict, ready: bool, branch: dict, age: int) -> str | None:
+def _state(tasks: dict, ready: bool, branch: dict, age: int, malformed: int = 0) -> str | None:
     """The one thing worth saying about this spec beyond its stage — in the sweep's own
     vocabulary where a `sp-*` code covers it, and as the branch fact where none does.
 
     Ordered as `spec-driven.md` §The spec table declares the column: a blocked task or a
     finished checklist outranks where the work is sitting, because they are what a human
-    acts on. `None` is a not-yet, never a defect."""
+    acts on. A malformed line comes first: `next` refuses the spec until it is fixed. `None` is
+    a not-yet, never a defect."""
+    if malformed:
+        return "sp-task-malformed"
     if tasks["blocked"]:
         return "sp-spec-blocked"
     if tasks["total"] and tasks["checked"] == tasks["total"]:
@@ -115,12 +123,13 @@ def _git_refs(root: str) -> tuple[set[str], str | None]:
     return heads, (current if current and current != "HEAD" else None)
 
 
-def _work_ref(fm: dict, spec_id: str | int, title: str) -> str | None:
+def _work_ref(fm: dict, spec_id: str | int, title: str,
+              heads: set[str] | frozenset[str] = frozenset()) -> str | None:
     """The branch this spec's work would live on, or `None` when it never left the base.
 
-    The `branch:` record when one was stamped, else the default `plan/<id>-<handle>` — because a
-    human may have cut the branch by hand, with no record at all. The record alone is NEVER
-    the signal: what counts is whether the ref is alive.
+    The `branch:` record when one was stamped, else the default `plan/<id>-<handle>`, else a live
+    `<type>/<id>-…` branch — because a human may have cut the branch by hand, with no record at
+    all. The record alone is NEVER the signal: what counts is whether the ref is alive.
 
     `work == base` is the ONE case where the record is the whole signal, and it is why this
     returns `None` rather than the base's own name: `execute` stamps that pair when the human
@@ -128,6 +137,9 @@ def _work_ref(fm: dict, spec_id: str | int, title: str) -> str | None:
     alive. Read as a work ref it would make every spec built in place rank as permanently in
     flight — `live` and `current` both true forever — on a ref it never took."""
     default = f"plan/{spec_handle(spec_id, title)}"
+    if default not in heads:
+        from quenching.common.workref import branch_spec
+        default = min((h for h in heads if branch_spec(h) == str(spec_id)), default=default)
     rec = fm.get("branch")
     if not isinstance(rec, dict):
         return default
@@ -151,14 +163,14 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
         # the ranking, and `unreadable` says why it ranks as an empty one.
         info = derive_info(s, "")
     fm, sections, tasks = info["frontmatter"], info["sections"], info["tasks"]
-    checked, blocked, total = task_progress(tasks)
+    checked, blocked, total = spec_progress(info)
     stage = derive_stage(s, sections, fm, tasks, schema)
-    ready = ready_report({"sections": sections}, schema)
+    ready = ready_report({"sections": sections, "frontmatter": fm}, schema)
     prank, pwhy = _priority_rank(fm.get("priority"))
     progress = (checked / total) if total else 0.0
     executing = stage == "executing"
     title = str(fm.get("title") or s.get("title") or "").strip()
-    work = _work_ref(fm, s["id"], title)
+    work = _work_ref(fm, s["id"], title, heads)
     live = work is not None and work in heads
     # A record whose ref is gone stops counting: the branch was merged or deleted, so the
     # spec is no more "in flight" than one that never had a branch at all. A spec built in
@@ -166,6 +178,7 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
     # way round — its ref cannot go, so nothing would ever stop it counting.
     on_it = live and work == current
     branch_rank = 0 if on_it else (2 if live else 1)
+    malformed = malformed_field(info)
     tasks = {"checked": checked, "blocked": blocked, "total": total}
     branch = {"work": work, "live": live, "current": on_it}
     age = _days_since(info["date"])
@@ -173,7 +186,7 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
         "id": s["id"], "folder": s.get("folder", s.get("phase", "")),
         "date": info["date"],
         "title": title, "stage": stage,
-        "tasks": tasks,
+        "tasks": tasks, **malformed,
         "progress": round(progress, 3),
         "readyGateMet": ready["ok"],
         "approved": fm.get("approved") or None,
@@ -182,7 +195,7 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
         # cannot disagree about which records a spec carries.
         "records": spec_records(fm),
         "ageDays": age,
-        "state": _state(tasks, ready["ok"], branch, age),
+        "state": _state(tasks, ready["ok"], branch, age, len(info["malformed"])),
         "unreadable": unreadable,
         "branch": branch,
         "path": display_locator(s["path"], root),
@@ -195,8 +208,21 @@ def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
 
 
 def _rank_reason(c: dict) -> str:
-    """Why this candidate sits where it does — the ONE dominant factor, not a formula."""
+    """Why this candidate sits where it does — the ONE dominant factor, not a formula — after the
+    malformed lines that make `next` refuse it, when there are any."""
+    if bad := c.get("malformedTasks"):
+        return (f"sp-task-malformed — {len(bad)} line(s) of ## Tasks not read as tasks; "
+                f"{_dominant(c)}")
+    return _dominant(c)
+
+
+def _dominant(c: dict) -> str:
     t = c["tasks"]
+    if c.get("openBlock"):
+        return (f"blocked: {c['openBlock']} — once answered: "
+                f"`{unblock_command(c['id'])}`")
+    if c.get("waitsFor"):
+        return f"waits for {'; '.join(map(said, c['waitsFor']))}"
     if c["branch"]["current"]:
         return f"you are on this branch ({c['branch']['work']})"
     if c["branch"]["live"]:
@@ -335,18 +361,36 @@ def _next_front(args, root: str, out: Emitter) -> int:
     if flt:
         # The front of one scope (spec 752): the same rule `list --team/--area/...` applies.
         cands = [c for c in cands if scope_matches(spec_scope(c["_info"], cfg), **flt)]
+    # A declared epic is never a build unit, so it is no candidate.
+    cands = [c for c in cands if not is_declared_epic(c["_info"])]
     cands.sort(key=_order_key(getattr(args, "order", "rank")))
+    # What waits for a person stays in the list, named, after everything that can start.
+    for c in cands:
+        if (why := open_block(c["_info"])) is not None:
+            c.update(openBlock=why, state=c["state"] or "blocked")
+    if waits := waits_by_spec(backend, {str(c["id"]): c["_info"] for c in cands}):
+        for c in cands:
+            if held := waits.get(str(c["id"])):
+                c.update(waitsFor=held, state=c["state"] or f"waits for {held[0]['name']}")
+    cands.sort(key=lambda c: "waitsFor" in c or "openBlock" in c)
+    unread = unread_note(backend, args.json)
     ranked = []
     merged_not_archived = []
     claim_snap = claims.snapshot(root)
     include_claimed = getattr(args, "include_claimed", False)
     claimed_excluded = []
+    unreadable_excluded = []
     for c in cands:
         c = dict(c)
         info = c.pop("_info")
-        fm = info["frontmatter"]
-        c["claim"] = claims.reading(claim_snap, c["id"],
-                                    bool(fm.get("outcome") or fm.get("merge")))
+        unreadable = unreadable_evidence(info)
+        if unreadable:
+            # Whether this work already merged is unknown, so it is named and not offered.
+            unreadable_excluded.append({"id": c["id"], "reason": unreadable})
+            continue
+        c["claim"] = claims.reading(
+            claim_snap, c["id"],
+            str(c["id"]) in claim_snap["leases"] and promote.closed(info, root))
         if c["claim"] and c["claim"]["live"] and not c["claim"]["mine"] and not include_claimed:
             # Another machine is building it: a chooser that offered it would start a second run.
             claimed_excluded.append(c["id"])
@@ -371,18 +415,20 @@ def _next_front(args, root: str, out: Emitter) -> int:
     needs_triage = bool(ranked) and not prioritized and not in_flight and len(ranked) > 1
 
     obj = {"ok": True, **front_fields(root), "count": len(ranked),
-           "top": ranked[0]["id"] if ranked else None,
+           "top": ranked[0]["id"] if ranked and not {"waitsFor", "openBlock"} & set(ranked[0]) else None,
            "needsTriage": needs_triage,
            "mergedNotArchived": merged_not_archived,
-           "claimsAvailable": claim_snap["available"],
+           "claimsAvailable": claim_snap["available"], **unread,
            "claimedExcluded": claimed_excluded,
+           "unreadableExcluded": unreadable_excluded,
            **({"scope": flt} if flt else {}),
            "candidates": ranked}
     if args.json:
         print(json.dumps(obj, indent=2, ensure_ascii=False))
         return 0
+    left_out = "".join(f"\n  {u['id']} left out: {u['reason']}" for u in unreadable_excluded)
     if not ranked:
-        print(f"no active specs under {root} — nothing to continue")
+        print(f"no active specs under {root} — nothing to continue{left_out}")
         return 0
     order = getattr(args, "order", "rank")
     print(f"specs front — {len(ranked)} active, ranked by {order}")
@@ -397,6 +443,8 @@ def _next_front(args, root: str, out: Emitter) -> int:
     if claimed_excluded:
         print(f"\n  {len(claimed_excluded)} reserved by another machine, left out "
               f"({', '.join(str(i) for i in claimed_excluded)}) — `--include-claimed` lists them")
+    if left_out:
+        print(left_out)
     if merged_not_archived:
         print(f"\n  {len(merged_not_archived)} merged but not archived — run "
               "`cq specs reconcile --write`")
@@ -417,12 +465,23 @@ def cmd_next(args, root: str, out: Emitter) -> int:
 
     With `--front` the question is the other one — WHICH spec — and that is answered by
     `_next_front`."""
+    if getattr(args, "milestone", None):
+        if args.front or args.spec or getattr(args, "epic", None):
+            return out.emit_err(args.json, {
+                "code": "sp-milestone-conflict", "exit": 2,
+                "message": "--milestone is its own question; drop --spec/--front/--epic"})
+        from quenching.specs.commands.runset import cmd_next_milestone
+        return cmd_next_milestone(args, root, out)
     if getattr(args, "epic", None):
         if args.front or args.spec:
             return out.emit_err(args.json, {
                 "code": "sp-epic-conflict", "exit": 2,
                 "message": "--epic is its own question; drop --spec/--front"})
         return cmd_next_epic(args, root, out)
+    if getattr(args, "offset", None) is not None:
+        return out.emit_err(args.json, {
+            "code": "sp-bad-offset", "exit": 2,
+            "message": "--offset pages --epic and --milestone only"})
     if args.front:
         return _next_front(args, root, out)
     if not args.spec:
@@ -442,10 +501,13 @@ def cmd_next(args, root: str, out: Emitter) -> int:
             "approved": info["frontmatter"].get("approved") or None,
             "blocked": [{"id": t["id"], "text": t["text"], "reason": t["reason"]}
                         for t in info["tasks"] if t["blocked"]]}
+    if (why := open_block(info)) is not None:
+        base["openBlock"] = why
 
     if info["phase"] == "plans":
+        epic = is_declared_epic(info)
         ready = ready_report(info)
-        if not ready["ok"]:
+        if not epic and not ready["ok"]:
             want = (ready["missing"] + ready["malformed"])[0]
             remaining = len(ready["missing"]) + len(ready["malformed"]) - 1
             obj = {"ok": True, "action": "write_section", "heading": want, **base,
@@ -455,19 +517,39 @@ def cmd_next(args, root: str, out: Emitter) -> int:
                               + " to reach the ready gate"}
             out.emit(args.json, obj, obj["message"])
             return 0
+        # Read as no task at all, such a line would leave the ladder at "all tasks complete".
+        if malformed := malformed_tasks_error(info, f"no next action for '{info['id']}'"):
+            return out.emit_err(args.json, malformed)
+        if "openBlock" in base:
+            obj = {"ok": True, "action": "blocked", **base,
+                   "message": f"blocked: {base['openBlock']} — once a person answers: "
+                              f"`{unblock_command(info['id'])}`"}
+            out.emit(args.json, obj, obj["message"])
+            return 0
         # A composite needs its member states before deciding which tasks are ready: a task
         # may wait `after:` a spec item (`- [ ] 2.1 Wire — after: S2`).
         derived = None
-        if has_links(info):
+        if has_links(info) or epic:
             ids = [i["spec"] for i in parse_items(info) if i["spec"]]
             members, unreadable = read_members(backend, ids, root)
-            derived = derive_composition(info, members, pr_states(members, root), unreadable)
+            derived = derive(backend, info, members, unreadable, root, pr_states(members, root))
         done = {t["id"] for t in info["tasks"] if t["checked"]}
         done |= {i["label"] for i in (derived["items"] if derived else [])
                  if i["status"] == "done"}
         openable = [t for t in info["tasks"]
                     if not t["checked"] and not t["blocked"]
                     and all(d in done for d in t.get("after") or [])]
+        if epic:
+            openable = []                           # an epic's own task is never handed over
+        waits = waits_of(backend, info["id"]) if openable else []
+        if openable:
+            base.update(unread_note(backend, args.json))
+        if waits and holding_waits(root, {str(info["id"]): waits}):
+            obj = {"ok": True, "action": "blocked", **base, "waitsFor": waits,
+                   "message": f"waits for {'; '.join(map(said, waits))} — a person closes it: "
+                              "`cq specs step-set <id> --done \"<result>\"`"}
+            out.emit(args.json, obj, obj["message"])
+            return 0
         if openable:
             t = openable[0]
             bad = [e for e in t["files"] if _files_bad_annotation(e)]
@@ -496,17 +578,25 @@ def cmd_next(args, root: str, out: Emitter) -> int:
                    "cwd": t["cwd"], "operational": t["operational"],
                    "parallel": t["parallel"], **base,
                    "message": f"implement task {t['id']}: {t['text']}"}
+            if waits:     # this machine's build: it goes on, and the step is named
+                obj["waitsFor"] = waits
+                obj["message"] += f" (under way; the spec waits for {'; '.join(map(said, waits))})"
             out.emit(args.json, obj, obj["message"])
             return 0
         if derived is not None:
             # The document's own tasks are done (or there were none), so the composition is
             # the next question: a ready member goes to the orchestrator, everything else is
             # reported with the member state that holds it.
-            ready = derived["ready"]
-            remaining = [i for i in derived["items"] if i["status"] != "done"]
+            ready, waits = unheld(backend, root, derived["ready"])
+            if derived["ready"]:
+                base.update(unread_note(backend, args.json))
+            # A composite is closed over its given-up members: they are not what keeps it open.
+            remaining = still_open(derived)
+            gone = any(map(given_up, derived["items"]))
             if ready:
                 obj = {"ok": True, "action": "orchestrate", **base,
-                       "ready": [_composition_row(i) for i in ready],
+                       "ready": [{**_composition_row(i), **({"waitsFor": waits[str(i["spec"])]}
+                                 if str(i["spec"]) in waits else {})} for i in ready],
                        "remaining": len(remaining),
                        "message": f"composition — {len(ready)} member spec(s) ready to run"}
                 out.emit(args.json, obj, obj["message"])
@@ -516,12 +606,24 @@ def cmd_next(args, root: str, out: Emitter) -> int:
                        "members": [_composition_row(i) for i in remaining],
                        "message": f"composition — no member ready; {len(remaining)} still "
                                   f"open"}
+                if waits:     # every ready member is held by a step
+                    obj["waitsFor"] = list({s["id"]: s for found in waits.values()
+                                            for s in found}.values())
+                    obj["message"] += f"; waits for {'; '.join(map(said, obj['waitsFor']))}"
                 out.emit(args.json, obj, obj["message"] + "".join(
                     f"\n  [{i['status']}] {i['label']} spec {i['spec']}" for i in remaining))
                 return 0
+            if epic:
+                settled = "done or abandoned" if gone else "done"
+                message = (f"epic — every member is {settled}; the autopilot closes it" if derived["items"]
+                           else "epic — no member yet; add one with `cq specs link add`")
+                obj = {"ok": True, "action": "blocked", "members": [], **base,
+                       "message": message}
+                out.emit(args.json, obj, message)
+                return 0
             obj = {"ok": True, "action": "promote", "to": "archive", **base,
-                   "message": "every task and every member is done — write ## Outcome and "
-                              "open the PR; after the merge, `cq specs reconcile --write` "
+                   "message": f"every task and every member is done{' or abandoned' if gone else ''}"
+                              " — write ## Outcome and open the PR; after the merge, `cq specs reconcile --write` "
                               "archives it"}
             out.emit(args.json, obj, obj["message"])
             return 0

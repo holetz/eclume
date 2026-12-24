@@ -10,7 +10,8 @@ from __future__ import annotations
 from quenching.common.config import repository_document
 from quenching.common.output import OK
 from quenching.specs.backends.base import BackendRefusal
-from quenching.specs.backends.git import open_git_backend
+from quenching.specs.backends.git import (discard_lines,
+                                          open_git_backend)
 from quenching.specs.commands.output import Emitter
 
 
@@ -44,10 +45,12 @@ def sync_store(root: str) -> dict:
             **result}
 
 
-def card_failures(backend) -> list[dict]:
+def card_failures(backend, before: dict | None = None) -> list[dict]:
     """The cards the backend's last sync could not update (`sp-card-failed` entries); [] for a
-    backend with no sync or when every card followed."""
-    return list(((getattr(backend, "last_sync", None) or {}).get("cardFailures")) or [])
+    backend with no sync or when every card followed. `before` is the `last_sync` a command that may
+    not sync saw when it started: that sync belongs to an earlier command, so it is not reported."""
+    sync = getattr(backend, "last_sync", None)
+    return [] if sync is None or sync is before else list(sync.get("cardFailures") or [])
 
 
 def card_warnings(failures: list[dict]) -> str:
@@ -80,7 +83,12 @@ def cmd_push(args, root: str, out: Emitter) -> int:
     elif result.get("collapseRefused"):
         human = ("nothing pending; the remote refuses to rewrite the store branch, so it keeps "
                  "its history until a writer allowed to force-push syncs")
+    elif drop:
+        human = "nothing else to send"
     else:
         human = "nothing pending; the store branch is already one commit"
+    if gone := result.get("discarded"):
+        human += ("\ndiscarded (save the texts now, git prunes them later):"
+                  + discard_lines((e["spec"], e) for e in gone))
     out.emit(args.json, obj, human + card_warnings(result.get("cardFailures") or []))
     return OK

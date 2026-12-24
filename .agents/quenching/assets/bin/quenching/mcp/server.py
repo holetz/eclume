@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import contextvars
 import io
 import json
 import os
@@ -28,6 +29,11 @@ from quenching.common.version import VERSION
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_CHARS = 60_000
 NOT_FOUND, BAD_PARAMS = -32002, -32602
+# The variables by which git takes a repository, index or work tree over the directory it runs in.
+# A hook or a parent process leaks them into the server, where they would beat a call's `root`.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+                    "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE")
 
 
 class ToolArgs(ValueError):
@@ -41,11 +47,26 @@ INSTRUCTIONS = ("Every tool takes an optional `root`: act on that directory inst
 ROOT = {"type": "string", "description": "Directory this call acts on"}
 
 
-def call_root(args: dict, root: str) -> str:
+def _in_repository(path: str) -> bool:
+    """Whether `path` or a folder above it is a repository, read from disk: a `.git` or a bare
+    layout."""
+    while True:
+        if os.path.lexists(os.path.join(path, ".git")) or (
+                os.path.isfile(os.path.join(path, "HEAD"))
+                and os.path.isdir(os.path.join(path, "objects"))):
+            return True
+        up = os.path.dirname(path)
+        if up == path:
+            return False
+        path = up
+
+
+def call_root(args: dict, root: str, repository: bool = False) -> str:
     """The directory one call acts on: `args["root"]` when given, else the server's workspace.
 
     The same reach as the CLI's `--root`: any existing directory, a relative one resolved against
-    the workspace. A value that is not one line, starts with `-` or names no directory is refused."""
+    the workspace. A value that is not one line, starts with `-` or names no directory is refused,
+    and, with `repository` (a write of git or specs), one that is in no repository."""
     value = args.get("root")
     if value is None:
         return root
@@ -55,6 +76,8 @@ def call_root(args: dict, root: str) -> str:
     path = os.path.realpath(os.path.join(root, os.path.expanduser(value.strip())))
     if not os.path.isdir(path):
         raise ToolArgs(f"`root` is not a directory: {value.strip()}")
+    if repository and not _in_repository(path):
+        raise ToolArgs(f"`root` is not in a git repository: {value.strip()}")
     return path
 
 
@@ -86,16 +109,43 @@ def dump(payload) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+_TOOL_CALL = contextvars.ContextVar("quenching_tool_call", default=False)
+
+
+_SESSION = contextvars.ContextVar("quenching_session", default=None)
+
+
+def confirm(message: str) -> bool | None:
+    """`Session.confirm` of the tool call in course, for a verb that needs a person mid-run; None
+    outside one (the CLI), where there is nobody to ask."""
+    session = _SESSION.get()
+    return session.confirm(message) if session else None
+
+
+def in_tool_call() -> bool:
+    """A verb running for a tool call, which only an agent makes."""
+    return _TOOL_CALL.get()
+
+
+# The `root` an MCP call was given, as written: a call the answer suggests repeats it.
+CALLER_ROOT: contextvars.ContextVar[str | None] = contextvars.ContextVar("quenching_caller_root", default=None)
+
+
 def dispatch(main, argv: list[str], stdin: str | None = None,
              cwd: str | None = None) -> tuple[int, str, str]:
     """`main(argv)` in this process: `(exit code, stdout, stderr)`.
 
     The verb sees an empty stdin unless one is given, never the protocol's; its output is
     captured; a `SystemExit` becomes its exit code; the working directory is restored whatever
-    the verb did with it."""
+    the verb did with it. Git's location variables are out of the environment for the call, so
+    the directory alone says which checkout it acts on."""
+    from quenching.specs.backends import reset_listing_cache   # local: keeps the server import light
+    reset_listing_cache()   # each verb starts without the listing the previous one left
     out, err = io.StringIO(), io.StringIO()
     held_stdin, held_cwd = sys.stdin, os.getcwd()
+    held_env = _drop_git_location()
     sys.stdin = io.StringIO(stdin or "")
+    token = _TOOL_CALL.set(True)
     try:
         if cwd is not None:
             os.chdir(cwd)
@@ -105,9 +155,16 @@ def dispatch(main, argv: list[str], stdin: str | None = None,
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else 2
     finally:
+        _TOOL_CALL.reset(token)
         sys.stdin = held_stdin
         os.chdir(held_cwd)
+        os.environ.update(held_env)
     return (code if isinstance(code, int) else 0), out.getvalue(), err.getvalue().strip()
+
+
+def _drop_git_location() -> dict[str, str]:
+    """Take `GIT_LOCATION_ENV` out of this process's environment; returns what was there."""
+    return {name: os.environ.pop(name) for name in GIT_LOCATION_ENV if name in os.environ}
 
 
 def guard(payload: dict, hint: str) -> dict:
@@ -239,7 +296,11 @@ def handle(message, root: str, session: Session | None, surface):
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not surface.has_tool(name) or not isinstance(args, dict):
             return _error(request_id, BAD_PARAMS, f"unknown tool or bad arguments: {name!r}")
-        payload, failed = surface.call_tool(name, args, root, session)
+        token = _SESSION.set(session)
+        try:
+            payload, failed = surface.call_tool(name, args, root, session)
+        finally:
+            _SESSION.reset(token)
         return _result(request_id, {"content": [{"type": "text", "text": dump(payload)}],
                                     "isError": failed})
     return _error(request_id, -32601, f"method not found: {method}")
@@ -326,7 +387,8 @@ def private_stdio():
         return sys.stdin, sys.stdout
     sys.stdout.flush()
     proto_in = os.fdopen(os.dup(in_fd), "r", encoding="utf-8")
-    proto_out = os.fdopen(os.dup(out_fd), "w", encoding="utf-8")
+    # A path that is not UTF-8 reaches the answer as a lone surrogate: its `\udcXX` is valid JSON.
+    proto_out = os.fdopen(os.dup(out_fd), "w", encoding="utf-8", errors="backslashreplace")
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, in_fd)
     os.close(null)
@@ -336,5 +398,6 @@ def private_stdio():
 
 def run_stdio(root: str, surface) -> int:
     """The entry point a command mounts: the loop over the process's own stdio."""
+    _drop_git_location()   # for the whole process: a background refresh runs between calls
     stdin, stdout = private_stdio()
     return serve(root, surface, stdin, stdout)

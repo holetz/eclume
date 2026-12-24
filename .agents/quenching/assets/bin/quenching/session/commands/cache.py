@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,7 +22,7 @@ from typing import NamedTuple
 from quenching.common.output import FINDINGS, OK, refuse
 from quenching.session import pricing
 from quenching.session.commands.cost import _agent_type, _n, _requests, parse_instant
-from quenching.session.transcript import projects_root, resolve_project_dir
+from quenching.session.transcript import projects_root, ran_here, resolve_project_dirs
 
 COLD_FLOOR = 5000
 COLD_SHARE = 0.5
@@ -34,9 +33,6 @@ MIRROR_FLOOR = 1000
 MIRROR_SHARE = 0.8
 MIRROR_WINDOW = 60
 SKILL_KEY = "core/skill-guidance"
-# A spec runner is briefed with `Spec: <id>` and works on `plan/<id>-<handle>`.
-SPEC_SCAN = 60
-SPEC_RE = re.compile(r"(?:\bSpec:\s*#?|\bplan/)(\d+)\b")
 # Equivalent cost in input tokens: what a request weighs at the published 5-minute multipliers.
 EQ_READ = 0.1
 EQ_WRITE = 1.25
@@ -79,37 +75,6 @@ def _host(path: Path) -> str:
     return ""
 
 
-def _claude_spec(path: Path) -> str:
-    """The spec a Claude Code transcript worked on: the branch it ran on, else its first prompt.
-
-    A subagent transcript inherits its parent session's spec. Only the id is taken, never content."""
-    try:
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            for n, line in enumerate(fh):
-                if n >= SPEC_SCAN:
-                    break
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                found = SPEC_RE.search(str(rec.get("gitBranch") or ""))
-                if found is None and rec.get("type") == "user":
-                    msg = rec.get("message")
-                    content = msg.get("content") if isinstance(msg, dict) else None
-                    if isinstance(content, list):
-                        content = " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
-                    found = SPEC_RE.search(content) if isinstance(content, str) else None
-                if found:
-                    return found[1]
-    except OSError:
-        pass
-    if path.parent.name == "subagents":
-        return _claude_spec(path.parent.parent.with_suffix(".jsonl"))
-    return ""
-
-
 def bare(agent: str) -> str:
     return agent.rsplit(":", 1)[-1].removeprefix("quenching-")
 
@@ -118,10 +83,11 @@ def bucket(minutes: float) -> str:
     return next(label for limit, label in GAPS if limit is None or minutes < limit)
 
 
-def _claude_file(path: Path, role: str, agent: str, anomalies: list) -> list:
+def _claude_file(path: Path, role: str, agent: str, anomalies: list, attributed: bool = True) -> list:
     out = []
     host = _host(path)
-    spec = _claude_spec(path)
+    from quenching.session.spec_sessions import claude_spec    # keep it off the import path
+    spec = claude_spec(path) if attributed else ""
     for model, usage, when, _ in _requests(path, anomalies).values():
         if model == SYNTHETIC:
             continue
@@ -134,27 +100,45 @@ def _claude_file(path: Path, role: str, agent: str, anomalies: list) -> list:
     return out
 
 
-def claude_files(directory: Path | None) -> tuple:
-    """(role, agent, path) for every main and subagent transcript in scope, the source, or why none."""
+def claude_files(directory: Path | None, named: bool = False) -> tuple:
+    """(role, agent, path) for every main and subagent transcript in scope, the source, or why none.
+
+    Without `named` (the caller asks for one session by its id) a directory's scope is its own
+    repository; a subagent belongs to the session that launched it. A transcript recorded in both
+    spellings of the directory counts once, from its most recent copy."""
     if directory is None:
         root = projects_root()
         dirs = sorted(d for d in root.glob("*") if d.is_dir()) if root.is_dir() else []
         source = str(root)
     else:
-        found, how = resolve_project_dir(directory)
-        if found is None:
+        dirs, how = resolve_project_dirs(directory, beyond=named)
+        if not dirs:
             return [], None, how
-        dirs, source = [found], str(found)
+        source = ", ".join(map(str, dirs))
     files: list = []
     for project in dirs:
         files += [("main", "main", main) for main in project.glob("*.jsonl")]
         files += [("subagent", bare(_agent_type(sub)), sub) for sub in project.glob("*/subagents/agent-*.jsonl")]
+    if directory is not None and not named:
+        own = {path.with_suffix(""): ran_here(path, directory) for role, _, path in files if role == "main"}
+        # A subagent whose main transcript is gone answers for itself.
+        files = [row for row in files if own.get(row[2].with_suffix("") if row[0] == "main" else
+                                                 row[2].parent.parent) or
+                 (row[0] != "main" and row[2].parent.parent not in own and ran_here(row[2], directory))]
+    if directory is not None and len(dirs) > 1:
+        once: dict = {}
+        for row in files:
+            path = row[2]
+            key = path.name if row[0] == "main" else (path.parent.parent.name, path.name)
+            if key not in once or path.stat().st_mtime > once[key][2].stat().st_mtime:
+                once[key] = row
+        files = list(once.values())
     return files, source, None
 
 
-def claude_requests(directory: Path | None, anomalies: list) -> tuple:
+def claude_requests(directory: Path | None, anomalies: list, named: bool = False) -> tuple:
     """Every request under the project directories in scope; `directory` None means all of them."""
-    files, source, why = claude_files(directory)
+    files, source, why = claude_files(directory, named)
     reqs: list = []
     for role, agent, path in files:
         reqs += _claude_file(path, role, agent, anomalies)
@@ -201,23 +185,25 @@ def _inside(sid: str, sessions: dict, directory: Path | None) -> bool:
     return False
 
 
-TOKENS = ("json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.cache.read'), "
-          "json_extract(data, '$.tokens.cache.write'), json_extract(data, '$.tokens.output'), "
-          "json_extract(data, '$.tokens.reasoning')")
+# A row that is not JSON reads as an empty one instead of failing the whole query.
+_ROW = "iif(json_valid(data), data, '{}')"
+TOKENS = (f"json_extract({_ROW}, '$.tokens.input'), json_extract({_ROW}, '$.tokens.cache.read'), "
+          f"json_extract({_ROW}, '$.tokens.cache.write'), json_extract({_ROW}, '$.tokens.output'), "
+          f"json_extract({_ROW}, '$.tokens.reasoning')")
 QUERIES = {
     # OpenCode 2 keeps one row per step; a compaction is a request of its own.
-    "session_message": f"SELECT session_id, json_extract(data, '$.time.created'), "
-                       f"json_extract(data, '$.model.id'), {TOKENS} FROM session_message "
+    "session_message": f"SELECT session_id, json_extract({_ROW}, '$.time.created'), "
+                       f"json_extract({_ROW}, '$.model.id'), {TOKENS} FROM session_message "
                        "WHERE type IN ('assistant', 'compaction') "
-                       "AND json_type(data, '$.tokens') = 'object' ORDER BY session_id, seq",
-    "message": f"SELECT session_id, json_extract(data, '$.time.created'), "
-               f"json_extract(data, '$.modelID'), {TOKENS} FROM message "
-               "WHERE json_extract(data, '$.role') = 'assistant' "
-               "AND json_type(data, '$.tokens') = 'object' ORDER BY session_id, time_created",
+                       f"AND json_type({_ROW}, '$.tokens') = 'object' ORDER BY session_id, seq",
+    "message": f"SELECT session_id, json_extract({_ROW}, '$.time.created'), "
+               f"json_extract({_ROW}, '$.modelID'), {TOKENS} FROM message "
+               f"WHERE json_extract({_ROW}, '$.role') = 'assistant' "
+               f"AND json_type({_ROW}, '$.tokens') = 'object' ORDER BY session_id, time_created",
 }
 
 
-def opencode_requests(path: Path, directory: Path | None, anomalies: list) -> tuple:
+def opencode_requests(path: Path, directory: Path | None, anomalies: list, attributed: bool = True) -> tuple:
     """Requests in scope and the skill listing each session in scope was given."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
@@ -229,7 +215,8 @@ def opencode_requests(path: Path, directory: Path | None, anomalies: list) -> tu
                               "message": "no OpenCode session tables this reader knows"})
             return [], []
         reqs = []
-        specs = _opencode_specs(db, tables, sessions)
+        from quenching.session.spec_sessions import opencode_specs
+        specs = opencode_specs(db, tables, {sid: row[0] for sid, row in sessions.items()}) if attributed else {}
         for table in kept:
             for sid, created, model, inp, read, write, output, reasoning in db.execute(QUERIES[table]):
                 if sid not in sessions or not _inside(sid, sessions, directory):
@@ -243,26 +230,6 @@ def opencode_requests(path: Path, directory: Path | None, anomalies: list) -> tu
         return reqs, _listings(db, tables, sessions, directory)
     finally:
         db.close()
-
-
-def _opencode_specs(db: sqlite3.Connection, tables: set, sessions: dict) -> dict:
-    """session id -> spec id, from the first user prompt; a subagent inherits its root's."""
-    own: dict = {}
-    if "session_message" in tables:
-        query = ("SELECT session_id, json_extract(data, '$.text') FROM session_message "
-                 "WHERE type = 'user' ORDER BY session_id, seq")
-        for sid, text in db.execute(query):
-            if sid not in own:
-                found = SPEC_RE.search(text) if isinstance(text, str) else None
-                own[sid] = found[1] if found else ""
-    out: dict = {}
-    for sid in sessions:
-        seen, cur = set(), sid
-        while cur in sessions and cur not in seen and not own.get(cur):
-            seen.add(cur)
-            cur = sessions[cur][0]
-        out[sid] = own.get(cur, "")
-    return out
 
 
 def _listings(db: sqlite3.Connection, tables: set, sessions: dict, directory: Path | None) -> list:
@@ -590,7 +557,7 @@ def cmd_cache(args) -> int:
     sources: dict = {}
     unavailable: dict = {}
     if args.harness in ("all", "claude"):
-        found, source, why = claude_requests(directory, anomalies)
+        found, source, why = claude_requests(directory, anomalies, bool(getattr(args, "session", None)))
         reqs += found
         if source:
             sources["claude"] = source

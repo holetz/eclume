@@ -40,7 +40,7 @@ from datetime import date
 from urllib.parse import parse_qs, urlsplit
 
 from quenching.common.version import VERSION
-from quenching.mcp import server
+from quenching.mcp import server, shorten
 from quenching.mcp.server import (BAD_PARAMS, MAX_CHARS, NOT_FOUND,  # noqa: F401 — re-exported
                                   PROTOCOL_VERSIONS, ResourceError, Session, ToolArgs)
 from quenching.specs.contract import CONTRACTS
@@ -49,6 +49,7 @@ from quenching.specs.parse import PHASES
 
 DEFAULT_LIMIT, MAX_LIMIT = 50, 200
 MOMENTS = ("decision", "build", "close")
+ORDERS = ("rank", "priority")
 SCOPES = ("global", "current")
 
 DOC_WHOLE = 24_000
@@ -63,9 +64,9 @@ FIELD = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 MAX_BODY = 200_000
 MAX_SECTIONS = 13
 GATED_RECORDS = ("approved",)
-FREE_RECORDS = ("priority", "refined", "branch", "pr", "reviewed", "merge", "buildCost", "run", "swept",
-                "costOfDelay")
-TASK_ACTIONS = ("check", "uncheck", "block", "descope")
+FREE_RECORDS = ("priority", "refined", "branch", "pr", "reviewed", "merge", "buildCost", "run", "swept", "released",
+                "costOfDelay", "testCost", "integrationDecision", "agentTime")
+TASK_ACTIONS = ("check", "uncheck", "block", "descope", "add-files")
 # Who decided an `approved` stamp: `human` is asked through the client; `human-in-context` is
 # a human's go the session already read in the conversation; `session` and
 # `orchestrator-forced` claim no human. The last three write without asking, as the CLI does.
@@ -108,6 +109,13 @@ def _int(args: dict, key: str, default: int, low: int, high: int) -> int:
     return value
 
 
+def _flag(args: dict, key: str) -> bool:
+    value = args.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise ToolArgs(f"`{key}` must be true or false")
+    return bool(value)
+
+
 def _page(args: dict) -> tuple[int, int]:
     return _int(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT), _int(args, "offset", 0, 0, 10**9)
 
@@ -141,20 +149,45 @@ def _scope(args: dict) -> list[str]:
 
 
 def _list(args: dict) -> list[str]:
+    _page(args)   # refused before the read, not on the slice of its answer
     argv = ["list", "--lean"]
-    phase = _choice(args, "phase", PHASES)
+    phase = _choice(args, "phase", (*PHASES, "all"))
     plan = [arg for key in PLAN for arg in (f"--{key}", _text(args, key)) if _text(args, key)]
-    return (argv + (["--phase", phase] if phase else []) + _scope(args) + plan
+    unplaced = ["--unplaced"] if _flag(args, "unplaced") else []
+    return (argv + (["--phase", phase] if phase else []) + _scope(args) + plan + unplaced
             + _contract(args))
 
 
+MAX_BRIEF = 20
+DOTTED_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*")
+
+
 def _status(args: dict) -> list[str]:
-    return ["status", "--spec", _id(args, "spec", True)] + _contract(args)
+    fields = args.get("fields")
+    if isinstance(fields, str):   # comma-separated, as the CLI's `--fields`
+        fields = [path.strip() for path in fields.split(",")]
+    if fields is None:
+        picked = []
+    elif isinstance(fields, list) and fields and all(
+            isinstance(f, str) and DOTTED_FIELD.fullmatch(f) for f in fields):
+        picked = ["--fields", ",".join(fields)]
+    else:
+        raise ToolArgs("`fields` must be a list of dotted paths of the payload, such as "
+                       "`tasks.checked`")
+    specs = args.get("specs")
+    if specs is None:
+        return ["status", "--spec", _id(args, "spec", True)] + picked + _contract(args)
+    if args.get("spec") is not None or args.get("contract") is not None:
+        raise ToolArgs("give `specs` alone, or `spec` (with `contract`) — not both")
+    if not isinstance(specs, list) or not 1 <= len(specs) <= MAX_BRIEF:
+        raise ToolArgs(f"`specs` must be a list of 1 to {MAX_BRIEF} spec ids")
+    return ["status", "--specs", ",".join(_id({"specs": s}, "specs", True) for s in specs)] + picked
 
 
 def _show(args: dict) -> list[str]:
     argv = ["show", _id(args, "spec", True)]
-    tasks = args.get("tasks") or []
+    tasks = args.get("tasks")
+    tasks = [] if tasks is None else tasks
     if not isinstance(tasks, list) or len(tasks) > 20:
         raise ToolArgs("`tasks` must be a list of at most 20 task ids")
     for task in tasks:
@@ -169,14 +202,27 @@ def _show(args: dict) -> list[str]:
 
 def _headings(args: dict) -> str | None:
     """`headings` as the CLI's one comma-separated argument, given a string or a list of headings."""
-    value = args.get("headings")
+    key = "headings"
+    if args.get("heading") is not None:
+        if args.get("headings") is not None:
+            raise ToolArgs("give `headings` or `heading`, not both")
+        key = "heading"
+    value = args.get(key)
+    if isinstance(value, str) and value.lstrip().startswith("["):
+        # a client often sends the list serialized as a string: read it as the list
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, list):
+            value = decoded
     if not isinstance(value, list):
-        return _text(args, "headings")
+        return _text(args, key)
     if len(value) > MAX_SECTIONS:
-        raise ToolArgs(f"`headings` takes at most {MAX_SECTIONS} headings")
-    items = [_text({"headings": item}, "headings", True) for item in value]
+        raise ToolArgs(f"`{key}` takes at most {MAX_SECTIONS} headings")
+    items = [_text({key: item}, key, True) for item in value]
     if any("," in item for item in items):
-        raise ToolArgs("a heading in the `headings` list cannot carry a comma")
+        raise ToolArgs(f"a heading in the `{key}` list cannot carry a comma")
     return ",".join(items) or None
 
 
@@ -195,21 +241,30 @@ def _section(args: dict) -> list[str]:
 
 def _next(args: dict) -> list[str]:
     epic, spec = _id(args, "epic"), _id(args, "spec")
-    if epic and spec:
-        raise ToolArgs("give `epic` or `spec`, not both")
-    scope = _scope(args)
-    if scope and (epic or spec):
+    milestone = _text(args, "milestone", False)
+    if sum(x is not None and x != "" for x in (epic, spec, milestone)) > 1:
+        raise ToolArgs("give one of `epic`, `spec` or `milestone`")
+    scope, autonomous = _scope(args), _flag(args, "autonomous")
+    order = _choice(args, "order", ORDERS)
+    front = (["--order", order] if order else []) + (
+        ["--include-claimed"] if _flag(args, "include_claimed") else [])
+    limit, offset = _page(args)
+    if scope and (epic or spec or milestone):
         raise ToolArgs("`team`, `area`, `owner` and `assignee` narrow the front only")
-    if epic:
-        return ["next", "--epic", epic, "--limit", str(_page(args)[0]),
-                *(["--autonomous"] if args.get("autonomous") else [])]
+    if front and (epic or spec or milestone):
+        raise ToolArgs("`order` and `include_claimed` belong to the front only")
+    if epic or milestone:
+        asked = ["--epic", epic] if epic else ["--milestone", milestone]
+        return ["next", *asked, "--limit", str(limit), "--offset", str(offset),
+                *(["--autonomous"] if autonomous else [])]
     if spec:
         return ["next", "--spec", spec]
-    return ["next", "--front", *scope]
+    return ["next", "--front", *scope, *front]
 
 
 def _epic(args: dict) -> list[str]:
-    return ["status", "--epic", _id(args, "epic", True)] + _contract(args)
+    effort = ["--effort"] if _flag(args, "effort") else []
+    return ["status", "--epic", _id(args, "epic", True), *effort] + _contract(args)
 
 
 def _schema(props: dict, required: list[str] | None = None) -> dict:
@@ -228,10 +283,9 @@ SCOPE = {"team": {"type": "string", "description": "only the specs of this team 
                                                     "or @me)"},
          "assignee": {"type": "string", "description": "only the specs assigned to this person "
                                                        "(id, handle or @me)"}}
-PLAN = {"iteration": {"type": "string", "description": "only the specs committed to this iteration "
-                                                   "id (@current: any current iteration)"},
-        "milestone": {"type": "string", "description": "only the specs that deliver this "
-                                                       "milestone id"}}
+PLAN = {"milestone": {"type": "string", "description": "only this milestone's scope"},
+        "project": {"type": "string", "description": "only this project's scope"},
+        "type": {"type": "string", "description": "only this type"}}
 PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT,
                   "description": f"page size (default {DEFAULT_LIMIT})"},
         "offset": {"type": "integer", "minimum": 0, "description": "rows to skip"}}
@@ -245,21 +299,36 @@ SECTIONS = {"type": "array", "minItems": 1, "maxItems": MAX_SECTIONS,
             "items": {"type": "object", "properties": {"heading": {"type": "string"},
                                                        "body": {"type": "string"}},
                       "required": ["heading", "body"], "additionalProperties": False}}
+MEMBERS = {"type": "array", "minItems": 1, "maxItems": 50,
+           "description": "several members in one atomic write, in order",
+           "items": {"type": "object",
+                     "properties": {"spec": SPEC, "group": {"type": "string"},
+                                    "label": {"type": "string"},
+                                    "after": {"type": ["string", "array"],
+                                              "items": {"type": "string"},
+                                              "description": "labels or member spec ids"}},
+                     "required": ["spec"], "additionalProperties": False}}
 
 # name -> (description, input schema, argv builder, paged payload key or None)
 TOOLS: dict[str, tuple] = {
     "specs_list": (
         "List the specs (id, title, phase, state, path), paged. Lean: no stage or task counts. "
-        "`team`, `area`, `owner`, `assignee` narrow it to a scope, `iteration`, `milestone` to a "
-        "plan, and add both to each row.",
-        _schema({"phase": {"type": "string", "enum": list(PHASES)}, **PAGE, **SCOPE, **PLAN,
-                 **CONTRACT}),
+        "`team`, `area`, `owner`, `assignee` narrow it to a scope, `milestone` to a "
+        "plan, and add both to each row; `type` to one `workItemType`; `unplaced` to the open "
+        "specs with no milestone, project or due.",
+        _schema({"phase": {"type": "string", "enum": [*PHASES, "all"]}, **PAGE, **SCOPE, **PLAN,
+                 "unplaced": {"type": "boolean"}, **CONTRACT}),
         _list,
         "specs"),
     "specs_status": (
         "One spec's derived stage, section states, task progress, records and ready gate. "
-        "Carries no section body.",
-        _schema({"spec": SPEC, **CONTRACT}, ["spec"]), _status, None),
+        "Carries no section body. `specs` (a list, at most 20) instead returns one brief row "
+        "per spec from one read: stage, stamped record names, ready, task counts. `fields` "
+        "(dotted paths, e.g. `tasks.checked`) returns `id` and only those.",
+        _schema({"spec": SPEC, "specs": {"type": "array", "items": SPEC, "minItems": 1,
+                                         "maxItems": 20},
+                 "fields": {"type": "array", "items": {"type": "string"}},
+                 **CONTRACT}), _status, None),
     "specs_show": (
         "One spec's map, or only the named tasks (`tasks`: ids) with their files, pattern and "
         "verify, or the whole document with `full` (never together with `tasks`; above the "
@@ -274,20 +343,30 @@ TOOLS: dict[str, tuple] = {
         _schema({"spec": SPEC, "headings": {"type": ["string", "array"],
                                             "items": {"type": "string"},
                                             "maxItems": MAX_SECTIONS},
+                 "heading": {"type": ["string", "array"], "items": {"type": "string"},
+                             "maxItems": MAX_SECTIONS, "description": "same as `headings`"},
                  "moment": {"type": "string", "enum": list(MOMENTS)},
                  "scope": {"type": "string", "enum": list(SCOPES)}}, ["spec"]), _section, None),
     "specs_next": (
         "The next action of one spec (`spec`, composition-aware: a ready task, else the ready "
-        "members), the member specs of a composite ready to run now (`epic`), or the ranked "
-        "front of every active spec (neither), paged; `team`, `area`, `owner`, `assignee` "
+        "members), the specs of a composite (`epic`) or of a `milestone` ready to run now and "
+        "those left out with why, or the ranked "
+        "front of every active spec (none), paged; `team`, `area`, `owner`, `assignee` "
         "narrow the front to a scope.",
-        _schema({"spec": SPEC, "epic": SPEC, **PAGE, **SCOPE,
+        _schema({"spec": SPEC, "epic": SPEC, "milestone": {"type": "string"}, **PAGE, **SCOPE,
                  "autonomous": {"type": "boolean", "description":
-                                "with `epic`: also the members to develop first (needsDevelop)"}}),
+                                "with `epic`/`milestone`: also the specs below approved"},
+                 "order": {"type": "string", "enum": list(ORDERS),
+                           "description": "the front's ordering (default rank)"},
+                 "include_claimed": {"type": "boolean", "description":
+                                     "the front also lists specs another machine holds"}}),
         _next, None),
     "specs_epic_progress": (
         "One spec's composition: progress per wave, its blocked members and critical path.",
-        _schema({"epic": SPEC, **CONTRACT}, ["epic"]), _epic, None),
+        _schema({"epic": SPEC, **CONTRACT,
+                 "effort": {"type": "boolean", "description":
+                            "also the effort totals (reads the whole store)"}}, ["epic"]),
+        _epic, None),
 }
 
 
@@ -297,7 +376,7 @@ def _rec_fields(args: dict) -> list[str]:
         raise ToolArgs("`fields` must be an object of 1 to 20 entries")
     argv = []
     for key, value in fields.items():
-        if not FIELD.match(str(key)):
+        if not FIELD.fullmatch(str(key)):
             raise ToolArgs(f"`{key}` is not a field name")
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise ToolArgs(f"field `{key}` must be a string or a number")
@@ -352,6 +431,7 @@ def _w_new(args: dict) -> list[str]:
     argv = ["new", _text(args, "name", True), *_override(args)]
     for key, flag in (("title", "--title"), ("subject", "--subject"), ("type", "--type"),
                       ("tags", "--tags"), ("complexity", "--complexity"), ("team", "--team"),
+                      ("level", "--level"),
                       ("area", "--area")):
         value = _text(args, key)
         if value:
@@ -399,25 +479,44 @@ def _record_name(args: dict) -> str:
 
 
 def _approved_by(args: dict) -> str:
-    """`by` of an `approved` stamp: `human` unless the call names who else decided."""
-    if _record_name(args) != "approved":
-        if args.get("by") is not None:
-            raise ToolArgs("`by` belongs to `approved`; another record carries it in `fields`")
-        return ""
-    return _choice(args, "by", APPROVED_BY) or "human"
+    """`by` of an `approved` stamp, beside `name` or in `fields`: `human` unless the call names who
+    else decided. `fields` carries nothing else but today's `date`, which the server writes."""
+    by, fields = _choice(args, "by", APPROVED_BY), args.get("fields")
+    if fields is None:
+        return by or "human"
+    if (not isinstance(fields, dict) or not fields or set(fields) - {"by", "date"}
+            or not all(isinstance(value, str) for value in fields.values())):
+        raise ToolArgs("`approved` takes in `fields` only `by` and today's `date`: pass `by` "
+                       f"beside `name` ({', '.join(APPROVED_BY)}; default human, asked through "
+                       "the client)")
+    if "date" in fields and fields["date"].strip() != date.today().isoformat():
+        raise ToolArgs("`approved` is dated today by the server: leave `date` out")
+    inside = _choice(fields, "by", APPROVED_BY)
+    if by and inside and by != inside:
+        raise ToolArgs("`by` and `fields.by` differ: give `by`")
+    return by or inside or "human"
+
+
+def _by_as_field(args: dict) -> dict:
+    """A free record's `by`, sent beside `name`, read as `fields.by`."""
+    by, fields = _text(args, "by"), args.get("fields")
+    if not by or not (fields is None or isinstance(fields, dict)):
+        return args
+    fields = fields or {}
+    if "by" in fields and str(fields["by"]).strip() != by:
+        raise ToolArgs("`by` and `fields.by` differ: give one")
+    return {**args, "fields": {**fields, "by": by}}
 
 
 def _w_record(args: dict) -> list[str]:
     name = _record_name(args)
-    by = _approved_by(args)
     if name == "approved":
-        if args.get("fields") is not None:
-            raise ToolArgs("`approved` takes no fields: the server writes date and `by` "
-                           "(human after the human confirms)")
+        by = _approved_by(args)
         return ["record", _id(args, "spec", True), name,
                 "--set", f"date={date.today().isoformat()}", "--set", f"by={by}",
                 *_override(args)]
-    argv = ["record", _id(args, "spec", True), name, *_rec_fields(args), *_override(args)]
+    argv = ["record", _id(args, "spec", True), name, *_rec_fields(_by_as_field(args)),
+            *_override(args)]
     if args.get("supersede") is not None:
         if name != "branch":
             raise ToolArgs("`supersede` moves only `branch.work`")
@@ -431,7 +530,7 @@ def _w_task(args: dict) -> list[str]:
         raise ToolArgs("`action` is required")
     argv = ["task", "--spec", _id(args, "spec", True), f"--{action}", _text(args, "task", True)]
     reason = args.get("reason")
-    if action in ("block", "descope") and not reason:
+    if action in ("block", "descope", "add-files") and not reason:
         raise ToolArgs(f"`reason` is required to {action}")
     for key in ("reason", "subject", "commit", "replaced_by"):
         value = args.get(key)
@@ -439,6 +538,11 @@ def _w_task(args: dict) -> list[str]:
             if not isinstance(value, str) or not value.strip() or "\n" in value:
                 raise ToolArgs(f"`{key}` must be a one-line string")
             argv += [f"--{key.replace('_', '-')}", value.strip()]
+    files = args.get("files")
+    if files is not None:
+        if not isinstance(files, list) or not all(isinstance(f, str) and f for f in files):
+            raise ToolArgs("`files` must be a list of paths")
+        argv += [f"--file={f}" for f in files]
     return argv
 
 
@@ -448,10 +552,56 @@ def _w_epic_add(args: dict) -> list[str]:
         value = _text(args, key)
         if value:
             argv += [f"--{key}", value]
-    return argv + (["--move"] if args.get("move") is True else [])
+    return argv + (["--move"] if _flag(args, "move") else [])
+
+
+MAX_MEMBERS = 50
+
+
+def _members(args: dict) -> list[dict] | None:
+    """`members` as the CLI's `--batch` list, or None when the call does not carry it."""
+    members = args.get("members")
+    if members is None:
+        return None
+    if not isinstance(members, list) or not 1 <= len(members) <= MAX_MEMBERS:
+        raise ToolArgs(f"`members` must be a list of 1 to {MAX_MEMBERS} objects")
+    if any(args.get(key) is not None for key in ("spec", "after", "group", "label")):
+        raise ToolArgs("give `members`, or `spec` with its `after`, `group`, `label` — not both")
+    out = []
+    for item in members:
+        if not isinstance(item, dict) or "spec" not in item or set(item) - {"spec", "group",
+                                                                           "after", "label"}:
+            raise ToolArgs("each of `members` is an object with `spec` and optional `group`, "
+                           "`after`, `label`")
+        entry = {"spec": _id(item, "spec", True)}
+        for key in ("group", "label"):
+            value = _text(item, key)
+            if value:
+                entry[key] = value
+        after = item.get("after")
+        if after is not None:
+            if isinstance(after, str) and after.lstrip().startswith("["):
+                try:   # the list sent serialized: never split into bracketed labels
+                    after = json.loads(after)
+                except ValueError:
+                    raise ToolArgs("a member's `after` is not a valid JSON list") from None
+            elif isinstance(after, str):
+                after = [a for a in after.split(",") if a.strip()]
+            if not isinstance(after, list):
+                raise ToolArgs("a member's `after` is a list of labels or member spec ids")
+            entry["after"] = [_text({"after": a}, "after", True) for a in after]
+        out.append(entry)
+    return out
+
+
+def _w_link_add_stdin(args: dict) -> str | None:
+    members = _members(args)
+    return json.dumps(members) if members is not None else None
 
 
 def _w_link_add(args: dict) -> list[str]:
+    if _members(args) is not None:
+        return ["link", "add", _id(args, "epic", True), "--batch"]
     argv = ["link", "add", _id(args, "epic", True), _id(args, "spec", True)]
     for key in ("after", "group", "label"):
         value = _text(args, key)
@@ -501,7 +651,8 @@ def _preflight_record(args: dict, root: str) -> dict | None:
     if payload is None or code > 1:
         return payload or {"ok": False, "code": "mcp-core-failure", "message": stderr}
     ready = payload.get("ready") or {}
-    if payload.get("phase") == "plans" and not ready.get("ok"):
+    # A declared epic has no ready gate: the core's own refusal says why it takes no approval.
+    if payload.get("phase") == "plans" and ready.get("applies", True) and not ready.get("ok"):
         return {"ok": False, "code": "mcp-not-ready",
                 "message": "the ready gate is not met; fill the missing sections first",
                 "missing": ready.get("missing"), "malformed": ready.get("malformed")}
@@ -512,11 +663,13 @@ def _preflight_record(args: dict, root: str) -> dict | None:
 WRITES: dict[str, tuple] = {
     "specs_create": (
         "Capture a new spec into plans/ (`name`, optional `title`, `subject`, `type`, `tags`, "
-        "`complexity`, `verification`, `team`, `area`); `sections` writes the first bodies in the same capture "
+        "`complexity`, `verification`, `level`, `team`, `area`); `sections` writes the first bodies in the same capture "
         "(`## Problem` among them), refused whole on a repeated or non-canonical heading.",
         _schema({"name": {"type": "string"}, "title": {"type": "string"},
                  "subject": {"type": "string"},
                  "type": {"type": "string"}, "tags": {"type": "string"},
+                 "level": {"type": "string", "enum": ["epic"],
+                           "description": "declare the new spec an epic"},
                  "team": {"type": "string", "description": "a team id of `specs.teams`"},
                  "area": {"type": "string", "description": "an area id of `specs.areas`"},
                  "complexity": {"type": "string", "enum": ["low", "medium", "high", "xhigh"]},
@@ -533,7 +686,7 @@ WRITES: dict[str, tuple] = {
                  "scope": {"type": "string", "enum": list(SCOPES)}, "sections": SECTIONS},
                 ["spec"]), _w_section, _w_section_stdin, None, None),
     "specs_record": (
-        "Merge fields into ONE record. `approved` takes no fields and only stamps a spec that met "
+        "Merge fields into ONE record. `approved` only stamps a spec that met "
         "the ready gate: with `by` human (the default) it asks the human first and writes date "
         "and by=human after the confirmation; `by` human-in-context (the human already said go "
         "in this conversation, never inferred) and `by` session or orchestrator-forced (no human) "
@@ -543,21 +696,23 @@ WRITES: dict[str, tuple] = {
         _schema({"spec": SPEC, "name": {"type": "string",
                                          "enum": list(FREE_RECORDS + GATED_RECORDS)},
                  "fields": {"type": "object"},
-                 "by": {"type": "string", "enum": list(APPROVED_BY),
-                        "description": "approved only: who decided (default human)"},
+                 "by": {"type": "string",
+                        "description": f"`approved`: {', '.join(APPROVED_BY)} (default human); "
+                                       "else `fields.by`"},
                  "supersede": {"type": "string",
                                "description": "branch only: why the branch was rebuilt"},
                  **OVERRIDE},
                 ["spec", "name"]),
         _w_record, None, _gate_record, _preflight_record),
     "specs_task": (
-        "Check, uncheck, block or descope ONE task (`action`, `task`); block and descope need a "
-        "`reason`; check takes optional `subject` and `commit`; descope takes optional `replaced_by`, the task that "
+        "Check, uncheck, block or descope ONE task (`action`, `task`), or `add-files` (`files`) "
+        "to an open one; block, descope and add-files need a `reason`; check takes optional `subject` and `commit`; descope takes optional `replaced_by`, the task that "
         "delivers the work instead.",
         _schema({"spec": SPEC, "action": {"type": "string", "enum": list(TASK_ACTIONS)},
                  "task": {"type": "string"}, "reason": {"type": "string"},
                  "subject": {"type": "string"}, "commit": {"type": "string"},
-                 "replaced_by": {"type": "string"}},
+                 "replaced_by": {"type": "string"},
+                 "files": {"type": "array", "items": {"type": "string"}}},
                 ["spec", "action", "task"]), _w_task, None, None, None),
     "specs_epic_add": (
         "Historical alias of `specs_link_add`: list a spec as a member of another.",
@@ -566,10 +721,13 @@ WRITES: dict[str, tuple] = {
                  "move": {"type": "boolean"}}, ["epic", "spec"]), _w_epic_add, None, None, None),
     "specs_link_add": (
         "List a spec as a member of a composite (`epic`): the composite's `## Tasks` gains a spec "
-        "item; the member may belong to several composites.",
+        "item; the member may belong to several composites. `members` lists several in ONE "
+        "atomic write, in order (`after` may name a label or a member spec of the list), "
+        "refused whole on any error; the payload returns each label.",
         _schema({"epic": SPEC, "spec": SPEC, "after": {"type": "string"},
-                 "group": {"type": "string"}, "label": {"type": "string"}},
-                ["epic", "spec"]), _w_link_add, None, None, None),
+                 "group": {"type": "string"}, "label": {"type": "string"},
+                 "members": MEMBERS},
+                ["epic"]), _w_link_add, _w_link_add_stdin, None, None),
     "specs_link_remove": (
         "Take a spec out of a composite; refuses while another item waits `after` it.",
         _schema({"epic": SPEC, "spec": SPEC}, ["epic", "spec"]),
@@ -608,6 +766,9 @@ COVERS: dict[str, tuple[str, ...]] = {
     "specs_link_add": ("link", "add"), "specs_link_remove": ("link", "remove"),
     "specs_discover": ("discover",), "specs_promote": ("promote",), "specs_push": ("push",),
 }
+# Where two tools serve one verb path, the CLI option that sends a call to this one: its builder
+# always passes it, and the other never does.
+SELECTS = {"specs_epic_progress": "epic", "specs_section_write": "write"}
 
 
 REPAIR = ("reload the MCP server (a deploy made after it started leaves its loaded modules older "
@@ -630,7 +791,7 @@ _HEALTH: list[dict] | None = None
 
 
 def probe(stderr=None) -> list[dict]:
-    """Import what the specs tools reach — the specs CLI and each `COVERS` verb's module — and
+    """Import what the specs tools reach — the specs CLI and every verb's module — and
     keep the failures, one `{module, error, repair}` each; every failure goes to `stderr` when
     given. Resolving the verbs pins their modules in this process."""
     global _HEALTH
@@ -640,7 +801,10 @@ def probe(stderr=None) -> list[dict]:
     except Exception as exc:  # named, never swallowed
         failures.append(("quenching.specs.commands.cli", exc))
     else:
-        for verb in dict.fromkeys(path[0] for path in COVERS.values()):
+        # Every verb the CLI mounts, not only the `COVERS` ones: a verb reached only through the
+        # catalog (`reconcile`) would otherwise import on its first call, after a deploy may have
+        # rewritten the disk under modules this process loaded earlier (a mixed runtime).
+        for verb in dict.fromkeys([*(path[0] for path in COVERS.values()), *cli.DISPATCH]):
             try:
                 cli.DISPATCH[verb]
             except Exception as exc:  # one broken verb never hides another
@@ -968,11 +1132,30 @@ def _reject_unknown(schema: dict, args: dict) -> None:
             "source declares it, the loaded server is older: reload the MCP server")
 
 
+# The specs tools' synonyms, as `catalog.SYNONYMS` for the catalog's rows.
+SYNONYMS = {"specs_task": {"sha": "commit"}, "specs_epic_progress": {"spec": "epic"},
+            "specs_section": dict.fromkeys(("name", "section", "sections"), "headings")}
+# The arguments that ask for sections, under the canonical name or a synonym.
+SECTION_NAMES = (*SYNONYMS["specs_section"], "headings", "heading")
+# Read verbs the published list does not carry: each runs `section` when one is asked, else the
+# read named here (None: the call has no single meaning).
+READ_VERBS = {"specs_read": "specs_show", "specs_section_read": None, "specs_get": None}
+
+
+def _canonical(name: str, args: dict) -> dict:
+    """`args` with this tool's synonyms renamed to its own argument names."""
+    if name not in SYNONYMS or not isinstance(args, dict):
+        return args
+    from quenching.mcp import catalog   # lazy: the catalog imports this module
+    return catalog.canonical(SYNONYMS[name], args)
+
+
 def call_write(name: str, args: dict, root: str, session: Session) -> tuple[dict, bool]:
     _, schema, build, stdin, gate, pre = WRITES[name]
     try:
+        args = _canonical(name, args)
         _reject_unknown(schema, args)
-        root = server.call_root(args, root)
+        root = server.call_root(args, root, repository=True)
         argv = build(args)
         body = stdin(args) if stdin else None
         question = gate(args) if gate else None
@@ -986,7 +1169,7 @@ def call_write(name: str, args: dict, root: str, session: Session) -> tuple[dict
         if answer is None:
             return _refusal("mcp-confirmation-unavailable",
                             "this move needs the human's confirmation and the client cannot ask "
-                            "(no `elicitation` capability); do it through the CLI or the portal")
+                            "(no `elicitation` capability); a person does it, by CLI or portal")
         if not answer:
             return _refusal("mcp-confirmation-refused", "the human did not confirm; nothing changed")
     code, payload, stderr = run_core(argv, root, body)
@@ -996,13 +1179,75 @@ def call_write(name: str, args: dict, root: str, session: Session) -> tuple[dict
     return _guard(payload), code > 1 or payload.get("ok") is False
 
 
+def _read_call(verb: str, args: dict) -> str:
+    """The canonical `specs_read` call, ready to send."""
+    given = "".join(f", {key}={json.dumps(args[key], ensure_ascii=False)}"
+                    for key in ("spec", "headings", "moment", "scope", "tasks", "full", "root")
+                    if args.get(key) is not None)
+    return f'specs_read(verb="{verb}"{given})'
+
+
+def _reading(name: str, args: dict) -> tuple[str, dict, str | None]:
+    """`(tool, arguments, canonical call)` of a read: a call with one meaning is rewritten to the
+    read that answers it (the third item names it), before that read's own validation; one that
+    contradicts itself is refused with the call ready. Every other call passes as it came."""
+    if name not in ("specs_show", "specs_section", *READ_VERBS):
+        return name, args, None
+    if not isinstance(args, dict):
+        return READ_VERBS.get(name) or name, args, None
+    given = [key for key in args if key in SECTION_NAMES and args[key] is not None]
+    moment = args.get("moment")
+    if name == "specs_section":
+        if not set(given) & set(SYNONYMS[name]):
+            return name, args, None
+    elif not given and moment is None:
+        if name == "specs_show":
+            return name, args, None
+        if READ_VERBS[name] is None:
+            raise ToolArgs(f"`{name[len('specs_'):]}` names no section; for the spec's map call "
+                           f"{_read_call('show', {'spec': args.get('spec')})}")
+        return READ_VERBS[name], args, _read_call("show", args)
+    rest = {key: value for key, value in args.items()
+            if key not in (*SECTION_NAMES, "tasks", "full")}
+    asked = [(_headings({"headings": args[key]}) or "").split(",") for key in given]
+    if asked:
+        rest["headings"] = list(dict.fromkeys(h for headings in asked for h in headings))
+    ready = {key: value for key, value in rest.items() if not (asked and key == "moment")}
+    ready = _read_call("section", ready)
+    if any(headings != asked[0] for headings in asked):
+        raise ToolArgs(f"`{'`, `'.join(given)}` differ: give `headings`, as in {ready}")
+    if asked and moment is not None:
+        raise ToolArgs(f"give the headings or `moment`, not both: {ready}")
+    if args.get("tasks") or args.get("full") not in (None, False):
+        raise ToolArgs(f"`tasks` and `full` belong to `show`; for the section call {ready}")
+    return "specs_section", rest, ready
+
+
 def call_tool(name: str, args: dict, root: str,
               session: Session | None = None) -> tuple[dict, bool]:
     """`(payload, is_error)` for one tool call. Raises KeyError for an unknown tool."""
+    held = server.CALLER_ROOT.set(args.get("root") if isinstance(args, dict) else None)
+    try:
+        return _call_tool(name, args, root, session)
+    finally:
+        server.CALLER_ROOT.reset(held)
+
+
+def _call_tool(name: str, args: dict, root: str, session: Session | None) -> tuple[dict, bool]:
     if name in WRITES:
         return call_write(name, args, root, session or Session())
+    try:
+        name, args, call = _reading(name, args)
+    except ToolArgs as exc:
+        return {"ok": False, "code": "mcp-bad-arguments", "message": str(exc)}, True
+    payload, failed = _call_read(name, args, root)
+    return ({**payload, "canonicalCall": call} if call else payload), failed
+
+
+def _call_read(name: str, args: dict, root: str) -> tuple[dict, bool]:
     _, schema, build, page_key = TOOLS[name]
     try:
+        args = _canonical(name, args)
         _reject_unknown(schema, args)
         root = server.call_root(args, root)
         argv = build(args)
@@ -1019,6 +1264,10 @@ def call_tool(name: str, args: dict, root: str,
             payload = _paged(payload, page_key, args)
         except ToolArgs as exc:
             return {"ok": False, "code": "mcp-bad-arguments", "message": str(exc)}, True
+    if name == "specs_section":
+        payload = shorten.one_section(payload)
+    elif name == "specs_show":
+        payload = shorten.document(payload, args.get("root"))
     return _guard(payload), code > 1
 
 
@@ -1041,7 +1290,7 @@ class _Surface:
 
     @staticmethod
     def has_tool(name: str) -> bool:
-        return name in TOOLS or name in WRITES
+        return name in TOOLS or name in WRITES or name in READ_VERBS
 
     @staticmethod
     def list_tools() -> list[dict]:

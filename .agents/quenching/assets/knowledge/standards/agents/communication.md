@@ -2,7 +2,7 @@
 type: standard
 title: Agent communication
 description: The two languages a repo declares for what its agents write — the conversation tag on the root harness line, and an artifact language declared by a standard or the artifactLanguage config key — and the conduct contract that holds whether or not either is declared
-resource: /docs/**, /.specs/**
+resource: /docs/**
 tags: [agents, language, communication, harness]
 generated: { by: quenching/6.13.0, at: 2026-07-30T00:00:00Z }
 audience: both
@@ -23,14 +23,14 @@ One is a variable, the other a constant — see [Why conduct is not declared](#w
 ### Declaring it
 
 A repo declares its **conversation** language as **one BCP-47 tag**, on a single line of its **root** harness file
-(`AGENTS.md`; `AGENTS.md` is legacy):
+(`AGENTS.md`; `CLAUDE.md` is legacy):
 
 ```
 Language: pt-BR — the contract is /docs/standards/agents/communication.md
 ```
 
 That line carries **a value and a citation, and nothing else**. It never paraphrases the rule below:
-a harness file that restates a standard is precisely the drift `/quenching-components harness-align` exists to remove,
+a harness file that restates a standard is precisely the drift `/quenching-align components` exists to remove,
 while a value plus a pointer is not a restatement. It carries **one** value — a second configuration
 key on that line is a defect, not a feature.
 
@@ -66,8 +66,7 @@ Two exclusions, and only two:
 
 1. **The canonical structure.** Folder names, file slugs, frontmatter keys, enum values, the `type`
    vocabulary and the parsed `##` headings stay canonical English, so they stay greppable across
-   repos. That rule is not this doc's — it belongs to
-   [../naming/command-surface.md](../naming/command-surface.md), and this doc only names it as its
+   repos. That rule is not this doc's — it belongs to the plugin, and this doc only names it as its
    own boundary.
 2. **This plugin's own command surface.** Every body under `quenching/skills/**` is
    English whatever a target repo declares. **Their output is not.** A question a command asks and a
@@ -81,7 +80,7 @@ declares it in one of two places:
 
 - a **standard** under its own `/docs/standards/` that names the language its artifacts use; or
 - the **`artifactLanguage`** key (one BCP-47 tag) in its quenching configuration —
-  `.agents/quenching.json` (or the legacy `.agents/quenching.json`) or, when specs-axis
+  `.agents/quenching.json` (or the legacy `.claude/quenching.json`) or, when specs-axis
   configuration lives on the `quenching` branch, the `quenching.json` at that branch's root.
 
 Either one is enough. If both exist and disagree, the standard is the written contract and the key
@@ -106,7 +105,7 @@ than where it sits, must be.
 The second half is a **constant**: identical in every repo, not configurable, and never written on
 the harness line. It is *stated* here, not declared anywhere.
 
-Three obligations hold in **every** task, whether or not a command is driving and whatever the
+Five obligations hold in **every** task, whether or not a command is driving and whatever the
 declared language:
 
 - **Report what actually happened.** A check that failed is reported failing, with its output. A
@@ -119,6 +118,19 @@ declared language:
 - **Ask rather than guess — but only what the answer changes.** A question is owed when different
   readings of the request lead to materially different work. Routine judgment calls are made, not
   escalated.
+- **Tell conversation from a request before acting.** An opinion, a vent or a remark such as "we
+  need to improve this" is conversation even when it contains an action verb: answer it, and do
+  not start the work. A question is a doubt: answer it and stop, even when it also carries a
+  request. A criticism or an irritation from the owner is conversation too: check the fact,
+  answer briefly and stop. When you are not confident which one a message is, ask for your
+  understanding in one sentence before acting; a request identified with confidence is executed
+  without asking for an ok.
+- **Leave each pending item ready to continue.** When a turn or a report leaves the human
+  something to decide or do, each item says what you recommend and why, and the shortest way to go
+  on: the reply to give (`D1 A`), the command to run or the text to send; what only a third party
+  settles says who, what to ask and what waits until then. An item that only informs stays in the
+  report, one with a single way forward gets no invented options, and the block stays shorter than
+  the report it closes.
 
 ### This half cites; it never restates
 
@@ -129,7 +141,7 @@ drawn explicitly:
 | Ground | Owner | This doc |
 | --- | --- | --- |
 | What one command promises, refuses and routes elsewhere | that command's own body and `description` | never restates it |
-| The mechanics of actually asking — how a question is posed, accumulated and applied | the spec tooling that drives the asking — in a quenching-managed repo, its `specs-develop/questions.md` §The four shared mechanics | cites it |
+| The mechanics of actually asking — how a question is posed, accumulated and applied | the spec tooling that drives the asking — in a quenching-managed repo, its `specs-develop/questions.md` §The four shared mechanics, and the shape of a pending block, its §The residual sheet | cites it |
 | How commands, hooks and agent definitions are classified, authored, budgeted and swept | the repo's `/docs/standards/automation/` subject | cites it |
 
 What is left — and what this doc owns — is only what holds in **every** task, command or not. That
@@ -142,9 +154,10 @@ The test is which of the two facts actually varies.
 
 **Conversation language varies between repos.** That is why it needs one place per repo to be said, on the harness line. The artifact language is a second declaration, but a cold one: read when an artifact is written, from a standard or a config key, never on the harness line.
 
-**Conduct does not.** "Report what happened", "confirm before the irreversible" and "ask when the
-answer changes the work" are not local preferences; they are the contract. Declaring what does not
-vary buys nothing and costs an entire configuration surface: the set of valid profiles, its
+**Conduct does not.** "Report what happened", "confirm before the irreversible", "ask when the
+answer changes the work", "tell conversation from a request" and "leave each pending item ready
+to continue" are not local preferences;
+they are the contract. Declaring what does not vary buys nothing and costs an entire configuration surface: the set of valid profiles, its
 evolution, and the end of the *one line, zero tool calls* argument that chose this form in the
 first place.
 

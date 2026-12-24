@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 import heapq
 
+from quenching.specs.schema import is_done
+
 
 def deps_of(fm: dict) -> list[str]:
     """Normalized dependency ids, deduplicated in declaration order."""
@@ -94,14 +96,12 @@ def dep_findings(infos: dict[str, dict]) -> list[dict]:
                     "code": "sp-dep-missing", "severity": "error", "spec": spec,
                     "message": f"spec {spec} depends on {dep}, which is not in the store",
                 })
-            elif infos[dep]["phase"] == "archive":
-                outcome = str(infos[dep]["frontmatter"].get("outcome") or "").strip()
-                if outcome != "done":
-                    findings.append({
-                        "code": "sp-dep-dropped", "severity": "warn", "spec": spec,
-                        "outcome": outcome,
-                        "message": f"spec {spec} depends on {dep}, which was dropped",
-                    })
+            elif infos[dep]["phase"] == "archive" and not is_done(infos[dep]["frontmatter"]):
+                findings.append({
+                    "code": "sp-dep-dropped", "severity": "warn", "spec": spec,
+                    "outcome": str(infos[dep]["frontmatter"].get("outcome") or "").strip(),
+                    "message": f"spec {spec} depends on {dep}, which was dropped",
+                })
     cycle = find_cycle(edges)
     if cycle:
         findings.append({
@@ -122,15 +122,25 @@ def _iso(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def schedule(infos: dict[str, dict], ids: list[str] | None = None) -> dict:
+def schedule(infos: dict[str, dict], ids: list[str] | None = None,
+             steps: dict[str, dict] | None = None, waits: dict[str, list[str]] | None = None) -> dict:
     """Schedule selected specs and their existing dependencies, without inventing dates.
+
+    `steps` are the human steps as documents of the same shape, by node id (`steps.nodes`), and
+    `waits` names the ones each spec waits for: a step is a node with `kind: step` and a spec that
+    waits carries `afterSteps`. With none, nothing of them is in the answer.
 
     By default select open specs with dependencies and their transitive closure. An own
     start wins a date tie; tied dependencies keep their declaration order.
     """
-    deps = {spec: deps_of(info["frontmatter"]) for spec, info in infos.items()}
+    steps, waits = steps or {}, waits or {}
+    declared = {spec: deps_of(info["frontmatter"]) for spec, info in infos.items()}
+    infos = {**infos, **steps}
+    deps = {spec: [*declared.get(spec, []), *(s for s in waits.get(spec, []) if s in steps)]
+            for spec in infos}
     pending = list(ids) if ids is not None else [
-        spec for spec, info in infos.items() if info["phase"] != "archive" and deps[spec]
+        spec for spec, info in infos.items()
+        if info["phase"] != "archive" and (deps[spec] or spec in steps)
     ]
     selected: set[str] = set()
     while pending:
@@ -163,7 +173,7 @@ def schedule(infos: dict[str, dict], ids: list[str] | None = None) -> dict:
         duration = (target - start).days if start and target and target >= start else None
         earliest, driven_by = start, None
         blocked = False
-        archived_done = info["phase"] == "archive" and str(fm.get("outcome") or "").strip() == "done"
+        archived_done = info["phase"] == "archive" and is_done(fm)
         for dep in edges[spec]:
             finish = finishes[dep]
             if finish is None and infos[dep]["phase"] != "archive":
@@ -182,14 +192,16 @@ def schedule(infos: dict[str, dict], ids: list[str] | None = None) -> dict:
                 if earliest is not None and duration is not None else target
         nodes[spec] = {
             "id": spec, "title": fm.get("title") or "", "phase": info["phase"],
-            "start": _iso(start), "target": _iso(target), "end": _iso(end), "dependsOn": deps[spec],
+            "start": _iso(start), "target": _iso(target), "end": _iso(end),
+            "dependsOn": declared.get(spec, []),
             "earliestStart": _iso(earliest), "earliestFinish": _iso(finish),
             "slipDays": max(0, (finish - target).days) if finish and target else 0,
             "critical": False, "drivenBy": driven_by,
+            **({"kind": "step", "step": info["step"]} if spec in steps else {}),
+            **({"afterSteps": waits[spec]} if waits.get(spec) else {}),
         }
         if info["phase"] == "archive":
-            outcome = str(fm.get("outcome") or "").strip()
-            finishes[spec] = (end or target) if outcome == "done" else None
+            finishes[spec] = (end or target) if archived_done else None
         else:
             finishes[spec] = finish
         for successor in successors[spec]:
@@ -199,7 +211,7 @@ def schedule(infos: dict[str, dict], ids: list[str] | None = None) -> dict:
 
     known = [spec for spec in nodes if nodes[spec]["earliestFinish"] is not None
              and not (infos[spec]["phase"] == "archive"
-                      and str(infos[spec]["frontmatter"].get("outcome") or "").strip() != "done")]
+                      and not is_done(infos[spec]["frontmatter"]))]
     critical_path = []
     if known:
         latest = max(nodes[spec]["earliestFinish"] for spec in known)

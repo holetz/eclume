@@ -1,6 +1,7 @@
 """Flow metrics and the probabilistic forecast over the store's own history — throughput, the
 Monte Carlo of "when" and "how many", the forecast against a due date, the service level
-expectation (SLE), the aging of the work in progress and the capacity of an iteration.
+expectation (SLE) and the aging of the work in progress. The capacity of an iteration left with
+the iterations (spec 2613).
 
 No hours anywhere: the unit is the item (a spec) and the day (UTC). A **departure** is a spec
 archived with `outcome: done`, dated by its last `archive` event in the activity feed (spec 755)
@@ -17,8 +18,8 @@ from __future__ import annotations
 import datetime as _dt
 import random
 
-from quenching.specs import iterations as _iterations
 from quenching.specs.iterations import _day
+from quenching.specs.schema import is_done
 
 FLOW = {"minSamples": 10, "historyDays": 90, "cycleStart": "commitment", "slePercentile": 85,
         "trials": 2000}
@@ -29,6 +30,8 @@ MAX_TRIALS = 100000
 # A trial that has not reached its items in ten years is counted as never reaching them.
 HORIZON_DAYS = 3650
 ON_TRACK, AT_RISK = 0.85, 0.5
+# What a forecast by queue position takes for granted; every payload that uses one says it.
+ASSUMPTION = "the scope pulls its open front in `rank` order, one queue"
 _BOUNDS = {"minSamples": (1, None), "historyDays": (1, None), "slePercentile": (1, 99),
            "trials": (1, MAX_TRIALS)}
 
@@ -164,13 +167,14 @@ def in_scope(info: dict, cfg: dict, team: str | None, area: str | None) -> bool:
 def departures(archived: list[dict], evs: dict[str, list[dict]], cfg: dict,
                mode: str) -> tuple[list[dict], dict]:
     """`(rows, counts)`: one row per archived `done` spec with a departure day —
-    `{spec, title, day, via, team, area, classOfService, jobSize, start, startVia, cycleDays}` —
+    `{spec, title, day, via, team, area, classOfService, jobSize, jobSizeVia, start, startVia,
+    cycleDays}` —
     and the counts of what did not enter (`abandoned`, `undated`)."""
     from quenching.specs.service import class_of, job_size
     rows, counts = [], {"abandoned": 0, "undated": 0}
     for info in archived:
         fm = info.get("frontmatter") or {}
-        if str(fm.get("outcome", "")).strip() != "done":
+        if not is_done(fm):
             counts["abandoned"] += 1
             continue
         mine = evs.get(str(info["id"]), [])
@@ -181,9 +185,11 @@ def departures(archived: list[dict], evs: dict[str, list[dict]], cfg: dict,
         start, start_via = cycle_start(info, mine, mode)
         cycle = days_between(start, day) + 1 if start and start <= day else None
         scope = _scope(info, cfg)
+        size = job_size(fm, attention=False)     # one unit for every departure
         rows.append({"spec": info["id"], "title": fm.get("title", ""), "day": day, "via": via,
                      "team": scope["team"], "area": scope["area"],
-                     "classOfService": class_of(fm)[0], "jobSize": job_size(fm)["jobSize"],
+                     "classOfService": class_of(fm, cfg)[0], "jobSize": size["jobSize"],
+                     "jobSizeVia": size["jobSizeVia"],
                      "start": start, "startVia": start_via if cycle else None,
                      "cycleDays": cycle})
     rows.sort(key=lambda r: (r["day"], str(r["spec"])))
@@ -231,18 +237,23 @@ def _insufficient(hist: dict, **extra) -> dict:
 
 
 # -- the Monte Carlo ----------------------------------------------------------- #
-def simulate_when(samples: list[int], n: int, trials: int, rng: random.Random) -> list[list]:
+def simulate_when(samples: list[int], n: int, trials: int, rng: random.Random,
+                  beyond: tuple[int, random.Random] | None = None) -> list[list]:
     """Per trial, the day (1 = tomorrow) each position 1..n is reached, drawing one day of the
-    history per future day; a position not reached within `HORIZON_DAYS` is None."""
+    history per future day; a position not reached within `HORIZON_DAYS` is None.
+
+    `beyond` is `(top, extra)`: the trials go on to position `top` with days drawn from `extra`,
+    so `rng` is consumed exactly as without it and positions 1..n come out the same."""
+    top, extra = max(n, beyond[0]) if beyond else n, beyond[1] if beyond else rng
     out = []
     for _ in range(trials):
         reached, total, d = [], 0, 0
-        while len(reached) < n and d < HORIZON_DAYS:
+        while len(reached) < top and d < HORIZON_DAYS:
             d += 1
-            total += rng.choice(samples)
-            while len(reached) < n and total > len(reached):
+            total += (rng if len(reached) < n else extra).choice(samples)
+            while len(reached) < top and total > len(reached):
                 reached.append(d)
-        out.append(reached + [None] * (n - len(reached)))
+        out.append(reached + [None] * (top - len(reached)))
     return out
 
 
@@ -316,7 +327,7 @@ def due_risk(hist: dict, items: list[dict], day: str, *, seed=None, trials: int)
     """Each item (in pull order) forecast at its position in the queue against its own due:
     `{status, assumption, specs: [{position, id, title, due, dueVia, p50, p85, probabilityByDue,
     risk}]}` — the rows of items with no due are skipped after counting their place."""
-    assumption = "the scope pulls its open front in `rank` order, one queue"
+    assumption = ASSUMPTION
     if hist["status"] != "ok":
         return _insufficient(hist, assumption=assumption, specs=[])
     dated = [(n, it) for n, it in enumerate(items, 1) if it.get("due")]
@@ -335,6 +346,58 @@ def due_risk(hist: dict, items: list[dict], day: str, *, seed=None, trials: int)
             "specs": rows}
 
 
+# -- the what-if ---------------------------------------------------------------- #
+def _side(row: dict, sims: list[list], day: str) -> dict:
+    column = [t[row["position"] - 1] for t in sims]
+    pct = _when_percentiles(column, day)
+    return {"position": row["position"], "items": row["items"], "due": row["due"],
+            "p50": pct["50"]["date"], "p85": pct["85"]["date"],
+            **{k: v for k, v in against_due(column, day, row["due"]).items() if k != "due"}}
+
+
+def _worse(before: dict, after: dict) -> bool:
+    """Whether the milestone lost: less chance of the same question, or a later p85 (none at all
+    being the latest). A side with no chance to compare is judged by its date."""
+    was, now = before.get("probabilityByDue"), after.get("probabilityByDue")
+    if was is not None and now is not None and now != was:
+        return now < was
+    return (after["p85"] or "9999") > (before["p85"] or "9999")
+
+
+def compare_queues(hist: dict, before: list[dict], after: list[dict], day: str, *, base: int,
+                   seed=None, trials: int) -> dict:
+    """Each milestone before and after a scenario, judged at the place of its last spec in the
+    queue, over ONE draw: `before` and `after` are `{id, position, items, due}` rows. Separate
+    draws would differ by chance alone, since what is drawn depends on how far the queue goes.
+    `base` is the last dated place of the queue as it stands, the one `due_risk` draws to, so the
+    places up to it read what `--dues` reads under the same seed.
+
+    `{status, assumption, milestones: [{id, before, after, moved, riskChanged, worse}], worse}`;
+    a side is None where the milestone has nothing to do, `moved` counts places later (positive)
+    or sooner, `delta` is the change of the chance when both sides have one."""
+    if hist["status"] != "ok":
+        return _insufficient(hist, assumption=ASSUMPTION, milestones=[])
+    top = max((r["position"] for r in (*before, *after)), default=0)
+    base = base or max((r["position"] for r in before), default=top)
+    extra = _rng(None if seed is None else f"{seed}/beyond")
+    sims = simulate_when(hist["samples"], base, trials, _rng(seed), (top, extra))
+    was = {r["id"]: _side(r, sims, day) for r in before}
+    now = {r["id"]: _side(r, sims, day) for r in after}
+    rows = []
+    for ident in dict.fromkeys([*was, *now]):
+        a, b = was.get(ident), now.get(ident)
+        row = {"id": ident, "before": a, "after": b, "moved": None, "riskChanged": False,
+               "worse": False}
+        if a and b:
+            row.update(moved=b["position"] - a["position"],
+                       riskChanged=a.get("risk") != b.get("risk"), worse=_worse(a, b))
+            if "probabilityByDue" in a and "probabilityByDue" in b:
+                row["delta"] = round(b["probabilityByDue"] - a["probabilityByDue"], 3)
+        rows.append(row)
+    return {"status": "ok", "assumption": ASSUMPTION, "trials": trials, "seed": seed,
+            "milestones": rows, "worse": [r["id"] for r in rows if r["worse"]]}
+
+
 # -- the SLE and the aging ------------------------------------------------------ #
 def sle(hist: dict, policy: dict) -> dict:
     """The cycle-time percentiles of the window's departures: `{status, cycleStart, count,
@@ -351,7 +414,7 @@ def sle(hist: dict, policy: dict) -> dict:
 
 
 def aging(open_infos: list[dict], evs: dict[str, list[dict]], sle_block: dict, policy: dict,
-          day: str) -> list[dict]:
+          day: str, cfg: dict | None = None) -> list[dict]:
     """Every open spec with a start signal, oldest first: `{id, title, stage, start, startVia,
     ageDays, sleDays, flag, classOfService}` — `flag` is `over-sle` (older than the SLE at
     `slePercentile`), `near-sle` (older than its p50), `ok`, or `insufficient-history`."""
@@ -375,67 +438,115 @@ def aging(open_infos: list[dict], evs: dict[str, list[dict]], sle_block: dict, p
         rows.append({"id": info["id"], "title": fm.get("title", ""), "stage": info.get("stage"),
                      "start": start, "startVia": via, "ageDays": age,
                      "sleDays": sle_block.get("sleDays"), "flag": flag,
-                     "classOfService": class_of(fm)[0]})
+                     "classOfService": class_of(fm, cfg)[0]})
     rows.sort(key=lambda r: (-r["ageDays"], str(r["id"])))
     return rows
 
 
-# -- the capacity of an iteration ------------------------------------------------- #
-def iteration_history(rows: list[dict], iterations: list[dict], team: str | None,
-                      day: str) -> list[dict]:
-    """The past iterations of `team` (None: the shared ones), oldest first, each with the
-    departures inside its window: `{id, start, end, days, done, jobSize}`."""
-    out = []
-    for it in sorted(iterations, key=lambda i: i.get("start") or ""):
-        if it.get("team") != team or _iterations.iteration_state(it, day) != "past":
+# -- the lead time to production ------------------------------------------------- #
+def _stretch(start: str | None, end: str | None) -> int | None:
+    """The days from `start` to `end`, or None when an end is missing or they are reversed."""
+    if not start or not end or start > end:
+        return None
+    return days_between(start, end)
+
+
+def production(archived: list[dict], evs: dict[str, list[dict]], policy: dict, day: str) -> dict:
+    """Where the specs done in the integration branch stand against production, the release
+    branch (spec 2594): the `leadTime` from capture to the `released` record with its three
+    stretches (capture → approval, approval → archive, archive → released), and the `awaiting`
+    list — done, archived after the first `released` stamp known and not stamped — each with the
+    days it has waited for the promote. A done spec archived before that first stamp is only
+    counted (`unreleased`): the promote carried no per-spec record then, and the old backlog never
+    reads as a pile waiting. Below `minSamples` the lead time carries no number."""
+    since = add_days(day, -(policy["historyDays"] - 1))
+    done_rows = []
+    for info in archived:
+        fm = info.get("frontmatter") or {}
+        if not is_done(fm):
             continue
-        inside = [r for r in rows if it["start"] <= r["day"] <= it["end"]]
-        out.append({"id": it["id"], "start": it["start"], "end": it["end"],
-                    "days": days_between(it["start"], it["end"]) + 1, "done": len(inside),
-                    "jobSize": sum(r["jobSize"] for r in inside)})
-    return out
+        mine = evs.get(str(info["id"]), [])
+        departed, _ = departure_of(info, mine)
+        if not departed:
+            continue
+        captured = _day(info.get("date") or fm.get("date"))
+        approved, _ = cycle_start(info, mine, "commitment")
+        done_rows.append({"id": info["id"], "title": fm.get("title", ""), "captured": captured,
+                          "approved": approved, "departed": departed,
+                          "released": _record_day(fm, "released")})
+    released = [r for r in done_rows if r["released"] and since <= r["released"] <= day]
+    first = min((r["released"] for r in done_rows if r["released"]), default=None)
+    waiting = [r for r in done_rows if not r["released"] and first and r["departed"] > first]
+    leads = [v for r in released if (v := _stretch(r["captured"], r["released"])) is not None]
+    block = {"status": "ok", "count": len(leads), "minSamples": policy["minSamples"]} \
+        if len(leads) >= policy["minSamples"] else \
+        {"status": INSUFFICIENT, "samples": len(leads), "minSamples": policy["minSamples"]}
+    if block["status"] == "ok":
+        stretches = {"toApproval": ("captured", "approved"), "build": ("approved", "departed"),
+                     "promoteWait": ("departed", "released")}
+        block["percentiles"] = {str(p): percentile(leads, p) for p in PERCENTILES}
+        block["segments"] = {}
+        for name, (a, b) in stretches.items():
+            vals = [v for r in released if (v := _stretch(r[a], r[b])) is not None]
+            block["segments"][name] = {"count": len(vals),
+                                       "percentiles": {str(p): percentile(vals, p)
+                                                       for p in PERCENTILES} if vals else None}
+    specs = sorted(({"id": r["id"], "title": r["title"], "departed": r["departed"],
+                     "waitDays": days_between(r["departed"], day)} for r in waiting),
+                   key=lambda r: (-r["waitDays"], str(r["id"])))
+    return {"leadTime": block, "firstReleased": first,
+            "unreleased": sum(1 for r in done_rows if not r["released"]) - len(waiting),
+            "awaiting": {"count": len(specs), "maxWaitDays": specs[0]["waitDays"] if specs else 0,
+                         "specs": specs}}
 
 
-def verdict_of(probability: float) -> str:
-    return "fits" if probability >= ON_TRACK else "tight" if probability >= AT_RISK else "over"
+# -- the age on the integration branch and the release cadence (spec 2700) ---------- #
+def _over_age(waiting: list[dict], infos: list[dict], max_age: int, day: str) -> dict:
+    """The `awaiting` rows older than `max_age` days, less the ones decided `revert` and the ones
+    a `defer` still covers (through its `until`, that day included); each carries its decision."""
+    decisions = {str(i["id"]): (i.get("frontmatter") or {}).get("integrationDecision")
+                 for i in infos}
+    rows = []
+    for row in waiting:
+        if row["waitDays"] <= max_age:
+            continue
+        rec = decisions.get(str(row["id"]))
+        rec = rec if isinstance(rec, dict) else {}
+        decision, until = rec.get("decision"), _day(rec.get("until"))
+        if decision == "revert" or (decision == "defer" and until and until >= day):
+            continue
+        rows.append({**row, "decision": decision, "decided": _day(rec.get("date"))})
+    return {"maxAgeDays": max_age, "count": len(rows), "specs": rows}
 
 
-def capacity(it: dict, team: str | None, planned: list[dict], hist: dict, past: list[dict],
-             day: str, *, seed=None, trials: int) -> dict:
-    """The load check of one iteration: what is planned (count and relative `jobSize`), what
-    the team delivered per past iteration, and the probability the open part fits the days
-    left (all of them for a future iteration). `planned` rows carry `{id, title, open,
-    jobSize, jobSizeVia}`."""
-    state = _iterations.iteration_state(it, day)
-    open_rows = [p for p in planned if p["open"]]
-    load = {"count": len(planned), "open": len(open_rows), "done": len(planned) - len(open_rows),
-            "jobSize": sum(p["jobSize"] for p in planned),
-            "openJobSize": sum(p["jobSize"] for p in open_rows)}
-    per_iteration = {"count": len(past)}
-    if past:
-        per_iteration["done"] = {str(p): percentile([h["done"] for h in past], p)
-                                 for p in PERCENTILES}
-        per_iteration["jobSize"] = {str(p): percentile([h["jobSize"] for h in past], p)
-                                    for p in PERCENTILES}
-    out = {"iteration": it["id"], "name": it.get("name"), "team": team, "start": it["start"],
-           "end": it["end"], "state": state, "load": load, "planned": planned,
-           "history": past, "perIteration": per_iteration}
-    if state == "past":
-        return {**out, "verdict": "past"}
-    first = it["start"] if state == "future" else day
-    days = days_between(first, it["end"]) + (1 if state == "future" else 0)
-    if hist["status"] != "ok":
-        return {**out, "days": days, "verdict": INSUFFICIENT,
-                "forecast": _insufficient(hist)}
-    counts = simulate_howmany(hist["samples"], days, trials, _rng(seed))
-    fits = round(sum(1 for c in counts if c >= load["open"]) / trials, 3)
-    out.update(days=days, verdict=verdict_of(fits), probabilityFits=fits,
-               forecast={"status": "ok", "days": days, "trials": trials, "seed": seed,
-                         "percentiles": {str(p): percentile(counts, 100 - p)
-                                         for p in PERCENTILES}})
-    if len(past) >= 3:
-        typical = per_iteration["jobSize"]["50"]
-        out["sizeVerdict"] = "fits" if load["openJobSize"] <= typical else "over"
+def _release_dates(cadence: dict, infos: list[dict], day: str) -> dict:
+    """`{nextRelease, releaseDue}` of the dates `anchor + k·days`: the first one from `day` on,
+    and whether the last one up to `day` is later than the newest `released` of the store."""
+    past = days_between(cadence["anchor"], day)
+    if past < 0:
+        return {"nextRelease": cadence["anchor"], "releaseDue": False}
+    last = add_days(day, -(past % cadence["days"]))
+    newest = max((d for i in infos if (d := _record_day(i.get("frontmatter") or {}, "released"))),
+                 default=None)
+    return {"nextRelease": last if last == day else add_days(last, cadence["days"]),
+            "releaseDue": newest is None or last > newest}
+
+
+def integration_alert(calendar: dict, archived: list[dict], store: dict, policy: dict,
+                      day: str) -> dict:
+    """What `specs.release` adds to `production`: `overAge` over the `archived` in scope when
+    `maxAgeDays` is declared, `nextRelease` and `releaseDue` over the whole store when `cadence`
+    is. Empty when neither is, so nothing changes for a target that declares none. The first
+    `released` that starts the count is the store's, never the scope's: a team or a person with
+    nothing released yet still has specs waiting."""
+    out: dict = {}
+    if calendar["maxAgeDays"] is not None:
+        scope = {str(i["id"]) for i in archived}
+        block = production(store["archived"], store["events"], policy, day)
+        waiting = [r for r in block["awaiting"]["specs"] if str(r["id"]) in scope]
+        out["overAge"] = _over_age(waiting, archived, calendar["maxAgeDays"], day)
+    if calendar["cadence"] is not None:
+        out.update(_release_dates(calendar["cadence"], store["archived"], day))
     return out
 
 

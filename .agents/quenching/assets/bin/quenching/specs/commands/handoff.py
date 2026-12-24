@@ -1,9 +1,7 @@
-"""`cq specs handoff`: the one handoff, with two doors.
+"""`cq specs handoff`: the one handoff.
 
-A session's handoff is written by whoever can afford it: `/quenching-specs handoff` when the chat's
-prompt cache is warm (the main model writes the judgement), and the `quenching-cache` plugin's
-`/quenching-cache handoff` when it has expired (Haiku writes it, and the expired chat is never
-resent). Both doors go through this verb, so both handoffs read the same and land in the same place.
+A session's handoff is written by `/quenching-specs handoff` (the main model writes the judgement)
+and goes through this verb, so every handoff reads the same and lands in the same place.
 
 `facts` is the half no model should write: the files the session edited, the commits it made, the
 user's last real message, the branch and the spec that owns it — read from the session's own
@@ -15,7 +13,7 @@ git specs store keeps it in the work area's `handoffs/` (`shared.workArea`; the 
 `.quenching/handoff/` when undeclared) and says so: the fallback is stated, never
 silent, and any other refusal stays the failure it is.
 
-The section list the two doors write is `quenching/skills/quenching-specs/references/handoff/template.md`.
+The section list a handoff carries is `quenching/skills/quenching-specs/references/handoff/template.md`.
 """
 from __future__ import annotations
 
@@ -26,10 +24,12 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
+from quenching.common.config import GitFlowRefusal
+from quenching.common.git import _git_run, status_lines
 from quenching.common.io import write_text
+from quenching.common.leak import normalize_paths, take_masked
 from quenching.specs.backends import open_backend
 from quenching.specs.backends.base import BackendRefusal
-from quenching.specs.commands.find import find_match
 from quenching.specs.commands.output import Emitter, display_locator
 
 CQ = ".agents/quenching/bin/cq"
@@ -94,9 +94,9 @@ def inflight(root: str) -> dict:
     """The git state a transcript cannot prove: dirt, unsent commits, stashes, other worktrees.
 
     A failed read leaves that field at its empty value; it never fails `facts`."""
-    status = _git(root, "status", "--porcelain=v1", "-b") or []
-    head = status[0] if status and status[0].startswith("## ") else ""
-    dirty = [line for line in status if not line.startswith("## ")]
+    code, out, _err = _git_run(root, "status", "--porcelain=v1", "-b", "-z", raw=True)
+    head, _, entries = out.partition("\0") if code == 0 else ("", "", "")
+    dirty = status_lines(entries)
     upstream, ahead = None, 0
     if "..." in head:
         upstream = head[3:].split("...", 1)[1].split(" [", 1)[0]
@@ -107,21 +107,27 @@ def inflight(root: str) -> dict:
         ahead = int(count[0]) if count and count[0].isdigit() else 0
     stashes = len(_git(root, "stash", "list") or [])
     here = str(Path(root).resolve())
-    trees = [line[9:] for line in _git(root, "worktree", "list", "--porcelain") or []
-             if line.startswith("worktree ")]
+    from quenching.common.worktree_list import worktree_list   # deferred: every `cq specs` loads this
+    try:
+        trees = [tree["path"] for tree in worktree_list(root)]
+    except GitFlowRefusal:
+        trees = []
     others = [t for t in trees if str(Path(t).resolve()) != here]
     return {"dirty": dirty, "upstream": upstream, "ahead": ahead, "stashes": stashes,
             "worktrees": others}
 
 
-def _spec_for(backend, branch: str | None) -> int | str | None:
+def _spec_for(backend, branch: str | None) -> tuple[int | str | None, str | None]:
+    """`(spec id, why)`: the spec that owns `branch`, and the refusal when the store could not be
+    read to find it."""
     if backend is None or not branch:
-        return None
+        return None, None
     try:
-        hit = find_match(backend, branch=branch, commit_subject=None, pr=None)
-    except BackendRefusal:
-        return None
-    return hit["info"]["id"] if hit else None
+        from quenching.specs.commands.find import find_match   # lazy: every `specs` call imports this module
+        hit = find_match(backend, branch=branch)
+    except BackendRefusal as refusal:
+        return None, f"the spec of branch '{branch}' could not be read: {refusal.err.get('message')}"
+    return (hit["info"]["id"] if hit else None), None
 
 
 def _texts(content) -> list[str]:
@@ -232,20 +238,22 @@ def _facts(args, root: str, out: Emitter) -> int:
         path = label
     else:
         sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
-        path, how = resolve_transcript(args.transcript or sid, Path(root))
+        path, how = resolve_transcript(args.transcript or sid, Path(root).resolve())
         if path is None:
             return out.emit_err(args.json, {"code": "sp-handoff-no-transcript", "exit": 2,
                                             "message": f"no transcript to read facts from: {how}"})
         facts = transcript_facts(path, root)
     backend, _err = open_backend(root)
     branch = _branch(root)
-    spec = _spec_for(backend, branch)
+    spec, spec_unread = _spec_for(backend, branch)
     obj = {"ok": True, "transcript": str(path), "resolvedBy": how, "branch": branch, "spec": spec,
+           **({"specUnread": spec_unread} if spec_unread else {}),
            **facts, "inFlight": (live := inflight(root))}
     state = [f"in flight: {len(live['dirty'])} uncommitted, {live['ahead']} unsent "
              f"({live['upstream'] or 'no upstream'}), {live['stashes']} stash, "
              f"{len(live['worktrees'])} other worktrees"]
-    human = "\n".join([f"branch: {branch or '-'}", f"spec: {spec if spec is not None else '-'}", *state,
+    human = "\n".join([f"branch: {branch or '-'}", f"spec: {spec if spec is not None else '-'}",
+                       *([f"warning: {spec_unread}"] if spec_unread else []), *state,
                        "files modified:", *[f"  {f}" for f in facts["filesModified"] or ["none"]],
                        "commits:", *[f"  {c}" for c in facts["commits"] or ["none"]],
                        f"last user message: {(facts['lastUserMessage'] or '-')[:200]}"])
@@ -313,25 +321,28 @@ def _write(args, root: str, out: Emitter) -> int:
     if err:
         return out.emit_err(args.json, err)
     raw_spec = (args.spec or "").strip()
-    spec = (int(raw_spec) if raw_spec.isdigit() else raw_spec) if raw_spec \
+    spec, spec_unread = (int(raw_spec) if raw_spec.isdigit() else raw_spec, None) if raw_spec \
         else _spec_for(backend, _branch(root))
-    local, sent, reason = backend is None, False, None
+    local, sent, reason, message = backend is None, False, None, None
     locator = None
     if backend is not None:
         try:
             name = _unique(backend, spec, name)
             located = backend.write_artifact(spec, name, text)
-            if backend.read_artifact(spec, name) != text:
+            # the store guard rewrote the paths it knows, so the readback is judged against that text
+            stored = normalize_paths(text, getattr(backend, "repo_root", None) or root)
+            if backend.read_artifact(spec, name) != stored:
                 return out.emit_err(args.json, {"code": "sp-handoff-readback", "exit": 1,
                                                 "message": f"{name} read back differs from what was written"})
             locator = display_locator(located, root)
         except BackendRefusal as refusal:
             if refusal.err.get("code") not in FALLBACK_CODES:
                 raise
-            local, reason = True, refusal.err.get("code")
+            local, reason, message = True, refusal.err.get("code"), refusal.err.get("message")
     else:
         reason = "sp-artifact-no-store"
     if local:
+        take_masked()     # the work area takes the text as it is, whatever the store would mask
         locator = _write_local(root, name, text)
         command = None
     else:
@@ -343,9 +354,14 @@ def _write(args, root: str, out: Emitter) -> int:
                 sent = True
             except BackendRefusal as refusal:
                 reason = refusal.err.get("code")
+                message = f"{refusal.err.get('message')} — send it with `{CQ} specs push`"
     shown = direction(lang, locator, command, spec, sent, local)
+    said = [s for s in (message, spec_unread) if s]
+    if said:
+        shown["block"] = "\n\n".join([shown["block"], *said])
     obj = {"ok": True, "spec": spec, "name": name, "locator": locator, "read": command,
-           "sent": sent, "local": local, "reason": reason, **shown}
+           "sent": sent, "local": local, "reason": reason, "message": message, **shown,
+           **({"specUnread": spec_unread} if spec_unread else {})}
     out.emit(args.json, obj, shown["block"])
     return 0
 
@@ -361,7 +377,7 @@ def cmd_handoff(args, root: str, out: Emitter) -> int:
 
 
 def add_parser(sub, add_json) -> None:
-    sp = add_json(sub.add_parser("handoff", help="the session handoff both doors write: the facts "
+    sp = add_json(sub.add_parser("handoff", help="the session handoff: the facts "
                                                  "a transcript proves, and the stored, directed write"))
     hsub = sp.add_subparsers(dest="handoff_cmd", metavar="VERB")
     fp = add_json(hsub.add_parser("facts", help="edited files, commits, the last user message, the "

@@ -19,6 +19,8 @@ c. **Write only the `/docs/` this task names.** Run it from [step-5c-docs-this-t
 
 d–e. **On the first pass, load the rules the chain runs under, self-review the diff, then verify, stage, commit and tick the spec task as ONE chained operation.** Run it from [step-5de-verify-commit.md](.agents/skills/quenching-specs/references/specs-execute/step-5de-verify-commit.md) — read that file whole when this sub-step runs, and not before.
 
+   A regression test's RED proof is loaded by 5i.
+
 f. **Read the chain's tail, and act on which link broke** — per execution.md §The commit, already
    loaded in 5d: `verify:` or staging failed → nothing ticked, nothing committed; fix and retry, or block it
    when attempts stop converging. The commit failed → report with the task still unchecked. The
@@ -36,6 +38,11 @@ h. **At a section boundary, keep the task commits and continue.** The branch is 
    §The section boundary.
 
 i. **A red that is not this spec's has its own route, never a dismissal.** Run it from [step-5i-preexisting-red.md](.agents/skills/quenching-specs/references/specs-execute/step-5i-preexisting-red.md) — read that file whole when this sub-step runs, and not before.
+
+**A write's `noteHint`: make its call**, unless the PO can't act on it or
+`specs_read(verb="notes", spec=<id>)` says it.
+Else: `components_read(verb="read", path=".agents/quenching/references/specs-develop/notes.md", sections=["§Writing a note"])`.
+Then `specs_external(verb="push")`.
 
 **Pause if:** a task is unclear; implementation reveals a design problem (→ `/quenching-specs develop`); a
 task contradicts a `/docs/standards/` contract (surface it and let the human pick — revise the

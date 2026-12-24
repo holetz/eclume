@@ -10,8 +10,8 @@ Emit §The report mold. The single-spec header line carries the locator, its pha
 post-merge close, `archive` after it) and the outcome; three
 body blocks:
 
-1. **At close** — fixed. Task progress, `reviewed` / `branch` as they now stand, and — for an
-   abandonment — that nothing was adopted and what became of the branch.
+1. **At close** — fixed. Task progress, `reviewed`, `branch`, the OKR contribution or why none by
+   `when` (if `status` has `objectives`); if abandoned, branch fate.
 2. **The review** — fixed. What it found and what was done about it, the docs written in step 3 and
    step 5, **what the sweep captured in step 6** — the ids it opened and the candidate it declined,
    with the reason — and what the pre-merge gate returned. §Quoting a tool's own output governs the gate's
@@ -31,7 +31,7 @@ body blocks:
    items as compact `NOTE: needs-human: D1 …` lines, per
    [questions.md](.agents/quenching/references/specs-develop/questions.md) §The residual sheet.
 
-Print §The session-size line before the block — `components_read(verb="session_context")`, read once; exit 1 turns the `→` line into a recommendation to run that handoff **in a new session**, exit 0 and 2 leave it an offer.
+Print §The session-size line before the block — `components_read(verb="session_context", transcript=<session id>)`, read once; exit 1 turns the `→` line into a recommendation to run that handoff **in a new session**, exit 0 and 2 leave it an offer.
 
 Close on §The next-step block, its recommended line naming step 7's handoff — `/quenching-git pr-create`
 or `/quenching-git merge`, whichever was recommended, or `/quenching-specs develop <id>` when

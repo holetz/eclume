@@ -28,7 +28,8 @@ import sys
 from pathlib import Path
 
 from quenching.common.config import setting
-from quenching.common.output import CQArgumentParser, emit, finding, finding_code, refuse
+from quenching.common.output import (CQArgumentParser, emit, finding, finding_code, fold_option,
+                                     fold_positional, _positional_at, refuse, verb_at)
 from quenching.common.version import VERSION
 from quenching.components.commands.bench import add_arguments as add_bench_arguments
 from quenching.components.commands.bench import cmd_bench
@@ -45,6 +46,7 @@ from quenching.components.families import compute_families
 from quenching.components.sections import RULES_MARKER
 from quenching.components.surface import (SKILL_FILE, find_surface_root, load_surface,
                                           surface_references)
+from quenching.session.commands.cli import DISPATCH as SESSION_VERBS
 from quenching.session.commands.cli import add_subcommands as add_session_subcommands
 
 
@@ -60,9 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--json", action="store_true", help="machine-readable output")
         return sp
 
-    sp = sub.add_parser("lint")
+    sp = sub.add_parser(
+        "lint", help="lint the command sources in the repo (source tree, not the install)")
     sp.add_argument("path", nargs="?",
-                    help="a command file, a commands/ directory, or a surface root")
+                    help="a command file, a commands/ directory, a surface root, or one skill "
+                         "folder or SKILL.md (one command with its references)")
     add_json(sp)
 
     sp = sub.add_parser("cost", help="measure command and reference context cost")
@@ -72,19 +76,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a JSON baseline whose totalBytes is an allowed ceiling")
     add_json(sp)
 
-    add_json(sub.add_parser("doctor"))
+    add_json(sub.add_parser(
+        "doctor", help="check the installed command surface (the deploy, not the sources)"))
     add_json(sub.add_parser("status", help="summarize the command surface"))
 
-    sp = sub.add_parser("registry")
+    sp = sub.add_parser("registry", help="maintain the commands registry doc")
     sp.add_argument("registry_cmd", choices=["reindex"])
     sp.add_argument("--registry", help="path to the registry doc "
                                        "(default: nearest "
                                        f"{'/'.join(REGISTRY_RELPATH)} upward)")
     add_json(sp)
 
-    sp = sub.add_parser("read")
+    sp = sub.add_parser("read", help="read a markdown file by section, or list its heading index")
     sp.add_argument("path", help="a markdown file")
-    sp.add_argument("--sections", action="append", default=[],
+    sp.add_argument("--sections", "--section", action="append", default=[],
                     help="a section name, or several comma-separated; "
                          "repeatable. A value that resolves whole is "
                          "never split, so a heading carrying a comma is "
@@ -153,13 +158,12 @@ def collect_skill_use(root: str) -> tuple[dict, dict]:
     from quenching.session.commands.cache import _inside, _sessions, _tables, opencode_db
     from quenching.session.opencode_transcript import _lines, _parts
     from quenching.session.parse import read_lines, read_session
-    from quenching.session.transcript import resolve_project_dir
+    from quenching.session.transcript import own_sessions, resolve_project_dirs
 
     cwd = Path(root).resolve()
     skills: dict = {}
     sessions = {"claude": 0, "opencode": 0}
-    project, _ = resolve_project_dir(cwd)
-    for path in sorted(project.glob("*.jsonl")) if project else []:
+    for path in sorted(own_sessions(resolve_project_dirs(cwd)[0], cwd)):
         try:
             merge_skill_use(skills, read_session(path)["skills"])
             sessions["claude"] += 1
@@ -301,10 +305,28 @@ def _force_utf8_output() -> None:
             pass
 
 
+def _session_forms(argv: list[str], parser: argparse.ArgumentParser) -> list[str]:
+    """`session-<verb>` and `session_<verb>` as `session <verb>`, and `--transcript` as the
+    positional of the session verbs that take one. All of them only read."""
+    for at in _positional_at(argv, parser)[:1]:
+        joined = re.fullmatch(r"session[-_](.+)", argv[at])
+        if joined and joined[1] in SESSION_VERBS:
+            argv = [*argv[:at], "session", joined[1], *argv[at + 1:]]
+    found = verb_at(argv, parser, ("session",))
+    if found is None:
+        return argv
+    start, session = found
+    subs = next(a for a in session._actions if isinstance(a, argparse._SubParsersAction))
+    verbs = {name: sp for name, sp in subs.choices.items()
+             if any(a.dest == "transcript" for a in sp._actions)}
+    return argv[:start] + fold_option(argv[start:], session, verbs, "--transcript", r".*")
+
+
 def main(argv: list[str]) -> int:
     _force_utf8_output()
     parser = build_parser()
-    args = parser.parse_args(argv)
+    argv = _session_forms(argv, parser)
+    args = parser.parse_args(fold_positional(argv, parser, ("read",), lambda _: "--sections"))
     if args.version:
         print(f"cq components {VERSION}")
         return 0

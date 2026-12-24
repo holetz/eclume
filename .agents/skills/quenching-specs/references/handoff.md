@@ -9,10 +9,7 @@ allowed-tools: Bash(cq specs handoff:*), Bash(cq git workarea:*), Bash(cq specs 
 The handoff is a file the next session READS BEFORE IT ACTS, and it belongs to a spec whenever one
 exists: `specs_write(verb="handoff_write")` stores it on the `quenching` branch under
 `specs/artifacts/<id>/` (or `specs/artifacts/_handoffs/` when no spec owns the branch), sends it,
-and prints the block the next session starts from. This flow is the warm door: it spends the main
-model. When the prompt cache has expired (the `quenching-cache` bar is 🔴 or 🟠),
-`/quenching-cache handoff` writes the same handoff with Haiku without resending the chat — say so
-once in the report, because the request that loaded this flow already paid the rebuild.
+and prints the block the next session starts from. This flow spends the main model.
 
 ## Workflow
 

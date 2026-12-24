@@ -13,10 +13,6 @@
     }
   },
   "permission": {
-    "external_directory": {
-      "~/Projetos/eclume-slot-*": "allow",
-      "~/Projetos/eclume.*": "allow"
-    },
     "bash": {
       ".agents/quenching/bin/cq": "allow",
       ".agents/quenching/bin/cq *": "allow",

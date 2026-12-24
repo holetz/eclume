@@ -12,6 +12,7 @@ from pathlib import Path
 from quenching.common.output import FINDINGS, OK, REFUSAL, emit, refuse
 from quenching.session.commands.cache import opencode_db, opencode_requests
 from quenching.session.commands.cost import _meta
+from quenching.session.cqcalls import MCP_NAME, logical
 from quenching.session.model import bare_agent
 from quenching.session.transcript import resolve_transcript
 
@@ -75,6 +76,8 @@ def measure_context(path: Path, budgets: dict | None = None) -> dict:
         exposure.append(inp)
         iterations = usage.get("iterations")
         if not isinstance(iterations, list):
+            if not all(key in usage for key in TOKEN_KEYS):  # a partial sum bounds nothing
+                anomalies.append({"line": line, "code": "se-partial-input-usage"})
             continue
         windows = []
         invalid = False
@@ -138,8 +141,22 @@ def measure_opencode(db: Path, session: str, budgets: dict | None = None) -> dic
             "limitations": ["The request currently in flight is absent from this snapshot."]}
 
 
-def _latest_self_call(path: Path, pattern: re.Pattern) -> str | None:
-    """The timestamp of the newest Bash call in `path` that invokes `session context --self`."""
+def _carries_marker(block: dict, pattern: re.Pattern, marker: str, verb: str) -> bool:
+    """Whether one `tool_use` is `session <verb>` with this marker: a shell command that runs it, or
+    the MCP call whose own `self_marker` field equals it. A marker quoted in any other field is text."""
+    name, inp = block.get("name"), block.get("input")
+    if not isinstance(name, str) or not isinstance(inp, dict):
+        return False
+    if name == "Bash":
+        command = inp.get("command")
+        return isinstance(command, str) and bool(pattern.search(command))
+    tool = MCP_NAME.match(name)
+    return (tool is not None and inp.get("self_marker") == marker
+            and logical(tool.group("tool"), inp.get("verb")) == f"components_session_{verb}")
+
+
+def _latest_self_call(path: Path, pattern: re.Pattern, marker: str, verb: str) -> str | None:
+    """The timestamp of the newest call in `path` that carries the marker, by shell or by MCP."""
     latest = None
     try:
         stream = path.open(encoding="utf-8")
@@ -147,42 +164,54 @@ def _latest_self_call(path: Path, pattern: re.Pattern) -> str | None:
         return None
     with stream:
         for raw in stream:
-            if "--self" not in raw:
+            if "--self" not in raw and "self_marker" not in raw:
                 continue
             try:
                 record = json.loads(raw)
             except ValueError:
                 continue
-            msg = record.get("message") if isinstance(record, dict) else None
+            if not isinstance(record, dict):
+                continue
+            msg = record.get("message")
             content = msg.get("content") if isinstance(msg, dict) else None
             stamp = record.get("timestamp")
             if not isinstance(content, list) or not isinstance(stamp, str):
                 continue
             for block in content:
-                if not isinstance(block, dict) or block.get("type") != "tool_use" \
-                        or block.get("name") != "Bash":
-                    continue
-                command = (block.get("input") or {}).get("command")
-                if isinstance(command, str) and pattern.search(command) and (latest is None or stamp > latest):
+                if isinstance(block, dict) and block.get("type") == "tool_use" \
+                        and _carries_marker(block, pattern, marker, verb) \
+                        and (latest is None or stamp > latest):
                     latest = stamp
     return latest
 
 
 def find_self(main: Path, marker: str, verb: str = "context",
               subagents_only: bool = False) -> tuple[Path | None, str]:
-    """The transcript of this session whose latest `session <verb> … --self <marker>` call is the newest.
+    """The transcript of this session whose latest `session <verb>` call with this marker is the newest.
 
     The in-flight tool call is already recorded when its command runs, so the caller finds itself."""
     pattern = re.compile(r"session " + re.escape(verb) + r"\b.*--self[ =]['\"]?" + re.escape(marker) + r"['\"]?(\s|$)")
     candidates = [*([] if subagents_only else [main]),
                   *sorted((main.with_suffix("") / "subagents").glob("agent-*.jsonl"))]
     found = [(stamp, path) for path in candidates
-             if (stamp := _latest_self_call(path, pattern)) is not None]
+             if (stamp := _latest_self_call(path, pattern, marker, verb)) is not None]
     if not found:
         return None, "se-self-not-found"
     newest = max(stamp for stamp, _ in found)
     paths = [path for stamp, path in found if stamp == newest]
     return (paths[0], "self marker") if len(paths) == 1 else (None, "se-self-ambiguous")
+
+
+def refuse_self(args, code: str, message: str, verb: str, transcript: str | None, *options: str) -> int:
+    """Refuse a `--self` call with `cli`, the shell line that repeats it and records the marker.
+
+    The shell escapes an apostrophe in a form `find_self` does not read, so that marker gets no line."""
+    marker = args.self_marker
+    if "'" in marker:
+        return refuse({"code": code, "message": f"{message}: use a marker without an apostrophe"}, args.json)
+    cli = shlex.join(["cq", "components", "session", verb, *([transcript] if transcript else []),
+                      "--json", *options, f"--self={marker}"])
+    return refuse({"code": code, "cli": cli, "message": f"{message}: run `cli` in the shell"}, args.json)
 
 
 def effective_budgets(root) -> dict:
@@ -205,7 +234,7 @@ def _opencode(args, selector: str) -> int:
     if not db.is_file():
         return refuse({"code": "se-no-transcript", "message": f"no OpenCode database at {db}"}, args.json)
     try:
-        out = measure_opencode(db, session, effective_budgets(Path.cwd()))
+        out = measure_opencode(db, session, effective_budgets(getattr(args, "root", None) or Path.cwd()))
     except sqlite3.Error as error:
         return refuse({"code": "se-unreadable-transcript", "message": str(error)}, args.json)
     out.update(transcript=f"{db}#{session}", resolvedBy="OpenCode session id")
@@ -247,8 +276,8 @@ def cmd_context(args) -> int:
     if marker:
         path, found = find_self(path, marker)
         if path is None:
-            return refuse({"code": found, "message":
-                           f"no single transcript of this session carries `--self {marker}`"}, args.json)
+            return refuse_self(args, found, f"no single transcript of this session carries the marker `{marker}`",
+                               "context", selector)
         how += "; self marker"
     elif args.agent:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", args.agent):
@@ -256,7 +285,7 @@ def cmd_context(args) -> int:
         path = path.with_suffix("") / "subagents" / f"agent-{args.agent}.jsonl"
         how += "; agent id"
     try:
-        out = measure_context(path, effective_budgets(Path.cwd()))
+        out = measure_context(path, effective_budgets(getattr(args, "root", None) or Path.cwd()))
     except (OSError, UnicodeError) as error:
         return refuse({"code": "se-unreadable-transcript", "message": str(error)}, args.json)
     out.update(transcript=str(path), resolvedBy=how)
