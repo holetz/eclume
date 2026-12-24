@@ -6,6 +6,8 @@
 //! rate:
 //! the track does not fall behind, and its duration matches the meeting.
 //! On a switch, the old ring is cut when the new device opens and read to its end before the new one.
+//! The silence owed to a disconnected device runs to the instant the new one opened and comes before
+//! its first sample, however late the recording thread reads.
 //! Contract: docs/standards/code/desktop-gravacao.md §Sources.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,14 +30,17 @@ pub type Opener = Box<dyn FnMut() -> Result<RingSource> + Send>;
 pub struct Reconnecting {
     open: Arc<Mutex<Opener>>,
     current: Option<RingSource>,
-    /// The switched-to ring buffer, waiting for `current` to be read to its end.
+    /// The newly opened ring buffer, waiting for `owed` to go out and `current` to be read to its
+    /// end.
     next: Option<RingSource>,
+    /// Silence still due before `next`, at `rate`: from the disconnection to its opening.
+    owed: Vec<f32>,
     /// The last ring buffer's rate, used for silence during reconnection.
     rate: u32,
     /// When the device disconnected, and how many silent samples have been emitted since.
     lost: Option<(Instant, u64)>,
-    /// The ongoing reopen attempt, on a separate thread.
-    pending: Option<Receiver<Result<RingSource>>>,
+    /// The ongoing reopen attempt, on a separate thread: its result and when it was ready.
+    pending: Option<Receiver<(Result<RingSource>, Instant)>>,
     next_try: Instant,
     wait: Duration,
     /// Dropped samples from already released ring buffers.
@@ -52,6 +57,7 @@ impl Reconnecting {
             rate: first.sample_rate(),
             current: Some(first),
             next: None,
+            owed: Vec::new(),
             open: Arc::new(Mutex::new(open)),
             lost: None,
             pending: None,
@@ -102,12 +108,13 @@ impl Reconnecting {
                     Ok(mut open) => open(),
                     Err(_) => Err(anyhow::anyhow!("abridor envenenado por um pânico")),
                 };
+                let opened = Instant::now();
                 // Cut here, not on the recording thread, which may be stalled: the old ring ends
                 // where the new one starts.
                 if let (Ok(_), Some(old)) = (&result, old) {
                     old.cut();
                 }
-                let _ = tx.send(result);
+                let _ = tx.send((result, opened));
             });
         match spawned {
             Ok(_) => self.pending = Some(rx),
@@ -120,23 +127,26 @@ impl Reconnecting {
         let Some(rx) = &self.pending else {
             return;
         };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
+        let (result, opened) = match rx.try_recv() {
+            Ok(received) => received,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("a reabertura parou no meio")),
+            Err(TryRecvError::Disconnected) => {
+                (Err(anyhow::anyhow!("a reabertura parou no meio")), now)
+            }
         };
         self.pending = None;
         match result {
             Ok(ring) => {
-                if self.current.is_some() {
-                    self.next = Some(ring);
-                } else {
-                    self.rate = ring.sample_rate();
-                    self.current = Some(ring);
-                }
+                // Up to the opening, not to `now`: the new ring holds what came after it, and the
+                // recording thread may have stalled since.
+                self.owed = self.silence(opened);
                 if let Some((since, _)) = self.lost.take() {
-                    log::info!("audio device back after {:?}", now - since);
+                    log::info!(
+                        "audio device back after {:?}",
+                        opened.saturating_duration_since(since)
+                    );
                 }
+                self.next = Some(ring);
                 self.wait = FIRST_WAIT;
             }
             Err(err) => {
@@ -185,6 +195,9 @@ impl AudioSource for Reconnecting {
         }
         self.poll_pending(now);
         if self.next.is_some() {
+            if !self.owed.is_empty() {
+                return Some(std::mem::take(&mut self.owed));
+            }
             // The old ring is cut: once it gives nothing, it has been read to its end.
             let old = self
                 .current
@@ -285,7 +298,6 @@ mod tests {
         }
         // The first reopen fails; the second, 0.5 s later, returns at 8 kHz.
         assert_eq!(source.state(), SourceState::Live);
-        assert_eq!(source.sample_rate(), 8_000);
         let elapsed = started.elapsed().as_secs_f64();
         // Silence at wall-clock pace, at 16 kHz (the last rate before disconnection).
         let expected = elapsed * 16_000.0;
@@ -294,8 +306,13 @@ mod tests {
             "{silence} silent samples in {elapsed:.2} s"
         );
         writers.lock().unwrap()[1].push_interleaved(80, 1, |_| 0.25);
+        // What was still owed up to the opening, at the old rate; then the device, at its own.
+        let owed = source.read(Duration::from_millis(10)).unwrap();
+        assert!(owed.iter().all(|s| *s == 0.0));
+        assert_eq!(source.sample_rate(), 16_000);
         let back = source.read(Duration::from_millis(10)).unwrap();
         assert_eq!(back, vec![0.25; 80]);
+        assert_eq!(source.sample_rate(), 8_000);
     }
 
     #[test]
