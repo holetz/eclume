@@ -7,6 +7,7 @@ mod auto;
 pub mod capture;
 mod commands;
 pub mod config;
+mod crx;
 mod dictate_cli;
 mod dictation;
 mod gnome_extension;
