@@ -156,6 +156,52 @@ describe('names the meeting suggests', () => {
     expect(within(other).queryByText('Sam Sample')).not.toBeInTheDocument()
   })
 
+  it('a rename closes the suggestion and the notice', async () => {
+    const state = listing({ names: [SAM] })
+    meetingApi(state, {
+      'PATCH /api/v1/transcripts/:id/speakers/:speaker': () => {
+        state.names = []
+        return { ...fixtures.transcript().speakers[2], label: 'The guest' }
+      },
+    })
+    const { panel } = await openPanel()
+    expect(await within(panel).findByText('Sam Sample')).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Renomear Locutor 3' }))
+    const input = within(panel).getByLabelText('Novo nome de Locutor 3')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'The guest{Enter}')
+
+    await waitFor(() => expect(within(panel).queryByText('Sam Sample')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('link', { name: /A reunião sugere/ })).not.toBeInTheDocument())
+  })
+
+  it('unlinking a person reads the meeting again', async () => {
+    const http = meetingApi(listing(), {
+      'PATCH /api/v1/transcripts/:id/speakers/:speaker': () => ({ ...fixtures.transcript().speakers[0], person: null }),
+    })
+    const { panel } = await openPanel()
+    await waitFor(() => expect(http.requests(LISTING).length).toBeGreaterThan(0))
+    const unlink = within(panel).getAllByRole('button', { name: /^Desligar / })[0]
+    const before = http.requests(LISTING).length
+    await userEvent.click(unlink)
+
+    await waitFor(() => expect(http.requests(LISTING).length).toBeGreaterThan(before))
+  })
+
+  it('the speakers panel says when only its own read failed', async () => {
+    let down = false
+    meetingApi(listing({ names: [SAM] }), {
+      [LISTING]: () => (down ? problem('internal_error', 500) : listing({ names: [SAM] })),
+    })
+    renderApp(`/gravacoes/${RECORDING_ID}`)
+    await openTranscript()
+    expect(await screen.findByRole('link', { name: 'A reunião sugere um nome para 1 locutor' })).toBeInTheDocument()
+    down = true
+    const panel = await openSpeakers()
+
+    expect(await within(panel).findByText('Não foi possível ler o que a reunião diz sobre esta gravação.')).toBeInTheDocument()
+  })
+
   it('server down while reading shows that the meeting could not be read', async () => {
     meetingApi(listing(), { [LISTING]: () => problem('internal_error', 500) })
     renderApp(`/gravacoes/${RECORDING_ID}`)

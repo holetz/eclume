@@ -10,7 +10,7 @@ export type Meeting = Schemas['MeetingTrackList']
 export type MeetingName = Schemas['MeetingName']
 
 /** Under the recording's key, so deleting the recording drops it too. */
-const meetingKey = (recordingId: string) => [...recordingKey(recordingId), 'meeting'] as const
+export const meetingKey = (recordingId: string) => [...recordingKey(recordingId), 'meeting'] as const
 
 /**
  * `version` is whatever changes what the meeting says about the recording (its title, its last change and

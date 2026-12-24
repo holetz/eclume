@@ -7,7 +7,7 @@ import { errorMessage, unwrap } from '../../api/problem'
 
 import { PEOPLE_KEY } from '../people/queries'
 import { PersonCombobox } from '../people/PersonCombobox'
-import { useDecideName, useMeeting, type MeetingName } from './meeting'
+import { meetingKey, useDecideName, useMeeting, type MeetingName } from './meeting'
 import { transcriptKey, updateTranscriptCache } from './queries'
 import { pickSample } from './speakerSample'
 import { usePlayback, usePlaybackSelect } from './playback'
@@ -41,6 +41,7 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
           />
         ))}
       </ul>
+      {meeting.isError && <p role="status">{t('meeting.unreadable')}</p>}
       <p className="visually-hidden" role="status">
         {notice}
       </p>
@@ -165,10 +166,13 @@ function SpeakerItem({
       ...transcript,
       speakers: transcript.speakers.map((s) => (s.id === updated.id ? updated : s)),
     }))
+  // A speaker named or unnamed changes what the meeting still suggests: read it again.
+  const readMeeting = () => queryClient.invalidateQueries({ queryKey: meetingKey(recordingId) })
   const rename = useMutation({
     mutationFn: (newLabel: string) => patch({ label: newLabel }),
     onSuccess: (updated) => {
       apply(updated)
+      readMeeting()
       setEditing(false)
     },
   })
@@ -177,6 +181,7 @@ function SpeakerItem({
     mutationFn: (personId: string | null) => patch({ person_id: personId }),
     onSuccess: (updated) => {
       apply(updated)
+      readMeeting()
       queryClient.invalidateQueries({ queryKey: PEOPLE_KEY })
       setLinking(false)
     },
