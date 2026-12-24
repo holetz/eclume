@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -118,17 +121,51 @@ def test_glossary_in_order_ignoring_case_and_accents() -> None:
     ]
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def docs_steps() -> list[dict[str, Any]]:
+    """The steps of the CI `docs` job."""
+    return yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["docs"]["steps"]
+
+
 def test_quenching_at_the_same_ref_in_the_gate_and_in_ci() -> None:
-    """The `cq` of the `docs` pillar is the same holetz/quenching commit in the gate image and in the CI job."""
-    root = Path(__file__).resolve().parent.parent
-    dockerfile = (root / "deploy/gate.Dockerfile").read_text(encoding="utf-8")
-    ci = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    gate = re.search(r"^ARG QUENCHING_SHA=([0-9a-f]{40})$", dockerfile, re.MULTILINE)
-    assert gate is not None
-    refs = [
-        step["with"]["ref"]
-        for step in ci["jobs"]["docs"]["steps"]
-        if (step.get("with") or {}).get("repository") == "holetz/quenching"
-    ]
-    assert refs == [gate[1]]
-    assert any("bash deploy/pillars.sh docs" in str(step.get("run", "")) for step in ci["jobs"]["docs"]["steps"])
+    """The `cq` of the `docs` pillar is the commit of `.quenching-version` in the gate image and in the CI job."""
+    dockerfile = (ROOT / "deploy/gate.Dockerfile").read_text(encoding="utf-8")
+    host = (ROOT / "deploy/gate-host.sh").read_text(encoding="utf-8")
+    # No commit of its own in the image: without the one gate-host.sh passes, the build stops.
+    assert re.findall(r"^ARG QUENCHING_SHA.*$", dockerfile, re.MULTILINE) == ["ARG QUENCHING_SHA"]
+    assert '"${QUENCHING_SHA:?' in dockerfile
+    assert "read -r quenching _ < .quenching-version" in host
+    assert '--build-arg "QUENCHING_SHA=$quenching"' in host
+    refs = [s["with"]["ref"] for s in docs_steps() if (s.get("with") or {}).get("repository") == "holetz/quenching"]
+    assert refs == ["${{ steps.quenching.outputs.sha }}"]
+    assert any("bash deploy/pillars.sh docs" in str(step.get("run", "")) for step in docs_steps())
+
+
+@pytest.mark.parametrize(
+    ("content", "sha"),
+    [
+        (f"{'a1' * 20} # 12.0.0\n", "a1" * 20),
+        (f"{'a1' * 20}\n", "a1" * 20),
+        ("12.0.0\n", None),
+        (f"{'a1' * 19} # short\n", None),
+        (f"# {'a1' * 20}\n", None),
+        ("\n", None),
+        ("", None),
+    ],
+)
+def test_ci_takes_only_a_full_commit_from_the_pin(tmp_path: Path, content: str, sha: str | None) -> None:
+    """The step of the `docs` job, run over other contents: anything but a full SHA stops the job."""
+    [step] = [s for s in docs_steps() if s.get("id") == "quenching"]
+    (tmp_path / ".quenching-version").write_text(content, encoding="utf-8")
+    output = tmp_path / "output"
+    result = subprocess.run(  # noqa: S603 — a step of the repository's own workflow
+        ["bash", "-e", "-c", step["run"]],  # noqa: S607
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) == (sha is not None)
+    assert (output.read_text(encoding="utf-8") if output.exists() else "") == (f"sha={sha}\n" if sha else "")

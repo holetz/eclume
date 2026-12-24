@@ -106,7 +106,7 @@ FILTERS: dict[str, tuple[str, ...]] = {
     "extension": ("extension/**",),
     "desktop": _DESKTOP,
     "mobile": _MOBILE,
-    "docs": ("docs/**", "**/*.md"),
+    "docs": ("docs/**", "**/*.md", ".quenching-version"),
     # The Windows-only code is the desktop's; the APK is the mobile's; the audit reads the dependencies.
     "windows": _DESKTOP,
     "audit": (

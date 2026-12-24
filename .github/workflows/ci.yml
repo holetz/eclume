@@ -155,6 +155,7 @@ jobs:
               - *all
               - "docs/**"
               - "**/*.md"
+              - ".quenching-version"
             # The Windows-only code is the desktop's, and the APK is the mobile's.
             windows: *desktop
             android: *mobile
@@ -339,8 +340,8 @@ jobs:
       # The pillar compiles the core for Android with the NDK pinned above (ECLUME_ANDROID_NDK).
       - run: bash deploy/pillars.sh mobile
 
-  # The documentation: the OKF bundle (`cq`, from the public holetz/quenching at the pinned ref, the
-  # same as deploy/gate.Dockerfile) and links, anchors, backticked paths and glossary order.
+  # The documentation: the OKF bundle (`cq`, from the public holetz/quenching at the commit of
+  # .quenching-version, as in the gate image) and links, anchors, backticked paths and glossary order.
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
@@ -348,10 +349,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # An empty `ref` would check out the default branch without a word.
+      - id: quenching
+        run: |
+          read -r sha _ < .quenching-version
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::.quenching-version does not start with a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: holetz/quenching
-          ref: e71b1d507c26e5a37165ad386c10b17109e03064 # 8.5.0
+          ref: ${{ steps.quenching.outputs.sha }}
           path: .quenching
       # Outside the eclume tree, so the check does not sweep quenching.
       - run: |

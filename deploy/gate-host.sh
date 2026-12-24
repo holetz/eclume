@@ -361,7 +361,12 @@ docker image inspect "eclume-desktop-build:$RUST" >/dev/null 2>&1 \
   || docker build -q -t "eclume-desktop-build:$RUST" -f desktop/build.Dockerfile desktop
 docker image inspect "eclume-desktop-build-windows:$RUST" >/dev/null 2>&1 \
   || docker build -q --build-arg "RUST=$RUST" -t "eclume-desktop-build-windows:$RUST" - < desktop/build-windows.Dockerfile
-docker build -q --build-arg "RUST=$RUST" -t "$IMG" - < deploy/gate.Dockerfile
+read -r quenching _ < .quenching-version
+[[ "$quenching" =~ ^[0-9a-f]{40}$ ]] || { echo ".quenching-version does not start with a full commit SHA."; exit 3; }
+# From here on by the ID: the tag names only the Rust version, and a gate of another commit, with another
+# quenching or Dockerfile, may take it before these pillars start.
+IMG="$(docker build -q --build-arg "RUST=$RUST" --build-arg "QUENCHING_SHA=$quenching" -t "$IMG" - < deploy/gate.Dockerfile)"
+[[ -n "$IMG" ]] || { echo "docker build did not say which image it built."; exit 3; }
 
 # --- services: Postgres, Redis, MinIO and the mock, on the project network ----------------------
 # Not for the short gate: these pillars use none of them.

@@ -366,6 +366,7 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
         (["extension/src/core/outbox.ts"], ["extension"]),
         (["docs/index.md"], ["docs"]),
         (["README.md"], ["docs"]),
+        ([".quenching-version"], ["docs"]),
         (["server/eclume_server/app.py"], ["python", "claude"]),
         (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser", "claude"]),
         (["desktop/src-tauri/src/main.rs"], ["desktop", "windows"]),

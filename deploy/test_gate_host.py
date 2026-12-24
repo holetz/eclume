@@ -29,10 +29,12 @@ CARGO_PILLARS = ("desktop", "mobile", "windows", "android")
 # Two commits of a branch and the merge that brings the second one to main: the same tree as it.
 BASE, HEAD, MERGE = "a" * 40, "b" * 40, "c" * 40
 BASE_TREE, TREE = "1" * 40, "2" * 40
+QUENCHING = "9" * 40
 
 # `docker run` stands for the pillar: it logs what the pillar would find and exits with rc/<pillar>.
 DOCKER = r"""#!/bin/bash
 [[ "$1" != compose ]] || echo "$*" >> "$STATE/compose"
+[[ "$1" != build ]] || { echo "$*" >> "$STATE/builds"; echo "sha256:image-of-$(sed -n 's/.*QUENCHING_SHA=\([0-9a-f]*\).*/\1/p' <<< "$*")"; }
 [[ "$1" == run ]] || exit 0
 [[ "$*" != *" eclume-gpu-test-pytest "* ]] || { echo "gpu-e2e newer alone" >> "$STATE/runs"; exit 0; }
 pillar="${@: -1}"
@@ -122,6 +124,10 @@ class Host:
         for rel in (SOURCE, "desktop/rust-toolchain.toml", "deploy/gate.Dockerfile"):
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             (tree / rel).write_text('channel = "1.0.0"\n', encoding="utf-8")
+        pin = self.state / "quenching-version"
+        (tree / ".quenching-version").write_text(
+            pin.read_text(encoding="utf-8") if pin.exists() else f"{QUENCHING} # 1.0.0\n", encoding="utf-8"
+        )
         for name in ("gate-host.sh", "gate.py", "ci_proof.py", "pillars.sh"):
             shutil.copy(DEPLOY / name, tree / "deploy" / name)
         gpu = 'echo "gpu-e2e newer alone" >> "$STATE/runs"; exit "$(cat "$STATE/rc/gpu-e2e" 2>/dev/null || echo 0)"\n'
@@ -216,6 +222,31 @@ def _new_host(root: Path) -> Host:
 def host(tmp_path: Path) -> Host:
     """A host with nothing run yet."""
     return _new_host(tmp_path / "host")
+
+
+# --- the gate image ----------------------------------------------------------------------------------
+
+
+def test_the_pillars_run_on_the_image_built_with_the_pinned_quenching(host: Host) -> None:
+    """By the ID of that build: the tag has no pin, and a gate of another commit may take it in the meantime."""
+    assert host.gate("a" * 40, "--pillars", "docs")[1] == ["docs"]
+    [build] = [b for b in (host.state / "builds").read_text(encoding="utf-8").splitlines() if "QUENCHING_SHA" in b]
+    assert f"--build-arg QUENCHING_SHA={QUENCHING} -t eclume-gate:1.0.0 " in build
+    ran = (host.state / "args" / "docs").read_text(encoding="utf-8")
+    assert f" sha256:image-of-{QUENCHING} nice " in ran
+    assert "eclume-gate:1.0.0" not in ran
+
+
+@pytest.mark.parametrize("pin", ["12.0.0\n", "\n", "main # 12.0.0\n"])
+def test_a_pin_that_is_not_a_full_commit_builds_and_runs_nothing(host: Host, pin: str) -> None:
+    """An empty or symbolic ref would take whatever the default branch has that day."""
+    host.answer("quenching-version", pin)
+    host.extract("a" * 40)
+    process = host.start("a" * 40, "--pillars", "docs")
+    assert ".quenching-version does not start with a full commit SHA" in host.end(process)
+    assert process.returncode not in (0, 75)
+    assert host.runs() == []
+    assert not (host.state / "builds").exists()
 
 
 # --- dates and the cargo target folder ----------------------------------------------------------------

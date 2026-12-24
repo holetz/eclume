@@ -25,15 +25,16 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
  && chmod -R a+rX /opt/uv-tools && pip-audit --version
 RUN cargo install --locked cargo-deny --version 0.20.2 && rm -rf /opt/cargo/registry \
  && chmod -R a+rwX /opt/cargo && cargo deny --version
-# The `cq` of the `docs` pillar: the public holetz/quenching at the pinned ref (the same as the ci.yml
-# `docs` job; deploy/test_docs_check.py checks it).
-ARG QUENCHING_SHA=e71b1d507c26e5a37165ad386c10b17109e03064
-RUN git init -q /opt/quenching && cd /opt/quenching \
- && git fetch -q --depth 1 https://github.com/holetz/quenching.git "$QUENCHING_SHA" \
- && git checkout -q FETCH_HEAD && rm -rf .git \
- && chmod +x /opt/quenching/quenching/assets/bin/cq \
- && ln -s /opt/quenching/quenching/assets/bin/cq /usr/local/bin/cq && cq --version
 # Core and mobile app for Android (the NDK, SDK and JDK come from the host, read-only): the targets
 # of the release APK (aarch64, armv7) and of the emulator (x86_64) of the android pillar.
 RUN rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android \
  && chmod -R a+rwX /opt/cargo /opt/rustup
+# The `cq` of the `docs` pillar: the public holetz/quenching at the commit of .quenching-version, which
+# gate-host.sh passes because this build has no context to read it from. Last, so a new pin rebuilds only this.
+ARG QUENCHING_SHA
+RUN : "${QUENCHING_SHA:?pass --build-arg QUENCHING_SHA, the commit in .quenching-version}" \
+ && git init -q /opt/quenching && cd /opt/quenching \
+ && git fetch -q --depth 1 https://github.com/holetz/quenching.git "$QUENCHING_SHA" \
+ && git checkout -q FETCH_HEAD && rm -rf .git \
+ && chmod +x /opt/quenching/quenching/assets/bin/cq \
+ && ln -s /opt/quenching/quenching/assets/bin/cq /usr/local/bin/cq && cq --version
