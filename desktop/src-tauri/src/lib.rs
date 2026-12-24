@@ -413,6 +413,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::Updater::default())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let config_dir = app.path().app_config_dir()?;
@@ -532,6 +533,9 @@ pub fn run() {
             commands::copy_summary,
             commands::open_recording,
             commands::dismiss_update_notice,
+            updater::update_status,
+            updater::check_update,
+            updater::install_update,
             commands::storage_info,
             commands::list_input_devices,
             commands::list_output_devices,
