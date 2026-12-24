@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use eclume_sync::api::{DictationTranscription, DictationWarmUp};
 use eclume_sync::pat::Unlock;
-use eclume_sync::{keyring_problem, Client, KeyringProblem, PatStore, TrustMode, UploaderConfig};
+use eclume_sync::{Client, PatStore, TrustMode, UploaderConfig};
 
 use crate::account;
 use crate::config::{self, Config};
@@ -161,17 +161,10 @@ fn load_uploader_config(
     unlock: Unlock,
 ) -> Result<(UploaderConfig, String), Failure> {
     let config = read_config(&config_dir.join("config.json"))?;
-    let pat = match PatStore::new(config_dir).load_for(unlock) {
-        Ok(stored) => stored.map(|(pat, _)| pat),
-        // No keyring service and no account: nobody signed in here.
-        Err(err)
-            if config.account.is_none()
-                && keyring_problem(&err) == Some(KeyringProblem::NoService) =>
-        {
-            None
-        }
-        Err(_) => return Err(Failure::new("credential_unreadable")),
-    };
+    let pat = PatStore::new(config_dir)
+        .load_for(unlock, config.account.is_some())
+        .map_err(|_| Failure::new("credential_unreadable"))?
+        .map(|(pat, _)| pat);
     let web_env = std::env::var(config::WEB_URL_ENV).ok();
     let uploader = uploader_config(
         config_dir,

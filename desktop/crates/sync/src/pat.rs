@@ -6,9 +6,13 @@
 //! protection as a `~/.netrc`, and the window warns the user. `ECLUME_PAT` overrides both for
 //! development and tests.
 //!
-//! A keyring that cannot be read is an error ([`KeyringError`]), never "no credential".
+//! A keyring that cannot be read is an error ([`KeyringError`]), never "no credential", unless
+//! nothing says there is one. What the app knows about its entry there ([`Entry`]) is in the
+//! `pat-keyring` file, with no secret in it: a credential the keyring did not delete is not used
+//! again, and leaves when the keyring answers.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -24,6 +28,8 @@ pub const KEYRING_ACCOUNT: &str = "pat";
 pub const PAT_ENV: &str = "ECLUME_PAT";
 /// Fallback filename in the config directory.
 pub const PAT_FILE: &str = "pat";
+/// What is known about the keyring entry ([`Entry`]), next to [`PAT_FILE`].
+const ENTRY_FILE: &str = "pat-keyring";
 
 /// Where the PAT in use came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -41,6 +47,9 @@ pub enum KeyringProblem {
     NoService,
     /// It is locked: nobody was asked for the password, or the person refused.
     Locked,
+    /// It is locked and lists no entry of ours. Some services list nothing while locked, so there
+    /// may be one.
+    LockedUnlisted,
     /// It failed, or stopped answering.
     Failed,
 }
@@ -85,13 +94,13 @@ pub enum Unlock {
     Ask,
 }
 
-/// A secret vault (the OS keyring, or a fake in tests). `set` and `delete` come from a person, so
-/// they may ask for the password of a locked keyring.
+/// A secret vault (the OS keyring, or a fake in tests). `set` comes from a person, so it may ask
+/// for the password of a locked keyring.
 pub trait SecretBackend: Send + Sync {
     /// The secret; `None` only when the vault says there is none.
     fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>>;
     fn set(&self, secret: &str) -> KeyringResult<()>;
-    fn delete(&self) -> KeyringResult<()>;
+    fn delete(&self, unlock: Unlock) -> KeyringResult<()>;
 }
 
 /// The OS keyring.
@@ -124,8 +133,8 @@ impl SecretBackend for OsKeyring {
         isolated(|| Vault::new(Bus).set(secret))
     }
 
-    fn delete(&self) -> KeyringResult<()> {
-        isolated(|| Vault::new(Bus).delete())
+    fn delete(&self, unlock: Unlock) -> KeyringResult<()> {
+        isolated(|| Vault::new(Bus).delete(unlock))
     }
 }
 
@@ -155,7 +164,7 @@ impl SecretBackend for OsKeyring {
         isolated(|| Self::entry()?.set_password(secret).map_err(Self::failed))
     }
 
-    fn delete(&self) -> KeyringResult<()> {
+    fn delete(&self, _unlock: Unlock) -> KeyringResult<()> {
         isolated(|| match Self::entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(Self::failed(err)),
@@ -179,14 +188,39 @@ impl SecretBackend for NoKeyring {
         ))
     }
 
-    fn delete(&self) -> KeyringResult<()> {
+    fn delete(&self, _unlock: Unlock) -> KeyringResult<()> {
         Ok(())
     }
+}
+
+/// What the app knows about its entry in the keyring, for when the keyring cannot be asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// Nothing noted, as after an update from a version that kept no note.
+    Unknown,
+    /// The credential in use was there.
+    Stored,
+    /// What is there was replaced or signed out while the keyring refused to delete it: never
+    /// used, and deleted when the keyring answers.
+    LeftOver,
+    /// There was none.
+    Empty,
+}
+
+impl Entry {
+    const NOTED: [(Self, &'static str); 3] = [
+        (Self::Stored, "stored"),
+        (Self::LeftOver, "left-over"),
+        (Self::Empty, "empty"),
+    ];
 }
 
 /// Reads, writes and deletes the PAT.
 pub struct PatStore {
     file: PathBuf,
+    /// Held while the keyring entry changes, so that deleting a left-over entry never deletes the
+    /// one a sign-in has just stored.
+    changing: Mutex<()>,
     keyring: Box<dyn SecretBackend>,
     env: Option<String>,
 }
@@ -213,6 +247,7 @@ impl PatStore {
     ) -> Self {
         Self {
             file,
+            changing: Mutex::new(()),
             keyring,
             env: env.filter(|pat| !pat.trim().is_empty()),
         }
@@ -221,26 +256,144 @@ impl PatStore {
     /// The PAT in use and where it came from; `None` when there is none. A keyring that cannot be
     /// read is a [`KeyringError`]; a locked one is not unlocked, so this never opens a prompt.
     pub fn load(&self) -> Result<Option<(String, PatSource)>> {
-        self.load_for(Unlock::Never)
+        self.read(Unlock::Never)
     }
 
-    /// [`Self::load`] when a person is waiting: a locked keyring may ask for its password.
-    pub fn load_asking(&self) -> Result<Option<(String, PatSource)>> {
-        self.load_for(Unlock::Ask)
+    /// [`Self::load`] for an app that knows whether somebody is `signed_in`. With no sign of a
+    /// credential (nobody signed in, none noted, none listed by the keyring), a keyring that cannot
+    /// be read is `None`, and its password is not asked for: there is nothing to unlock. Otherwise
+    /// [`Unlock::Ask`] may ask for it.
+    pub fn load_for(&self, unlock: Unlock, signed_in: bool) -> Result<Option<(String, PatSource)>> {
+        let read = self.load();
+        let Some(problem) = read.as_ref().err().and_then(keyring_problem) else {
+            return read;
+        };
+        let expected =
+            signed_in || problem == KeyringProblem::Locked || self.entry()? == Entry::Stored;
+        match problem {
+            _ if !expected => Ok(None),
+            KeyringProblem::Locked | KeyringProblem::LockedUnlisted if unlock == Unlock::Ask => {
+                self.read(Unlock::Ask)
+            }
+            _ => read,
+        }
     }
 
-    /// [`Self::load`] or [`Self::load_asking`], by `unlock`. The file is read before the keyring:
-    /// [`Self::save`] writes it only when the keyring refused the credential and deletes it
-    /// otherwise, so a PAT in it is the one in use.
-    pub fn load_for(&self, unlock: Unlock) -> Result<Option<(String, PatSource)>> {
+    /// [`Self::load_for`] for the running app, the one process that keeps the note about the
+    /// keyring entry: first deletes a left-over one, if the keyring answers without a prompt.
+    pub fn refresh(&self, unlock: Unlock, signed_in: bool) -> Result<Option<(String, PatSource)>> {
+        if let Err(err) = self.delete_left_over() {
+            log::warn!("{err:#}");
+        }
+        let read = self.load_for(unlock, signed_in);
+        if let Ok(read) = &read {
+            if let Err(err) = self.note_read(read.as_ref().map(|(_, source)| *source)) {
+                log::warn!("{err:#}");
+            }
+        }
+        read
+    }
+
+    /// The file is read before the keyring: [`Self::save`] writes it only when the keyring refused
+    /// the credential and deletes it otherwise, so a PAT in it is the one in use.
+    fn read(&self, unlock: Unlock) -> Result<Option<(String, PatSource)>> {
         if let Some(pat) = &self.env {
             return Ok(Some((pat.trim().to_string(), PatSource::Env)));
         }
         if let Some(pat) = self.read_file()? {
             return Ok(Some((pat, PatSource::File)));
         }
+        if self.entry()? == Entry::LeftOver {
+            return Ok(None);
+        }
         let stored = self.keyring.get(unlock)?;
         Ok(stored.map(|pat| (pat, PatSource::Keyring)))
+    }
+
+    /// Waits for whoever is changing the entry. Nothing is left half done by a panic: the note is
+    /// written whole.
+    fn change(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`Self::change`] for a read, which never waits for a person at a prompt.
+    fn change_now(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.changing.try_lock() {
+            Ok(change) => Some(change),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn delete_left_over(&self) -> Result<()> {
+        if self.entry()? != Entry::LeftOver {
+            return Ok(());
+        }
+        // A sign-in or sign-out under way settles it by itself.
+        let Some(_change) = self.change_now() else {
+            return Ok(());
+        };
+        if self.entry()? == Entry::LeftOver && self.keyring.delete(Unlock::Never).is_ok() {
+            self.note(Entry::Empty)?;
+            log::info!("the credential left over in the OS keyring was deleted");
+        }
+        Ok(())
+    }
+
+    /// Notes what a read said, never over a left-over entry.
+    fn note_read(&self, source: Option<PatSource>) -> Result<()> {
+        let next = |entry| match (source, entry) {
+            (Some(PatSource::Keyring), Entry::Unknown | Entry::Empty) => Some(Entry::Stored),
+            // An earlier version kept no note of what it left in the keyring.
+            (Some(PatSource::File), Entry::Unknown) => Some(Entry::LeftOver),
+            (None, Entry::Stored) => Some(Entry::Empty),
+            _ => None,
+        };
+        if next(self.entry()?).is_none() {
+            return Ok(());
+        }
+        let Some(_change) = self.change_now() else {
+            return Ok(());
+        };
+        next(self.entry()?).map_or(Ok(()), |entry| self.note(entry))
+    }
+
+    fn entry_file(&self) -> PathBuf {
+        self.file.with_file_name(ENTRY_FILE)
+    }
+
+    fn entry(&self) -> Result<Entry> {
+        let file = self.entry_file();
+        match std::fs::read_to_string(&file) {
+            Ok(noted) => Ok(Entry::NOTED
+                .iter()
+                .find(|(_, name)| *name == noted.trim())
+                .map_or(Entry::Unknown, |(entry, _)| *entry)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Unknown),
+            Err(err) => Err(err).with_context(|| format!("falha ao ler {}", file.display())),
+        }
+    }
+
+    /// Writes the note whole or not at all.
+    fn note(&self, entry: Entry) -> Result<()> {
+        let Some((_, name)) = Entry::NOTED.iter().find(|(noted, _)| *noted == entry) else {
+            return Ok(());
+        };
+        if self.entry()? == entry {
+            return Ok(());
+        }
+        let file = self.entry_file();
+        let new = file.with_extension("new");
+        write_private(&new, name)?;
+        std::fs::rename(&new, &file).with_context(|| format!("falha ao gravar {}", file.display()))
+    }
+
+    /// The entry was deleted, or was not there. Without a note there is nothing to correct.
+    fn note_empty(&self) -> Result<()> {
+        match self.entry()? {
+            Entry::Unknown => Ok(()),
+            _ => self.note(Entry::Empty),
+        }
     }
 
     fn read_file(&self) -> Result<Option<String>> {
@@ -258,29 +411,42 @@ impl PatStore {
         if !pat.starts_with(PAT_PREFIX) || pat.len() <= PAT_PREFIX.len() {
             bail!("PAT inválido: um PAT do eclume começa com {PAT_PREFIX}");
         }
+        let _change = self.change();
         match self.keyring.set(pat) {
             Ok(()) => {
+                self.note(Entry::Stored)?;
                 self.remove_file()?;
                 Ok(PatSource::Keyring)
             }
             Err(err) => {
                 log::warn!("{err}; storing the PAT in {}", self.file.display());
                 write_private(&self.file, pat)?;
+                // The file is read first, so a note that fails here brings nothing back.
+                if let Err(err) = self.leave(Unlock::Never) {
+                    log::warn!("{err:#}");
+                }
                 Ok(PatSource::File)
             }
         }
     }
 
-    /// Forgets the stored PAT (keyring and file). A keyring that refuses is an error, and nothing
-    /// is deleted, unless the PAT in use is the file's.
+    /// Forgets the stored PAT (keyring and file). What the keyring refuses to delete is left over:
+    /// it is not used again, and [`Self::refresh`] deletes it when the keyring answers.
     pub fn clear(&self) -> Result<()> {
-        if let Err(err) = self.keyring.delete() {
-            if self.read_file()?.is_none() {
-                return Err(err.into());
-            }
-            log::warn!("{err}");
-        }
+        let _change = self.change();
+        self.leave(Unlock::Ask)?;
         self.remove_file()
+    }
+
+    /// Deletes the entry of the keyring, or notes that it is left over.
+    fn leave(&self, unlock: Unlock) -> Result<()> {
+        match self.keyring.delete(unlock) {
+            Ok(()) => self.note_empty(),
+            Err(err) => {
+                log::warn!("{err}; the entry will be deleted when the keyring answers");
+                self.note(Entry::LeftOver)
+            }
+        }
     }
 
     fn remove_file(&self) -> Result<()> {
@@ -318,6 +484,7 @@ fn write_private(path: &Path, content: &str) -> Result<()> {
         .open(path)
         .with_context(|| format!("falha ao gravar {}", path.display()))?;
     file.write_all(content.as_bytes())?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -332,6 +499,8 @@ mod tests {
     struct FakeKeyring {
         secret: Arc<Mutex<Option<String>>>,
         problem: Arc<Mutex<Option<KeyringProblem>>>,
+        /// Answers that it holds nothing, as KeePassXC does with its database closed.
+        closed: Arc<Mutex<bool>>,
     }
 
     impl FakeKeyring {
@@ -345,6 +514,10 @@ mod tests {
             *self.problem.lock().unwrap() = problem;
         }
 
+        fn close(&self, closed: bool) {
+            *self.closed.lock().unwrap() = closed;
+        }
+
         fn answer(&self) -> KeyringResult<std::sync::MutexGuard<'_, Option<String>>> {
             match *self.problem.lock().unwrap() {
                 Some(problem) => Err(KeyringError::new(problem, "fake")),
@@ -355,21 +528,29 @@ mod tests {
 
     impl SecretBackend for FakeKeyring {
         fn get(&self, _unlock: Unlock) -> KeyringResult<Option<String>> {
-            Ok(self.answer()?.clone())
+            let secret = self.answer()?.clone();
+            Ok(secret.filter(|_| !*self.closed.lock().unwrap()))
         }
         fn set(&self, secret: &str) -> KeyringResult<()> {
+            if *self.closed.lock().unwrap() {
+                return Err(KeyringError::new(KeyringProblem::Failed, "closed"));
+            }
             *self.answer()? = Some(secret.to_string());
             Ok(())
         }
-        fn delete(&self) -> KeyringResult<()> {
-            *self.answer()? = None;
+        fn delete(&self, _unlock: Unlock) -> KeyringResult<()> {
+            let mut secret = self.answer()?;
+            if !*self.closed.lock().unwrap() {
+                *secret = None;
+            }
             Ok(())
         }
     }
 
-    const PROBLEMS: [KeyringProblem; 3] = [
+    const PROBLEMS: [KeyringProblem; 4] = [
         KeyringProblem::NoService,
         KeyringProblem::Locked,
+        KeyringProblem::LockedUnlisted,
         KeyringProblem::Failed,
     ];
 
@@ -430,7 +611,7 @@ mod tests {
             keyring.set_problem(Some(problem));
             let err = store.load().unwrap_err();
             assert_eq!(keyring_problem(&err), Some(problem));
-            let err = store.load_asking().unwrap_err();
+            let err = store.load_for(Unlock::Ask, true).unwrap_err();
             assert_eq!(keyring_problem(&err), Some(problem));
         }
         assert!(!dir.join(PAT_FILE).exists());
@@ -469,6 +650,102 @@ mod tests {
             assert_eq!(open().load().unwrap(), stored);
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_keyring_that_says_it_holds_nothing_does_not_bring_the_credential_back() {
+        for replaced in [false, true] {
+            let dir = dir("fechado");
+            let keyring = FakeKeyring::default();
+            let open =
+                || PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+            // As an earlier version left it: no note.
+            *keyring.secret.lock().unwrap() = Some("eclp_a".into());
+            keyring.close(true);
+            let store = open();
+            if replaced {
+                assert_eq!(store.save("eclp_b").unwrap(), PatSource::File);
+            }
+            store.clear().unwrap();
+            assert_eq!(store.refresh(Unlock::Never, false).unwrap(), None);
+            assert_eq!(keyring.secret.lock().unwrap().as_deref(), Some("eclp_a"));
+
+            keyring.close(false);
+            assert_eq!(open().load().unwrap(), None);
+            assert_eq!(open().refresh(Unlock::Ask, false).unwrap(), None);
+            assert_eq!(*keyring.secret.lock().unwrap(), None);
+            // Signing in again is not taken for the old one.
+            assert_eq!(store.save("eclp_c").unwrap(), PatSource::Keyring);
+            let stored = Some(("eclp_c".to_string(), PatSource::Keyring));
+            assert_eq!(open().refresh(Unlock::Never, true).unwrap(), stored);
+            assert_eq!(open().refresh(Unlock::Never, true).unwrap(), stored);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn without_a_keyring_in_the_build_nothing_is_noted() {
+        let dir = dir("sem-nota");
+        let store = PatStore::with_backend(dir.join(PAT_FILE), Box::new(NoKeyring), None);
+        store.save("eclp_a").unwrap();
+        assert!(store.refresh(Unlock::Never, true).unwrap().is_some());
+        store.clear().unwrap();
+        assert!(!dir.join(ENTRY_FILE).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_keyring_out_with_no_sign_of_a_credential_is_no_credential() {
+        let dir = dir("sem-sinal");
+        let keyring = FakeKeyring::default();
+        let store = PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+        for problem in PROBLEMS {
+            keyring.set_problem(Some(problem));
+            // Locked with the entry listed says by itself that there is one.
+            let listed = problem == KeyringProblem::Locked;
+            assert_eq!(store.load_for(Unlock::Ask, false).is_err(), listed);
+            assert!(store.load_for(Unlock::Ask, true).is_err());
+        }
+        // Read once, it is remembered without an account.
+        keyring.set_problem(None);
+        *keyring.secret.lock().unwrap() = Some("eclp_antigo".into());
+        assert!(store.refresh(Unlock::Never, false).unwrap().is_some());
+        for problem in PROBLEMS {
+            keyring.set_problem(Some(problem));
+            assert!(store.load_for(Unlock::Never, false).is_err());
+        }
+        // The note says nothing else.
+        let note = std::fs::read_to_string(dir.join(ENTRY_FILE)).unwrap();
+        assert_eq!(note, "stored");
+        store.clear().unwrap();
+        assert_eq!(store.load_for(Unlock::Ask, false).unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_left_over_entry_leaves_when_the_keyring_answers_and_never_the_new_one() {
+        let dir = dir("sobra-sai");
+        let keyring = FakeKeyring::default();
+        let store = PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+        store.save("eclp_a").unwrap();
+        keyring.set_problem(Some(KeyringProblem::Failed));
+        store.clear().unwrap();
+        assert_eq!(store.refresh(Unlock::Never, false).unwrap(), None);
+        keyring.set_problem(None);
+        {
+            // While a sign-in is under way, the entry is the sign-in's.
+            let _signing_in = store.change();
+            assert_eq!(store.refresh(Unlock::Never, false).unwrap(), None);
+            assert!(keyring.secret.lock().unwrap().is_some());
+        }
+        assert_eq!(store.refresh(Unlock::Never, false).unwrap(), None);
+        assert_eq!(*keyring.secret.lock().unwrap(), None);
+        store.save("eclp_b").unwrap();
+        for _ in 0..3 {
+            let read = store.refresh(Unlock::Never, true).unwrap();
+            assert_eq!(read, Some(("eclp_b".into(), PatSource::Keyring)));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

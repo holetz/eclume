@@ -87,8 +87,8 @@ impl<S: Service> SecretBackend for Vault<S> {
         })
     }
 
-    fn delete(&self) -> KeyringResult<()> {
-        self.on_session(|session| match find(session, Unlock::Ask)? {
+    fn delete(&self, unlock: Unlock) -> KeyringResult<()> {
+        self.on_session(|session| match find(session, unlock)? {
             Some(item) => session.remove(&item),
             None => Ok(()),
         })
@@ -96,18 +96,23 @@ impl<S: Service> SecretBackend for Vault<S> {
 }
 
 /// The entry, unlocked. `None` only when the service says it is not there: some list nothing while
-/// locked, so no match with the default collection locked is an answer about the lock.
+/// locked, so no match with the default collection locked is an answer about the lock
+/// ([`KeyringProblem::LockedUnlisted`]).
 fn find(session: &impl Session, unlock: Unlock) -> KeyringResult<Option<String>> {
     let mut found = session.search()?;
     if found.unlocked.is_empty() && (!found.locked.is_empty() || session.default_locked()?) {
-        if unlock == Unlock::Never {
-            return Err(locked("the keyring is locked"));
-        }
-        if found.locked.is_empty() {
-            session.unlock_default()?;
-        } else {
-            session.unlock(&found.locked)?;
-        }
+        let listed = !found.locked.is_empty();
+        let opened = match unlock {
+            Unlock::Never => Err(locked("the keyring is locked")),
+            Unlock::Ask if listed => session.unlock(&found.locked),
+            Unlock::Ask => session.unlock_default(),
+        };
+        opened.map_err(|mut err| {
+            if err.problem == KeyringProblem::Locked && !listed {
+                err.problem = KeyringProblem::LockedUnlisted;
+            }
+            err
+        })?;
         found = session.search()?;
         if found.unlocked.is_empty() && !found.locked.is_empty() {
             return Err(locked("the keyring is still locked"));
@@ -384,7 +389,7 @@ mod tests {
         vault.set("eclp_b").unwrap();
         assert_eq!(fake.daemon().secret.as_deref(), Some("eclp_b"));
         fake.restart();
-        vault.delete().unwrap();
+        vault.delete(Unlock::Never).unwrap();
         assert_eq!(vault.get(Unlock::Never).unwrap(), None);
     }
 
@@ -416,8 +421,14 @@ mod tests {
             fake.daemon().locked = true;
             fake.daemon().hides_locked = hides_locked;
             let vault = Vault::new(fake.clone());
+            let expected = if hides_locked {
+                KeyringProblem::LockedUnlisted
+            } else {
+                KeyringProblem::Locked
+            };
             for _ in 0..50 {
-                assert_eq!(problem(vault.get(Unlock::Never)), KeyringProblem::Locked);
+                assert_eq!(problem(vault.get(Unlock::Never)), expected);
+                assert_eq!(problem(vault.delete(Unlock::Never)), expected);
             }
             assert_eq!(fake.daemon().prompts, 0);
 
@@ -437,8 +448,14 @@ mod tests {
         assert_eq!(problem(vault.get(Unlock::Ask)), KeyringProblem::Locked);
         assert_eq!(fake.daemon().prompts, 1);
         assert_eq!(problem(vault.set("eclp_b")), KeyringProblem::Locked);
-        assert_eq!(problem(vault.delete()), KeyringProblem::Locked);
+        assert_eq!(problem(vault.delete(Unlock::Ask)), KeyringProblem::Locked);
         assert_eq!(fake.daemon().secret.as_deref(), Some("eclp_a"));
+
+        fake.daemon().hides_locked = true;
+        assert_eq!(
+            problem(vault.get(Unlock::Ask)),
+            KeyringProblem::LockedUnlisted
+        );
     }
 
     #[test]
@@ -446,7 +463,7 @@ mod tests {
         let fake = Fake::default();
         let vault = Vault::new(fake.clone());
         assert_eq!(vault.get(Unlock::Never).unwrap(), None);
-        vault.delete().unwrap();
+        vault.delete(Unlock::Never).unwrap();
         vault.set("eclp_a").unwrap();
         vault.set("eclp_b").unwrap();
         assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_b"));
