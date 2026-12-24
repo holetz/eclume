@@ -92,6 +92,42 @@ test('a button that is pressed or says turn off is never pressed', async () => {
   }
 }, 20_000)
 
+test.each([
+  ['while the menu button is looked for', 'menu'],
+  ['once the menu is open', 'item'],
+])('the person changes their mind %s: captions are not turned on', async (_, moment) => {
+  const doc = page(LEAVE)
+  let wanted = true
+  const opened = vi.fn()
+  const press = vi.fn()
+  const menu = doc.createElement('button')
+  menu.setAttribute('aria-expanded', 'false')
+  const symbol = doc.createElement('i')
+  symbol.className = 'google-symbols'
+  symbol.textContent = 'translate_cc'
+  menu.append(symbol)
+  menu.addEventListener('click', () => {
+    opened()
+    const open = menu.getAttribute('aria-expanded') !== 'true'
+    menu.setAttribute('aria-expanded', String(open))
+    if (!open) return
+    if (moment === 'item') wanted = false
+    const item = doc.createElement('button')
+    item.setAttribute('aria-label', 'Turn on captions')
+    item.addEventListener('click', press)
+    doc.body.append(item)
+  })
+  setTimeout(() => {
+    if (moment === 'menu') wanted = false
+    doc.body.append(menu)
+  }, 150)
+  await adapter.turnCaptionsOn(doc, () => wanted)
+  expect(press).not.toHaveBeenCalled()
+  // Never opened in the first case; opened and closed again in the second.
+  expect(opened).toHaveBeenCalledTimes(moment === 'menu' ? 0 : 2)
+  expect(menu.getAttribute('aria-expanded')).toBe('false')
+})
+
 test('nothing is pressed once the person changed their mind', async () => {
   const doc = page(`${LEAVE}<button id="b">${icon('closed_caption_off')}</button>`)
   const press = vi.fn()
@@ -101,7 +137,7 @@ test('nothing is pressed once the person changed their mind', async () => {
 })
 
 describe('a block that starts over', () => {
-  const FIRST = 'We start with the schedule of the next weeks and the people who are going to be away during them, one team after another, and then the rooms.'
+  const FIRST = 'We start with the schedule of the next weeks and the people who are going to be away during them, one team after another, and then the rooms that each of the teams will use on the days they meet.'
   const NEXT = 'So the next one is the budget.'
 
   async function call() {
@@ -113,14 +149,31 @@ describe('a block that starts over', () => {
     return { h, tab, caption }
   }
 
-  test('loses nothing and repeats nothing', async () => {
+  test('into words of its own loses nothing: it is another turn', async () => {
     const { h, tab, caption } = await call()
     caption.becomes(NEXT)
     await h.wait()
     caption.becomes(`${NEXT} It is short.`)
     await h.wait()
     await h.leave(tab)
-    expect(h.sent()).toEqual([`Alex Example: ${FIRST} ${NEXT} It is short.`])
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST}`, `Alex Example: ${NEXT} It is short.`])
+  })
+
+  test('into words of the old ones does not overwrite it', async () => {
+    const { h, tab, caption } = await call()
+    const over = 'So the next one is the schedule of the weeks.'
+    caption.becomes(over)
+    await h.wait()
+    await h.leave(tab)
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST} ${over}`])
+  })
+
+  test.each([20, 60])('that drops %i characters and grows keeps them', async (dropped) => {
+    const { h, tab, caption } = await call()
+    caption.becomes(`${FIRST.slice(dropped)} And then the rooms.`)
+    await h.wait()
+    await h.leave(tab)
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST} And then the rooms.`])
   })
 
   test('that only drops its oldest words does not repeat the ones it keeps', async () => {
@@ -170,4 +223,99 @@ describe('a block that starts over', () => {
     await h.leave(tab)
     expect(h.sent()).toEqual(['Sam Sample: After it.'])
   })
+
+  // The extension was updated in the call: the new page script has only what the worker stored.
+  test('script replaced after the block dropped its oldest words: the stored turn keeps them', async () => {
+    const { h, tab, caption } = await call()
+    caption.becomes(`${FIRST.slice(60)} And then the rooms.`)
+    await h.wait(3_000)
+    tab.replaceScript()
+    await h.wait(3_000)
+    caption.becomes(`${FIRST.slice(60)} And then the rooms. And the dates.`)
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST} And then the rooms. And the dates.`])
+  })
+
+  test('script replaced and the block trimmed before it reads: the stored turn keeps the oldest words', async () => {
+    const { h, tab, caption } = await call()
+    tab.replaceScript()
+    caption.becomes(`${FIRST.slice(30)} And then the rooms.`)
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST} And then the rooms.`])
+  })
+
+  test('script replaced after the block started over: nothing stored is overwritten', async () => {
+    const { h, tab, caption } = await call()
+    const over = 'So the next one is the schedule of the weeks.'
+    caption.becomes(over)
+    await h.wait(3_000)
+    tab.replaceScript()
+    await h.wait(3_000)
+    caption.becomes(`${over} It is short.`)
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent().join(' ')).toContain(FIRST)
+    expect(h.sent().join(' ')).toContain('It is short.')
+  })
+
+  test('script replaced and the block started over before it reads: nothing stored is overwritten', async () => {
+    const { h, tab, caption } = await call()
+    tab.replaceScript()
+    caption.becomes('So the next one is the schedule of the weeks.')
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent().join(' ')).toContain(FIRST)
+    expect(h.sent().join(' ')).toContain('So the next one')
+  })
+
+  test('script replaced after off and on: nothing said while it was off', async () => {
+    const { h, tab, caption } = await call()
+    await tab.recorder.turn(true)
+    caption.becomes(`${FIRST} Said while it was off.`)
+    await h.wait(3_000)
+    await tab.recorder.turn(false)
+    await h.wait(3_000)
+    tab.page.say('Sam Sample', 'After it.')
+    await h.wait(3_000)
+    tab.replaceScript()
+    await h.wait(3_000)
+    caption.becomes(`${FIRST.slice(30)} Said while it was off. Grown.`)
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toEqual([`Alex Example: ${FIRST}`, 'Sam Sample: After it.'])
+  })
+
+  test('script replaced after what was read was deleted: nothing deleted comes back', async () => {
+    const { h, tab, caption } = await call()
+    await h.ui({ type: 'ui/call', call: (await h.state(tab)).call?.id as string, action: 'erase' })
+    await h.wait(3_000)
+    tab.replaceScript()
+    await h.wait(3_000)
+    caption.becomes(`${FIRST.slice(30)} Grown after the deletion.`)
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toEqual([])
+  })
+
+  test('the person’s name missing when reading starts again, present later: nothing said while off', async () => {
+    const h = await Harness.ready({ site: meet })
+    const tab = h.open()
+    tab.page.join('Weekly', { captions: true })
+    const own = tab.doc.querySelector('[data-self-name]') as Element
+    const caption = tab.page.say('You', 'Before it.')
+    await h.wait(3_000)
+    await tab.recorder.turn(true)
+    caption.becomes('Before it. Said while it was off.')
+    await h.wait(3_000)
+    own.removeAttribute('data-self-name')
+    await tab.recorder.turn(false)
+    await h.wait(3_000)
+    own.setAttribute('data-self-name', 'Robin Own')
+    await h.wait(3_000)
+    await h.leave(tab)
+    expect(h.sent()).toEqual(['Robin Own: Before it.'])
+  })
 })
+

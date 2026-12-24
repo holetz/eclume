@@ -7,6 +7,8 @@ interface Known {
   text: string
   /** Null for a caption that was on the page but is not part of the track. */
   turn: Turn | null
+  /** Taken from a stored turn: `text` is all of it, and what the page showed of it last is not known. */
+  stored?: boolean
 }
 
 const REMEMBERED = 300
@@ -16,6 +18,34 @@ const MAX_LEAD_MS = 15_000
 // The first words are often replaced whole while they are recognized.
 const UNSETTLED_MS = 3_000
 const UNSETTLED_CHARACTERS = 12
+// For a caption that rolls. A correction changes far less than this.
+const DROPPED_CHARACTERS = 100
+const ANCHOR_CHARACTERS = 16
+const CORRECTED_CHARACTERS = 24
+
+/**
+ * The turn of a caption that rolls: `whole` is the turn so far, `shown` what the page showed of it last,
+ * or null when that is not known, and `next` what it shows now. Where the text alone cannot tell what was
+ * dropped, what is stored is kept and `next` follows it.
+ */
+function rolled(whole: string, shown: string | null, next: string): string {
+  if (next.startsWith(whole)) return next
+  if (next.length < ANCHOR_CHARACTERS) {
+    if (whole.endsWith(next)) return whole
+  } else {
+    const head = next.slice(0, ANCHOR_CHARACTERS)
+    for (let at = whole.indexOf(head); at >= 0; at = whole.indexOf(head, at + 1)) {
+      let same = head.length
+      while (same < next.length && whole[at + same] === next[same]) same += 1
+      // `next` goes on from there to the end of the turn, but for a few last words recognized anew.
+      if (whole.length - at - same <= CORRECTED_CHARACTERS) return whole.slice(0, at) + next
+    }
+  }
+  // A caption this short had dropped nothing: it grew long enough for that, or this is a correction.
+  if (shown === null) return whole.length < DROPPED_CHARACTERS ? next : `${whole} ${next}`
+  if (next.length < shown.length - DROPPED_CHARACTERS) return `${whole} ${next}`
+  return whole.slice(0, whole.length - shown.length) + next
+}
 
 /** Turns the captions visible on the page, read again and again, into turns: one per utterance. */
 export class TurnTracker {
@@ -31,7 +61,7 @@ export class TurnTracker {
     this.gap = gap
     this.nextSeq = nextSeq
     this.floor = floor
-    this.known = recent.map((turn) => ({ node: null, name: turn.name, text: turn.text, turn }))
+    this.known = recent.map((turn) => ({ node: null, name: turn.name, text: turn.text, turn, stored: true }))
   }
 
   /**
@@ -49,7 +79,7 @@ export class TurnTracker {
   read(raw: CaptionEntry[], now: number): Turn[] {
     const entries: CaptionEntry[] = []
     for (const e of raw) {
-      const entry = { node: e.node, name: clean(e.name), text: clean(e.text) }
+      const entry = { node: e.node, name: clean(e.name), text: clean(e.text), rolls: e.rolls ?? false }
       if (!entry.text) continue
       if (!this.firstSeen.has(entry.node)) this.firstSeen.set(entry.node, now)
       // A caption can be drawn before its name; it is taken when the name arrives.
@@ -79,9 +109,13 @@ export class TurnTracker {
       const known = byNode.get(entry.node)
       if (known && known.name === entry.name && known.text === entry.text) return
       if (known && this.same(known, entry, now)) {
+        const shown = known.stored ? null : known.text
+        known.name = entry.name
         known.text = entry.text
+        known.stored = false
         if (!known.turn) return
-        known.turn = { ...known.turn, text: entry.text, endAt: Math.max(known.turn.endAt, now) }
+        const text = entry.rolls ? rolled(known.turn.text, shown, entry.text) : entry.text
+        known.turn = { ...known.turn, text, endAt: Math.max(known.turn.endAt, now) }
         changed.push(known.turn)
         return
       }
@@ -110,6 +144,8 @@ export class TurnTracker {
   }
 
   private same(known: Known, entry: CaptionEntry, now: number): boolean {
+    // Left out before its name was on the page: the name arriving does not make it a new one.
+    if (!known.turn && !known.name) return continues(known.text, entry.text)
     if (known.name !== entry.name) return false
     if (continues(known.text, entry.text)) return true
     const age = known.turn ? now - known.turn.endAt : Infinity
@@ -149,6 +185,8 @@ export class TurnTracker {
   private matches(index: number, entry: CaptionEntry | undefined, growing: boolean): boolean {
     const known = this.known[index]
     if (!known || !entry || known.name !== entry.name) return false
+    // Another script stored the whole turn: what the page shows of it may be only its end.
+    if (entry.rolls && known.stored && entry.text.length >= ANCHOR_CHARACTERS && known.text.endsWith(entry.text)) return true
     return known.text === entry.text || (growing && continues(known.text, entry.text))
   }
 }

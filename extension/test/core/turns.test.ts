@@ -92,3 +92,47 @@ describe('turns', () => {
     expect(count + tracker.read(entries, 500_000).length).toBe(400)
   })
 })
+
+describe('a caption that rolls', () => {
+  const FIRST = 'We start with the schedule of the next weeks and the people who are going to be away during them, one team after another.'
+  const node = {}
+  const shows = (text: string) => [{ node, name: 'Alex Example', text, rolls: true }]
+  const after = (...texts: string[]) => {
+    const tracker = new TurnTracker(1, 0)
+    return texts.map((text, i) => tracker.read(shows(text), 1_000 * (i + 1))).at(-1)?.map((turn) => turn.text)
+  }
+  /** Another page script, with only the stored turn. */
+  const replaced = (text: string) => new TurnTracker(2, 0, [{ seq: 1, name: 'Alex Example', text: FIRST, startAt: 0, endAt: 1_000 }]).read(shows(text), 2_000).map((turn) => turn.text)
+
+  test.each([
+    ['grows', `${FIRST} And more.`, `${FIRST} And more.`],
+    ['drops its head', `${FIRST.slice(10)} And more.`, `${FIRST} And more.`],
+    ['drops its head and has its last words recognized anew', `${FIRST.slice(10, -5)}there.`, `${FIRST.slice(0, -5)}there.`],
+    ['is corrected from its first word on', `we start, ${FIRST.slice(9)}`, `we start, ${FIRST.slice(9)}`],
+  ])('that %s', (_, shown, whole) => {
+    expect(after(FIRST, shown)).toEqual([whole])
+  })
+
+  test('keeps what it had dropped when a later word is corrected', () => {
+    expect(after(FIRST, `${FIRST.slice(30)} And mor`, `${FIRST.slice(30)} And more.`)).toEqual([`${FIRST} And more.`])
+  })
+
+  test('read by another script: the same words add nothing, and unknown ones follow what is stored', () => {
+    expect(replaced(FIRST.slice(-31))).toEqual([FIRST])
+    expect(replaced(`${FIRST.slice(40)} More.`)).toEqual([`${FIRST} More.`])
+    expect(replaced('So the next one is the schedule of the weeks.')).toEqual([`${FIRST} So the next one is the schedule of the weeks.`])
+  })
+
+  test('read by another script while still short: it is only corrected', () => {
+    const tracker = new TurnTracker(2, 0, [{ seq: 1, name: 'Alex Example', text: 'And this', startAt: 0, endAt: 1_000 }])
+    expect(tracker.read(shows('And this is the whole of it.'), 2_000).map((turn) => turn.text)).toEqual(['And this is the whole of it.'])
+  })
+
+  test('without the mark the caption is what the page shows', () => {
+    const tracker = new TurnTracker(1, 0)
+    const plain = (text: string) => [{ node, name: 'Alex Example', text }]
+    tracker.read(plain(FIRST), 1_000)
+    expect(tracker.read(plain(FIRST.slice(10)), 2_000).map((turn) => turn.text)).toEqual([FIRST.slice(10)])
+  })
+})
+

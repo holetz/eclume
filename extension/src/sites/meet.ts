@@ -29,10 +29,6 @@ export const MARKS = {
 }
 
 const MENU_WAIT_MS = 3_000
-/** A block this much shorter than before started over; a correction of the recognizer is far smaller. */
-const RESTART_CHARACTERS = 100
-const OVERLAP_CHARACTERS = 10
-
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -125,38 +121,6 @@ function selfName(doc: Document): string {
   return ''
 }
 
-interface Seen {
-  name: string
-  /** What left the block when it started over. */
-  before: string
-  shown: string
-}
-
-// The one thing this adapter remembers: Meet empties a block that grew long, and without what was there
-// the short new text would read as a correction of the long one.
-const blocks = new WeakMap<Element, Seen>()
-
-/** How many characters at the end of `previous` are still at the start of `next`. */
-function overlap(previous: string, next: string): number {
-  for (let size = Math.min(previous.length, next.length); size >= OVERLAP_CHARACTERS; size -= 1) {
-    if (previous.endsWith(next.slice(0, size))) return size
-  }
-  return 0
-}
-
-/** Everything that was said in a block, what left it included. */
-function whole({ node, name, text }: Row): string {
-  const seen = blocks.get(node)
-  if (!text) return ''
-  let before = seen?.name === name ? seen.before : ''
-  if (seen?.name === name && text.length < seen.shown.length - RESTART_CHARACTERS) {
-    const kept = overlap(seen.shown, text)
-    before += kept > 0 ? seen.shown.slice(0, -kept) : `${seen.shown} `
-  }
-  blocks.set(node, { name, before, shown: text })
-  return before + text
-}
-
 async function appears(find: () => HTMLButtonElement | undefined): Promise<HTMLButtonElement | undefined> {
   for (let waited = 0; ; waited += 100) {
     const element = find()
@@ -186,7 +150,8 @@ const adapter: Adapter = {
     const you = root ? selfName(doc) : ''
     const entries: CaptionEntry[] = (root ? rows(root) : []).map((row) => {
       const name = MARKS.you.includes(row.name) ? you : row.name
-      return { node: row.node, name, text: whole(row) }
+      // Meet empties a block that grew long, and drops its oldest words.
+      return { node: row.node, name, text: row.text, rolls: true }
     })
     return { on: root !== null || captionsPressed(doc), entries }
   },

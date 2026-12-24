@@ -13,8 +13,7 @@ export interface Captions {
 
 /**
  * What the extension needs to know about one meeting site. Every method only reads the page, except
- * `turnCaptionsOn`. An adapter is asked again at each change of the page and keeps no state, except for
- * what a page takes away that the core needs: docs/standards/code/browser-extension.md §Google Meet.
+ * `turnCaptionsOn`. An adapter keeps no state: it is asked again at each change of the page.
  */
 export interface Adapter {
   /** The person is in the call: not on the join screen, not in the lobby, not after leaving. */
