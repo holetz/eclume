@@ -212,10 +212,17 @@ async def cancel_transcription(ctx: AppContext, user_id: UUID, recording_id: UUI
 
     RLS decides access (404 for someone else's recording); the job changes with the connection role,
     because the user does not write to `transcription_jobs` — the same path as the worker that closes it.
+    The progress only names the step that was running: without it (Redis did not answer), the job is
+    cancelled all the same, in the transcription step.
     """
     async with user_tx(ctx.engine, user_id) as conn:
         await get_visible(conn, recording_id)
-    progress = (await ctx.queue.raw_progress([recording_id])).get(recording_id)
+    try:
+        raw = await RedisBudget(quotas.REDIS_TIMEOUT_S).wait(ctx.queue.raw_progress([recording_id]))
+    except LiveDataUnavailable as exc:
+        _log.warning("transcription cancelled without its progress, Redis did not answer: %r", exc.__cause__)
+        raw = {}
+    progress = raw.get(recording_id)
     async with system_tx(ctx.engine) as conn:
         row = await lock_recording(conn, recording_id)
         revision = await cancel_open_job(conn, row, progress)

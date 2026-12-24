@@ -16,7 +16,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
-from eclume_server.dispatch import next_for
+from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.input_limits import (
     MAX_METADATA_ENTRIES,
@@ -321,7 +321,7 @@ async def retranscribe(
             speakers = (body.min_speakers, body.max_speakers)
         await start_next_revision(conn, row, language, speakers)
         refreshed = await get_visible(conn, recording_id)
-    await next_for(ctx.engine, ctx.queue.pool, principal.user_id)
+    await dispatch_after_commit(ctx.engine, ctx.queue.pool, principal.user_id)
     return (await render(ctx, principal.user_id, [refreshed]))[0]
 
 

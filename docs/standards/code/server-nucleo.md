@@ -4,7 +4,7 @@ title: Server core — persistence, isolation, authentication, upload, people an
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
 resource: server/**, engines/src/eclume_engines/registro.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
-timestamp: 2026-12-23
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805
@@ -105,6 +105,13 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   that the probe does not import `anthropic`, `fastapi` or `sqlalchemy` and that `eclume_server.worker` does not
   import `anthropic`, `docx` or `fastapi`: whoever adds an import at the top of those modules
   breaks the test.
+- **The limit on Redis's silence** (holetz/eclume#846). A request that writes to Redis outside a read of live
+  data uses `redis_answers.ask`: it gives up when a reply takes more than `quotas.REDIS_TIMEOUT_S` (2 s), and
+  each reply, the handshake's included, has the limit to itself, so a Redis that is slow and answers still
+  works. Never put `asyncio.timeout` around several commands: a slow Redis fails it. Never put it around arq's
+  `enqueue_job`: silent after its `WATCH`, redis-py sends an `UNWATCH` with no limit. A request enqueues with
+  `queue.enqueue`, one command with arq's own keys and rule (nothing if the job or its result exists); check
+  `_ENQUEUE` against `ArqRedis.enqueue_job` when arq is updated.
 - **Image.** `deploy/server.Dockerfile` pins `MALLOC_ARENA_MAX=2` (fewer glibc arenas in
   threaded processes) and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the `claude` CLI does no
   telemetry, update or other traffic beyond what is needed).
@@ -265,7 +272,9 @@ in both.
   `/auth/signup`, `/admin/auth/login`, `/devices/login`, `/devices/pair` and the two routes of the
   password reset (`auth_password_reset`, one key to check and to reset), and the code exchange has
   a global ceiling (see [server-mcp-e-dispositivos](server-mcp-e-dispositivos.md)). When exceeded,
-  **429** `rate_limited` with `Retry-After` (seconds until the window reopens). The IP is uvicorn's
+  **429** `rate_limited` with `Retry-After` (seconds until the window reopens). A counter that fails or
+  is silent for `quotas.REDIS_TIMEOUT_S` (2 s) refuses with 500 `internal_error`: an attempt
+  never goes through uncounted (holetz/eclume#846). The IP is uvicorn's
   with `--proxy-headers`, which trusts Caddy's `X-Forwarded-For`.
 - **Login failures per account** (`check_login`, `login_failed`, `login_succeeded`), with scope
   `user` (browser and device add up) or `admin`: before checking the password, 429 if the pair
@@ -402,7 +411,10 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   a short transaction with `FOR UPDATE` creates recording and job and marks `completed`; deleting the duplicate
   object comes after the commit. Another `complete` with the lock held → 409 `upload_completing` with
   `Retry-After`; the lock of a dead process expires and the next `complete` resumes (step 2 is
-  idempotent through the already assembled object). Chosen over a `completing` state in the database, which
+  idempotent through the already assembled object). Taking and releasing the lock give up on a Redis silent for
+  `quotas.REDIS_TIMEOUT_S` (2 s): without the lock the request is refused with 500 `internal_error` and
+  nothing done, never run unlocked (the loser of two assemblies would mark the upload expired); a release that
+  fails is left to the TTL and never fails a `complete` already committed (holetz/eclume#846). Chosen over a `completing` state in the database, which
   would need a migration and a new value that desktop and phone would have to tolerate. A diverging hash → recording `failed` with `job.error.code = hash_mismatch`, and the
   recording stores the **real** hash, leaving the declared one free for a new upload. A repeated `complete`
   returns the same recording.
