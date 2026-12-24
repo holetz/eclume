@@ -361,6 +361,10 @@ Implemented by `holetz/eclume#13`; the detail is in
   untouched. The clip is WAV 16 kHz mono 16-bit, capped at 300 s, 9.6 MB (the server takes 305 s and
   10 MiB, [dictation.md](../api/dictation.md#the-clip-and-the-ceilings-it-crosses)); a clip with no
   usable audio is discarded silently.
+- **The end of the clip.** After the stop there is one more read, and further ones while
+  `has_queued()` says the source keeps what follows apart (a microphone that changed or came back), so
+  the clip ends with the new device's audio. At most 8 of those further reads, so a source that always
+  says so cannot hold the dictation; the 300 s cap applies to them too, and a cancel still discards.
 - **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
