@@ -2,11 +2,11 @@
 type: how-to
 title: Use the browser extension on Teams and Google Meet calls
 description: How to get the eclume extension from the desktop app or load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams and Google Meet, and prove it in a real call of each.
-resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
-tags: [extension, chrome, edge, teams, meet, instalacao]
+resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/firefox/permissions.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
+tags: [extension, chrome, edge, firefox, teams, meet, instalacao]
 timestamp: 2026-12-24
 audience: both
-source: quenching:specs/806.md, quenching:specs/818.md
+source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md
 maintainer: holetz
 ---
 
@@ -17,7 +17,8 @@ eclume server after the call, where they give names to the recording of the same
 record the call as you already do. How it works is in
 [browser-extension.md](../standards/code/browser-extension.md).
 
-You need Chrome or Edge 120 or newer, and a server on contract 2.41.0 or newer.
+You need Chrome or Edge 120 or newer, and a server on contract 2.41.0 or newer. Firefox is only for trying it:
+[Try it in Firefox](#try-it-in-firefox).
 
 ## With the desktop app on Linux
 
@@ -96,6 +97,24 @@ computers**.
 - The call is sent when it ends. If the server is away it stays under **Calls not sent yet** and goes by itself later.
 - A call you delete stays as **Being deleted** until the server confirms it. If that server is gone for good, press
   **Stop trying to delete**.
+
+## Try it in Firefox
+
+The extension is not signed by Mozilla yet, so Firefox takes it only for one session: **it is removed when Firefox
+closes**, with its connection and the calls not sent. The eclume app and web page do not offer it.
+
+1. Build it: `npm --prefix extension ci`, then `npm --prefix extension run build`. The package is `eclume-firefox.zip`
+   in the `dist/` folder of `extension/`. It needs Firefox 140 or newer.
+2. Open `about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on** and choose the zip.
+3. The settings page opens. Connect and turn the sites on as in steps 3 and 4 above. Firefox asks to allow the
+   extension on the server's address, without the port.
+4. The icon is under the extensions button of the toolbar; pin it to see it.
+
+Do these once, since no automated test does:
+
+- the permission prompt, the toolbar popup and the icon look right;
+- the calls of the next section, in Firefox;
+- closing a tab right after someone speaks may lose that last caption: leave the call first.
 
 ## Prove it in a real call
 
