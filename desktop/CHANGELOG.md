@@ -21,6 +21,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - On Linux, eclume installs the browser extension in Microsoft Edge and Chromium by itself and keeps it up
   to date: open the browser again and connect it. Google Chrome does not allow it and still needs the
   extension loaded by hand. A copy you loaded yourself stays as it is (spec 818).
+- A dictation in OpenCode that fails no longer loses what you said: the recording stays in memory for 10
+  minutes and "Send again", below the prompt or in the command palette, sends it again. A cancelled one of 5 s
+  or more is kept too. It is never written to disk. After the update, OpenCode asks you to approve the plugin
+  again (spec 790).
 
 ### Corrigido
 
@@ -46,6 +50,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   version the extension does not support, Settings, Integrations now says what you lose (spec 853).
 - A microphone that comes back while the computer is stalled keeps your track in step: the time it was
   away becomes silence, where before it could be skipped (spec 847).
+- The marker of audio lost while the computer is stalled stays where the silence is, also when the microphone
+  changed during the stall; before, it could land where the audio was already back (spec 857).
 
 ## [0.12.0] - 2026-12-23
 
