@@ -251,7 +251,8 @@ each one into its owner's type, with the same id. The types, the admin's default
   deleted while it runs answers as if the deletion had come first — 404 for the recording (the transcript, on the
   route keyed by it), 401 for the account —, saves nothing and gets its charge back. `summaries.deletion_first`
   wraps the whole request: after a failure it looks again, in a new transaction, for the account and for what the
-  request first read. No lock is taken to prevent the deletion. The Agent's regeneration records the target as
+  request first read, both in one `REPEATABLE READ` snapshot: it sees all of a deletion or none, so the answers never
+  mix before and after. No lock is taken to prevent the deletion. The Agent's regeneration records the target as
   `skipped`, and a job whose action went away with its account ends there. A new path that saves a request
   uses the same wrapper.
 

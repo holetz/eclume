@@ -121,12 +121,14 @@ async def deletion_first(
     Wrap the whole request, the refund included. After a failure, a new transaction looks again: an account
     that is gone is 401; `reread`, the request's own first read, raises its own 404. What still exists leaves
     the failure as it was. The deletion shows as a foreign key violation on the insert, or as whatever a later
-    read makes of the missing rows.
+    read makes of the missing rows. That second look runs in one `REPEATABLE READ` snapshot, so it sees all of a
+    deletion or none of it, never an account that is there and then a recording or a transcript that is not.
     """
     try:
         yield
     except (IntegrityError, ApiProblemError) as failure:
-        async with user_tx(engine, principal.user_id) as conn:
+        snapshot = engine.execution_options(isolation_level="REPEATABLE READ")
+        async with user_tx(snapshot, principal.user_id) as conn:
             query = select(t.users.c.id).where(t.users.c.id == principal.user_id)
             if (await conn.execute(query)).first() is None:
                 detail = (

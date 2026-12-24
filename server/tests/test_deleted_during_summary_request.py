@@ -15,10 +15,12 @@ from uuid import UUID
 import pytest
 import redis
 from sqlalchemy import delete, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server import agent_actions
 from eclume_server.accounts import purge_user
 from eclume_server.db import tables as t
+from eclume_server.problems import ApiProblemError
 from eclume_server.quotas import agent_key
 from eclume_server_testing.fakes import FakeAgents, run_cpu, transcribed
 from eclume_server_testing.harness import run
@@ -60,6 +62,15 @@ def target(
     return _Target(user.user_id, api, recording["id"], run(services.sql(transcript_of)))
 
 
+async def _delete(conn: Any, target: _Target, what: str) -> None:  # noqa: ANN401
+    """Delete the recording or the account, committed, on another connection."""
+    async with conn.engine.begin() as other:  # the engine of the request or of the job's own loop
+        if what == "account":
+            assert await purge_user(other, target.user_id)
+        else:
+            await other.execute(delete(t.recordings).where(t.recordings.c.id == UUID(target.recording_id)))
+
+
 def _delete_after_the_read(monkeypatch: pytest.MonkeyPatch, target: _Target, what: str, function: str) -> list[str]:
     """`function` of the save's transaction (it runs before the insert) deletes, on another connection, first.
 
@@ -71,11 +82,7 @@ def _delete_after_the_read(monkeypatch: pytest.MonkeyPatch, target: _Target, wha
 
     async def delete_then(conn: Any, *args: Any) -> Any:  # noqa: ANN401
         result = await original(conn, *args)
-        async with conn.engine.begin() as other:  # the engine of the request or of the job's own loop
-            if what == "account":
-                assert await purge_user(other, target.user_id)
-            else:
-                await other.execute(delete(t.recordings).where(t.recordings.c.id == UUID(target.recording_id)))
+        await _delete(conn, target, what)
         deleted.append(what)
         return result
 
@@ -200,3 +207,108 @@ def test_the_agents_regeneration_ends_as_if_the_deletion_came_first(
         done = api.get(f"/api/v1/agent/actions/{action['id']}").json()
         assert done["status"] == "done"
         assert done["counts"] == {"done": 0, "skipped": 1, "failed": 0, "pending": 0}
+
+
+VISIBLE = "SELECT recordings.id FROM recordings WHERE"  # `recording_transcript`: the recording, then its transcript
+ACCOUNT = "SELECT users.id FROM users WHERE"  # the second look's account check
+# Where the deletion commits: in the request's first read, or in the second look at a `chat_busy` refusal.
+BETWEEN = [
+    ("first", VISIBLE, "recording"),
+    ("first", VISIBLE, "account"),
+    ("second", VISIBLE, "recording"),
+    ("second", VISIBLE, "account"),
+    ("second", ACCOUNT, "account"),
+]
+BETWEEN_IDS = [f"{look}-{'account' if read == ACCOUNT else 'transcript'}-{what}" for look, read, what in BETWEEN]
+
+
+def _delete_between_reads(monkeypatch: pytest.MonkeyPatch, target: _Target, case: tuple[str, str, str]) -> list[str]:
+    """Delete right after the statement that starts with `read`, so the next read finds it done.
+
+    With `second`, only after the request was refused for a reply already open. Returns the deletions made.
+    """
+    look, read, what = case
+    armed = [look == "first"]
+    deleted: list[str] = []
+    execute = AsyncConnection.execute
+
+    async def then_delete(conn: Any, statement: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        result = await execute(conn, statement, *args, **kwargs)
+        if armed[0] and " ".join(str(statement).split()).startswith(read):
+            armed[0] = False
+            await _delete(conn, target, what)
+            deleted.append(what)
+        return result
+
+    for module in ("eclume_server.routes.summary_chat", "eclume_server.mcp_server.tools"):
+        busy = import_module(module).ensure_not_busy
+
+        async def refused(*args: Any, busy: Any = busy) -> None:  # noqa: ANN401
+            try:
+                await busy(*args)
+            except ApiProblemError:
+                armed[0] = True
+                raise
+
+        monkeypatch.setattr(f"{module}.ensure_not_busy", refused)
+    monkeypatch.setattr(AsyncConnection, "execute", then_delete)
+    return deleted
+
+
+def _expected(case: tuple[str, str, str]) -> tuple[int, str]:
+    """A look sees all of a deletion or none: the first read's is seen by the second look, the second's by none."""
+    look, _, what = case
+    if look == "second":
+        return 409, "chat_busy"
+    return {"recording": (404, "not_found"), "account": (401, "unauthorized")}[what]
+
+
+@pytest.mark.parametrize("case", BETWEEN, ids=BETWEEN_IDS)
+def test_the_api_never_mixes_before_and_after_a_deletion(
+    target: _Target, services: Services, monkeypatch: pytest.MonkeyPatch, case: tuple[str, str, str]
+):
+    url = f"/api/v1/recordings/{target.recording_id}/summary/chat"
+    if case[0] == "second":
+        assert target.api.post(url, json={"message": "Mais curto."}).status_code == 202
+    used = _charged(services, target.user_id)
+    deleted = _delete_between_reads(monkeypatch, target, case)
+    answer = target.api.post(url, json={"message": "De novo."})
+    assert deleted == [case[2]]
+    assert (answer.status_code, answer.json()["code"]) == _expected(case)
+    assert _saved(services, target) == 0
+    assert _charged(services, target.user_id) == used
+
+
+@pytest.mark.parametrize("case", BETWEEN, ids=BETWEEN_IDS)
+def test_the_mcp_tool_never_mixes_before_and_after_a_deletion(
+    client: TestClient,
+    target: _Target,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, str, str],
+):
+    token = target.api.pat(*ALL).token
+    arguments = {"recording_id": target.recording_id, "instruction": "Mais curto."}
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "request_summary", "arguments": arguments},
+    }
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
+    client.cookies.clear()
+    if case[0] == "second":
+        assert client.post("/mcp", json=body, headers=headers).json()["result"]["isError"] is False
+    used = _charged(services, target.user_id)
+    deleted = _delete_between_reads(monkeypatch, target, case)
+    answer = client.post("/mcp", json=body, headers=headers).json()["result"]
+    assert deleted == [case[2]]
+    assert answer["isError"] is True
+    text_of = {
+        "chat_busy": "already in progress",
+        "not_found": "Recording does not exist",
+        "unauthorized": "Invalid, expired or revoked PAT.",
+    }[_expected(case)[1]]
+    assert text_of in answer["content"][0]["text"]
+    assert _saved(services, target) == 0
+    assert _charged(services, target.user_id) == used
