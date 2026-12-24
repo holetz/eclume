@@ -24,6 +24,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- With the key that signs the browser extension damaged or gone, eclume no longer lets the browser delete
+  the installed copy, with the calls it did not send, without asking: turning it off asks first, a lost key is
+  not replaced while a browser has, or may have, the copy, and the Integrations tab says what to do (spec 854).
 - Releasing the dictation key right after the microphone changes, or comes back, no longer drops what the new
   one captured: the end of the dictation (spec 851).
 - The synced folder has the speech again: each `.jsonl` was written with only its first line, the
