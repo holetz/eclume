@@ -42,6 +42,12 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Browser extension 0.1.3: the settings page and the popup keep their texts when the browser returns no
+  translations right after the install; a connection made takes away an old "could not save" line, and a
+  deletion that was saved is no longer said to have failed; a failed attempt to connect no longer keeps the
+  permission of an address that was not saved nor gives back that of a saved one; turning a call off on the page
+  reaches the icon and the popup at once; a call left after its start went unanswered ends; and a speaker with
+  no name is reported even when the caption leaves quickly (spec 811).
 - Restoring a backup copies the audio into MinIO 2 objects at a time, so that MinIO is not killed for
   running out of memory. `restore-backup.sh --test` now says what it could not delete from production and
   fails, and no longer replays the database roles, which could bring back old passwords. The final script
