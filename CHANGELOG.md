@@ -57,6 +57,9 @@ v1) has its own line and each entry cites it.
   is back (contract 2.42.1, spec 738).
 - The limit of 3 summaries in progress per account now holds for requests sent at the same moment, from the
   web, the MCP or the Agent; the refused ones are not charged (spec 738).
+- Asking for a summary, or for an adjustment to it, while the recording or the account is being deleted no
+  longer ends in a server error: it answers as if the deletion had come first, and charges nothing
+  (web, the MCP and the Agent; spec 848).
 - The CPU engine (without a GPU) transcribes again: with the `av` that was locked, it failed to open every
   audio. The new `av` also carries the fix for a memory corruption when decoding custom channel layouts
   (spec 789).

@@ -20,7 +20,7 @@ from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.problems import not_found
 from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 from eclume_server.serialize import Row
-from eclume_server.summaries import recording_transcript
+from eclume_server.summaries import deletion_first, recording_transcript
 from eclume_server.summary_chat import abandon_reply, chat_message_json, ensure_not_busy, open_request
 
 router = APIRouter()
@@ -40,24 +40,25 @@ async def send_summary_chat(
     recording_id: UUID, body: SummaryChatRequest, principal: Writer, ctx: Ctx
 ) -> dict[str, Any]:
     """Save the request and the open reply and enqueue `summary_chat` on the CPU worker."""
-    # The quota is charged between two short transactions, never inside one (see `create_transcript_summary`).
-    async with user_tx(ctx.engine, principal.user_id) as conn:
-        await ensure_not_busy(conn, await recording_transcript(conn, recording_id))
-        quota = await agent_limit(conn, principal.user_id)
-    async with refunding(ctx.queue.pool, principal.user_id) as charge:
-        charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
+    async with deletion_first(ctx.engine, principal, lambda conn: recording_transcript(conn, recording_id)):
+        # The quota is charged between two short transactions, never inside one (see `create_transcript_summary`).
+        async with user_tx(ctx.engine, principal.user_id) as conn:
+            await ensure_not_busy(conn, await recording_transcript(conn, recording_id))
+            quota = await agent_limit(conn, principal.user_id)
+        async with refunding(ctx.queue.pool, principal.user_id) as charge:
+            charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
 
-        async def save() -> tuple[Row, Row]:
-            async with user_tx(ctx.engine, principal.user_id) as conn:
-                transcript = await recording_transcript(conn, recording_id)
-                return await open_request(conn, transcript, body.message, principal.user_id)
+            async def save() -> tuple[Row, Row]:
+                async with user_tx(ctx.engine, principal.user_id) as conn:
+                    transcript = await recording_transcript(conn, recording_id)
+                    return await open_request(conn, transcript, body.message, principal.user_id)
 
-        request, reply = await committing(
-            charge,
-            save,
-            lambda saved: ctx.queue.enqueue_summary_chat(saved[1]["id"]),
-            lambda saved: abandon_reply(ctx.engine, saved[1]["id"]),
-        )
+            request, reply = await committing(
+                charge,
+                save,
+                lambda saved: ctx.queue.enqueue_summary_chat(saved[1]["id"]),
+                lambda saved: abandon_reply(ctx.engine, saved[1]["id"]),
+            )
     return {"message": chat_message_json(request), "reply": chat_message_json(reply)}
 
 

@@ -247,6 +247,14 @@ each one into its owner's type, with the same id. The types, the admin's default
   `lock_versions`, never after it, and nothing slow (Redis, files) is awaited under it. The check before the charge
   (`check_open_summaries`) takes no lock: it only spares a busy account the charge, and a request refused by the
   second one is refunded. The automatic summaries are counted and never refused, so they alone can pass the limit.
+- **Deleted meanwhile (holetz/eclume#848):** a summary or adjustment request whose recording or account is
+  deleted while it runs answers as if the deletion had come first — 404 for the recording (the transcript, on the
+  route keyed by it), 401 for the account —, saves nothing and gets its charge back. `summaries.deletion_first`
+  wraps the whole request: after a failure it looks again, in a new transaction, for the account and for what the
+  request first read, both in one `REPEATABLE READ` snapshot: it sees all of a deletion or none, so the answers never
+  mix before and after. No lock is taken to prevent the deletion. The Agent's regeneration records the target as
+  `skipped`, and a job whose action went away with its account ends there. A new path that saves a request
+  uses the same wrapper.
 
 ## Versions and editing
 
