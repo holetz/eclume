@@ -53,6 +53,16 @@ const VIEWS = [
   { name: 'settings-audio', scenario: 'idle', ready: '#shortcuts .list-row', go: tab('audio') },
   { name: 'settings-storage', scenario: 'idle', ready: '#space-used:not(:empty)', go: tab('storage') },
   { name: 'settings-folder', scenario: 'idle', ready: '#folder-rules li', go: tab('folder') },
+  { name: 'settings-integrations', scenario: 'idle', ready: '#integrations > li', go: tab('integrations') },
+  {
+    name: 'settings-integrations-confirm',
+    scenario: 'idle',
+    ready: '.integration-confirm',
+    go: async (page) => {
+      await tab('integrations')(page)
+      await page.locator('[data-key="browser_extension:primary"]').click()
+    },
+  },
   { name: 'settings-server', scenario: 'idle', ready: '#server-account:not(:empty)', go: tab('server') },
   {
     name: 'shortcuts',

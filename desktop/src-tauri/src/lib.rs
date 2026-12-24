@@ -15,6 +15,7 @@ mod gnome_extension;
 pub mod i18n;
 mod import;
 mod indicator;
+mod integrations;
 mod legacy_migration;
 mod mirror_sync;
 mod notify;
@@ -462,8 +463,8 @@ pub fn run() {
             reconcile_autostart(app.handle());
             dictation::init(app.handle());
             indicator::init(app.handle());
-            gnome_extension::enable_in_background();
-            opencode_plugin::install_in_background();
+            gnome_extension::enable_in_background(app.handle().clone());
+            opencode_plugin::install_in_background(app.handle().clone());
             browser_extension::install_in_background(app.handle().clone());
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
@@ -581,8 +582,9 @@ pub fn run() {
             dictation::dictation_open_window,
             dictation::dictation_close_window,
             indicator::dictation_indicator_hide,
-            browser_extension::browser_extension_status,
-            browser_extension::set_browser_extension,
+            integrations::integrations,
+            integrations::set_integration,
+            integrations::open_extension_page,
             browser_extension::browser_extension_folder,
         ])
         .run(tauri::generate_context!())

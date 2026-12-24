@@ -11,7 +11,7 @@ use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -19,6 +19,7 @@ use tauri_plugin_opener::OpenerExt;
 use zip::ZipArchive;
 
 use crate::crx::Key;
+use crate::integrations::{Action, Line, LineState, Report};
 use crate::opencode_plugin::{config_home, write_if_differs};
 use crate::state::AppState;
 
@@ -126,6 +127,8 @@ pub enum State {
     Installed,
     /// The person removed it in the browser, which does not take it again.
     Removed,
+    /// In the browser, which records it as turned off.
+    Disabled,
     /// Loaded from a folder by the person; the app installs nothing.
     ByHand,
     /// Both the app's copy and one loaded by hand: the person removes one.
@@ -153,18 +156,18 @@ pub struct BrowserStatus {
     /// The version the browser has from the app.
     version: Option<String>,
     manual: Option<Manual>,
+    /// Turning it off may delete something: the browser has the app's copy, or its profile could
+    /// not be read.
+    #[serde(skip)]
+    may_lose: bool,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Status {
-    enabled: bool,
-    /// The version this app carries.
-    version: String,
-    /// The unpacked copy, once [`browser_extension_folder`] made it.
-    folder: Option<PathBuf>,
-    /// What the last installation could not do.
-    error: Option<String>,
-    browsers: Vec<BrowserStatus>,
+/// What an installation could not do, in which browser.
+#[derive(Debug, Clone)]
+struct Failure {
+    /// The browser's id; `None` when it is of no browser.
+    browser: Option<&'static str>,
+    error: String,
 }
 
 /// What the profiles of a browser say of the extension.
@@ -172,13 +175,28 @@ pub struct Status {
 struct Copies {
     by_hand: bool,
     installed: Option<String>,
+    /// A profile that has it does not record it as turned off.
+    enabled: bool,
     removed: bool,
+    /// A profile the app could not read: what it holds is unknown.
+    unreadable: bool,
+}
+
+/// Whether the profile records the extension as turned off: `disable_reasons` with something in it
+/// (seen in Chromium 153), or `state` 0 in earlier versions.
+fn is_disabled(settings: &Value) -> bool {
+    let reasons = &settings["disable_reasons"];
+    reasons.as_array().is_some_and(|list| !list.is_empty())
+        || reasons.as_u64().is_some_and(|bits| bits != 0)
+        || settings["state"] == 0
 }
 
 fn copies(config: &Path, id: Option<&str>) -> Copies {
     let mut copies = Copies::default();
     for profile in fs::read_dir(config).into_iter().flatten().flatten() {
-        let Some(preferences) = read_json(&profile.path().join("Preferences")) else {
+        let path = profile.path().join("Preferences");
+        let Some(preferences) = read_json(&path) else {
+            copies.unreadable |= path.is_file();
             continue;
         };
         let extensions = &preferences["extensions"];
@@ -188,6 +206,7 @@ fn copies(config: &Path, id: Option<&str>) -> Copies {
         };
         if let Some(version) = extensions["settings"][id]["manifest"]["version"].as_str() {
             copies.installed = Some(version.to_string());
+            copies.enabled |= !is_disabled(&extensions["settings"][id]);
         }
         copies.removed |= extensions["external_uninstalls"]
             .as_array()
@@ -209,14 +228,19 @@ fn browser_status(found: &Found, enabled: bool, id: Option<&str>) -> BrowserStat
         ..
     } = *found.browser;
     let copies = copies(&found.config, id);
-    let state = if automatic && !enabled {
-        State::Off
-    } else if copies.by_hand && copies.installed.is_some() {
-        State::Duplicated
-    } else if copies.by_hand {
-        State::ByHand
+    // A copy loaded by hand runs whatever the app does: it is said first.
+    let state = if copies.by_hand {
+        if enabled && copies.installed.is_some() {
+            State::Duplicated
+        } else {
+            State::ByHand
+        }
     } else if !automatic {
         State::Manual
+    } else if !enabled {
+        State::Off
+    } else if copies.installed.is_some() && !copies.enabled {
+        State::Disabled
     } else if copies.installed.is_some() {
         State::Installed
     } else if copies.removed {
@@ -229,6 +253,7 @@ fn browser_status(found: &Found, enabled: bool, id: Option<&str>) -> BrowserStat
         name,
         extensions_page,
         state,
+        may_lose: automatic && (copies.installed.is_some() || copies.unreadable),
         version: copies.installed,
         manual: (!automatic).then_some(Manual::Administrator),
     }
@@ -246,17 +271,21 @@ fn store_only() -> Vec<BrowserStatus> {
             state: State::Manual,
             version: None,
             manual: Some(Manual::Store),
+            may_lose: false,
         })
         .collect()
 }
 
 /// Installs, updates or removes the extension in each browser that takes it, and brings the unpacked
 /// copy up to date if the person has one. A browser that fails does not stop the others.
-fn apply(dir: &Path, browsers: &[Found], enabled: bool) -> Result<()> {
+fn apply(dir: &Path, browsers: &[Found], enabled: bool) -> Vec<Failure> {
     let mut failures = Vec::new();
     if dir.join(UNPACKED).is_dir() {
         if let Err(err) = unpack(dir) {
-            failures.push(format!("{err:#}"));
+            failures.push(Failure {
+                browser: None,
+                error: format!("{err:#}"),
+            });
         }
     }
     for found in browsers.iter().filter(|found| found.browser.automatic) {
@@ -266,13 +295,13 @@ fn apply(dir: &Path, browsers: &[Found], enabled: bool) -> Result<()> {
             remove(&found.config.join(EXTERNAL), None)
         };
         if let Err(err) = result {
-            failures.push(format!("{}: {err:#}", found.browser.name));
+            failures.push(Failure {
+                browser: Some(found.browser.id),
+                error: format!("{err:#}"),
+            });
         }
     }
-    if !failures.is_empty() {
-        bail!("{}", failures.join("; "));
-    }
-    Ok(())
+    failures
 }
 
 fn install(dir: &Path, config: &Path) -> Result<()> {
@@ -411,7 +440,7 @@ fn unpack(dir: &Path) -> Result<PathBuf> {
 }
 
 /// What the last run could not do. Its lock also keeps two runs from crossing.
-static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static LAST_FAILURES: Mutex<Vec<Failure>> = Mutex::new(Vec::new());
 
 fn folder(app: &AppHandle) -> Result<PathBuf> {
     Ok(app.path().app_data_dir()?.join(FOLDER))
@@ -422,14 +451,19 @@ fn run(app: &AppHandle) {
     if cfg!(debug_assertions) {
         return;
     }
-    let mut last_error = LAST_ERROR.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = LAST_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
     let result = app
         .state::<AppState>()
         .browser_extension()
-        .and_then(|enabled| apply(&folder(app)?, &browsers(), enabled));
-    *last_error = result.err().map(|err| format!("{err:#}"));
-    if let Some(err) = last_error.as_deref() {
-        log::warn!("could not install the browser extension: {err}");
+        .and_then(|enabled| Ok(apply(&folder(app)?, &browsers(), enabled)));
+    *last = result.unwrap_or_else(|err| {
+        vec![Failure {
+            browser: None,
+            error: format!("{err:#}"),
+        }]
+    });
+    for failure in last.iter() {
+        log::warn!("could not install the browser extension: {}", failure.error);
     }
 }
 
@@ -438,7 +472,108 @@ pub fn install_in_background(app: AppHandle) {
     std::thread::spawn(move || run(&app));
 }
 
-fn status(app: &AppHandle) -> Result<Status> {
+/// Whether Firefox has a folder in this home, in any of the ways Linux packages it.
+fn has_firefox(xdg_config_home: Option<OsString>, home: Option<OsString>) -> bool {
+    let config = config_home(xdg_config_home, home.clone());
+    let home = home.filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    config.is_some_and(|dir| dir.join("mozilla/firefox").is_dir())
+        || home.is_some_and(|home| {
+            [
+                ".mozilla/firefox",
+                "snap/firefox/common/.mozilla/firefox",
+                ".var/app/org.mozilla.firefox",
+            ]
+            .iter()
+            .any(|folder| home.join(folder).is_dir())
+        })
+}
+
+fn line(browser: BrowserStatus, current: &str, enabled: bool) -> Line {
+    let older = browser.version.as_deref().is_some_and(|had| had != current);
+    let (state, note) = match browser.state {
+        State::Off => (
+            LineState::Off,
+            browser.version.is_some().then_some("browser_leaving"),
+        ),
+        State::Pending => (LineState::Restart, Some("browser_pending")),
+        State::Installed if older => (LineState::Restart, Some("browser_older")),
+        State::Installed => (LineState::Installed, None),
+        State::Removed => (LineState::Removed, Some("browser_removed")),
+        State::Disabled => (LineState::DisabledInBrowser, Some("browser_disabled")),
+        State::ByHand if enabled => (LineState::ByHand, Some("browser_by_hand")),
+        State::ByHand if browser.version.is_some() => {
+            (LineState::ByHand, Some("browser_by_hand_leaving"))
+        }
+        State::ByHand => (LineState::ByHand, Some("browser_by_hand_off")),
+        State::Duplicated => (LineState::Duplicated, Some("browser_duplicated")),
+        State::Manual if browser.manual == Some(Manual::Store) => {
+            (LineState::Manual, Some("browser_store"))
+        }
+        State::Manual => (LineState::Manual, Some("browser_administrator")),
+    };
+    let mut line = Line::new(browser.id, state);
+    line.name = Some(browser.name);
+    line.note = note;
+    line.version = browser.version;
+    line.folder = matches!(state, LineState::Manual | LineState::Removed);
+    line.page =
+        (line.folder || state == LineState::DisabledInBrowser).then_some(browser.extensions_page);
+    line.connect = state != LineState::Off;
+    line
+}
+
+/// The integration as the window shows it: a line for each browser, and one action for all.
+fn lines(
+    enabled: bool,
+    current: &str,
+    browsers: Vec<BrowserStatus>,
+    failures: &[Failure],
+    firefox: bool,
+) -> Report {
+    // Only where a browser takes it from the app is there something to turn off.
+    let automatic = browsers.iter().any(|browser| browser.manual.is_none());
+    let may_lose = browsers.iter().any(|browser| browser.may_lose);
+    let mut lines: Vec<Line> = browsers
+        .into_iter()
+        .map(|browser| {
+            let failure = failures
+                .iter()
+                .find(|failure| failure.browser == Some(browser.id));
+            let mut line = line(browser, current, enabled);
+            if let Some(failure) = failure {
+                line.state = LineState::Failed;
+                line.note = Some("browser_failed");
+                line.reason = Some(failure.error.clone());
+            }
+            line
+        })
+        .collect();
+    for failure in failures.iter().filter(|failure| failure.browser.is_none()) {
+        let mut line = Line::new("app", LineState::Failed).note("browser_failed");
+        line.reason = Some(failure.error.clone());
+        lines.push(line);
+    }
+    if firefox {
+        let mut line = Line::new("firefox", LineState::Unavailable).note("firefox_not_built");
+        line.name = Some("Firefox");
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(Line::new("browsers", LineState::NotFound).note("no_browser"));
+    }
+    let action = automatic.then_some(if enabled {
+        Action::TurnOff
+    } else {
+        Action::TurnOn
+    });
+    Report {
+        action,
+        confirm: action == Some(Action::TurnOff) && may_lose,
+        lines,
+    }
+}
+
+pub fn report(app: &AppHandle) -> Result<Option<Report>> {
     let dir = folder(app)?;
     let enabled = app.state::<AppState>().browser_extension()?;
     // Without making a key: only looking changes nothing.
@@ -446,42 +581,43 @@ fn status(app: &AppHandle) -> Result<Status> {
         .ok()
         .and_then(|kept| Key::read(&kept).ok())
         .map(|key| key.extension_id());
-    let unpacked = dir.join(UNPACKED);
-    Ok(Status {
+    let (statuses, firefox) = if cfg!(target_os = "linux") {
+        let statuses = browsers()
+            .iter()
+            .map(|found| browser_status(found, enabled, id.as_deref()))
+            .collect();
+        let firefox = has_firefox(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        );
+        (statuses, firefox)
+    } else {
+        // Windows and macOS: the app looks for no browser; the lines say so and claim none.
+        (store_only(), true)
+    };
+    let failures = LAST_FAILURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    Ok(Some(lines(
         enabled,
-        version: version()?,
-        folder: unpacked.is_dir().then_some(unpacked),
-        error: LAST_ERROR
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-        browsers: if cfg!(target_os = "linux") {
-            browsers()
-                .iter()
-                .map(|found| browser_status(found, enabled, id.as_deref()))
-                .collect()
-        } else {
-            store_only()
-        },
-    })
-}
-
-fn to_js<T>(result: Result<T>) -> Result<T, String> {
-    result.map_err(|err| format!("{err:#}"))
-}
-
-#[tauri::command(async)]
-pub fn browser_extension_status(app: AppHandle) -> Result<Status, String> {
-    to_js(status(&app))
+        &version()?,
+        statuses,
+        &failures,
+        firefox,
+    )))
 }
 
 /// Saves the preference and applies it. Turned off, each browser deletes the extension with its
 /// connection and the calls it did not send, at its next start.
-#[tauri::command(async)]
-pub fn set_browser_extension(app: AppHandle, enabled: bool) -> Result<Status, String> {
-    to_js(app.state::<AppState>().set_browser_extension(enabled))?;
-    run(&app);
-    to_js(status(&app))
+pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
+    app.state::<AppState>().set_browser_extension(enabled)?;
+    run(app);
+    Ok(())
+}
+
+fn to_js<T>(result: Result<T>) -> Result<T, String> {
+    result.map_err(|err| format!("{err:#}"))
 }
 
 /// Unpacks the extension, shows the folder in the file manager and returns its path. The browser's
@@ -545,7 +681,7 @@ mod tests {
                 "snap/chromium/common/chromium",
             ],
         );
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         let key = signing_key(&app).unwrap();
         let entry = format!("{}.json", key.extension_id());
         for config in [".config/microsoft-edge", "snap/chromium/common/chromium"] {
@@ -569,17 +705,17 @@ mod tests {
     #[test]
     fn a_rerun_writes_nothing_and_an_older_package_is_replaced() {
         let (app, home, browsers) = home("rerun", &[".config/chromium"]);
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         let external = home.join(".config/chromium").join(EXTERNAL);
         let package = external.join(PACKAGE);
         let first = fs::read(&package).unwrap();
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         // A new signature would differ.
         assert_eq!(fs::read(&package).unwrap(), first);
 
         let key = signing_key(&app).unwrap();
         fs::write(&package, key.sign(b"an older extension").unwrap()).unwrap();
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         assert!(key.signed(&fs::read(&package).unwrap(), ARCHIVE));
         fs::remove_dir_all(&home).unwrap();
     }
@@ -593,17 +729,17 @@ mod tests {
         fs::write(external.join("other.json"), other).unwrap();
         fs::write(external.join("broken.json"), "{").unwrap();
 
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         let first = signing_key(&app).unwrap().extension_id();
         // The app's data was lost: the entry of the first key goes, or there would be two copies.
         fs::remove_dir_all(&app).unwrap();
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         let second = signing_key(&app).unwrap().extension_id();
         assert_ne!(first, second);
         assert!(!external.join(format!("{first}.json")).exists());
         assert!(external.join(format!("{second}.json")).exists());
 
-        apply(&app, &browsers, false).unwrap();
+        assert!(apply(&app, &browsers, false).is_empty());
         assert_eq!(files(&external), ["broken.json", "other.json"]);
         assert_eq!(
             fs::read_to_string(external.join("other.json")).unwrap(),
@@ -619,7 +755,7 @@ mod tests {
         let (app, home, browsers) = home("by-hand", &[".config/chromium"]);
         let config = home.join(".config/chromium");
         let external = config.join(EXTERNAL);
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         let id = signing_key(&app).unwrap().extension_id();
         let by_hand = json!({ "location": 4, "path": "/home/a/eclume-extension" });
         preferences(
@@ -628,7 +764,7 @@ mod tests {
             json!({ "settings": { HAND_ID: by_hand } }),
         );
         assert_eq!(state(&browsers[0], &id), State::ByHand);
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         assert!(files(&external).is_empty());
 
         // With both in the browser nothing goes: it would take calls that were not sent.
@@ -640,7 +776,7 @@ mod tests {
                 id.as_str(): { "location": 2, "manifest": { "version": "0.1.0" } },
             } }),
         );
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         assert_eq!(files(&external).len(), 2);
         assert_eq!(state(&browsers[0], &id), State::Duplicated);
         fs::remove_dir_all(&home).unwrap();
@@ -697,16 +833,16 @@ mod tests {
         let (app, home, browsers) =
             home("failure", &[".config/microsoft-edge", ".config/chromium"]);
         fs::write(home.join(".config/microsoft-edge").join(EXTERNAL), "a file").unwrap();
-        let error = apply(&app, &browsers, true).unwrap_err().to_string();
-        assert!(error.starts_with("Microsoft Edge: "), "{error}");
-        assert!(!error.contains("Chromium"), "{error}");
+        let failures = apply(&app, &browsers, true);
+        let failed: Vec<_> = failures.iter().map(|failure| failure.browser).collect();
+        assert_eq!(failed, [Some("edge")]);
         assert_eq!(
             files(&home.join(".config/chromium").join(EXTERNAL)).len(),
             2
         );
 
         fs::write(app.join(SIGNING_KEY), "damaged").unwrap();
-        assert!(apply(&app, &browsers, true).is_err());
+        assert!(!apply(&app, &browsers, true).is_empty());
         assert_eq!(
             fs::read_to_string(app.join(SIGNING_KEY)).unwrap(),
             "damaged"
@@ -731,14 +867,14 @@ mod tests {
     #[test]
     fn the_unpacked_copy_is_updated_only_where_the_person_made_one() {
         let (app, home, browsers) = home("unpacked", &[".config/google-chrome"]);
-        apply(&app, &browsers, true).unwrap();
+        assert!(apply(&app, &browsers, true).is_empty());
         assert!(!app.exists());
 
         let folder = unpack(&app).unwrap();
         let written = folder.join("manifest.json");
         assert_eq!(read_json(&written).unwrap(), manifest().unwrap());
         fs::write(&written, "{}").unwrap();
-        apply(&app, &browsers, false).unwrap();
+        assert!(apply(&app, &browsers, false).is_empty());
         assert_eq!(read_json(&written).unwrap(), manifest().unwrap());
         fs::remove_dir_all(&home).unwrap();
     }
@@ -773,5 +909,156 @@ mod tests {
             }
         }
         assert_eq!(extension_id(&public_key), HAND_ID);
+    }
+
+    fn report_of(app: &Path, browsers: &[Found], enabled: bool) -> Report {
+        let id = signing_key(app).unwrap().extension_id();
+        let statuses = browsers
+            .iter()
+            .map(|found| browser_status(found, enabled, Some(&id)))
+            .collect();
+        lines(enabled, &version().unwrap(), statuses, &[], false)
+    }
+
+    #[test]
+    fn off_stays_off_after_an_update_and_on_installs_at_once() {
+        let (app, home, browsers) = home("toggle", &[".config/chromium"]);
+        let config = home.join(".config/chromium");
+        let external = config.join(EXTERNAL);
+        assert!(apply(&app, &browsers, true).is_empty());
+        let id = signing_key(&app).unwrap().extension_id();
+        preferences(
+            &config,
+            "Default",
+            json!({ "settings": { id.as_str(): { "manifest": { "version": "0.0.1" } } } }),
+        );
+        let report = report_of(&app, &browsers, true);
+        assert_eq!(report.action, Some(Action::TurnOff));
+        assert!(report.confirm);
+        assert_eq!(report.lines[0].state, LineState::Restart);
+        assert_eq!(report.lines[0].note, Some("browser_older"));
+
+        assert!(apply(&app, &browsers, false).is_empty());
+        // The start of a later version of the app writes nothing.
+        assert!(apply(&app, &browsers, false).is_empty());
+        assert!(files(&external).is_empty());
+        let report = report_of(&app, &browsers, false);
+        assert_eq!(report.action, Some(Action::TurnOn));
+        assert!(!report.confirm);
+        assert_eq!(report.lines[0].state, LineState::Off);
+        assert_eq!(report.lines[0].note, Some("browser_leaving"));
+
+        assert!(apply(&app, &browsers, true).is_empty());
+        assert_eq!(files(&external).len(), 2);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_browser_by_hand_has_nothing_to_turn_off_and_firefox_is_not_available() {
+        let (app, home, browsers) = home("manual", &[".config/google-chrome"]);
+        let report = report_of(&app, &browsers, true);
+        assert_eq!(report.action, None);
+        assert_eq!(report.lines[0].state, LineState::Manual);
+        assert!(report.lines[0].folder && report.lines[0].connect);
+
+        assert!(!has_firefox(None, Some(home.clone().into())));
+        fs::create_dir_all(home.join("snap/firefox/common/.mozilla/firefox")).unwrap();
+        assert!(has_firefox(None, Some(home.clone().into())));
+        let report = lines(true, "1.0", Vec::new(), &[], true);
+        assert_eq!(report.lines[0].state, LineState::Unavailable);
+        assert!(!report.lines[0].connect);
+        let report = lines(true, "1.0", Vec::new(), &[], false);
+        assert_eq!(report.lines[0].state, LineState::NotFound);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_failure_is_said_on_the_line_of_its_browser() {
+        let (app, home, browsers) = home("failed-line", &[".config/chromium"]);
+        fs::write(home.join(".config/chromium").join(EXTERNAL), "a file").unwrap();
+        let failures = apply(&app, &browsers, true);
+        let statuses = vec![browser_status(&browsers[0], true, None)];
+        let report = lines(true, "1.0", statuses, &failures, false);
+        assert_eq!(report.lines[0].state, LineState::Failed);
+        assert!(report.lines[0].reason.is_some());
+        assert_eq!(report.lines[0].note, Some("browser_failed"));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_copy_loaded_by_hand_is_still_said_when_off_and_loses_nothing() {
+        let (app, home, browsers) = home("by-hand-off", &[".config/chromium"]);
+        let config = home.join(".config/chromium");
+        let by_hand = json!({ "location": 4 });
+        preferences(
+            &config,
+            "Default",
+            json!({ "settings": { HAND_ID: by_hand } }),
+        );
+        for enabled in [true, false] {
+            let report = report_of(&app, &browsers, enabled);
+            assert_eq!(report.lines[0].state, LineState::ByHand);
+            assert!(!report.confirm);
+        }
+        let report = report_of(&app, &browsers, false);
+        assert_eq!(report.lines[0].note, Some("browser_by_hand_off"));
+
+        let id = signing_key(&app).unwrap().extension_id();
+        preferences(
+            &config,
+            "Default",
+            json!({ "settings": {
+                HAND_ID: by_hand,
+                id.as_str(): { "manifest": { "version": "0.0.1" } },
+            } }),
+        );
+        assert!(report_of(&app, &browsers, true).confirm);
+        let report = report_of(&app, &browsers, false);
+        assert_eq!(report.lines[0].state, LineState::ByHand);
+        assert_eq!(report.lines[0].note, Some("browser_by_hand_leaving"));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_copy_turned_off_in_the_browser_is_not_called_installed() {
+        let (app, home, browsers) = home("disabled", &[".config/chromium"]);
+        let config = home.join(".config/chromium");
+        let id = signing_key(&app).unwrap().extension_id();
+        // Nothing of the app's in the profile: nothing to lose, nothing to ask.
+        assert!(!report_of(&app, &browsers, true).confirm);
+        for off in [
+            json!({ "disable_reasons": [1] }),
+            json!({ "disable_reasons": 8192 }),
+            json!({ "state": 0 }),
+        ] {
+            let mut settings = off;
+            settings["manifest"] = json!({ "version": version().unwrap() });
+            preferences(
+                &config,
+                "Default",
+                json!({ "settings": { id.as_str(): settings } }),
+            );
+            let report = report_of(&app, &browsers, true);
+            assert_eq!(report.lines[0].state, LineState::DisabledInBrowser);
+            assert_eq!(report.lines[0].page, Some("chrome://extensions"));
+            assert!(!report.lines[0].folder);
+            assert!(report.confirm);
+        }
+        // On in another profile: it is running there.
+        preferences(
+            &config,
+            "Profile 1",
+            json!({ "settings": { id.as_str(): { "manifest": { "version": version().unwrap() } } } }),
+        );
+        assert_eq!(
+            report_of(&app, &browsers, true).lines[0].state,
+            LineState::Installed
+        );
+
+        // A profile that cannot be read may hold calls: ask.
+        fs::remove_dir_all(config.join("Profile 1")).unwrap();
+        fs::write(config.join("Default/Preferences"), "{").unwrap();
+        assert!(report_of(&app, &browsers, true).confirm);
+        fs::remove_dir_all(&home).unwrap();
     }
 }

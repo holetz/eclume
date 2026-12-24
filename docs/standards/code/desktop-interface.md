@@ -81,7 +81,7 @@ In the order of `index.html`:
 | `home` | Main window, Voice note, Automatic recording, After an update | the Recentes panel at the top, status line, record, "Nova nota" and "Importar arquivo…", meter and markers, per-app policy, meeting question, the forgotten-recording question (`#guard`: "Still recording?", the reason and the minutes left, with Keep recording and Stop now, from `status.pending_guard` and the `answer_guard` command), Split recording (`#split`, beside the marker while a meeting — never a voice note — is recorded, with its shortcut, calling `split_recording`), the meeting change question (`#split-question`: "Parece outra reunião", the new meeting's title and "Dividir a gravação?", with Dividir and Manter, from `status.pending_split` and the `answer_split` command), upload queue and account |
 | `first-run` | First run | known servers, fingerprint check, e-mail and password, and under "Avançado" the pairing code and the address |
 | `import` | Import file | the date read from the chosen file with its origin and the conversion progress; the drop area takes a dragged file or opens the picker again |
-| `settings` | Settings · Meetings, Audio, Storage, Server | the six tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop, "When the meeting changes" — a `.seg` with Pela origem, Dividir, Perguntar and Ignorar saved as `on_change`, with a hint for the chosen one — and the "Stop forgotten recordings" `.switch` with three `.seg` groups — after the meeting ends 3/5/10 min, without voice 10/15/30 min, longer than 2/4/8 h, each with Never — hidden while it is off), Áudio, Armazenamento, Pasta and Servidor; `app.go("settings", { tab })` opens another |
+| `settings` | Settings · Meetings, Audio, Storage, Server | the tabs, in this order: Geral (Aparência, Início and Avisos; opens by default), Reuniões (detection and per-app policy, with the automatic stop, "When the meeting changes" — a `.seg` with Pela origem, Dividir, Perguntar and Ignorar saved as `on_change`, with a hint for the chosen one — and the "Stop forgotten recordings" `.switch` with three `.seg` groups — after the meeting ends 3/5/10 min, without voice 10/15/30 min, longer than 2/4/8 h, each with Never — hidden while it is off), Áudio, Ditado, Armazenamento, Pasta, [Integrações](#the-integrations-tab) and Servidor; `app.go("settings", { tab })` opens another |
 | `shortcuts` | — (help menu) | the sheet with the global shortcuts and the window ones |
 
 - **Theme.** "Aparência", in the Geral tab, chooses Sistema (the default), Claro or Escuro
@@ -314,7 +314,8 @@ app's pinned transport.
   refuses, so it holds plain `path` shapes only. A test fails on a named icon that is neither the
   plugin's own nor in `tests/host-icons.js`, the host's names as of OpenCode 2.6.6.
 - **Installation.** At startup, beside `gnome_extension::enable_in_background()`, the app runs
-  `opencode_plugin::install_in_background()` (`desktop/src-tauri/src/opencode_plugin.rs`): with an
+  `opencode_plugin::install_in_background()` (`desktop/src-tauri/src/opencode_plugin.rs`), unless the
+  person turned it off in [the Integrations tab](#the-integrations-tab): with an
   OpenCode config folder (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, on every
   platform) it writes the files embedded at build time into `plugins/eclume-dictation/` there, plus
   a `config.js` naming its own executable (`$APPIMAGE` for an AppImage, whose mounted path changes
@@ -394,32 +395,51 @@ app's pinned transport.
 At each start, beside the OpenCode plugin, the app installs the browser extension or brings it up to date in the
 browsers that take it ([browser-extension.md](browser-extension.md#installed-by-the-desktop-app)). It runs off the
 startup thread and a failure never stops the start. `Config.browser_extension` (default `true`, including in a config
-from an earlier version) turns it off. No view shows it yet; the commands are in the module:
+from an earlier version) turns it off, in [the Integrations tab](#the-integrations-tab). The command
+`browser_extension_folder` unpacks the extension, shows the folder in the file manager and returns its path.
 
-| Command | What it does |
-|---|---|
-| `browser_extension_status` | the state below, read from the disk at each call |
-| `set_browser_extension` `{ enabled }` | saves the preference, applies it and returns the state |
-| `browser_extension_folder` | unpacks the extension, shows the folder in the file manager and returns its path |
+**Turning it off deletes the calls not sent**, with the extension, at the browser's next start. The browser writes its
+profile some seconds after a change, so the state follows with that delay.
 
-The state is `{ enabled, version, folder, error, browsers }`: the version the app carries, the unpacked folder or
-`null`, and what the last installation could not do or `null`. Each browser is
-`{ id, name, extensions_page, state, version, manual }`, with the version it has from the app and `extensions_page` as
-the address the person types. On Linux the list has the browsers with a config folder; elsewhere, Edge and Chrome.
+## The Integrations tab
 
-| `state` | Meaning |
-|---|---|
-| `off` | the preference is off |
-| `pending` | installed at the browser's next start |
-| `installed` | in the browser; it may have an earlier `version` until its next start |
-| `removed` | the person removed it in the browser, which does not take it again |
-| `by_hand` | loaded from a folder by the person: the app installs nothing |
-| `duplicated` | the app's copy and one loaded by hand: the person removes one |
-| `manual` | the person has to load it |
+Configurações → Integrações (`#integrations`, `views/integrations.js`), also opened by "Integrações" in the help menu:
+one row per program eclume connects to, with a line per place it lives in, the line's state and next step, and the one
+action that fits.
 
-`manual` says why it is not automatic: `store` (Windows and macOS), `administrator` (Google Chrome on Linux) or
-`null`. **Turning it off deletes the calls not sent**, with the extension, at the browser's next start: a screen that
-offers it says so. The browser writes its profile some seconds after a change, so the state follows with that delay.
+- **One entry per integration.** `INTEGRATIONS` in `desktop/src-tauri/src/integrations.rs` holds the id, the function
+  that reports and the function that turns on or off. The window draws any entry from the same shape and takes its
+  title, description, states and notes from `integrations.*` in the catalogs, by id: adding one is that entry and its
+  strings.
+- **Commands.** `integrations` returns `[{ id, action, confirm, lines }]`; `set_integration` `{ id, enabled }` saves
+  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao`. A line is
+  `{ id, name, state, note, reason, version, page, connect, folder }`.
+- **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `disabled_in_browser`,
+  `disabled_in_gnome`, `off`, `failed`, `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what
+  the app can read: whether OpenCode approved the plugin is not one, and the installed line says OpenCode asks after
+  every change. **Every `failed` line has a note that says what happened and what to do**, plus the reason when there
+  is one.
+- **What "installed" means for a browser.** A profile's `Preferences` lists the app's copy and does not record it as
+  turned off. `disable_reasons` with something in it (seen in Chromium 153 on an extension turned off by hand) or, in
+  earlier versions, `state` 0 is `disabled_in_browser`. It says nothing about the copy working, and the browser writes
+  the file some seconds after a change.
+- **The window.** The action of the whole integration sits by its title. Only the integration being changed waits, and
+  a button that just swapped is deaf for 600 ms, so a double click acts once. Readings are one at a time, with a loading
+  line, every 3 s while the tab is open; a good reading clears the message of a failed one, and leaving and reopening
+  the tab reads again. A change of state is said in a polite live region. In Rust, a program of GNOME that does not end
+  in 5 s is killed.
+- **Off is kept.** `browser_extension`, `opencode_plugin` and `gnome_extension` in `config.json`, all `true` by
+  default, are read at every start, so an update does not turn an integration back on.
+
+| Integration | Lines | Turning it off |
+|---|---|---|
+| `browser_extension` | on Linux, each browser found; on Windows and macOS, Edge, Chrome (by hand) and Firefox are listed without being looked for, and the lines say so. Firefox is `unavailable` until there is a signed package. A copy loaded by hand is `by_hand` also when off | removes the app's package and entries from `External Extensions`; asks first (`confirm`) only when a browser has the app's copy, or a profile that could not be read, because the browser deletes the unsent calls. No action where no browser takes it from the app |
+| `opencode` | one | removes the files the app wrote in `plugins/eclume-dictation/` and the folders it leaves empty. With another `config.js` the folder is a copy the person made and stays; a linked folder stays and the row says so |
+| `gnome` | one, and no row outside GNOME on Wayland | `gnome-extensions disable`; the package's files stay. The state comes from the Shell's `GetExtensionInfo`; off, the start runs nothing, so what the person enables in GNOME stays |
+
+In `gnome`, `approval` is a session that began before the files arrived (log out and in), `restart` one still
+running an earlier interface `Version`, and a GNOME the extension does not declare (`OUT_OF_DATE`) is `unavailable`
+whatever the preference. After a change the dictation shortcuts are registered again.
 
 ## Window on Linux
 
@@ -444,7 +464,7 @@ offers it says so. The browser writes its profile some seconds after a change, s
 ## Help and updates
 
 - The help icon opens a `.menu`: "Primeiros passos" (the `first-recording` article) and
-  "Permissões de microfone" (`microphone-permissions`), opened at `<web_url>/ajuda/<artigo>`, "Atalhos de teclado", "Abrir a central de ajuda", "Relatar um
+  "Permissões de microfone" (`microphone-permissions`), opened at `<web_url>/ajuda/<artigo>`, "Atalhos de teclado", "Integrações", "Abrir a central de ajuda", "Relatar um
   problema…" (opens the logs folder, with the hint "Anexe o eclume.log": the server is local and
   there is no form), "Verificar atualizações" and the version line. Every article the UI asks `open_help` for must exist in
   `web/src/features/help/articles/en/`: the `ui_assets` test extracts the slugs from `desktop/ui/js`

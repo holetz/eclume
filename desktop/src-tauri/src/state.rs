@@ -1525,6 +1525,28 @@ impl AppState {
         inner.config.save(&self.config_path)
     }
 
+    /// Whether the app installs the OpenCode dictation plugin.
+    pub fn opencode_plugin(&self) -> Result<bool> {
+        Ok(self.inner()?.config.opencode_plugin)
+    }
+
+    pub fn set_opencode_plugin(&self, enabled: bool) -> Result<()> {
+        let mut inner = self.inner()?;
+        inner.config.opencode_plugin = enabled;
+        inner.config.save(&self.config_path)
+    }
+
+    /// Whether the app enables the GNOME Shell extension.
+    pub fn gnome_extension(&self) -> Result<bool> {
+        Ok(self.inner()?.config.gnome_extension)
+    }
+
+    pub fn set_gnome_extension(&self, enabled: bool) -> Result<()> {
+        let mut inner = self.inner()?;
+        inner.config.gnome_extension = enabled;
+        inner.config.save(&self.config_path)
+    }
+
     /// Synced folder status for the window.
     pub fn mirror_status(&self) -> Result<MirrorStatus> {
         Ok(self.inner()?.mirror.clone())
