@@ -73,6 +73,22 @@ test('user screens without WCAG 2.1 A/AA violations, light and dark', async ({ p
   }
 })
 
+test('the extension page, from the web and from the app, fits 380 px', async ({ page }) => {
+  await page.goto('/entrar')
+  await page.getByLabel('E-mail').fill('mariana.couto@example.com')
+  await page.getByLabel('Senha').fill('senha-de-teste')
+  await page.getByRole('button', { name: 'Entrar' }).click()
+  await expect(page).not.toHaveURL(/entrar/)
+
+  await page.setViewportSize({ width: 380, height: 800 })
+  for (const path of ['/extensao', '/extensao?origem=app']) {
+    await page.goto(path)
+    await expect(page.getByRole('link', { name: 'Baixar a extensão' })).toBeVisible()
+    await expectAccessible(page, path)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(380)
+  }
+})
+
 test('admin screens without WCAG 2.1 A/AA violations, light and dark', async ({ page }) => {
   await page.goto('/admin/usuarios')
   await expect(page.getByRole('heading', { name: 'Entrar como admin' })).toBeVisible()
