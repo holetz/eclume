@@ -56,6 +56,7 @@ const help = {
     mcp: 'MCP connection',
     tokens: 'Access tokens',
     'app-desktop': 'Desktop app',
+    extensao: 'Browser extension',
     'app-movel': 'Mobile app',
     conta: 'Account',
     ambiente: 'Environment',

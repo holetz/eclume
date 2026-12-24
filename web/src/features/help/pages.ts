@@ -18,6 +18,7 @@ export const HELP_PAGES = [
   'tokens',
   'app-desktop',
   'app-movel',
+  'extensao',
   'conta',
   'ambiente',
   'ajuda',

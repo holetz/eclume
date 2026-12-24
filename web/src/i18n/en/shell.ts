@@ -30,6 +30,7 @@ const shell = {
       account: 'Account',
       desktopApp: 'Desktop app',
       mobileApp: 'Mobile app',
+      browserExtension: 'Browser extension',
       mcp: 'MCP connection',
       tokens: 'Access tokens',
       environment: 'Environment',

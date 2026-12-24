@@ -58,6 +58,7 @@ const help: Catalog<typeof en> = {
     agendas: 'Tipos de agenda',
     mcp: 'Conexão MCP',
     tokens: 'Tokens de acesso',
+    extensao: 'Extensão do navegador',
     'app-desktop': 'App desktop',
     'app-movel': 'App móvel',
     conta: 'Conta',
