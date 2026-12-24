@@ -21,6 +21,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Releasing the dictation key right after the microphone changes, or comes back, no longer drops what the new
+  one captured: the end of the dictation (spec 851).
 - The synced folder has the speech again: each `.jsonl` was written with only its first line, the
   recording's data, and none of what was said. The files already in the folder are repaired on the first
   sync after the update, with nothing for you to do; in a large library it may take a while. A transcript
