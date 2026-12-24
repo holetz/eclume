@@ -65,6 +65,9 @@
         "--checksum"
       ]
     },
+    "worktreeSlots": {
+      "location": "inside"
+    },
     "profiles": {
       "installed": [
         "specs",
