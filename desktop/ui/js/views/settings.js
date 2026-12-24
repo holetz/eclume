@@ -10,6 +10,7 @@ import { el, replace, $ } from "../dom.js";
 import { activeLocale, t } from "../i18n.js";
 import { keys } from "./home.js";
 import { serverLabel } from "./first-run.js";
+import * as updates from "./updates.js";
 
 /** Catalog keys use the app IDs returned by Rust. */
 const APPS = new Set(["teams", "zoom", "meet", "webex", "slack", "whatsapp", "navegador", "outro"]);
@@ -112,6 +113,7 @@ export function mount(section, app) {
   const testButtons = [...section.querySelectorAll("[data-source]")];
   const testBars = Array.from({ length: 16 }, () => el("i", { "data-quiet": true }));
   replace($("#meter-test", section), testBars);
+  const updatesSection = updates.wire(section, app);
   let config = null;
   /** The extra CA chosen in the Server tab, until saved. */
   let caPath = null;
@@ -795,6 +797,8 @@ export function mount(section, app) {
       }
       draw();
       openTab(params?.tab ?? "general");
+      await updatesSection.enter(params?.checkUpdates);
+      if (params?.checkUpdates) $("#updates", section).scrollIntoView();
     },
   };
 }

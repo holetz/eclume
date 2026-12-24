@@ -48,6 +48,7 @@
             <span data-i18n="help.problem">Report a problem…</span><small data-i18n="help.attachLog">Attach eclume.log</small>
           </button>
           <div class="menu-sep"></div>
+          <button type="button" class="menu-item" role="menuitem" id="help-updates" data-i18n="updates.check">Check for updates</button>
           <span class="menu-item" aria-disabled="true" id="help-version"></span>
         </div>
         <div class="recent-panel" id="recent" aria-label="Recent recordings" data-i18n-aria-label="recent.label" hidden>
@@ -374,6 +375,18 @@
           <span class="text-muted small"
             data-i18n="settings.notificationsHint">For all recordings in the account: summary ready (with "Copy"), ready without a summary or failed.</span
           >
+        </div>
+        <div class="tray-section stack-tight" id="updates">
+          <span class="kicker" data-i18n="updates.heading">Updates</span>
+          <div class="row row-between">
+            <span class="text-muted small" id="update-version"></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="update-check" data-i18n="updates.check">Check for updates</button>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="update-install" data-i18n="updates.install" hidden>Install</button>
+          <div class="alert" id="update-result" role="status" hidden>
+            <span class="alert-title" id="update-title"></span>
+            <span id="update-text"></span>
+          </div>
         </div>
       </div>
 

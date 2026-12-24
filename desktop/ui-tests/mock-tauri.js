@@ -214,6 +214,9 @@
         stops_in_ms: 2_400,
       },
       version: "0.2.0",
+      // What the updater publishes, and what the next check or install answers.
+      update: { state: "idle" },
+      updateAnswer: { state: "current", version: "0.2.0" },
       servers: [
         { name: "192.0.2.10", url: "https://192.0.2.10:8443", ca_sha256: CA, origin: "installer" },
         { name: "Escritório", url: "https://10.0.0.2", ca_sha256: CA, origin: "network" },
@@ -592,6 +595,15 @@
       return null;
     },
     open_log_dir: () => null,
+    update_status: (e) => e.update,
+    check_update(e) {
+      e.update = e.updateAnswer;
+      return e.update;
+    },
+    install_update(e) {
+      e.update = { state: "installing", version: e.update.version };
+      return e.update;
+    },
     list_input_devices: (e) => e.microphones,
     list_output_devices: (e) => e.outputs,
     source_test(e) {
