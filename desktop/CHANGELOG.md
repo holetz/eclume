@@ -35,7 +35,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   credential left in it is not used again, and eclume deletes it later if the keyring allows it without
   asking you. With nobody signed in, eclume no longer asks for the keyring to be unlocked when it starts. A
   keyring that asks you to approve each app, such as KeePassXC, asks once each time eclume or the keyring
-  starts if you tick "Remember", and at each dictation from OpenCode, which runs as a process of its own
+  starts, unless you untick "Remember", and at each dictation from OpenCode, which runs as a process of its own
   (spec 767).
 - With the key that signs the browser extension damaged or gone, eclume no longer lets the browser delete
   the installed copy, with the calls it did not send, without asking: turning it off asks first, a lost key is
