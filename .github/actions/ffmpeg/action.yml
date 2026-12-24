@@ -5,11 +5,19 @@ description: >-
 runs:
   using: composite
   steps:
+    # The runner sets `ImageVersion` in the process environment only: the `env` context of an
+    # expression does not see it, so the key takes it from a step output.
+    - id: image
+      shell: bash
+      run: |
+        timeout --kill-after=10 30 bash -e <<'SCRIPT'
+        echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+        SCRIPT
     - id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/ffmpeg-debs
-        key: ffmpeg-${{ runner.os }}-${{ env.ImageVersion }}
+        key: ffmpeg-${{ runner.os }}-${{ steps.image.outputs.version }}
     - name: Download the ffmpeg packages (cache miss)
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
@@ -19,6 +27,8 @@ runs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends --download-only \
           -o Dir::Cache::archives="$HOME/ffmpeg-debs" ffmpeg
+        # apt leaves both owned by root and unreadable, which fails the cache save.
+        sudo rm -rf ~/ffmpeg-debs/lock ~/ffmpeg-debs/partial
         SCRIPT
     - name: Install ffmpeg from the cached packages
       shell: bash
