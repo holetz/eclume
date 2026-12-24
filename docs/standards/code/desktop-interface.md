@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Desktop app interface in the Design System
-description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
-resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
+description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the state and commands of the browser extension it installs, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
+resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760, holetz/eclume#817
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760, holetz/eclume#817, quenching:specs/818.md
 maintainer: holetz
 ---
 
@@ -388,6 +388,38 @@ app's pinned transport.
   (never `rewritten_text`; a `rewrite_error` is ignored) with `Composer.InsertText` and gives the
   prompt the focus. Every failure is a toast; a missing binary reads "The eclume app was not
   found". Neither side logs the audio or the text ([dictation.md](../api/dictation.md#privacy)).
+
+### The browser extension
+
+At each start, beside the OpenCode plugin, the app installs the browser extension or brings it up to date in the
+browsers that take it ([browser-extension.md](browser-extension.md#installed-by-the-desktop-app)). It runs off the
+startup thread and a failure never stops the start. `Config.browser_extension` (default `true`, including in a config
+from an earlier version) turns it off. No view shows it yet; the commands are in the module:
+
+| Command | What it does |
+|---|---|
+| `browser_extension_status` | the state below, read from the disk at each call |
+| `set_browser_extension` `{ enabled }` | saves the preference, applies it and returns the state |
+| `browser_extension_folder` | unpacks the extension, shows the folder in the file manager and returns its path |
+
+The state is `{ enabled, version, folder, error, browsers }`: the version the app carries, the unpacked folder or
+`null`, and what the last installation could not do or `null`. Each browser is
+`{ id, name, extensions_page, state, version, manual }`, with the version it has from the app and `extensions_page` as
+the address the person types. On Linux the list has the browsers with a config folder; elsewhere, Edge and Chrome.
+
+| `state` | Meaning |
+|---|---|
+| `off` | the preference is off |
+| `pending` | installed at the browser's next start |
+| `installed` | in the browser; it may have an earlier `version` until its next start |
+| `removed` | the person removed it in the browser, which does not take it again |
+| `by_hand` | loaded from a folder by the person: the app installs nothing |
+| `duplicated` | the app's copy and one loaded by hand: the person removes one |
+| `manual` | the person has to load it |
+
+`manual` says why it is not automatic: `store` (Windows and macOS), `administrator` (Google Chrome on Linux) or
+`null`. **Turning it off deletes the calls not sent**, with the extension, at the browser's next start: a screen that
+offers it says so. The browser writes its profile some seconds after a change, so the state follows with that delay.
 
 ## Window on Linux
 

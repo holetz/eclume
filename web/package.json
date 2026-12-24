@@ -19,7 +19,7 @@
     "test:e2e:prod": "playwright test -c playwright.prod.config.ts",
     "fixtures": "bash scripts/media-fixtures.sh",
     "preview": "vite preview",
-    "pack:extension": "npm --prefix ../extension run build && node -e \"require('node:fs').copyFileSync('../extension/dist/eclume-extension.zip', 'public/packages/eclume-extension.zip')\"",
+    "pack:extension": "npm --prefix ../extension run pack",
     "gen:api": "openapi-typescript ../contracts/openapi-v1.bundled.yaml -o src/api/schema.gen.ts"
   },
   "dependencies": {

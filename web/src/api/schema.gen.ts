@@ -3566,7 +3566,9 @@ export interface components {
             /** Format: date-time */
             finished_at: string | null;
             /**
-             * @description Why the job waits, while `state` is `queued`; `null` in any other state.
+             * @description Why the job waits, while `state` is `queued`; `null` in any other state. Since 2.42.1,
+             *     also `null` in `queued` while the server cannot read its queue: the reason is then
+             *     unknown, and the job may already be running.
              *     Absent on servers older than 2.16.0 (holetz/eclume#117).
              */
             queue?: components["schemas"]["JobQueue"] | null;

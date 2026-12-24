@@ -17,6 +17,7 @@ the step-by-step guide for the user, in [INSTALACAO.md](INSTALACAO.md).
 | Path | What it is |
 |---|---|
 | `src-tauri/` | the app: tray, window, state, config and commands |
+| `browser-extension/` | the browser extension the app installs, packed from `extension/` by `npm --prefix web run pack:extension` |
 | `ui/` | the window in eclume's Design System (HTML and ES modules, no bundler) |
 | `ui-tests/` | Playwright tests of the window with Tauri mocked, including the visual check |
 | `crates/audio-capture/` | mic capture (`cpal`) and system audio capture (PipeWire/Pulse, WASAPI, Core Audio), adapted from Anarlog |

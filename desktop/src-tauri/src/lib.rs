@@ -4,9 +4,11 @@
 
 mod account;
 mod auto;
+mod browser_extension;
 pub mod capture;
 mod commands;
 pub mod config;
+mod crx;
 mod dictate_cli;
 mod dictation;
 mod gnome_extension;
@@ -462,6 +464,7 @@ pub fn run() {
             indicator::init(app.handle());
             gnome_extension::enable_in_background();
             opencode_plugin::install_in_background();
+            browser_extension::install_in_background(app.handle().clone());
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())
@@ -578,6 +581,9 @@ pub fn run() {
             dictation::dictation_open_window,
             dictation::dictation_close_window,
             indicator::dictation_indicator_hide,
+            browser_extension::browser_extension_status,
+            browser_extension::set_browser_extension,
+            browser_extension::browser_extension_folder,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the eclume desktop app");

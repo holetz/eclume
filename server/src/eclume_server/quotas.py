@@ -403,10 +403,27 @@ async def refunding(redis: ArqRedis, owner_id: UUID) -> AsyncIterator[AgentCharg
 
 
 async def check_open_summaries(conn: AsyncConnection, owner_id: UUID) -> None:
-    """With `MAX_OPEN_SUMMARIES` summaries queued or running, 429 `rate_limited`."""
+    """With `MAX_OPEN_SUMMARIES` summaries queued or running, 429 `rate_limited`.
+
+    Alone it only spares a busy account the charge; what keeps the limit is `claim_open_summary`.
+    """
     s = t.summaries.c
     count = (
         await conn.execute(select(func.count()).where(s.owner_id == owner_id, s.status.in_(("queued", "running"))))
     ).scalar_one()
     if count >= MAX_OPEN_SUMMARIES:
         raise rate_limited(f"There are already {MAX_OPEN_SUMMARIES} summaries in progress; wait for one to finish.")
+
+
+# First key of the open summaries' `pg_advisory_xact_lock(int, int)`; the second is the account.
+_SUMMARY_LOCK_CLASS = 738
+
+
+async def claim_open_summary(conn: AsyncConnection, owner_id: UUID) -> None:
+    """`check_open_summaries` in the transaction that inserts the summary, one request of the account at a time.
+
+    The lock comes first and lasts until the commit, so the count sees every request that got in before. Nothing
+    slow (Redis, files) may be awaited after it, and it is taken before the transcript's `lock_versions`.
+    """
+    await conn.execute(select(func.pg_advisory_xact_lock(_SUMMARY_LOCK_CLASS, func.hashtext(str(owner_id)))))
+    await check_open_summaries(conn, owner_id)

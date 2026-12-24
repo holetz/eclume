@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.0
+  version: 2.42.1
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -24,19 +24,19 @@ info:
     \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
     \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
     \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
-    \  labelled as an estimate and whether the processor is up.\n- **Dictation** (since 2.32.0): `/dictation/*`\
-    \ turns a short clip into text synchronously and\n  rewrites it with the user's templates; nothing\
-    \ becomes a recording and neither the audio nor\n  the text is stored. Since 2.40.0, `/dictation/warm-up`\
-    \ loads the model while the person speaks.\n- Each user has their own isolated account; there is no\
-    \ organization. The admin panel uses\n  its own account and session (`adminSessionCookie`), which\
-    \ only reach `/api/v1/admin/*`.\n- **Additive-only evolution.** The client ignores properties it does\
-    \ not know and tolerates\n  new enum values in responses. 2.0.0 is the only break under `/api/v1`\
-    \ (end of the\n  organization); the next incompatible change becomes `/api/v2`.\n- **MCP server at\
-    \ `/mcp`** (outside `/api/v1`, outside this document): stateless streamable\n  HTTP Model Context\
-    \ Protocol, with JSON responses. It accepts only\n  `Authorization: Bearer eclp_…` (personal or device\
-    \ PAT); each tool requires the scopes of\n  the equivalent operation of this API, and a scope refusal\
-    \ comes back as a tool error that\n  names the scope. Without a valid credential, 401 `unauthorized`.\
-    \ Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
+    \  labelled as an estimate and whether the processor is up. Since 2.42.1 it is `null` while the\n\
+    \  server cannot read its queue.\n- **Dictation** (since 2.32.0): `/dictation/*` turns a short clip\
+    \ into text synchronously and\n  rewrites it with the user's templates; nothing becomes a recording\
+    \ and neither the audio nor\n  the text is stored. Since 2.40.0, `/dictation/warm-up` loads the model\
+    \ while the person speaks.\n- Each user has their own isolated account; there is no organization.\
+    \ The admin panel uses\n  its own account and session (`adminSessionCookie`), which only reach `/api/v1/admin/*`.\n\
+    - **Additive-only evolution.** The client ignores properties it does not know and tolerates\n  new\
+    \ enum values in responses. 2.0.0 is the only break under `/api/v1` (end of the\n  organization);\
+    \ the next incompatible change becomes `/api/v2`.\n- **MCP server at `/mcp`** (outside `/api/v1`,\
+    \ outside this document): stateless streamable\n  HTTP Model Context Protocol, with JSON responses.\
+    \ It accepts only\n  `Authorization: Bearer eclp_…` (personal or device PAT); each tool requires the\
+    \ scopes of\n  the equivalent operation of this API, and a scope refusal comes back as a tool error\
+    \ that\n  names the scope. Without a valid credential, 401 `unauthorized`. Detail in\n  `docs/standards/code/server-mcp-e-dispositivos.md`.\n"
   license:
     name: GNU General Public License v3.0 or later
     identifier: GPL-3.0-or-later
@@ -8244,7 +8244,12 @@ components:
           - 'null'
           format: date-time
         queue:
-          description: 'Why the job waits, while `state` is `queued`; `null` in any other state.
+          description: 'Why the job waits, while `state` is `queued`; `null` in any other state. Since
+            2.42.1,
+
+            also `null` in `queued` while the server cannot read its queue: the reason is then
+
+            unknown, and the job may already be running.
 
             Absent on servers older than 2.16.0 (holetz/eclume#117).
 

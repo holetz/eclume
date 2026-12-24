@@ -21,7 +21,7 @@ from eclume_server.db import tables as t
 from eclume_server.fields import builtin_fields, set_value, validate_value
 from eclume_server.pipeline import current_revision
 from eclume_server.problems import invalid_field
-from eclume_server.quotas import agent_limit, check_open_summaries, take_agent_request
+from eclume_server.quotas import agent_limit, check_open_summaries, claim_open_summary
 from eclume_server.recordings import get_visible
 from eclume_server.summaries import (
     create_summary,
@@ -34,7 +34,6 @@ from eclume_server.summaries import (
 if TYPE_CHECKING:
     from uuid import UUID
 
-    from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.serialize import Row
@@ -67,7 +66,7 @@ async def create_regeneration(conn: AsyncConnection, owner_id: UUID, recording_i
     The charge came first, so the caller refunds it if this raises (the summary is then not saved).
     """
     transcript = await recording_transcript(conn, recording_id)
-    await check_open_summaries(conn, owner_id)
+    await claim_open_summary(conn, owner_id)
     row = await create_summary(
         conn,
         transcript=transcript,
@@ -77,24 +76,6 @@ async def create_regeneration(conn: AsyncConnection, owner_id: UUID, recording_i
         created_by=owner_id,
     )
     return row["id"]
-
-
-async def regenerate_summary(
-    conn: AsyncConnection, redis: ArqRedis, owner_id: UUID, recording_id: UUID
-) -> tuple[UUID, str]:
-    """Open a new summary from the recording's agenda type instructions; return the id to enqueue and the quota token.
-
-    For a caller that already holds a transaction (the agent worker, on its own pool); the API paths run
-    `prepare_regeneration`, the charge and `create_regeneration` in separate steps, so Redis is not awaited inside
-    a transaction. The caller refunds the token (`refund_agent_request`) if the summary does not reach the queue.
-
-    404 without the recording, 409 `transcript_missing` without a transcript, 429 with the open
-    summaries at the ceiling and 403 `quota_exceeded` with the agent's 24 h quota exhausted (the
-    request counts in it).
-    """
-    plan = await prepare_regeneration(conn, owner_id, recording_id)
-    summary_id = await create_regeneration(conn, owner_id, recording_id, plan)
-    return summary_id, await take_agent_request(redis, owner_id, plan.quota)
 
 
 async def _touch(conn: AsyncConnection, recording_id: UUID, now: datetime) -> None:
@@ -190,5 +171,4 @@ __all__ = [
     "edit_collections",
     "edit_tags",
     "prepare_regeneration",
-    "regenerate_summary",
 ]

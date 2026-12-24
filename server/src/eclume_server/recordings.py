@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import ColumnElement, and_, delete, exists, func, insert, select, true, tuple_, update
 
-from eclume_server import queue_status
+from eclume_server import queue_status, quotas
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.fields import field_filters
@@ -15,7 +16,7 @@ from eclume_server.pagination import decode_cursor, encode_cursor, iso
 from eclume_server.people import attribute_conditions, participant_filter
 from eclume_server.pipeline import FAILED_STEP, load_pipelines, pipeline_json, set_step
 from eclume_server.problems import conflict, not_found
-from eclume_server.queue import progress_of_revision, transcribe_options
+from eclume_server.queue import LiveDataUnavailable, RedisBudget, progress_of_revision, transcribe_options
 from eclume_server.serialize import Row, requester_name, user_ref
 from eclume_server.settings_admin import HF_TOKEN, secret_encrypted
 from eclume_server.speaker_naming import awaiting_condition, awaiting_of
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.context import AppContext
+
+_log = logging.getLogger(__name__)
 
 Status = Literal["uploading", "queued", "processing", "transcribed", "failed"]
 # What the recording waits for from the owner to go on (`Recording.awaiting`): today, only the speaker names.
@@ -245,12 +248,30 @@ async def delete_recording_of(ctx: AppContext, user_id: UUID, recording_id: UUID
         await ctx.queue.request_cancel([(recording_id, row["job_revision"])])
 
 
+async def _live_data(
+    ctx: AppContext, rows: list[Row]
+) -> tuple[dict[UUID, tuple[str | None, float]], dict[UUID, dict[str, Any]]]:
+    """`(progress, queue wait)` of the open jobs, by recording: what only Redis knows.
+
+    All its Redis waits share one `REDIS_TIMEOUT_S`. When Redis does not answer, what was not read is left out and
+    the recordings are shown as the database has them: a hung Redis never hides the library.
+    """
+    open_jobs = {row["id"]: row["job_revision"] for row in rows if row["job_state"] in _OPEN}
+    progress: dict[UUID, tuple[str | None, float]] = {}
+    queues: dict[UUID, dict[str, Any]] = {}
+    budget = RedisBudget(quotas.REDIS_TIMEOUT_S)
+    try:
+        progress = await budget.wait(ctx.queue.progress(open_jobs))
+        waiting = [row for row in rows if row["job_state"] == "queued" and row["id"] not in progress]
+        queues = await queue_status.waiting(ctx.engine, ctx.queue, waiting, budget)
+    except LiveDataUnavailable as exc:
+        _log.warning("recordings shown without live progress, Redis did not answer: %r", exc.__cause__)
+    return progress, queues
+
+
 async def render(ctx: AppContext, user_id: UUID, rows: list[Row]) -> list[dict[str, Any]]:
-    """Formas JSON, com as etapas do pipeline, o progresso do Redis e a espera dos jobs em aberto."""
-    open_jobs = {row["id"]: row["job_revision"] for row in rows if row["job_state"] in {"queued", "running"}}
-    progress = await ctx.queue.progress(open_jobs)
-    waiting = [row for row in rows if row["job_state"] == "queued" and row["id"] not in progress]
-    queues = await queue_status.waiting(ctx.engine, ctx.queue, waiting)
+    """The JSON shapes, with the pipeline steps and, if Redis answers, the open jobs' progress and queue wait."""
+    progress, queues = await _live_data(ctx, rows)
     async with user_tx(ctx.engine, user_id) as conn:
         pipelines = await load_pipelines(conn, [row["id"] for row in rows])
     return [

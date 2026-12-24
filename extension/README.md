@@ -12,5 +12,6 @@ npm --prefix extension run lint
 npm --prefix extension test
 npm --prefix extension run build      # dist/eclume-extension/ and dist/eclume-extension.zip
 npm --prefix extension exec -- playwright install --no-shell chromium
+npm --prefix web run pack:extension   # after a change: raises the version, writes the web and the desktop copies
 npm --prefix extension run test:e2e   # the built package in a clean Chromium, over synthetic pages
 ```
