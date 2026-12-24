@@ -10,7 +10,6 @@ arq's FIFO queue, the round-robin between accounts comes for free. Callers: the 
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -20,7 +19,7 @@ from sqlalchemy import func, select, update
 from eclume_server import quotas
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.queue import GPU_QUEUE, transcribe_job_id
+from eclume_server.queue import GPU_QUEUE, enqueue, transcribe_job_id
 from eclume_server.recordings import transcribe_payload
 
 if TYPE_CHECKING:
@@ -48,9 +47,9 @@ async def _lock(conn: AsyncConnection, owner_id: UUID) -> None:
 async def next_for(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID) -> UUID | None:
     """Dispatch the account's oldest held job, if it is its turn; return the dispatched recording.
 
-    Enqueueing comes after the commit, for at most `REDIS_TIMEOUT_S`: if it is lost, the error goes up, the
-    dispatched job is left without arq and the reaper puts it back in the queue once (`stalled.py`). The mark
-    stays because an enqueue that timed out may have landed; the `_job_id` keeps the reaper from doubling it.
+    Enqueueing comes after the commit and gives up on a Redis silent for `REDIS_TIMEOUT_S`: if it is lost, the
+    error goes up, the dispatched job is left without arq and the reaper puts it back in the queue once
+    (`stalled.py`). The mark stays because the job may have landed; the `_job_id` keeps the reaper from doubling it.
     """
     jobs = t.transcription_jobs
     async with system_tx(engine) as conn:
@@ -78,15 +77,15 @@ async def next_for(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID) -> UUID
         await conn.execute(update(jobs).where(jobs.c.id == waiting["id"]).values(dispatched_at=func.now()))
         payload = await transcribe_payload(conn, waiting["options"] or {}, owner_id)
     recording_id = waiting["recording_id"]
-    async with asyncio.timeout(quotas.REDIS_TIMEOUT_S):  # only Redis: the database work above is outside it
-        await redis.enqueue_job(
-            "transcribe",
-            str(recording_id),
-            waiting["audio_key"],
-            payload,
-            _job_id=transcribe_job_id(recording_id, waiting["revision"]),
-            _queue_name=GPU_QUEUE,
-        )
+    await enqueue(
+        redis,
+        "transcribe",
+        str(recording_id),
+        waiting["audio_key"],
+        payload,
+        job_id=transcribe_job_id(recording_id, waiting["revision"]),
+        queue=GPU_QUEUE,
+    )
     return recording_id
 
 

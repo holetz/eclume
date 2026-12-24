@@ -37,7 +37,7 @@ from eclume_server.operations import (
 )
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
 from eclume_server.problems import ApiProblemError, conflict, insufficient_scope, not_found
-from eclume_server.queue import AGENT_QUEUE, enqueue_summary
+from eclume_server.queue import AGENT_QUEUE, enqueue, enqueue_summary
 from eclume_server.quotas import AgentCharge, enqueuing, refund_agent_request, refunding, take_agent_request
 from eclume_server.recordings import Library
 from eclume_server.summaries import TRANSCRIPT_MISSING, promote_done_summaries
@@ -438,13 +438,14 @@ async def cancel_action(conn: AsyncConnection, action_id: UUID) -> dict[str, Any
 async def enqueue_action(redis: ArqRedis, action_id: UUID, attempt: int = 0) -> None:
     """Enqueues `agent_action` (after the commit); the job id deduplicates a repeated confirmation."""
     suffix = f":{attempt}" if attempt else ""
-    await redis.enqueue_job(
+    await enqueue(
+        redis,
         "agent_action",
         str(action_id),
         attempt,
-        _job_id=f"agent_action:{action_id}{suffix}",
-        _queue_name=AGENT_QUEUE,
-        _defer_by=timedelta(seconds=RETRY_DEFER_S) if attempt else None,
+        job_id=f"agent_action:{action_id}{suffix}",
+        queue=AGENT_QUEUE,
+        defer_s=RETRY_DEFER_S if attempt else 0,
     )
 
 

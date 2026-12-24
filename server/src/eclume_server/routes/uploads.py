@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -45,9 +46,9 @@ from eclume_server.problems import (
     unauthorized,
     validation_failed,
 )
-from eclume_server.queue import LiveDataUnavailable, RedisBudget
 from eclume_server.quotas import check_upload, lock_owner_uploads
 from eclume_server.recordings import get_visible, insert_job, render
+from eclume_server.redis_answers import ask
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
 from eclume_server.storage import MultipartGoneError, audio_key
@@ -60,6 +61,8 @@ log = logging.getLogger(__name__)
 COMPLETING_TTL_S = 120
 COMPLETING_RENEW_S = 30
 COMPLETING_RETRY_S = 5
+# Releases the lock only if it is still this request's.
+_UNLOCK = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end"
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -429,16 +432,16 @@ async def _completing(ctx: AppContext, upload_id: UUID) -> AsyncIterator[None]:
 
     Another `complete` while the lock is held gets 409 `upload_completing`; a dead process's lock
     expires after `COMPLETING_TTL_S` and the next `complete` resumes (the S3 step is idempotent).
-    Redis is awaited for at most `REDIS_TIMEOUT_S`: without the lock the request is refused with nothing
+    A Redis silent for `REDIS_TIMEOUT_S` is not waited for: without the lock the request is refused with nothing
     done, and a release that fails is left to the expiry, because the upload may already be committed.
     """
     redis = ctx.queue.pool
     key = f"eclume:upload:completing:{upload_id}"
     token = uuid4().hex
     try:
-        locked = await RedisBudget(quotas.REDIS_TIMEOUT_S).wait(redis.set(key, token, nx=True, ex=COMPLETING_TTL_S))
-    except LiveDataUnavailable as exc:
-        log.warning("complete refused: its lock in Redis did not answer: %r", exc.__cause__)
+        locked = await ask(redis, quotas.REDIS_TIMEOUT_S, "SET", key, token, "NX", "EX", COMPLETING_TTL_S)
+    except (RedisError, OSError) as exc:
+        log.warning("complete refused: its lock in Redis did not answer: %r", exc)
         raise internal_error() from exc
     if not locked:
         raise ApiProblemError(
@@ -458,12 +461,10 @@ async def _completing(ctx: AppContext, upload_id: UUID) -> AsyncIterator[None]:
         yield
     finally:
         renewal.cancel()
-        budget = RedisBudget(quotas.REDIS_TIMEOUT_S)
         try:
-            if await budget.wait(redis.get(key)) == token.encode():
-                await budget.wait(redis.delete(key))
-        except LiveDataUnavailable as exc:
-            log.warning("the lock of a complete is left to expire, Redis did not answer: %r", exc.__cause__)
+            await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _UNLOCK, 1, key, token)
+        except (RedisError, OSError) as exc:
+            log.warning("the lock of a complete is left to expire, Redis did not answer: %r", exc)
 
 
 @router.post("/uploads/{upload_id}/complete", status_code=201)

@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Any
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
-from arq.constants import in_progress_key_prefix
+from arq.constants import in_progress_key_prefix, job_key_prefix, result_key_prefix
+from arq.jobs import serialize_job
 from redis.exceptions import RedisError
 
 from eclume_engines.fila import desserializar
 from eclume_server import quotas
+from eclume_server.redis_answers import ask
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -186,9 +188,39 @@ def transcribe_options(
     }
 
 
+# arq's `enqueue_job` (0.28) in one command: nothing if the job or its result exists, else the job and its place.
+_ENQUEUE = """
+if redis.call('EXISTS', KEYS[1], KEYS[2]) > 0 then return 0 end
+redis.call('PSETEX', KEYS[1], ARGV[1], ARGV[2])
+redis.call('ZADD', KEYS[3], ARGV[3], ARGV[4])
+return 1
+"""
+
+
+async def enqueue(
+    redis: ArqRedis,
+    function: str,
+    *args: Any,  # noqa: ANN401
+    job_id: str,
+    queue: str,
+    defer_s: int = 0,
+) -> bool:
+    """`ArqRedis.enqueue_job` for a request, which ends when Redis goes silent; False if the job was already there.
+
+    arq's own takes a `WATCH` and three replies: silent in the middle it waits with no limit, and a connection lost
+    at the `EXEC` passes for a job already there. Raises `RedisError` within `REDIS_TIMEOUT_S` of the last reply; the
+    job may still have landed, and the `job_id` keeps a second enqueue from doubling it.
+    """
+    now_ms = int(time.time() * 1000)
+    job = serialize_job(function, args, {}, None, now_ms, serializer=redis.job_serializer)
+    keys = (job_key_prefix + job_id, result_key_prefix + job_id, queue)
+    values = (defer_s * 1000 + redis.expires_extra_ms, job, now_ms + defer_s * 1000, job_id)
+    return bool(await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _ENQUEUE, len(keys), *keys, *values))
+
+
 async def enqueue_summary(pool: ArqRedis, summary_id: UUID | str) -> None:
     """Enqueue a summary's `summarize` on the agent worker's queue."""
-    await pool.enqueue_job("summarize", str(summary_id), _job_id=summarize_job_id(summary_id), _queue_name=AGENT_QUEUE)
+    await enqueue(pool, "summarize", str(summary_id), job_id=summarize_job_id(summary_id), queue=AGENT_QUEUE)
 
 
 def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:
@@ -203,7 +235,7 @@ def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:
 
 
 class LiveDataUnavailable(Exception):  # noqa: N818 — a signal: the answer goes on without the live data
-    """Redis did not answer something the response goes on without (progress, queue wait, a cancel request)."""
+    """Redis did not answer a read that only adds live data (progress, queue wait) to what the database has."""
 
 
 class RedisBudget:
@@ -252,8 +284,8 @@ class Queue:
 
     async def enqueue_summary_chat(self, message_id: UUID) -> None:
         """Enqueue `summary_chat` on the agent worker; one job per chat reply."""
-        await self.pool.enqueue_job(
-            "summary_chat", str(message_id), _job_id=summary_chat_job_id(message_id), _queue_name=AGENT_QUEUE
+        await enqueue(
+            self.pool, "summary_chat", str(message_id), job_id=summary_chat_job_id(message_id), queue=AGENT_QUEUE
         )
 
     async def enqueue_step(self, job: str, recording_id: UUID, revision: int) -> None:
@@ -265,18 +297,18 @@ class Queue:
     async def request_cancel(self, jobs: list[tuple[UUID, int]]) -> None:
         """Ask the GPU worker to stop the `transcribe` jobs of `(recording, revision)`; never raises.
 
-        It comes after the commit that cancelled or deleted them, so a Redis that fails or does not answer within
+        It comes after the commit that cancelled or deleted them, so a Redis that fails or goes silent for
         `REDIS_TIMEOUT_S` only costs GPU time: the worker finishes and the late result is discarded.
         """
         if not jobs:
             return
-        pipe = self.pool.pipeline(transaction=False)
-        for recording_id, revision in jobs:
-            pipe.set(cancel_key(recording_id, revision), "1", ex=CANCEL_TTL_S)
+        # One command for all of them: the time to give up does not grow with the jobs.
+        keys = [cancel_key(recording_id, revision) for recording_id, revision in jobs]
+        script = "for _, key in ipairs(KEYS) do redis.call('SET', key, '1', 'EX', ARGV[1]) end"
         try:
-            await RedisBudget(quotas.REDIS_TIMEOUT_S).wait(pipe.execute())
-        except LiveDataUnavailable as exc:
-            log.warning("%d transcription(s) not asked to stop, Redis did not answer: %r", len(jobs), exc.__cause__)
+            await ask(self.pool, quotas.REDIS_TIMEOUT_S, "EVAL", script, len(keys), *keys, CANCEL_TTL_S)
+        except (RedisError, OSError) as exc:
+            log.warning("%d transcription(s) not asked to stop, Redis did not answer: %r", len(jobs), exc)
 
     async def enqueue_purge_embedding_objects(self, owner_id: UUID | None = None) -> None:
         """Enqueue on the CPU worker the removal of the `speaker_embeddings.json` of the platform, or of one account only."""

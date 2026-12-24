@@ -12,17 +12,18 @@ same per-IP key. The IP comes from uvicorn, which with `--proxy-headers` trusts 
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
 from fastapi import Depends, Request
+from redis.exceptions import RedisError
 
 from eclume_server import quotas
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.problems import internal_error, rate_limited
+from eclume_server.redis_answers import ask
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -37,25 +38,29 @@ KNOWN_IP_SECONDS = 30 * 24 * 60 * 60
 SIGNUP_WINDOW_SECONDS = 24 * 60 * 60
 
 
+# Counts and dates the attempt in one command, so none is counted without its window. NX: the window starts at the
+# first attempt, and a key orphaned of its TTL also gets one.
+_COUNT = """
+local count = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1], 'NX')
+return {count, redis.call('TTL', KEYS[1])}
+"""
+
+
 async def count_attempt(ctx: AppContext, key: str, limit: int) -> None:
     """Count the attempt in `eclume:rl:<key>` and answer 429 beyond `limit` in the window.
 
-    A counter that does not answer within `REDIS_TIMEOUT_S` refuses the attempt with 500 `internal_error`, as a
-    Redis that is down does: an attempt is never let through uncounted.
+    A counter that fails or is silent for `REDIS_TIMEOUT_S` refuses the attempt with 500 `internal_error`: an
+    attempt is never let through uncounted.
     """
-    redis = ctx.queue.pool
-    full_key = f"eclume:rl:{key}"
+    counter = ("EVAL", _COUNT, 1, f"eclume:rl:{key}", WINDOW_SECONDS)
     try:
-        async with asyncio.timeout(quotas.REDIS_TIMEOUT_S):
-            count = await redis.incr(full_key)
-            # NX: the window starts at the first attempt, and a key orphaned of its TTL also gets one.
-            await redis.expire(full_key, WINDOW_SECONDS, nx=True)
-            retry_after = max(await redis.ttl(full_key), 1) if count > limit else None
-    except TimeoutError as exc:
-        log.warning("attempt refused: its counter in Redis did not answer")
+        count, ttl = await ask(ctx.queue.pool, quotas.REDIS_TIMEOUT_S, *counter)
+    except (RedisError, OSError) as exc:
+        log.warning("attempt refused: its counter in Redis did not answer: %r", exc)
         raise internal_error() from exc
-    if retry_after is not None:
-        raise rate_limited("Too many attempts; wait for the one-minute window to reopen.", retry_after)
+    if count > limit:
+        raise rate_limited("Too many attempts; wait for the one-minute window to reopen.", max(ttl, 1))
 
 
 def client_ip(request: Request) -> str:

@@ -51,7 +51,7 @@ from eclume_server.problems import (
     rate_limited,
     unsupported_media_type,
 )
-from eclume_server.queue import AGENT_QUEUE
+from eclume_server.queue import AGENT_QUEUE, enqueue
 from eclume_server.summaries import INTERNAL_ERROR
 from eclume_server.summary_chat import CHAT_TIMEOUT_S
 
@@ -489,13 +489,14 @@ async def enqueue_turn(
 
     `scopes` are the credential's write scopes: they decide which actions the agent may propose.
     """
-    await redis.enqueue_job(
+    await enqueue(
+        redis,
         "agent_turn",
         str(message_id),
         transcripts,
         sorted(scopes),
-        _job_id=f"agent:{message_id}",
-        _queue_name=AGENT_QUEUE,
+        job_id=f"agent:{message_id}",
+        queue=AGENT_QUEUE,
     )
 
 
