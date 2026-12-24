@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -28,10 +28,10 @@ from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
 from eclume_server.problems import ApiProblemError, not_found
-from eclume_server.queue import GPU_HEALTH_KEY, GPU_QUEUE, progress_key
+from eclume_server.queue import GPU_HEALTH_KEY, GPU_QUEUE, cancel_key, progress_key
 from eclume_server.queue_status import PACE_KEY
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
-from eclume_server_testing.api import audio_bytes, override_quotas, upload_file
+from eclume_server_testing.api import PASSWORD, audio_bytes, override_quotas, upload_file
 from eclume_server_testing.fakes import transcribed
 from eclume_server_testing.harness import run
 
@@ -266,6 +266,109 @@ def test_one_limit_covers_every_redis_read_of_the_library(
     assert set(jobs) == {library.running, library.queued}
     assert proxy.replies > 1, "the reads did not go through the slow Redis"
     assert took < REDIS_BOUND_S + 0.9, f"the waits add up: {took:.1f} s"
+
+
+# --- requests that write to Redis or enqueue (holetz/eclume#846) ----------------------------------------
+#
+# After a commit the answer says what the database holds, whatever Redis does; before one, the request is refused.
+
+
+def _ends(client: TestClient, request: Callable[[], Any], waits: int = 1) -> Any:  # noqa: ANN401
+    """The response of `request()`, which may wait for Redis `waits` limits in a row and holds no connection meanwhile."""
+    limit = waits * quotas.REDIS_TIMEOUT_S + 3
+    threads = ThreadPoolExecutor(1)
+    try:
+        future = threads.submit(request)
+        held = []
+        while len(held) < 10 and not future.done():
+            held.append(_checked_out(client))
+            time.sleep(0.1)
+        assert future.done() or min(held) == 0, "a database connection is held while Redis is awaited"
+        done, _ = wait([future], timeout=limit)
+        assert done, f"the request still waits for Redis after {limit:.0f} s"
+        return future.result()
+    finally:
+        threads.shutdown(wait=False)
+
+
+def _job_states(services: Services, recording_id: str) -> list[tuple[int, str]]:
+    query = "SELECT revision, state FROM transcription_jobs WHERE recording_id = :r ORDER BY revision"
+
+    async def read(conn: Any) -> list[tuple[int, str]]:  # noqa: ANN401
+        return [(revision, state) for revision, state in await conn.execute(text(query), {"r": recording_id})]
+
+    return list(run(services.sql(read)))
+
+
+def test_cancelling_against_a_hung_redis_cancels_in_the_database(
+    client: TestClient, busy_library: _Library, services: Services
+):
+    api, url = busy_library.api, f"/api/v1/recordings/{busy_library.running}/cancel"
+    with hung_redis(client):
+        response = _ends(client, lambda: api.post(url), waits=2)
+        assert response.status_code == 202, response.text
+        body = response.json()
+        assert (body["status"], body["job"]["state"], body["job"]["error"]["code"]) == (
+            "failed",
+            "cancelled",
+            "cancelled",
+        )
+        assert _job_states(services, busy_library.running) == [(1, "cancelled")]
+        assert _ends(client, lambda: api.post(url)).status_code == 409, "asking again finds nothing to cancel"
+
+
+def test_cancelling_without_the_progress_still_asks_the_gpu_worker_to_stop(
+    client: TestClient, busy_library: _Library, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    async def silent(_recording_ids: list[UUID]) -> dict[UUID, dict[str, str]]:
+        await asyncio.sleep(12)
+        return {}
+
+    monkeypatch.setattr(client.app.state.ctx.queue, "raw_progress", silent)  # type: ignore[attr-defined]
+    url = f"/api/v1/recordings/{busy_library.running}/cancel"
+    assert _ends(client, lambda: busy_library.api.post(url)).status_code == 202
+    assert _redis_run(services, lambda redis: redis.exists(cancel_key(busy_library.running, 1))) == 1
+
+
+class _OnlyCounters:
+    """A hung Redis whose attempt counters still answer: the outage begins after the request passed them."""
+
+    def __init__(self, real: ArqRedis, hung: ArqRedis) -> None:
+        self.real, self.hung = real, hung
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real if name in {"incr", "expire", "ttl"} else self.hung, name)
+
+
+@pytest.mark.parametrize("trouble", ["hangs", "is-down"])
+@pytest.mark.parametrize("who", ["recording", "own-account", "admin"])
+def test_a_deletion_answers_once_committed_whatever_redis_does_with_the_cancel_request(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    admin: Api,
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    who: str,
+    trouble: str,
+):
+    account = make_user()
+    api = as_user(account)
+    # Several open jobs: the cancel requests of all of them share one limit.
+    recordings = [upload_file(api, audio_bytes(1000, seed=f"846-{n}"))["id"] for n in range(3)]
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    real = ctx.queue.pool
+    requests = {
+        "recording": lambda: api.delete(f"/api/v1/recordings/{recordings[0]}"),
+        "own-account": lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD}),
+        "admin": lambda: admin.delete(f"/api/v1/admin/users/{account.user_id}"),
+    }
+    with hung_redis(client) as hung:
+        unreachable = ArqRedis(host="127.0.0.1", port=1)  # nobody listens: refused at once
+        ctx.queue.pool = _OnlyCounters(real, hung if trouble == "hangs" else unreachable)
+        response = _ends(client, requests[who])
+    assert response.status_code == 204, response.text
+    left = _count(services, "SELECT count(*) FROM recordings WHERE owner_id = :u", u=str(account.user_id))
+    assert left == (2 if who == "recording" else 0)
 
 
 # --- the take and the refund against a Redis that stops answering ---------------------------------
@@ -1392,7 +1495,7 @@ def test_a_delivered_reply_keeps_its_files_when_its_commit_lands_and_the_reply_i
 def test_files_left_by_a_failure_before_the_commit_are_queued_by_the_reconciliation_once_and_only_when_unowned(
     services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
 ):
-    from datetime import UTC, datetime  # noqa: PLC0415
+    from datetime import datetime  # noqa: PLC0415
 
     from eclume_server import agent_sessions  # noqa: PLC0415
     from eclume_server.db.session import make_engine  # noqa: PLC0415

@@ -6,6 +6,7 @@ Contract in docs/standards/api/jobs-transcricao.md.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -15,10 +16,13 @@ from arq.constants import in_progress_key_prefix
 from redis.exceptions import RedisError
 
 from eclume_engines.fila import desserializar
+from eclume_server import quotas
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
     from uuid import UUID
+
+log = logging.getLogger(__name__)
 
 GPU_QUEUE = "eclume:gpu"
 # Ingestion, GPU worker failures, purges and crons: it shares no slot with an agent call.
@@ -199,7 +203,7 @@ def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:
 
 
 class LiveDataUnavailable(Exception):  # noqa: N818 — a signal: the answer goes on without the live data
-    """Redis did not answer a read that only adds live data (progress, queue wait) to what the database has."""
+    """Redis did not answer something the response goes on without (progress, queue wait, a cancel request)."""
 
 
 class RedisBudget:
@@ -259,9 +263,20 @@ class Queue:
         )
 
     async def request_cancel(self, jobs: list[tuple[UUID, int]]) -> None:
-        """Ask the GPU worker to stop the `transcribe` jobs of `(recording, revision)`."""
+        """Ask the GPU worker to stop the `transcribe` jobs of `(recording, revision)`; never raises.
+
+        It comes after the commit that cancelled or deleted them, so a Redis that fails or does not answer within
+        `REDIS_TIMEOUT_S` only costs GPU time: the worker finishes and the late result is discarded.
+        """
+        if not jobs:
+            return
+        pipe = self.pool.pipeline(transaction=False)
         for recording_id, revision in jobs:
-            await self.pool.set(cancel_key(recording_id, revision), "1", ex=CANCEL_TTL_S)
+            pipe.set(cancel_key(recording_id, revision), "1", ex=CANCEL_TTL_S)
+        try:
+            await RedisBudget(quotas.REDIS_TIMEOUT_S).wait(pipe.execute())
+        except LiveDataUnavailable as exc:
+            log.warning("%d transcription(s) not asked to stop, Redis did not answer: %r", len(jobs), exc.__cause__)
 
     async def enqueue_purge_embedding_objects(self, owner_id: UUID | None = None) -> None:
         """Enqueue on the CPU worker the removal of the `speaker_embeddings.json` of the platform, or of one account only."""
