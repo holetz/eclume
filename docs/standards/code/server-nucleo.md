@@ -579,9 +579,11 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   not refused. `recordings.refused_meeting_names` holds the refused names, compared ignoring case,
   accents and spacing: by name and by recording, because speaker ids do not survive a
   retranscription. An apply reads it under the lock and neither links nor reports such a name, and
-  both parts of a split get it. `speakers.meeting_name` is the caption name a person or label came
-  from, is kept with the link across retranscriptions, and is what an unlink refuses. A name accepted with
-  no person does not survive a retranscription, like a typed one: it is suggested again.
+  both parts of a split get it. Voice identification does not read it. `speakers.meeting_name` is the caption name a person or label came
+  from, is kept with the link across retranscriptions, and is what an unlink refuses; any change of the
+  speaker's person drops it, as the choice is then the person's. A name accepted with no person does not
+  survive a retranscription, like a typed one: it is suggested again. A split carries no name or link to
+  its parts.
   `Speaker.from_meeting` is that mark on a link still automatic (`auto_score`).
 - **Where the title came from** is computed on read: the value's origin is `auto` and the title is
   still the one of an applied track of the recording. It is `false` when the agenda type's pattern

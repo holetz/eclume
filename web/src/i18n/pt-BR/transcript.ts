@@ -157,7 +157,7 @@ const transcript: Catalog<typeof en> = {
     linkPerson: 'Ligar a {{person}}',
     refuse: 'Recusar',
     refuseNameLabel: 'Recusar o nome {{suggested}} para {{name}}',
-    refuseHint: 'Um nome recusado não volta a ser sugerido nem ligado nesta gravação.',
+    refuseHint: 'A reunião não volta a sugerir nem ligar um nome recusado aqui. O reconhecimento de voz ainda pode ligar essa pessoa.',
     title: 'Locutores',
     openHint: 'renomeie, ligue a pessoas ou junte',
     merge: 'Mesclar locutores',

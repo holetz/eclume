@@ -154,7 +154,7 @@ const transcript = {
     linkPerson: 'Link to {{person}}',
     refuse: 'Refuse',
     refuseNameLabel: 'Refuse the name {{suggested}} for {{name}}',
-    refuseHint: 'A refused name is not suggested or linked in this recording again.',
+    refuseHint: 'The meeting will not suggest or link a refused name here again. Voice recognition can still link that person.',
     title: 'Speakers',
     openHint: 'rename, link to people or merge',
     merge: 'Merge speakers',

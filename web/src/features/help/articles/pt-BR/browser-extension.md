@@ -19,10 +19,17 @@ servidor e um código de vínculo na configuração da extensão e ligue o site 
 ## O que aparece na gravação
 
 - **O título veio da reunião.** Um título que você escreveu ou aceitou nunca é trocado.
-- Nome vindo da reunião. O locutor foi ligado à única pessoa com aquele nome. Desligue e o nome não volta
-  a esta gravação.
-- Um nome sugerido. Aceite, escolha qual pessoa é, ou recuse. Um nome recusado não volta a ser sugerido nem
-  ligado nesta gravação. Depois que você edita quem fala, a reunião só sugere.
+- Nome vindo da reunião. O locutor foi ligado à única pessoa com aquele nome. Desligue e a reunião não liga
+  nem sugere mais esse nome nesta gravação. O reconhecimento de voz é à parte: ele ainda pode ligar a mesma
+  pessoa.
+- Um nome sugerido. Aceite, escolha qual pessoa é, ou recuse. Depois de recusado, a reunião não sugere nem
+  liga mais esse nome nesta gravação; o reconhecimento de voz ainda pode ligar essa pessoa. Depois que você
+  edita quem fala, a reunião só sugere.
+- Um nome sem ninguém em Pessoas. Aceitar só escreve o nome no locutor: ele se perde se a gravação for
+  transcrita de novo ou dividida, e a reunião pode então sugeri-lo outra vez. Para mantê-lo numa nova
+  transcrição, cadastre a pessoa em Pessoas e ligue o locutor.
+- Depois de uma divisão. As duas partes são transcritas de novo e começam sem os nomes e as ligações que você
+  deu. Se você tinha editado quem fala, ali a reunião só sugere.
 - Duas chamadas. A página oferece dividir a gravação onde a segunda chamada começa. Nada é cortado sem a
   sua confirmação.
 

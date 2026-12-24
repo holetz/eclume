@@ -107,6 +107,7 @@ After a real call that was sent (above), with the recording transcribed:
 
 1. The recording says **The title came from the meeting.** Write another title: the line goes away.
 2. In **Speakers**, a name of someone in **People** shows as **Name from the meeting**. Other names are
-   suggestions: accept one and refuse another. Transcribe again: the refused name must not come back.
+   suggestions: accept one and refuse another. Transcribe again: the meeting must not suggest or link the refused name (voice
+   recognition may still link that person).
 3. Record two calls back to back in one recording: it offers to split where the second begins. Cancel first
    and check nothing changed, then confirm.

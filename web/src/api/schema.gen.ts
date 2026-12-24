@@ -1061,9 +1061,10 @@ export interface paths {
         /**
          * Accept a name the meeting suggested
          * @description Since 2.42.0. Links the speaker to the person chosen, or names it when nobody has the name. It is
-         *     an edit of who speaks, as the speaker's `PATCH`. Sending it again answers 200. A suggestion that
-         *     is no longer open (the speaker was named, the name was refused, the recording was transcribed
-         *     again) answers 409 `suggestion_gone` and changes nothing.
+         *     an edit of who speaks, as the speaker's `PATCH`. Sending it again while the speaker still has what it
+         *     asks answers 200. A suggestion that is not open in the current transcript (the speaker was named,
+         *     the name was refused, the recording is being transcribed) answers 409 `suggestion_gone` and changes
+         *     nothing. A name suggested again by a later transcription can be accepted again.
          */
         post: operations["acceptMeetingName"];
         delete?: never;
@@ -1085,9 +1086,10 @@ export interface paths {
         put?: never;
         /**
          * Refuse a name the meeting suggested
-         * @description Since 2.42.0. The name is neither suggested nor linked in this recording again, for any speaker,
-         *     through retranscriptions, later tracks and splits. Unlinking a speaker the meeting named does the
-         *     same. Sending it again answers 200; a suggestion no longer open, 409 `suggestion_gone`.
+         * @description Since 2.42.0. The meeting neither suggests nor links the name in this recording again, for any speaker,
+         *     through retranscriptions, later tracks and splits; voice identification is not affected. Unlinking a
+         *     speaker the meeting named does the same. Sending it again answers 200; a name not yet refused whose
+         *     suggestion is not open, 409 `suggestion_gone`.
          */
         post: operations["refuseMeetingName"];
         delete?: never;
