@@ -340,9 +340,11 @@ mod tests {
     fn the_drain_after_a_release_stops_at_the_cap() {
         let control = Control::default();
         let mut source = queued(&control, vec![(16_000, vec![0.1; 16_000]); 5]);
-        let clip = record(&mut source, &control, Duration::from_secs(2), &mut |_| {});
+        let clip = record(&mut source, &control, Duration::from_secs(3), &mut |_| {});
         assert_eq!(clip.ended, Ended::Released);
-        assert_eq!(clip.duration_ms(), 2000);
+        assert_eq!(clip.duration_ms(), 3000);
+        // The third is a read of the drain: the one after the stop holds only two seconds.
+        assert_eq!(source.read_count, 3);
     }
 
     #[test]
