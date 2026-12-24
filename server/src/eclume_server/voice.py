@@ -106,6 +106,7 @@ class OldLink:
     person_id: UUID
     label: str
     auto_score: float | None
+    name_source: str | None
     spans: list[tuple[int, int]]
 
 
@@ -114,7 +115,7 @@ async def capture_links(conn: AsyncConnection, transcript_id: UUID) -> list[OldL
     sp, sg = t.speakers.c, t.segments.c
     linked = (
         await conn.execute(
-            select(sp.speaker_id, sp.person_id, sp.label, sp.auto_score).where(
+            select(sp.speaker_id, sp.person_id, sp.label, sp.auto_score, sp.name_source).where(
                 sp.transcript_id == transcript_id, sp.person_id.is_not(None)
             )
         )
@@ -130,7 +131,9 @@ async def capture_links(conn: AsyncConnection, transcript_id: UUID) -> list[OldL
     for row in rows:
         spans.setdefault(row.speaker_id, []).append((row.start_ms, row.end_ms))
     return [
-        OldLink(row.speaker_id, row.person_id, row.label, row.auto_score, spans.get(row.speaker_id, []))
+        OldLink(
+            row.speaker_id, row.person_id, row.label, row.auto_score, row.name_source, spans.get(row.speaker_id, [])
+        )
         for row in linked
     ]
 
@@ -193,7 +196,12 @@ async def restore_links(
         await conn.execute(
             update(t.speakers)
             .where(t.speakers.c.transcript_id == transcript_id, t.speakers.c.speaker_id == new_id)
-            .values(person_id=link.person_id, label=link.label, auto_score=link.auto_score)
+            .values(
+                person_id=link.person_id,
+                label=link.label,
+                auto_score=link.auto_score,
+                name_source=link.name_source,
+            )
         )
         await add_sample(conn, transcript_id, new_id, None)
 

@@ -170,6 +170,7 @@ recordings = Table(
     Column("auto_collection_ids", ARRAY(UUID(as_uuid=True))),
     # 048_meeting_tracks: a person edited who speaks; a track only suggests names from then on.
     Column("speakers_edited", Boolean, server_default=FetchedValue()),
+    Column("refused_meeting_names", ARRAY(Text), nullable=False, server_default=FetchedValue()),
     _ts("created_at"),
     _ts("updated_at"),
 )
@@ -256,6 +257,8 @@ speakers = Table(
     _uuid("person_id"),
     Column("talk_ms", BigInteger),
     Column("auto_score", Float),
+    # 049_meeting_names: the person or label came from a meeting track.
+    Column("name_source", Text),
 )
 
 segments = Table(

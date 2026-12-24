@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.41.0
+  version: 2.42.0
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -2245,7 +2245,9 @@ paths:
 
         `split_at_ms` where a second call begins inside the recording (offered to the user, who splits
 
-        with `POST /recordings/{recording_id}/split`).
+        with `POST /recordings/{recording_id}/split`). Since 2.42.0, `title_from_meeting` and `names`
+
+        say what on the screen came from the meeting and which names are still to be decided.
 
         '
       security:
@@ -2268,6 +2270,107 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/recordings/{recording_id}/meeting-names/accept:
+    parameters:
+    - $ref: '#/components/parameters/RecordingId'
+    post:
+      tags:
+      - meeting-tracks
+      operationId: acceptMeetingName
+      summary: Accept a name the meeting suggested
+      description: 'Since 2.42.0. Links the speaker to the person chosen, or names it when nobody has
+        the name. It is
+
+        an edit of who speaks, as the speaker''s `PATCH`. Sending it again answers 200. A suggestion that
+
+        is no longer open (the speaker was named, the name was refused, the recording was transcribed
+
+        again) answers 409 `suggestion_gone` and changes nothing.
+
+        '
+      security:
+      - sessionCookie: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeetingNameAccept'
+            examples:
+              exemplo:
+                $ref: '#/components/examples/MeetingNameAccept'
+      responses:
+        '200':
+          description: What the meeting says about the recording now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingTrackList'
+              examples:
+                exemplo:
+                  $ref: '#/components/examples/MeetingTrackList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /api/v1/recordings/{recording_id}/meeting-names/refuse:
+    parameters:
+    - $ref: '#/components/parameters/RecordingId'
+    post:
+      tags:
+      - meeting-tracks
+      operationId: refuseMeetingName
+      summary: Refuse a name the meeting suggested
+      description: 'Since 2.42.0. The name is neither suggested nor linked in this recording again, for
+        any speaker,
+
+        through retranscriptions, later tracks and splits. Unlinking a speaker the meeting named does
+        the
+
+        same. Sending it again answers 200; a suggestion no longer open, 409 `suggestion_gone`.
+
+        '
+      security:
+      - sessionCookie: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeetingNameRefuse'
+            examples:
+              exemplo:
+                $ref: '#/components/examples/MeetingNameRefuse'
+      responses:
+        '200':
+          description: What the meeting says about the recording now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingTrackList'
+              examples:
+                exemplo:
+                  $ref: '#/components/examples/MeetingTrackList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /api/v1/recordings/{recording_id}/summary:
     parameters:
     - $ref: '#/components/parameters/RecordingId'
@@ -6668,6 +6771,7 @@ components:
       - track_closed
       - parts_missing
       - track_limit
+      - suggestion_gone
       - tag_exists
       - skill_exists
       - builtin_field
@@ -8790,11 +8894,82 @@ components:
           - string
           - 'null'
           format: date-time
+    MeetingName:
+      description: Since 2.42.0. A name the meeting gave to a speaker of the current transcript that nobody
+        named yet, to accept or refuse.
+      type: object
+      required:
+      - speaker_id
+      - name
+      - people
+      properties:
+        speaker_id:
+          type: string
+        name:
+          type: string
+        people:
+          description: The people with that name now. With one or more, accepting links the one chosen;
+            with none, it names the speaker.
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+    MeetingNameRefuse:
+      type: object
+      required:
+      - speaker_id
+      - name
+      properties:
+        speaker_id:
+          type: string
+          pattern: ^S[0-9]+$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+    MeetingNameAccept:
+      type: object
+      required:
+      - speaker_id
+      - name
+      properties:
+        speaker_id:
+          type: string
+          pattern: ^S[0-9]+$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        person_id:
+          description: The person of `people` chosen; `null` or absent when nobody has the name.
+          type:
+          - string
+          - 'null'
+          format: uuid
     MeetingTrackList:
       type: object
       required:
       - items
+      - title_from_meeting
+      - names
       properties:
+        title_from_meeting:
+          description: 'Since 2.42.0. The recording''s title is still the automatic one a track gave:
+            `false` once a person wrote or accepted a title, when a pattern rewrote it and after the track
+            is deleted.'
+          type: boolean
+        names:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeetingName'
         items:
           type: array
           items:
@@ -13026,6 +13201,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SpeakerSuggestion'
+        from_meeting:
+          description: Since 2.42.0. The automatic link (`auto_score`, then the part of the speaker's
+            speech the captions cover) came from a meeting track and not from the voice.
+          type: boolean
         talk_ms:
           description: Total speaking time of the speaker, in milliseconds.
           type: integer
@@ -13928,6 +14107,20 @@ components:
             share: 0.81
           split_at_ms: null
           expires_at: null
+        title_from_meeting: true
+        names:
+        - speaker_id: S2
+          name: Sam Sample
+          people: []
+    MeetingNameAccept:
+      value:
+        speaker_id: S2
+        name: Sam Sample
+        person_id: null
+    MeetingNameRefuse:
+      value:
+        speaker_id: S2
+        name: Sam Sample
     RecordingSplitRequest:
       summary: Split at the "possible meeting change" marker
       value:

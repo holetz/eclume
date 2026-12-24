@@ -49,6 +49,7 @@ def test_rename_and_link_the_person(
         "person": None,
         "suggestions": [],
         "auto_score": None,
+        "from_meeting": False,
         "talk_ms": 29750,
     }
     after = api.get(base).json()

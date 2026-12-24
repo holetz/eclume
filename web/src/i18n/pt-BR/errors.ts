@@ -34,6 +34,7 @@ const errors: Catalog<typeof en> = {
     track_closed: 'Este registro da reunião já foi encerrado.',
     parts_missing: 'Faltam partes do registro da reunião.',
     track_limit: 'O limite de registros de reunião foi atingido.',
+    suggestion_gone: 'Essa sugestão não está mais aberta. O que aparece agora é o que está salvo.',
     tag_exists: 'Já existe uma tag com este nome.',
     skill_exists: 'Já existe uma habilidade com este nome.',
     builtin_field: 'Um campo embutido não pode ser alterado assim.',
