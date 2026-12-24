@@ -167,6 +167,8 @@ pub struct BrowserStatus {
 struct Failure {
     /// The browser's id; `None` when it is of no browser.
     browser: Option<&'static str>,
+    /// The note of the line that says it.
+    note: &'static str,
     error: String,
 }
 
@@ -253,7 +255,13 @@ fn browser_status(found: &Found, enabled: bool, id: Option<&str>) -> BrowserStat
         name,
         extensions_page,
         state,
-        may_lose: automatic && (copies.installed.is_some() || copies.unreadable),
+        // Without the key the app's copy cannot be told apart: its files in the folder are enough.
+        may_lose: automatic
+            && (copies.installed.is_some()
+                || copies.unreadable
+                || id.is_none()
+                    && app_files(&found.config.join(EXTERNAL))
+                        .is_ok_and(|files| !files.is_empty())),
         version: copies.installed,
         manual: (!automatic).then_some(Manual::Administrator),
     }
@@ -284,11 +292,24 @@ fn apply(dir: &Path, browsers: &[Found], enabled: bool) -> Vec<Failure> {
         if let Err(err) = unpack(dir) {
             failures.push(Failure {
                 browser: None,
+                note: "browser_failed",
                 error: format!("{err:#}"),
             });
         }
     }
-    for found in browsers.iter().filter(|found| found.browser.automatic) {
+    let automatic = || browsers.iter().filter(|found| found.browser.automatic);
+    let without_key = (enabled && automatic().next().is_some())
+        .then(|| key_failure(dir, browsers))
+        .flatten();
+    for found in automatic() {
+        if let Some((note, error)) = &without_key {
+            failures.push(Failure {
+                browser: Some(found.browser.id),
+                note,
+                error: error.clone(),
+            });
+            continue;
+        }
         let result = if enabled {
             install(dir, &found.config)
         } else {
@@ -297,11 +318,43 @@ fn apply(dir: &Path, browsers: &[Found], enabled: bool) -> Vec<Failure> {
         if let Err(err) = result {
             failures.push(Failure {
                 browser: Some(found.browser.id),
+                note: "browser_failed",
                 error: format!("{err:#}"),
             });
         }
     }
     failures
+}
+
+/// The note and the error of a key that lets no browser be given the extension.
+fn key_failure(dir: &Path, browsers: &[Found]) -> Option<(&'static str, String)> {
+    let path = dir.join(SIGNING_KEY);
+    if matches!(path.try_exists(), Ok(false)) {
+        // A new key is another extension: the browser would delete the copy it has, unasked.
+        return browsers
+            .iter()
+            .any(holds_a_copy)
+            .then(|| ("browser_key_missing", path.display().to_string()));
+    }
+    signing_key(dir)
+        .err()
+        .map(|err| ("browser_key_damaged", format!("{err:#}")))
+}
+
+/// Whether the browser has, or may have, a copy that one of the app's entries names.
+fn holds_a_copy(found: &Found) -> bool {
+    app_files(&found.config.join(EXTERNAL))
+        .unwrap_or_default()
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .filter_map(|path| path.file_stem()?.to_str())
+        .any(|id| {
+            let copies = copies(&found.config, Some(id));
+            copies.installed.is_some() || copies.unreadable
+        })
 }
 
 fn install(dir: &Path, config: &Path) -> Result<()> {
@@ -333,29 +386,41 @@ fn write(path: &Path, content: &[u8]) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
-/// Removes the app's files, and only them: the browser uninstalls what they named at its next start.
-/// With `keep`, removes only the entries of an earlier key.
-fn remove(external: &Path, keep: Option<&str>) -> Result<()> {
+/// The app's files in an `External Extensions` folder: the package, and each `.json` that names it.
+fn app_files(external: &Path) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(external) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
             return Err(err).with_context(|| format!("failed to read {}", external.display()))
         }
     };
+    let mut files = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let ours = if name == PACKAGE {
-            keep.is_none()
-        } else {
-            name.to_str()
-                .is_some_and(|name| name.ends_with(".json") && Some(name) != keep)
-                && names_the_package(&entry.path())
-        };
+        let path = entry?.path();
+        let ours = path.file_name().is_some_and(|name| name == PACKAGE)
+            || path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+                && names_the_package(&path);
         if ours {
-            fs::remove_file(entry.path())
-                .with_context(|| format!("failed to remove {}", entry.path().display()))?;
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// Removes the app's files, and only them: the browser uninstalls what they named at its next start.
+/// With `keep`, removes only the entries of an earlier key.
+fn remove(external: &Path, keep: Option<&str>) -> Result<()> {
+    for path in app_files(external)? {
+        let kept = keep.is_some_and(|keep| {
+            path.file_name()
+                .is_some_and(|name| name == keep || name == PACKAGE)
+        });
+        if !kept {
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove {}", path.display()))?;
         }
     }
     Ok(())
@@ -369,8 +434,9 @@ fn names_the_package(entry: &Path) -> bool {
     })
 }
 
-/// The key of this computer, made at the first installation. One that cannot be read is an error and
-/// is not replaced: another key is another extension, and the browser would delete this one's data.
+/// The key of this computer, made at the first installation and again when it is gone and no browser
+/// has a copy ([`key_failure`]). One that cannot be read is an error and is not replaced: another key
+/// is another extension, and the browser would delete this one's data.
 fn signing_key(dir: &Path) -> Result<Key> {
     let path = dir.join(SIGNING_KEY);
     let kept = match fs::read(&path) {
@@ -459,6 +525,7 @@ fn run(app: &AppHandle) {
     *last = result.unwrap_or_else(|err| {
         vec![Failure {
             browser: None,
+            note: "browser_failed",
             error: format!("{err:#}"),
         }]
     });
@@ -542,14 +609,14 @@ fn lines(
             let mut line = line(browser, current, enabled);
             if let Some(failure) = failure {
                 line.state = LineState::Failed;
-                line.note = Some("browser_failed");
+                line.note = Some(failure.note);
                 line.reason = Some(failure.error.clone());
             }
             line
         })
         .collect();
     for failure in failures.iter().filter(|failure| failure.browser.is_none()) {
-        let mut line = Line::new("app", LineState::Failed).note("browser_failed");
+        let mut line = Line::new("app", LineState::Failed).note(failure.note);
         line.reason = Some(failure.error.clone());
         lines.push(line);
     }

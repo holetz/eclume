@@ -434,6 +434,8 @@ export default {
       "browser_by_hand_leaving": "A cópia que você carregou à mão continua aí. O navegador remove a do eclume na próxima vez que abrir.",
       "browser_disabled": "Ligue-a em {page}.",
       "browser_failed": "O eclume não conseguiu mudar a extensão aqui. Saia do eclume pela bandeja e abra de novo.",
+      "browser_key_damaged": "O eclume não consegue ler a chave que assina a extensão e não a troca. Restaure o arquivo abaixo, ou a permissão dele, saia do eclume pela bandeja e abra de novo. Sem como restaurar: espere o navegador enviar as chamadas (o ícone da extensão mostra as que faltam), apague o arquivo, e desligue e ligue a extensão aqui.",
+      "browser_key_missing": "A chave que assina a extensão sumiu e o navegador ainda tem a cópia instalada. O eclume não cria outra, para não apagar o que não foi enviado. Restaure o arquivo abaixo, saia do eclume pela bandeja e abra de novo. Sem como restaurar: espere o navegador enviar as chamadas (o ícone da extensão mostra as que faltam), e desligue e ligue a extensão aqui.",
       "report_failed": "O eclume não conseguiu ler isto. Saia desta aba e abra de novo.",
       "opencode_left": "Os arquivos do plugin continuam lá. Desligue de novo para removê-los.",
       "opencode_link": "A pasta do plugin é um link que o eclume não fez, por isso ela fica. Remova-a você para desligar o plugin.",
