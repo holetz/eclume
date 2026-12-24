@@ -386,6 +386,10 @@ describe('the worker lost the call', () => {
     ['turned off and on on the page', () => press(true), () => press(false)],
     ['turned off and on in the popup', () => act('off'), () => act('on')],
     ['the site turned off and on', () => h.ui({ type: 'ui/site', site: h.site.id, enabled: false }), () => h.ui({ type: 'ui/site', site: h.site.id, enabled: true })],
+    ['turned off and on, and the page script replaced', () => act('off'), async () => {
+      await act('on')
+      tab.replaceScript()
+    }],
   ])('%s, both stored: what was said in between stays out of the call that takes its place', async (_, off, on) => {
     await inCall()
     const messages = listen()
