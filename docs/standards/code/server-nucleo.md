@@ -105,6 +105,13 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   that the probe does not import `anthropic`, `fastapi` or `sqlalchemy` and that `eclume_server.worker` does not
   import `anthropic`, `docx` or `fastapi`: whoever adds an import at the top of those modules
   breaks the test.
+- **The limit on Redis's silence** (holetz/eclume#846). A request that writes to Redis outside a read of live
+  data uses `redis_answers.ask`: it gives up when a reply takes more than `quotas.REDIS_TIMEOUT_S` (2 s), and
+  each reply, the handshake's included, has the limit to itself, so a Redis that is slow and answers still
+  works. Never put `asyncio.timeout` around several commands: a slow Redis fails it. Never put it around arq's
+  `enqueue_job`: silent after its `WATCH`, redis-py sends an `UNWATCH` with no limit. A request enqueues with
+  `queue.enqueue`, one command with arq's own keys and rule (nothing if the job or its result exists); check
+  `_ENQUEUE` against `ArqRedis.enqueue_job` when arq is updated.
 - **Image.** `deploy/server.Dockerfile` pins `MALLOC_ARENA_MAX=2` (fewer glibc arenas in
   threaded processes) and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the `claude` CLI does no
   telemetry, update or other traffic beyond what is needed).
@@ -265,9 +272,9 @@ in both.
   `/auth/signup`, `/admin/auth/login`, `/devices/login`, `/devices/pair` and the two routes of the
   password reset (`auth_password_reset`, one key to check and to reset), and the code exchange has
   a global ceiling (see [server-mcp-e-dispositivos](server-mcp-e-dispositivos.md)). When exceeded,
-  **429** `rate_limited` with `Retry-After` (seconds until the window reopens). A counter that does not answer
-  within `quotas.REDIS_TIMEOUT_S` (2 s) refuses with 500 `internal_error`, as a Redis that is down does: an
-  attempt never goes through uncounted (holetz/eclume#846). The IP is uvicorn's
+  **429** `rate_limited` with `Retry-After` (seconds until the window reopens). A counter that fails or
+  is silent for `quotas.REDIS_TIMEOUT_S` (2 s) refuses with 500 `internal_error`: an attempt
+  never goes through uncounted (holetz/eclume#846). The IP is uvicorn's
   with `--proxy-headers`, which trusts Caddy's `X-Forwarded-For`.
 - **Login failures per account** (`check_login`, `login_failed`, `login_succeeded`), with scope
   `user` (browser and device add up) or `admin`: before checking the password, 429 if the pair
@@ -404,8 +411,8 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   a short transaction with `FOR UPDATE` creates recording and job and marks `completed`; deleting the duplicate
   object comes after the commit. Another `complete` with the lock held → 409 `upload_completing` with
   `Retry-After`; the lock of a dead process expires and the next `complete` resumes (step 2 is
-  idempotent through the already assembled object). Taking and releasing the lock wait for Redis for at most
-  `quotas.REDIS_TIMEOUT_S` (2 s) each: without the lock the request is refused with 500 `internal_error` and
+  idempotent through the already assembled object). Taking and releasing the lock give up on a Redis silent for
+  `quotas.REDIS_TIMEOUT_S` (2 s): without the lock the request is refused with 500 `internal_error` and
   nothing done, never run unlocked (the loser of two assemblies would mark the upload expired); a release that
   fails is left to the TTL and never fails a `complete` already committed (holetz/eclume#846). Chosen over a `completing` state in the database, which
   would need a migration and a new value that desktop and phone would have to tolerate. A diverging hash → recording `failed` with `job.error.code = hash_mismatch`, and the

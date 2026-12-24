@@ -408,8 +408,8 @@ registry.
   (`[{recording_id, title}]`), linked to the reply; `AgentMessage.actions` returns them. `POST
   /agent/actions/{id}/confirm` (202) moves to `queued` in a conditional update and enqueues
   `agent_action` (`_job_id=agent_action:{id}`); confirming again returns the state without re-enqueuing.
-  If the enqueue fails or passes `REDIS_TIMEOUT_S` (`start_action`, through `quotas.enqueuing`), the action still
-  `queued` becomes `failed` with `action_not_started` and the 202 carries it that way, never an error; a job that
+  If the enqueue fails or Redis is silent for `REDIS_TIMEOUT_S` (`start_action`, through `quotas.enqueuing`), the
+  action still `queued` becomes `failed` with `action_not_started` and the 202 carries it that way, never an error; a job that
   landed anyway finds it failed and changes nothing. It does not go back to `proposed`: arq drops an enqueue whose
   id already has a result, so a second confirmation could enqueue nothing (holetz/eclume#846);
   a proposal older than 24 h becomes `expired` (409 `action_expired`), a discarded one is 409
