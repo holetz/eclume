@@ -2126,7 +2126,7 @@ fn connection(inner: &Inner) -> Connection {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use eclume_recorder::source::{ScriptedSource, SineSource};
@@ -2156,6 +2156,89 @@ mod tests {
         fn delete(&self) -> KeyringResult<()> {
             Ok(())
         }
+    }
+
+    /// A keyring that can go away and come back. Asked with a person waiting, a locked one opens
+    /// its prompt, and the person gives the password.
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeKeyring(Arc<Mutex<Keyring>>);
+
+    #[derive(Default)]
+    pub(crate) struct Keyring {
+        pub secret: Option<String>,
+        pub problem: Option<KeyringProblem>,
+        pub prompts: u32,
+    }
+
+    impl FakeKeyring {
+        pub fn with(secret: &str) -> Self {
+            let keyring = Self::default();
+            keyring.lock().secret = Some(secret.into());
+            keyring
+        }
+
+        pub fn lock(&self) -> MutexGuard<'_, Keyring> {
+            self.0.lock().unwrap()
+        }
+
+        fn answer(&self, unlock: Unlock) -> KeyringResult<MutexGuard<'_, Keyring>> {
+            let mut keyring = self.lock();
+            if keyring.problem == Some(KeyringProblem::Locked) && unlock == Unlock::Ask {
+                keyring.prompts += 1;
+                keyring.problem = None;
+            }
+            match keyring.problem {
+                Some(problem) => Err(KeyringError::new(problem, "fake")),
+                None => Ok(keyring),
+            }
+        }
+    }
+
+    impl SecretBackend for FakeKeyring {
+        fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>> {
+            Ok(self.answer(unlock)?.secret.clone())
+        }
+        fn set(&self, secret: &str) -> KeyringResult<()> {
+            self.answer(Unlock::Ask)?.secret = Some(secret.into());
+            Ok(())
+        }
+        fn delete(&self) -> KeyringResult<()> {
+            self.answer(Unlock::Ask)?.secret = None;
+            Ok(())
+        }
+    }
+
+    /// Opens a state in English over `keyring`, with a server and, if asked, an account signed in.
+    pub(crate) fn opened_over(
+        name: &str,
+        keyring: &FakeKeyring,
+        signed_in: bool,
+    ) -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("eclume-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config {
+            web_url: crate::account::tests::URL.into(),
+            locale: Some("en".into()),
+            account: signed_in.then(|| Account {
+                email: "ana@exemplo.com.br".into(),
+                token_id: Some("t-1".into()),
+                server_name: None,
+            }),
+            ..Config::default()
+        }
+        .save(&dir.join("config.json"))
+        .unwrap();
+        let pat = PatStore::with_backend(dir.join("pat"), Box::new(keyring.clone()), None);
+        (AppState::open_with(&dir, &dir, pat).unwrap(), dir)
+    }
+
+    /// The connection as the window reads it.
+    fn connection_of(state: &AppState) -> serde_json::Value {
+        let shown = serde_json::to_value(state.view().unwrap().connection).unwrap();
+        let settings = serde_json::to_value(state.settings().unwrap().connection).unwrap();
+        assert_eq!(shown, settings);
+        shown
     }
 
     fn state(name: &str) -> (AppState, PathBuf) {
@@ -3910,6 +3993,140 @@ mod tests {
         assert_eq!(state.view().unwrap().connection, Connection::FirstRun);
         assert!(state.uploader_config().unwrap().is_none());
         assert_eq!(Config::load(&dir.join("config.json")).account, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_keyring_that_goes_away_is_not_a_sign_out() {
+        for problem in [
+            KeyringProblem::NoService,
+            KeyringProblem::Locked,
+            KeyringProblem::Failed,
+        ] {
+            let keyring = FakeKeyring::with("eclp_a");
+            let (state, dir) = opened_over("chaveiro-cai", &keyring, true);
+            assert_eq!(connection_of(&state), "account");
+            assert!(state.uploader_config().unwrap().is_some());
+
+            keyring.lock().problem = Some(problem);
+            let err = state.uploader_config().unwrap_err();
+            assert_eq!(eclume_sync::keyring_problem(&err), Some(problem));
+            assert_eq!(connection_of(&state), "keyring_unavailable");
+            let view = state.view().unwrap();
+            assert_eq!(view.account.unwrap().email, "ana@exemplo.com.br");
+            let notice = view.sync_notice.unwrap();
+            assert!(notice.contains("system keyring"), "{notice}");
+            assert!(Config::load(&dir.join("config.json")).account.is_some());
+            assert!(!dir.join("pat").exists());
+
+            // It is back: the next read is enough, with nothing left on the window.
+            keyring.lock().problem = None;
+            assert_eq!(state.uploader_config().unwrap().unwrap().pat, "eclp_a");
+            assert_eq!(connection_of(&state), "account");
+            assert_eq!(state.view().unwrap().sync_notice, None);
+            assert_eq!(keyring.lock().prompts, 0);
+            drop(state);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn opening_with_the_keyring_out_is_not_a_first_run() {
+        let keyring = FakeKeyring::with("eclp_a");
+        keyring.lock().problem = Some(KeyringProblem::Failed);
+        let (state, dir) = opened_over("chaveiro-fora", &keyring, true);
+        assert_eq!(connection_of(&state), "keyring_unavailable");
+        keyring.lock().problem = None;
+        assert!(state.uploader_config().unwrap().is_some());
+        assert_eq!(connection_of(&state), "account");
+        drop(state);
+
+        // No keyring service in the session and no account: nobody signed in here.
+        let none = FakeKeyring::default();
+        none.lock().problem = Some(KeyringProblem::NoService);
+        let (state, other) = opened_over("sem-servico", &none, false);
+        assert_eq!(connection_of(&state), "first_run");
+        assert!(state.uploader_config().unwrap().is_none());
+        assert_eq!(state.view().unwrap().sync_notice, None);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn a_locked_keyring_asks_only_on_open_and_on_connection_test() {
+        use crate::account::tests::{body, ScriptNet, Shared};
+
+        let keyring = FakeKeyring::with("eclp_a");
+        keyring.lock().problem = Some(KeyringProblem::Locked);
+        let (state, dir) = opened_over("chaveiro-trancado", &keyring, true);
+        assert_eq!(keyring.lock().prompts, 1);
+        assert_eq!(connection_of(&state), "account");
+
+        keyring.lock().problem = Some(KeyringProblem::Locked);
+        for _ in 0..50 {
+            assert!(state.uploader_config().is_err());
+        }
+        assert_eq!(keyring.lock().prompts, 1);
+
+        let me = serde_json::json!({
+            "user": {"email": "ana@exemplo.com.br", "locale": "en"},
+            "auth": {"method": "device", "token_id": "t-1"}
+        });
+        let net = Shared(Arc::new(
+            ScriptNet::default().expect("verificado GET /api/v1/me", body(200, me)),
+        ));
+        assert_eq!(
+            state.test_connection(&net).unwrap().email,
+            "ana@exemplo.com.br"
+        );
+        assert_eq!(keyring.lock().prompts, 2);
+        assert_eq!(connection_of(&state), "account");
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn connection_test_tells_signed_out_from_keyring_unavailable() {
+        use crate::account::tests::{ScriptNet, Shared};
+
+        let net = Shared(Arc::new(ScriptNet::default()));
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("teste-de-conexao", &keyring, true);
+        keyring.lock().problem = Some(KeyringProblem::Failed);
+        let err = state.test_connection(&net).unwrap_err();
+        for (locale, expected) in [
+            (Locale::En, "system keyring"),
+            (Locale::PtBr, "chaveiro do sistema"),
+        ] {
+            let text = i18n::render(&err, locale);
+            assert!(text.contains(expected), "{text}");
+        }
+
+        keyring.lock().problem = None;
+        keyring.lock().secret = None;
+        let err = state.test_connection(&net).unwrap_err();
+        assert_eq!(i18n::render(&err, Locale::En), i18n::EN.err_sign_in_to_test);
+        assert_eq!(connection_of(&state), "first_run");
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn signing_out_needs_the_keyring_that_holds_the_credential() {
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("sair-sem-chaveiro", &keyring, true);
+        keyring.lock().problem = Some(KeyringProblem::Failed);
+        assert!(state.sign_out().is_err());
+        assert!(state.view().unwrap().account.is_some());
+        assert!(Config::load(&dir.join("config.json")).account.is_some());
+
+        keyring.lock().problem = None;
+        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_a"));
+        state.sign_out().unwrap();
+        assert_eq!(keyring.lock().secret, None);
+        assert_eq!(connection_of(&state), "first_run");
+        drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
