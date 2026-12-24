@@ -4,7 +4,7 @@ title: API contract v1
 description: The conventions of the eclume API v1 — one account per user, user session and PAT with scopes, a separate admin session for /admin/*, device credential and public descriptor, /mcp outside /api/v1, RFC 9457 errors, cursor pagination, S3 multipart upload with hash dedup, transcript in JSON Schema, the browsable reference generated from the bundle and served by the web at /referencia-api.html — and the rule that v1 only evolves additively, with the redesign's 2.x line as the single exception.
 resource: contracts/**, deploy/docker-compose.mock.yml, server/**
 tags: [api, contrato, openapi, pat, upload, evolucao]
-timestamp: 2026-10-05
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#3, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#41, holetz/eclume#100, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#121, holetz/eclume#101, holetz/eclume#127, holetz/eclume#128, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#433
@@ -272,7 +272,8 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   minutes exhausted, with `resumes_at`) — and `processor` (`online`, `offline_since`).
   `estimated_start_at` is a forecast from the real duration of the latest transcriptions, `null`
   with no history or with the processor down, and every client labels it as an estimate. Outside
-  `queued`, `queue` is `null`. Only counts and times: nothing of another account. `reason` is an
+  `queued`, `queue` is `null`; it is also `null` in `queued` while the server cannot read the queue (Redis does
+  not answer), and clients then show a plain wait. Only counts and times: nothing of another account. `reason` is an
   open enum.
 - **Body ceiling** (2.14.0): **413** `payload_too_large` on any operation with a body, with
   `limit` (bytes), refused by `Content-Length` before reading or counted as it arrives when the
