@@ -38,7 +38,7 @@ from eclume_server.operations import (
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
 from eclume_server.problems import ApiProblemError, conflict, insufficient_scope, not_found
 from eclume_server.queue import AGENT_QUEUE, enqueue_summary
-from eclume_server.quotas import refund_agent_request, refunding, take_agent_request
+from eclume_server.quotas import AgentCharge, enqueuing, refund_agent_request, refunding, take_agent_request
 from eclume_server.recordings import Library
 from eclume_server.summaries import TRANSCRIPT_MISSING, promote_done_summaries
 
@@ -448,6 +448,38 @@ async def enqueue_action(redis: ArqRedis, action_id: UUID, attempt: int = 0) -> 
     )
 
 
+async def _fail_unstarted(engine: AsyncEngine, owner_id: UUID, action_id: UUID) -> None:
+    """Fail an action whose job was not enqueued, unless the worker already took it."""
+    error = {"code": NOT_STARTED_CODE, "message": STALE_NOT_STARTED_MESSAGE}
+    async with user_tx(engine, owner_id) as conn:
+        await conn.execute(
+            update(t.agent_actions)
+            .where(and_(A.id == action_id, A.status == "queued"))
+            .values(status="failed", error=error, finished_at=func.now())
+        )
+
+
+async def start_action(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID, action: dict[str, Any]) -> dict[str, Any]:
+    """Enqueue an action just confirmed; return it as it stands: `queued`, or `failed` if its job did not go out.
+
+    Failed rather than back to `proposed`: a late job that ran and was skipped keeps its id taken in arq, so a
+    second confirmation would enqueue nothing. Nothing was changed, and the person asks the Agent again.
+    """
+    action_id = UUID(action["id"])
+    try:
+        # Nothing is charged here; `enqueuing` gives the limit, and the mark even if the client leaves.
+        await enqueuing(
+            AgentCharge(),
+            lambda: enqueue_action(redis, action_id),
+            lambda: _fail_unstarted(engine, owner_id, action_id),
+        )
+    except (RedisError, OSError, TimeoutError):
+        log.warning("action %s: not enqueued, Redis did not answer", action_id, exc_info=True)
+        async with user_tx(engine, owner_id) as conn:
+            return action_json(await _action(conn, action_id))
+    return action
+
+
 # --- the `agent_action` job ----------------------------------------------------------------------
 
 
@@ -639,4 +671,5 @@ __all__ = [
     "read_action",
     "run_agent_action_job",
     "save_proposals",
+    "start_action",
 ]

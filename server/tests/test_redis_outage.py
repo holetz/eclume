@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import socket
 import threading
 import time
@@ -24,7 +25,7 @@ import pytest
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from sqlalchemy import text
 
-from eclume_server import quotas
+from eclume_server import agent_actions, quotas
 from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
@@ -1789,3 +1790,90 @@ def test_a_reply_for_a_deleted_conversation_removes_its_files_at_once(
     outcome, bucket = run(scenario())
     assert outcome == "resposta abandonada"
     assert bucket.deleted == bucket.put != [], "the files of a refused reply were left"
+
+
+# --- a confirmed Agent action whose job cannot be enqueued (holetz/eclume#846) ----------------------------
+
+
+def _proposal(services: Services, account: _Account) -> str:
+    """A proposal of the Agent to put the tag `auditoria` on the account's recording."""
+    values = {
+        "u": str(account.user_id),
+        "p": json.dumps({"add": ["auditoria"], "remove": []}),
+        "t": json.dumps([{"recording_id": account.recording_id, "title": "Reunião"}]),
+    }
+
+    async def insert(conn: Any) -> str:  # noqa: ANN401
+        query = (
+            "INSERT INTO agent_actions (owner_id, tool, params, summary, targets) "
+            "VALUES (:u, 'tag_recordings', CAST(:p AS jsonb), 'Tags', CAST(:t AS jsonb)) RETURNING id"
+        )
+        return str((await conn.execute(text(query), values)).scalar_one())
+
+    return str(run(services.sql(insert)))
+
+
+def _run_action(services: Services, action_id: str) -> str:
+    async def go(redis: ArqRedis) -> str:
+        engine = session.make_engine(services.settings.database_url)
+        try:
+            return await agent_actions.run_agent_action_job({"engine": engine, "redis": redis}, action_id)
+        finally:
+            await engine.dispose()
+
+    return str(_redis_run(services, go))
+
+
+@pytest.mark.parametrize("trouble", TROUBLES)
+def test_a_confirmed_action_that_is_not_enqueued_fails_with_nothing_changed_and_its_late_job_is_skipped(
+    client: TestClient, transcribed_account: _Account, services: Services, trouble: str
+):
+    account = transcribed_account
+    action_id = _proposal(services, account)
+    url = f"/api/v1/agent/actions/{action_id}/confirm"
+    with troubled_redis(client, trouble, "enqueue_job") as redis:
+        response = _ends(client, lambda: account.api.post(url))
+        assert response.status_code == 202, response.text
+        body = response.json()
+        assert (body["status"], body["error"]["code"]) == ("failed", "action_not_started")
+        again = account.api.post(url)
+        assert (again.status_code, again.json()["status"]) == (202, "failed")
+        assert redis.asked == 1, "confirming again must not enqueue"
+    # The job that landed with its reply lost (or lands now) finds the action failed.
+    assert _run_action(services, action_id) == "ação fora da fila"
+    assert account.api.get(f"/api/v1/agent/actions/{action_id}").json()["status"] == "failed"
+    assert "auditoria" not in account.api.get(f"/api/v1/recordings/{account.recording_id}").json()["tags"]
+
+
+def test_a_confirmed_action_that_started_before_the_mark_goes_on(
+    client: TestClient, transcribed_account: _Account, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    account = transcribed_account
+    action_id = _proposal(services, account)
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+
+    async def starts_and_hangs(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        async with session.system_tx(ctx.engine) as conn:
+            await conn.execute(text("UPDATE agent_actions SET status = 'running' WHERE id = :a"), {"a": action_id})
+        await asyncio.sleep(12)
+
+    monkeypatch.setattr(agent_actions, "enqueue_action", starts_and_hangs)
+    monkeypatch.setattr("eclume_server.routes.agent.enqueue_action", starts_and_hangs, raising=False)
+    response = _ends(client, lambda: account.api.post(f"/api/v1/agent/actions/{action_id}/confirm"))
+    assert (response.status_code, response.json()["status"]) == (202, "running")
+    assert _run_action(services, action_id) == "done"
+
+
+def test_a_confirmed_action_whose_client_leaves_is_not_left_queued_with_no_job(
+    client: TestClient, transcribed_account: _Account, services: Services
+):
+    from eclume_server.routes import agent as agent_route  # noqa: PLC0415
+
+    account = transcribed_account
+    action_id = _proposal(services, account)
+    principal = Principal(account.user_id, "pat", ALL)
+    with troubled_redis(client, "hangs", "enqueue_job"):
+        ctx = client.app.state.ctx  # type: ignore[attr-defined]
+        request = lambda: agent_route.post_confirm(UUID(action_id), principal, ctx)  # noqa: E731
+        assert client.portal.call(_cancelled, request, "asyncio", 0.5)  # type: ignore[attr-defined]
+    assert account.api.get(f"/api/v1/agent/actions/{action_id}").json()["status"] == "failed"
