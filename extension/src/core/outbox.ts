@@ -105,8 +105,11 @@ export class Outbox {
           await this.o.db.run('readwrite', async (tx) => remove(tx, id))
           return 'next'
         }
-        const next = await this.failed(connection, track, answer)
-        return next === 'again' ? 'next' : next
+        // A refused token stops everything. Any other failure is of this deletion alone: calls that wait to
+        // be sent go on, and find out by themselves when the server is away.
+        if (answer.kind === 'error' && answer.code !== '' && (answer.status === 401 || answer.status === 403)) return this.reject(connection)
+        await this.set(track, { ...this.later(track, answer), problem: unanswered(answer) ? 'network' : 'busy' })
+        return 'next'
       }
 
       const start = { platform: track.platform, title: track.title, started_at: iso(track.startedAt) }
@@ -141,20 +144,14 @@ export class Outbox {
 
   /** Records why a request was not confirmed. */
   private async failed(connection: Connection, track: Track, answer: Answer): Promise<Next> {
-    const wait = Math.min(FIRST_WAIT_MS * 2 ** track.attempts, LONGEST_WAIT_MS)
-    if (answer.kind === 'network' || answer.kind === 'redirect') return this.hold(track.key, 'network', wait)
+    const wait = waitOf(track)
+    if (unanswered(answer)) return this.hold(track.key, 'network', wait)
     if (answer.kind === 'ok') return this.hold(track.key, 'busy', wait)
     const { status, code, retryAfterMs } = answer
     // Without a code it is not the server that refuses, but something on the way. Only a size limit is real there.
     if (code === '' && status !== 413) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
-    if (status === 401 || status === 403) {
-      await this.o.db.run('readwrite', async (tx) => {
-        const current = await tx.setting('connection')
-        if (current?.token === connection.token) tx.set('connection', { ...current, rejected: true })
-      })
-      return this.hold(track.key, 'rejected', 0)
-    }
-    if (status === 429 || status >= 500 || status === 408 || track.deleting) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
+    if (status === 401 || status === 403) return this.reject(connection)
+    if (status === 429 || status >= 500 || status === 408) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
     if (status === 413) return this.shrink(track)
     // The server no longer has the track, or not all of it: it is sent from the start, after a wait.
     if (status === 404 || code === 'parts_missing') return this.set(track, { opened: false, confirmed: 0, attempts: track.attempts + 1, nextAt: this.o.now() + wait, problem: 'busy' })
@@ -163,12 +160,26 @@ export class Outbox {
     return this.set(track, { stopped: true, problem: 'refused' })
   }
 
+  /** The server refused the token: everything waits for the person to connect again. */
+  private async reject(connection: Connection): Promise<'stop'> {
+    await this.o.db.run('readwrite', async (tx) => {
+      const current = await tx.setting('connection')
+      if (current?.token === connection.token) tx.set('connection', { ...current, rejected: true })
+    })
+    return this.hold(connection.key, 'rejected', 0)
+  }
+
+  private later(track: Track, answer: Answer): Pick<Track, 'attempts' | 'nextAt'> {
+    const asked = answer.kind === 'error' ? (answer.retryAfterMs ?? 0) : 0
+    return { attempts: track.attempts + 1, nextAt: this.o.now() + Math.max(waitOf(track), asked) }
+  }
+
   /** This track waits or stops; the others go on. */
   private async set(track: Track, change: Partial<Track>): Promise<Next> {
     return this.o.db.run('readwrite', async (tx) => {
       const now = await tx.get('tracks', track.id)
       // Deleted while this answer was on its way: what matters now is the deletion.
-      if (now?.deleting) return 'again'
+      if (now?.deleting && !track.deleting) return 'again'
       if (now) tx.put('tracks', { ...now, ...change })
       return 'next'
     })
@@ -206,6 +217,9 @@ export class Outbox {
     })
   }
 }
+
+const waitOf = (track: Track) => Math.min(FIRST_WAIT_MS * 2 ** track.attempts, LONGEST_WAIT_MS)
+const unanswered = (answer: Answer) => answer.kind === 'network' || answer.kind === 'redirect'
 
 function remove(tx: Tx, id: string): void {
   tx.delete('tracks', id)

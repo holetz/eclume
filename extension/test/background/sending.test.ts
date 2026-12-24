@@ -402,6 +402,86 @@ describe('the server refuses', () => {
   })
 })
 
+describe('a deletion the server keeps failing', () => {
+  const FAILURES: [string, ReturnType<NonNullable<FakeServer['fault']>>][] = [
+    ['no answer', 'down'],
+    ['500', { status: 500, body: { code: 'internal_error' } }],
+    ['429', { status: 429, body: { code: 'rate_limited' }, headers: { 'Retry-After': '600' } }],
+    ['409', { status: 409, body: { code: 'conflict' } }],
+    ['a 502 of a proxy', { status: 502 }],
+    ['a 403 of a proxy', { status: 403 }],
+    ['a 405 of a proxy', { status: 405 }],
+    ['a redirect', { status: 302 }],
+    ['a 200 of an access portal', { status: 200, body: { login: true } }],
+  ]
+
+  /** Three calls that waited for the server, the oldest deleted after part of it was there. */
+  async function waiting() {
+    h.server.fault = (hit) => (hit.step === 'part' ? 'down' : null)
+    await call(turns(1), 'Deleted')
+    h.server.fault = () => 'down'
+    await call(turns(1), 'First')
+    await call(turns(1), 'Second')
+    await h.ui({ type: 'ui/track', track: (await tracks()).find((track) => track.title === 'Deleted')?.id, action: 'delete' })
+    h.now += 3_600_000
+  }
+
+  test.each(FAILURES)('with %s: every call that waits goes in the same turn, and the deletion waits longer each time', async (_, reply) => {
+    await waiting()
+    h.server.fault = (hit) => (hit.step === 'delete' ? reply : null)
+    h.server.hits.length = 0
+    await h.tick(0)
+    expect(h.server.steps()[0]).toBe('delete')
+    expect(h.server.closed.map((t) => t.title)).toEqual(['First', 'Second'])
+    expect(await tracks()).toMatchObject([{ title: 'Deleted', deleting: true, stopped: false }])
+    for (let i = 0; i < 8; i += 1) await h.tick(1_800_000)
+    h.server.hits.length = 0
+    for (let i = 0; i < 120; i += 1) {
+      h.now += 60_000
+      await h.service.idle()
+    }
+    // Two hours at 30 minutes each.
+    expect(h.server.steps().every((step) => step === 'delete')).toBe(true)
+    expect(h.server.hits.length).toBeGreaterThan(1)
+    expect(h.server.hits.length).toBeLessThan(6)
+    h.server.fault = null
+    await h.tick(1_800_000)
+    expect(await tracks()).toEqual([])
+    expect(h.server.tracks.size).toBe(2)
+  })
+
+  test('with the whole server away: one more request finds that out, and everything waits', async () => {
+    await waiting()
+    h.server.hits.length = 0
+    await h.tick(0)
+    expect(h.server.steps()).toEqual(['delete', 'open'])
+    expect(await tracks()).toHaveLength(3)
+    h.server.fault = null
+    await h.tick(1_800_000)
+    expect(h.server.closed.map((t) => t.title)).toEqual(['First', 'Second'])
+    expect(await tracks()).toEqual([])
+  })
+
+  test.each([401, 403])('because the token is refused (%i): nothing else goes with that token', async (status) => {
+    h.server.fault = (hit) => (hit.step === 'part' ? 'down' : null)
+    await call(turns(1), 'Deleted')
+    await call(turns(1), 'Waiting')
+    h.server.fault = (hit) => (hit.step === 'delete' ? { status, body: { code: 'unauthorized' } } : null)
+    const deleted = (await tracks()).find((track) => track.title === 'Deleted')
+    h.now += 3_600_000
+    h.server.hits.length = 0
+    await h.ui({ type: 'ui/track', track: deleted?.id, action: 'delete' })
+    await rested()
+    expect(h.server.steps()).toEqual(['delete'])
+    expect((await h.state()).connection).toMatchObject({ rejected: true })
+    h.server.fault = null
+    await h.connect()
+    await h.tick(0)
+    expect(h.server.closed.map((t) => t.title)).toEqual(['Waiting'])
+    expect(h.server.tracks.size).toBe(1)
+  })
+})
+
 describe('limits', () => {
   test('20,001 turns: two tracks, nothing lost', async () => {
     await call(turns(20_001))
