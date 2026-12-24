@@ -1,12 +1,12 @@
 ---
 type: how-to
 title: Use the browser extension on Teams and Google Meet calls
-description: How to build the eclume extension, load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams and Google Meet, and prove it in a real call of each.
+description: How to get the eclume extension from the desktop app or load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams and Google Meet, and prove it in a real call of each.
 resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
 tags: [extension, chrome, edge, teams, meet, instalacao]
 timestamp: 2026-12-24
 audience: both
-source: quenching:specs/806.md
+source: quenching:specs/806.md, quenching:specs/818.md
 maintainer: holetz
 ---
 
@@ -18,6 +18,20 @@ record the call as you already do. How it works is in
 [browser-extension.md](../standards/code/browser-extension.md).
 
 You need Chrome or Edge 120 or newer, and a server on contract 2.41.0 or newer.
+
+## With the desktop app on Linux
+
+The eclume desktop app installs the extension by itself in **Microsoft Edge** and **Chromium**. Open the app, close
+the browser completely and open it again: the settings page of the extension opens. Go on from
+[step 3](#3-connect-it-to-your-server). The app also updates it, at the next start of the browser, and the connection
+and the calls not sent stay.
+
+- The browser may list it as an extension it cannot verify, because it does not come from a store.
+- **Google Chrome** and every browser on **Windows and macOS** do not take it from an app: follow steps 1 and 2.
+- If you had loaded the extension by hand, the app does not install a second one. To change to the app's, send the
+  calls that wait, remove yours on the extensions page, close the browser, open the eclume app again, then the browser,
+  and connect it.
+- If you remove the extension in the browser, it stays removed. To have it again, load it by hand.
 
 ## 1. Get the package
 
@@ -42,6 +56,8 @@ take to another computer. There, unzip it into a folder you will keep: the brows
 
 To update, replace the files of the folder and press the reload arrow of the extension on that same page. The
 connection and the calls not sent yet stay.
+
+If you remove the extension, the browser deletes the calls it did not send.
 
 ## 3. Connect it to your server
 

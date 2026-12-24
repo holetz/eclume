@@ -1,13 +1,13 @@
 ---
 type: standard
 title: The browser extension that reads meeting pages
-description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, and the package at a stable path.
-resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json
+description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, and how the desktop app signs, installs and updates it in Edge and Chromium on Linux.
+resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
 tags: [code, extension, chrome, edge, teams, meet, meeting-track, security]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: quenching:specs/806.md
+source: quenching:specs/806.md, quenching:specs/818.md
 maintainer: holetz
 ---
 
@@ -229,13 +229,54 @@ tab, where the browser says which it is.
 - `dist/eclume-extension.zip` — the same files, the same bytes for the same source.
 
 The manifest has a fixed public `key`, so the id is always `heljcedokljpmmcfhjelipidkehldlci` and a newer package
-loaded from another folder keeps the connection and the calls not sent. The version is the one of
-`extension/package.json`, a line of its own: the extension is not published yet. It has no runtime dependency.
+loaded from another folder keeps the connection and the calls not sent. A copy the desktop app installs has another
+id (below). The version is the one of `extension/package.json`, a line of its own. It has no runtime dependency.
 
 **The web page offers it** at `/extensao`, from `web/public/packages/eclume-extension.zip`, a committed
-copy: the web image holds only `web/` and the contract, and nothing is published to a store. After a change
-to `extension/` that changes the package, run `npm --prefix web run pack:extension` and commit the zip;
-`extension/test/web-package.test.ts` builds the source apart and fails while the copy differs.
+copy: the web image holds only `web/` and the contract, and nothing is published to a store. The desktop app
+embeds a second copy, `desktop/browser-extension/eclume-extension.zip`. After a change to `extension/` that changes
+the package, run `npm --prefix web run pack:extension` and commit what it writes: both copies and, when the content
+changed under the same version, the next patch version, because **a browser ignores a package whose version is not
+higher**. `extension/test/web-package.test.ts` builds the source apart and fails while a copy differs.
+
+## Installed by the desktop app
+
+On Linux, at each start, the desktop app (`desktop/src-tauri/src/browser_extension.rs`) puts two files in
+`<browser config>/External Extensions/`, and the browser installs or updates the extension at its next start, with
+no question and no password. A browser with no config folder gets nothing, and a development build writes nothing.
+
+| Browser | Config folder | How |
+|---|---|---|
+| Microsoft Edge | `~/.config/microsoft-edge` | by itself |
+| Chromium | `~/.config/chromium` | by itself |
+| Chromium from the snap | `~/snap/chromium/common/chromium` | by itself; not proven on a real snap |
+| Google Chrome | `~/.config/google-chrome` | by hand: it reads only `/opt/google/chrome/extensions` and `/usr/share/google-chrome/extensions`, which are root's |
+| any, on Windows and macOS | | by hand: the system lets it install only from the store |
+
+- **The files.** `eclume-extension.crx`, the committed zip byte for byte behind a signed header (CRX3, `crx.rs`), and
+  `<id>.json` with `external_crx` and `external_version`. The package goes first, each through a temporary file
+  renamed into place, and only what differs is written. The package is beside the `.json` because the snap reads
+  nothing outside its own folders.
+- **The key** is one per computer: ECDSA P-256 in `<app data>/browser-extension/signing-key.pk8`, readable only by
+  the person, made at the first installation. The id of the extension is the hash of its public half, so the key is
+  what keeps the connection, the permission for the server and the calls not sent across an update. **A key that
+  cannot be read is an error and is never replaced**: another key is another extension, and the browser deletes the
+  data of the old one.
+- **What is the app's** is `eclume-extension.crx` and each `.json` that points to a file of that name. The app
+  removes nothing else.
+- **The update.** The browser finds the new version when it starts, but holds it back while the worker runs. On
+  `onUpdateAvailable` the worker reloads the extension if no call is being read and no page of the extension is open;
+  otherwise the browser applies it at its next start.
+- **A person who removes it in the browser** is not contradicted: the browser remembers it and ignores newer versions.
+- **A copy loaded by hand** (the fixed id, in a profile's `Preferences`) stops the installation, or two copies would
+  read the same call. If the browser already has both, the app removes neither and the state says so.
+- **Turning it off** removes the app's files. The browser then uninstalls the extension at its next start, **with its
+  connection and the calls not sent**.
+- **By hand**: the app unpacks the extension in `<app data>/browser-extension/eclume-extension/`, with the fixed id,
+  and brings that folder up to date at each start once it exists. A program cannot open a browser's extensions page,
+  so the state gives its address.
+
+The commands and the state are in [desktop-interface.md](desktop-interface.md#the-browser-extension).
 
 ## Tests
 
@@ -243,5 +284,8 @@ to `extension/` that changes the package, run `npm --prefix web run pack:extensi
 applies the rules of the contract. `npm --prefix extension run test:e2e` loads the built package in a clean Chromium
 with a temporary profile, serves the synthetic page at the address of the site and stops the worker, closes the
 browser and breaks the server. It adds the test hosts to a copy of the manifest, because a test cannot press the
-browser's permission prompt. **No test joins a real call**: the live call, the prompt and the installed web app are
+browser's permission prompt. `external.spec.ts` signs the built package as the desktop app does and has Chromium
+install it from `External Extensions`, update it with its data and uninstall it, on a virtual screen (`Xvfb`): Chromium
+ignores that folder when headless. The update runs with no debugger attached, which brings Chromium down when the
+worker reloads. **No test joins a real call**: the live call, the prompt and the installed web app are
 proved by a person, with the steps of the how-to.
