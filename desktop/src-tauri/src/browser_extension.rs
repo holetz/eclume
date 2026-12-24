@@ -1061,4 +1061,86 @@ mod tests {
         assert!(report_of(&app, &browsers, true).confirm);
         fs::remove_dir_all(&home).unwrap();
     }
+
+    /// The app installed the extension in Chromium and the browser took it.
+    fn taken_by_chromium(name: &str) -> (PathBuf, PathBuf, Vec<Found>, String) {
+        let (app, home, browsers) = home(name, &[".config/chromium"]);
+        assert!(apply(&app, &browsers, true).is_empty());
+        let id = signing_key(&app).unwrap().extension_id();
+        preferences(
+            &browsers[0].config,
+            "Default",
+            json!({ "settings": { id.as_str(): { "manifest": { "version": version().unwrap() } } } }),
+        );
+        (app, home, browsers, id)
+    }
+
+    /// What the tab says after the app applies the preference, with the key as it is on disk.
+    fn after_a_start(app: &Path, browsers: &[Found]) -> Report {
+        let failures = apply(app, browsers, true);
+        let id = fs::read(app.join(SIGNING_KEY))
+            .ok()
+            .and_then(|kept| Key::read(&kept).ok())
+            .map(|key| key.extension_id());
+        let statuses = browsers
+            .iter()
+            .map(|found| browser_status(found, true, id.as_deref()))
+            .collect();
+        lines(true, &version().unwrap(), statuses, &failures, false)
+    }
+
+    /// Asks before turning off, says why it failed, and touches neither the files nor the key.
+    fn assert_kept(app: &Path, browsers: &[Found], note: &str) {
+        let external = browsers[0].config.join(EXTERNAL);
+        let before = files(&external);
+        let report = after_a_start(app, browsers);
+        assert_eq!(files(&external), before);
+        assert!(report.confirm, "turning off would delete without asking");
+        assert_eq!(report.lines[0].state, LineState::Failed);
+        assert_eq!(report.lines[0].note, Some(note));
+        assert!(report.lines[0].reason.is_some());
+    }
+
+    #[test]
+    fn a_damaged_key_asks_before_turning_off_and_is_not_replaced() {
+        for (name, length) in [("empty-key", 0), ("cut-key", 40)] {
+            let (app, home, browsers, _) = taken_by_chromium(name);
+            let mut damaged = fs::read(app.join(SIGNING_KEY)).unwrap();
+            damaged.truncate(length);
+            fs::write(app.join(SIGNING_KEY), &damaged).unwrap();
+            assert_kept(&app, &browsers, "browser_key_damaged");
+            assert_eq!(fs::read(app.join(SIGNING_KEY)).unwrap(), damaged);
+            // Confirmed, it turns off without the key.
+            assert!(apply(&app, &browsers, false).is_empty());
+            assert!(files(&browsers[0].config.join(EXTERNAL)).is_empty());
+            fs::remove_dir_all(&home).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_that_cannot_be_opened_asks_before_turning_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let (app, home, browsers, id) = taken_by_chromium("closed-key");
+        let key = app.join(SIGNING_KEY);
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_kept(&app, &browsers, "browser_key_damaged");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(signing_key(&app).unwrap().extension_id(), id);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_missing_key_does_not_replace_the_copy_the_browser_has() {
+        let (app, home, browsers, id) = taken_by_chromium("missing-key");
+        fs::remove_file(app.join(SIGNING_KEY)).unwrap();
+        assert_kept(&app, &browsers, "browser_key_missing");
+        assert!(!app.join(SIGNING_KEY).exists());
+        // Turned off, which was asked, and on again: a new extension.
+        assert!(apply(&app, &browsers, false).is_empty());
+        assert!(apply(&app, &browsers, true).is_empty());
+        assert_ne!(signing_key(&app).unwrap().extension_id(), id);
+        assert_eq!(files(&browsers[0].config.join(EXTERNAL)).len(), 2);
+        fs::remove_dir_all(&home).unwrap();
+    }
 }
