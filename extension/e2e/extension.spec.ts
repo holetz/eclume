@@ -4,11 +4,11 @@ import { createServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Extension, Mock, TEAMS, TOKEN, expect, test } from './browser.ts'
+import { Extension, Mock, TOKEN, expect, test } from './browser.ts'
 
 test('a call is read, kept until it ends and sent whole', async ({ extension, server }) => {
   await extension.setUp(server.origin)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await expect(call.badge).toHaveCount(0)
   await call.join('Project weekly')
   await expect(call.badge).toBeVisible()
@@ -24,18 +24,18 @@ test('a call is read, kept until it ends and sent whole', async ({ extension, se
   expect(server.tracks.size).toBe(0)
   await call.leave()
   await expect.poll(() => server.said()).toEqual(['Alex Example: Let us start with the schedule.', 'Sam Sample: The first item is done.'])
-  expect(server.closed).toMatchObject([{ platform: 'teams', title: 'Project weekly', state: 'closed' }])
+  expect(server.closed).toMatchObject([{ platform: extension.site.platform, title: 'Project weekly', state: 'closed' }])
   await expect(call.badge).toHaveCount(0)
   await expect(popup.getByText('Sent', { exact: false }).last()).toBeVisible()
   await expect.poll(() => extension.icon(call)).toBe('')
   // Nothing went anywhere but to the site's own page and the server.
-  expect(extension.outside.filter((r) => new URL(r.url).origin !== TEAMS)).toEqual([])
+  expect(extension.outside.filter((r) => new URL(r.url).origin !== extension.home)).toEqual([])
   expect(extension.outside.filter((r) => JSON.stringify(r.headers).includes(TOKEN))).toEqual([])
 })
 
 test('captions are turned on when allowed, and stay off once the person turned them off', async ({ extension, server }) => {
   await extension.setUp(server.origin, { captions: true })
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly', false)
   await expect.poll(() => call.captionsOn()).toBe(true)
   await call.page.waitForTimeout(1_500)
@@ -48,7 +48,7 @@ test('captions are turned on when allowed, and stay off once the person turned t
 
 test('the person turns the call off on the page with a real press; a script of the page cannot', async ({ extension, server }) => {
   await extension.setUp(server.origin)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'Said before.')
   await expect.poll(() => extension.icon(call)).toBe('ON')
@@ -81,12 +81,12 @@ test('the person turns the call off on the page with a real press; a script of t
 
 test('the site turned off stops the call at once and leaves no script on the next page', async ({ extension, server }) => {
   await extension.setUp(server.origin)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'Said before.')
   await expect.poll(() => extension.icon(call)).toBe('ON')
   const settings = await extension.settings()
-  await settings.getByLabel('Read calls on Microsoft Teams').click()
+  await settings.getByLabel(`Read calls on ${extension.site.name}`).click()
   await expect(call.badge).toHaveCount(0)
   await call.say('Sam Sample', 'Said while it was off.')
   await call.page.reload()
@@ -99,7 +99,7 @@ test('the site turned off stops the call at once and leaves no script on the nex
 
 test('a tab closed right after a caption loses neither the caption nor the end', async ({ extension, server }) => {
   await extension.setUp(server.origin)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'First words.')
   await call.page.waitForTimeout(4_000)
@@ -110,7 +110,7 @@ test('a tab closed right after a caption loses neither the caption nor the end',
 
 test('a caption wakes a worker the browser stopped, and closing the tab then loses nothing', async ({ extension, server }) => {
   await extension.setUp(server.origin)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'First words.')
   await call.page.waitForTimeout(4_000)
@@ -125,7 +125,7 @@ test('a caption wakes a worker the browser stopped, and closing the tab then los
 test('a worker stopped while the server is away goes on by itself when it is back', async ({ extension, server }) => {
   await extension.setUp(server.origin)
   server.fault = (hit) => (hit.step === 'complete' ? 'lost' : null)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'Kept meanwhile.')
   await call.page.waitForTimeout(4_000)
@@ -141,7 +141,7 @@ test('a worker stopped while the server is away goes on by itself when it is bac
 test('the browser closed with a call open and another not sent: both go when it opens again', async ({ extension, server }) => {
   await extension.setUp(server.origin)
   server.fault = () => 'down'
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('First')
   await call.say('Alex Example', 'In the first.')
   await call.page.waitForTimeout(4_000)
@@ -165,9 +165,9 @@ test('a pairing link connects, and a call that cannot be sent is shown and can b
   await expect(settings.getByLabel('Pairing code')).toHaveValue('K7Q4MX')
   await settings.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(settings.getByText(`Connected to ${server.origin}`)).toBeVisible()
-  await settings.getByLabel('Read calls on Microsoft Teams').click()
+  await settings.getByLabel(`Read calls on ${extension.site.name}`).click()
   server.fault = (hit) => (hit.step === 'part' ? { status: 422, body: { code: 'validation_failed' } } : null)
-  const call = await extension.teams()
+  const call = await extension.visit()
   await call.join('<b>Weekly</b>')
   await call.say('Alex Example', 'Hello.')
   await call.page.waitForTimeout(4_000)
@@ -208,7 +208,7 @@ test('a redirect never carries the token to another address', async ({ extension
   try {
     await extension.setUp(server.origin)
     server.fault = (hit) => ({ status: 307, headers: { Location: `${other.origin}/api/v1${hit.path}` } })
-    const call = await extension.teams()
+    const call = await extension.visit()
     await call.join('Weekly')
     await call.say('Alex Example', 'Hello.')
     await call.page.waitForTimeout(4_000)
@@ -226,15 +226,15 @@ test('a redirect never carries the token to another address', async ({ extension
   }
 })
 
-test('the package as built is granted nothing, and opens its settings when installed', async () => {
-  const extension = await Extension.launch({ granted: false, language: 'pt_BR' })
+test('the package as built is granted nothing, and opens its settings when installed', async ({ site }) => {
+  const extension = await Extension.launch(site, { granted: false, language: 'pt_BR' })
   try {
     const worker = await extension.worker()
     await expect.poll(() => extension.context.pages().some((page) => page.url().endsWith('/settings.html'))).toBe(true)
     expect(await worker.evaluate(async () => (await chrome.permissions.getAll()).origins)).toEqual([])
     const settings = await extension.settings()
     await expect(settings.getByText('Não conectado.')).toBeVisible()
-    const call = await extension.teams()
+    const call = await extension.visit()
     await call.join('Weekly')
     await call.page.waitForTimeout(2_000)
     await expect(call.badge).toHaveCount(0)

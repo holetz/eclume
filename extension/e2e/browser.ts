@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type BrowserContext, type Page, type Worker, test as base, chromium, expect } from '@playwright/test'
 import { build } from 'esbuild'
+import type { Site } from '../src/sites/adapter.ts'
+import { SITES } from '../src/sites/registry.ts'
 import type { SyntheticCaption, SyntheticPage } from '../test/pages/page.ts'
 import { FakeServer } from '../test/server.ts'
 
 const PACKAGE = 'dist/eclume-extension'
 export const TOKEN = 'eclp_browser'
-export const TEAMS = 'https://teams.microsoft.com'
 
 /** The mock server on a port of this machine. */
 export class Mock extends FakeServer {
@@ -47,7 +48,7 @@ export class Mock extends FakeServer {
 
 type Wired = Window & { site: SyntheticPage; captions: SyntheticCaption[] }
 
-/** A Teams page made here, at the site's address, with the strict policies a real site has. */
+/** The site's synthetic page, at the site's address, with the strict policies a real site has. */
 export class Call {
   readonly page: Page
   constructor(page: Page) {
@@ -73,28 +74,32 @@ export class Call {
   }
 }
 
-let script: Promise<string> | null = null
-const pageScript = () =>
-  (script ??= build({
+const pageScript = (site: Site) =>
+  build({
     stdin: {
-      contents: "import { TeamsPage } from './test/pages/teams.ts'; Object.assign(window, { site: new TeamsPage(document), captions: [] })",
+      contents: `import { PAGES } from './test/pages/index.ts'; Object.assign(window, { site: new PAGES[${JSON.stringify(site.id)}](document), captions: [] })`,
       resolveDir: process.cwd(),
       loader: 'ts',
     },
     bundle: true, format: 'iife', write: false,
-  }).then((result) => result.outputFiles[0]?.text ?? ''))
+  }).then((result) => result.outputFiles[0]?.text ?? '')
 
 /** The extension in a browser of its own, with a profile that lives as long as the test. */
 export class Extension {
   context!: BrowserContext
   /** Every request a page or the worker made outside the mock server. */
   readonly outside: { url: string; headers: Record<string, string> }[] = []
+  readonly site: Site
+  /** The first address of the site. */
+  readonly home: string
   private side: Page | null = null
   private id = ''
   private readonly folder: string
   private readonly language: string
 
-  private constructor(folder: string, language: string) {
+  private constructor(site: Site, folder: string, language: string) {
+    this.site = site
+    this.home = new URL(site.origins[0] as string).origin
     this.folder = folder
     this.language = language
   }
@@ -103,15 +108,15 @@ export class Extension {
    * `granted: false` loads the package as it was built. Otherwise the copy already has the permissions of
    * the site and of this machine: nobody can press the browser's own permission prompt in a test.
    */
-  static async launch({ granted = true, language = 'en' } = {}): Promise<Extension> {
+  static async launch(site: Site, { granted = true, language = 'en' } = {}): Promise<Extension> {
     const folder = await mkdtemp(join(tmpdir(), 'eclume-extension-'))
     await cp(PACKAGE, join(folder, 'package'), { recursive: true })
     if (granted) {
       const file = join(folder, 'package/manifest.json')
       const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
-      await writeFile(file, JSON.stringify({ ...manifest, host_permissions: [`${TEAMS}/*`, 'https://teams.cloud.microsoft/*', 'https://teams.live.com/*', 'http://127.0.0.1/*', 'https://127.0.0.1/*'] }))
+      await writeFile(file, JSON.stringify({ ...manifest, host_permissions: [...site.origins, 'http://127.0.0.1/*', 'https://127.0.0.1/*'] }))
     }
-    const extension = new Extension(folder, language)
+    const extension = new Extension(site, folder, language)
     await extension.open()
     // The settings page opens by itself on install, and may take over a tab a test is opening.
     await expect.poll(() => extension.settingsPages().length).toBeGreaterThan(0)
@@ -126,17 +131,17 @@ export class Extension {
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
       env: { ...process.env, LANGUAGE: this.language } as Record<string, string>,
     })
-    const source = await pageScript()
+    const source = await pageScript(this.site)
     await this.context.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
       const request = route.request()
       const url = new URL(request.url())
       this.outside.push({ url: request.url(), headers: request.headers() })
-      if (url.origin !== TEAMS) return route.abort()
+      if (url.origin !== this.home) return route.abort()
       if (url.pathname === '/site.js') return route.fulfill({ contentType: 'text/javascript', body: source })
       return route.fulfill({
         contentType: 'text/html',
         headers: { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; require-trusted-types-for 'script'" },
-        body: '<!doctype html><title>Microsoft Teams</title><body><script src="/site.js"></script></body>',
+        body: `<!doctype html><title>${this.site.name}</title><body><script src="/site.js"></script></body>`,
       })
     })
   }
@@ -186,8 +191,8 @@ export class Extension {
     await page.getByLabel('Access token with').fill(TOKEN)
     await page.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(page.getByText(`Connected to ${origin}`)).toBeVisible()
-    await page.getByLabel('Read calls on Microsoft Teams').click()
-    await expect(page.getByLabel('Read calls on Microsoft Teams')).toBeChecked()
+    await page.getByLabel(`Read calls on ${this.site.name}`).click()
+    await expect(page.getByLabel(`Read calls on ${this.site.name}`)).toBeChecked()
     if (captions) {
       await page.getByLabel('Turn captions on when a call starts').click()
       await expect(page.getByLabel('Turn captions on when a call starts')).toBeChecked()
@@ -195,9 +200,10 @@ export class Extension {
     await page.close()
   }
 
-  async teams(): Promise<Call> {
+  /** A tab at the site. */
+  async visit(): Promise<Call> {
     const page = await this.context.newPage()
-    await page.goto(TEAMS)
+    await page.goto(this.home)
     return new Call(page)
   }
 
@@ -227,16 +233,22 @@ export class Extension {
   }
 }
 
-export const test = base.extend<{ server: Mock; extension: Extension }>({
+export const test = base.extend<{ siteId: string; site: Site; server: Mock; extension: Extension }>({
+  // Each project of playwright.config.ts is one site of the registry.
+  siteId: ['', { option: true }],
+  site: async ({ siteId }, use) => {
+    const site = SITES.find(({ id }) => id === siteId)
+    if (!site) throw new Error(`no site ${siteId}`)
+    await use(site)
+  },
   // eslint-disable-next-line no-empty-pattern
   server: async ({}, use) => {
     const server = await new Mock().start()
     await use(server)
     server.stop()
   },
-  // eslint-disable-next-line no-empty-pattern
-  extension: async ({}, use) => {
-    const extension = await Extension.launch()
+  extension: async ({ site }, use) => {
+    const extension = await Extension.launch(site)
     await use(extension)
     await extension.dispose()
   },
