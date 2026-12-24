@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import en from '../../_locales/en/messages.json'
+import pt from '../../_locales/pt_BR/messages.json'
 import type { State } from '../../src/background/service.ts'
 import { meet } from '../../src/sites/meet.ts'
 
@@ -238,5 +239,49 @@ describe('something else that could not be saved', () => {
     state = { ...state, connection: null }
     await vi.advanceTimersByTimeAsync(1_000)
     await vi.waitFor(() => expect(document.querySelector('#status')?.textContent).toBe(text('not_connected')))
+  })
+})
+
+test('connecting to another server takes away the error of a disconnect that was not saved', async () => {
+  let failing = true
+  reply = (message) => {
+    if (message.type === 'ui/disconnect' && failing) return { error: 'failed' }
+    if (message.type === 'ui/connect') state = { ...state, connection: { ...connection, origin: String(message['address']) } }
+    return { ok: true }
+  }
+  await open('settings')
+  button(text('disconnect'))?.click()
+  await vi.waitFor(() => expect(document.body.textContent).toContain(text('error_failed')))
+  failing = false
+  const form = document.querySelector('details.change form') as HTMLFormElement
+  ;(form.querySelector('#address') as HTMLInputElement).value = 'https://other.example.com'
+  ;(form.querySelector('#token') as HTMLInputElement).value = 'eclp_x'
+  form.dispatchEvent(new window.Event('submit', { cancelable: true }))
+  await vi.waitFor(() => expect(document.body.textContent).toContain('https://other.example.com'))
+  await vi.waitFor(() => expect(document.body.textContent).not.toContain(text('error_failed')))
+})
+
+// Right after the install the browser can answer every text with an empty string, for as long as the page lives.
+describe.each([['en', en], ['pt-BR', pt]] as const)('a browser that returns no translations, in %s', (language, catalog) => {
+  beforeEach(() => {
+    const i18n = chrome.i18n as unknown as Record<string, unknown>
+    i18n['getUILanguage'] = () => language
+    i18n['getMessage'] = () => ''
+  })
+  const word = (key: keyof typeof en, value = '') => (catalog as Record<string, Entry>)[key]?.message.replace('$VALUE$', value) ?? ''
+
+  test('the settings page has its texts', async () => {
+    state = { ...state, connection: null }
+    await open('settings', word('connect'))
+    expect(document.querySelector('#server-heading')?.textContent).toBe(word('connection'))
+    expect([...document.querySelectorAll('label')].map((label) => label.textContent)).toContain(word('address'))
+    expect(button(word('connect'))).toBeDefined()
+    expect(document.body.textContent).toContain(word('not_connected'))
+  })
+
+  test('the popup has its texts', async () => {
+    await open('popup', word('site_on', NAME))
+    expect(document.body.textContent).toContain(word('connected_to', connection.origin))
+    expect(button(word('open_settings'))).toBeDefined()
   })
 })
