@@ -348,8 +348,8 @@ app's pinned transport.
   capture's `Level` passed 0.01 in the last second, else `dash` in `warning` tone titled "No sound
   from the mic"; `Transcribing…` with a `pencil-line` icon cancels, and reads `Loading the model…`
   after 2 s when the warm-up said the model was loading. "eclume: Cancel dictation"
-  (palette, no keybind) cancels too: a recording is discarded, a running binary is killed and its
-  answer ignored, and nothing is inserted. There is no hold-to-talk: a pill takes a click or a
+  (palette, no keybind) cancels too: a recording is stopped unsent, a running binary is killed and its
+  answer ignored, and nothing is inserted (a clip of 5 s or more is kept, see below). There is no hold-to-talk: a pill takes a click or a
   popover, not both, and a command fires on keydown only. Nothing starts without a prompt on
   screen; a recording stops by itself at 300 s (16 kHz mono WAV, 9.6 MB, under the server's 10 MiB
   body; the host captures up to 600 s), and a clip under 0.3 s is refused with "Too short" without running the binary.
@@ -373,6 +373,24 @@ app's pinned transport.
   `clip <accepted|refused|failed|stopped> in <ms> ms tries=<n>, <bytes> B`,
   `binary exited in <ms> ms code=<n>`, `warm-up exited in <ms> ms code=<n> loading=<bool>`, the
   cancels and timeouts), never the audio or the text.
+- **The kept clip** (spec 790). The last clip that was not delivered stays **in memory only**, one
+  at a time (at most 9.6 MB), for 10 minutes, as the app keeps its own
+  ([desktop-gravacao.md](desktop-gravacao.md)). It is dropped when its text is delivered, a new
+  recording starts, a newer clip replaces it, the person runs "eclume: Drop the kept recording", the
+  time passes or the plugin is disposed (`ctx.Disposing`); closing OpenCode ends the process that
+  holds it. Dropping it while it is being sent again stops that send: its text is not inserted and
+  nothing keeps the clip again (the app has no drop to follow). A second composer pill, hidden unless a clip is kept and no dictation runs, and the
+  command "eclume: Send the last dictation again" send the same bytes through the same
+  `--dictate-stdin`, with a warm-up, only when asked and never twice at once. What a failure means
+  (`retryKind` in `lib/dictation.js`):
+  - **Nothing is kept** where the same clip would be refused again: too long, not audio, empty, no
+    speech, quota used up and any other 4xx but 408 and 429. The toast says so.
+  - **Kept, and offered only after a fix** (`Recording kept`, warning tone): no sign-in, no server,
+    certificate changed, credential or config unreadable, binary missing, 401 and 403.
+  - **Kept** (`Send again`): everything else, an unknown code and a prompt closed before the text
+    arrived included. A failed send keeps it for a new 10 minutes.
+  - **Cancelled** (`Send cancelled dictation`): a cancel of 5 s or more, while recording or
+    transcribing, and any cancelled re-send.
 - **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 400 s timeout),
   and writes the WAV to its stdin with `WriteBytes(wav, true)`. **A write before the process has
   started is dropped**: `Process.Spawn` only queues it, and until the host starts it `WriteBytes`

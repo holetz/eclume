@@ -334,8 +334,8 @@ test("the plugin's own limits sit above the host's", () => {
 // --- the window half (init.js) over a fake host -------------------------------------------------
 
 /** Loads init.js with the host's services, its scheduler on a virtual clock and its processes kept. */
-function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 + 32000 } = {}) {
-  const host = { now: 0, timers: [], spawned: [], toasts: [], inserted: [], commands: {}, captures: 0 }
+function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 + 32000, slowStop = false } = {}) {
+  const host = { now: 0, timers: [], spawned: [], toasts: [], inserted: [], commands: {}, captures: 0, composerOpen: true, pills: {} }
   const signal = () => {
     const listeners = []
     return {
@@ -349,7 +349,11 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 +
       StartCaptureAsync: async (options) => {
         host.captures += 1
         host.captureOptions = options
-        return { Level: signal(), StopAsync: async () => new Uint8Array(clipBytes), Cancel() {} }
+        const StopAsync = () =>
+          slowStop
+            ? new Promise((resolve) => (host.stopped = () => resolve(new Uint8Array(clipBytes))))
+            : Promise.resolve(new Uint8Array(clipBytes))
+        return { Level: signal(), StopAsync, Cancel() {} }
       },
     },
     Process: {
@@ -360,6 +364,7 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 +
         child.WriteBytes = (bytes) => {
           child.writes += 1
           child.written = bytes.length
+          child.bytes = bytes
           return takesClip
         }
         child.exit = (exit) => {
@@ -379,7 +384,7 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 +
         return child
       },
     },
-    Composer: { Active: () => true, InsertText: (text) => host.inserted.push(text), Focus() {} },
+    Composer: { Active: () => host.composerOpen, InsertText: (text) => host.inserted.push(text), Focus() {} },
     Commands: { Keybind: () => "" },
     Toast: { Error: (_title, text) => host.toasts.push(text), Info: (_title, text) => host.toasts.push(text) },
   }
@@ -388,8 +393,11 @@ function openWindow({ takesClip = true, spawnWarmUp = () => {}, clipBytes = 44 +
     AddCommand: (command) => {
       host.commands[command.id] = command.run
     },
+    Disposing: { Connect: (fn) => (host.dispose = fn) },
     AddComposerPill: (pill) => {
-      host.pill = pill
+      host.pills[pill.id] = pill
+      if (pill.id === "dictate") host.pill = pill
+      else host.retryPill = pill
       return { Refresh() {} }
     },
   }
@@ -537,7 +545,7 @@ test("a clip the host never takes still ends in 5 s, with a warm-up running or n
     await host.pass(4.9)
     assert.deepEqual(host.toasts, [])
     await host.pass(0.2)
-    assert.deepEqual(host.toasts, [dictation.messageFor("clip_not_delivered")])
+    assert.deepEqual(host.toasts, [dictation.failureMessage("clip_not_delivered")])
     assert.equal(host.label(), "Dictate")
     assert.deepEqual([host.warm()[0].kills, host.dictations()[0].kills], [0, 1])
   }
@@ -554,7 +562,7 @@ test("the plugin's own answer limit kills the dictation alone, and a warm-up's e
   await host.pass(304)
   assert.deepEqual(host.toasts, [])
   await host.pass(2)
-  assert.deepEqual(host.toasts, [dictation.messageFor("timeout")])
+  assert.deepEqual(host.toasts, [dictation.failureMessage("timeout")])
   assert.deepEqual([host.warm()[0].kills, host.dictations()[0].kills], [0, 1])
 })
 
@@ -572,4 +580,330 @@ test("five minutes are recorded, handed over whole and waited for as long as the
   child.answer('{"text":"five minutes of speech"}')
   await host.settle()
   assert.deepEqual([host.inserted, host.toasts], [["five minutes of speech"], []])
+})
+
+// --- the kept clip: sending a failed dictation again (spec 790) ---------------------------------
+
+const clipOf = (seconds) => new Uint8Array(44 + Math.round(seconds * 16000) * 2)
+
+test("one clip is kept for 10 minutes, then it is gone", () => {
+  assert.equal(dictation.KEEP_SECONDS, 600)
+  const keeper = dictation.keeper()
+  assert.equal(keeper.has(0), false)
+  const first = clipOf(1)
+  const second = clipOf(2)
+  keeper.keep(first, { code: "unreachable" }, 1_000)
+  keeper.keep(second, { code: "timeout" }, 2_000)
+  assert.equal(keeper.peek(2_000).wav, second, "a newer clip replaces the older")
+  assert.equal(keeper.has(601_999), true)
+  assert.equal(keeper.has(602_000), false)
+  assert.equal(keeper.peek(0), null, "an expired clip is dropped, not hidden")
+})
+
+test("a kept clip is handed over once, and dropped on demand", () => {
+  const keeper = dictation.keeper()
+  keeper.keep(clipOf(1), { code: "unreachable" }, 0)
+  assert.equal(keeper.take(1).code, "unreachable")
+  assert.equal(keeper.take(1), null)
+  keeper.keep(clipOf(1), { code: "unreachable" }, 0)
+  keeper.clear()
+  assert.equal(keeper.has(1), false)
+})
+
+test("each failure says whether sending the same clip again can work", () => {
+  const now = ["unreachable", "timeout", "rate_limited", "dictation_unavailable", "clip_not_delivered", "bad_answer", "prompt_closed", "client_unavailable", "stdin_unreadable", "internal_error", "http_502", "http_408", "http_429", "something_new"]
+  const fix = ["not_signed_in", "no_server", "ca_changed", "credential_unreadable", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "http_401", "http_403"]
+  const never = ["audio_too_long", "audio_too_large", "payload_too_large", "http_413", "empty_audio", "empty_text", "too_short", "unsupported_media_type", "quota_exceeded", "http_400", "http_404", "http_422"]
+  for (const code of now) assert.equal(dictation.retryKind(code), "now", code)
+  for (const code of fix) assert.equal(dictation.retryKind(code), "after_fix", code)
+  for (const code of never) assert.equal(dictation.retryKind(code), "never", code)
+})
+
+test("the failure message says what it means for sending again", () => {
+  assert.match(dictation.failureMessage("unreachable"), /could not be reached\. .*send it again.*10 minutes/i)
+  assert.match(dictation.failureMessage("not_signed_in"), /Sign in .*After fixing that.*10 minutes/)
+  for (const code of ["audio_too_long", "quota_exceeded", "empty_text", "http_404"]) {
+    assert.match(dictation.failureMessage(code), /was not kept/, code)
+    assert.doesNotMatch(dictation.failureMessage(code), /send it again/i, code)
+  }
+})
+
+test("retry leaves idle only, so the clip is never sent twice at once", () => {
+  assert.deepEqual(dictation.next({ name: "idle" }, "retry"), { state: { name: "transcribing" }, action: "retry" })
+  for (const name of ["recording", "transcribing"]) {
+    assert.deepEqual(dictation.next({ name }, "retry"), { state: { name }, action: "none" })
+  }
+})
+
+test("the retry pill offers to send only what could work, and hides otherwise", () => {
+  assert.equal(dictation.retryPillView(null), null)
+  const now = dictation.retryPillView({ code: "unreachable" })
+  assert.equal(now.label, "Send again")
+  assert.match(now.title, /could not be reached.*same recording/)
+  const fix = dictation.retryPillView({ code: "not_signed_in" })
+  assert.equal(fix.label, "Recording kept")
+  assert.equal(fix.tone, "warning")
+  assert.match(fix.title, /Sign in/)
+  const cancelled = dictation.retryPillView({ code: "cancelled" })
+  assert.equal(cancelled.label, "Send cancelled dictation")
+})
+
+/** Speaks one dictation of the host's clip and hands the binary's `line` back. */
+async function dictate(host, line, code = 1) {
+  await host.press()
+  await host.press()
+  host.dictations().at(-1).answer(line, code)
+  await host.settle()
+}
+
+const unreachable = '{"error":"unreachable"}'
+
+test("a failed dictation is sent again from the pill: the same clip, inserted once", async () => {
+  const host = openWindow()
+  assert.equal(host.retryPill.show(), null)
+  await dictate(host, unreachable)
+  assert.deepEqual(host.toasts, [dictation.failureMessage("unreachable")])
+  assert.equal(host.retryPill.show().label, "Send again")
+
+  host.retryPill.run()
+  await host.settle()
+  assert.equal(host.label(), "Transcribing…")
+  assert.equal(host.retryPill.show(), null, "nothing is offered while it is being sent")
+  host.commands.retry()
+  await host.settle()
+  assert.equal(host.dictations().length, 2, "never twice at once")
+  const [first, second] = host.dictations()
+  assert.deepEqual(second.spec.args, ["--dictate-stdin"])
+  assert.equal(second.bytes, first.bytes, "the very same clip")
+  assert.equal(host.captures, 1)
+
+  second.answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual(host.inserted, ["hello"])
+  assert.equal(host.retryPill.show(), null, "delivered: dropped")
+  host.commands.retry()
+  await host.settle()
+  assert.equal(host.dictations().length, 2)
+  assert.match(host.toasts.at(-1), /No recording is kept/)
+})
+
+test("nothing is sent again by itself, and a failed re-send keeps the clip", async () => {
+  const host = openWindow()
+  await dictate(host, unreachable)
+  await host.pass(500)
+  assert.equal(host.dictations().length, 1)
+  host.commands.retry()
+  await host.settle()
+  host.dictations()[1].answer(unreachable, 1)
+  await host.settle()
+  await host.pass(599)
+  assert.equal(host.retryPill.show().label, "Send again")
+  await host.pass(2)
+  assert.equal(host.retryPill.show(), null, "10 minutes")
+})
+
+test("a refusal that will repeat keeps nothing", async () => {
+  for (const line of ['{"error":"audio_too_long"}', '{"text":"  "}', '{"error":"quota_exceeded"}']) {
+    const host = openWindow()
+    await dictate(host, line)
+    assert.equal(host.retryPill.show(), null, line)
+    assert.match(host.toasts[0], /was not kept/)
+  }
+  const host = openWindow()
+  await dictate(host, unreachable)
+  host.commands.retry()
+  await host.settle()
+  host.dictations()[1].answer('{"error":"audio_too_long"}', 1)
+  await host.settle()
+  assert.equal(host.retryPill.show(), null)
+})
+
+test("a sign-in refusal keeps the clip without offering it as if it would work", async () => {
+  const host = openWindow()
+  await dictate(host, '{"error":"not_signed_in"}')
+  assert.equal(host.retryPill.show().label, "Recording kept")
+})
+
+test("a clip the host never takes, or a prompt that closed, is kept", async () => {
+  const stuck = openWindow({ takesClip: false })
+  await stuck.press()
+  await stuck.press()
+  await stuck.pass(6)
+  assert.equal(stuck.retryPill.show().label, "Send again")
+
+  const closed = openWindow()
+  await closed.press()
+  await closed.press()
+  closed.composerOpen = false
+  closed.dictations()[0].answer('{"text":"hello"}')
+  await closed.settle()
+  assert.equal(closed.retryPill.show().label, "Send again")
+  closed.commands.retry()
+  await closed.settle()
+  assert.equal(closed.dictations().length, 1, "with no prompt it stays kept")
+  assert.equal(closed.retryPill.show().label, "Send again")
+})
+
+test("a new recording drops the kept clip, and so does the drop command", async () => {
+  const host = openWindow()
+  await dictate(host, unreachable)
+  await host.press()
+  assert.equal(host.retryPill.show(), null)
+  host.commands.cancel()
+  await host.settle()
+  assert.equal(host.retryPill.show(), null, "a short cancel keeps nothing and brings nothing back")
+
+  await dictate(host, unreachable)
+  host.commands.discard()
+  await host.settle()
+  assert.equal(host.retryPill.show(), null)
+  assert.equal(host.timers.filter((timer) => timer.at - host.now > 500).length, 0, "no timer holds it")
+})
+
+test("disposing the plugin drops the clip and keeps no other", async () => {
+  const host = openWindow()
+  await dictate(host, unreachable)
+  host.dispose()
+  assert.equal(host.retryPill.show(), null)
+
+  const sending = openWindow()
+  await sending.press()
+  await sending.press()
+  sending.dispose()
+  await sending.settle()
+  assert.equal(sending.dictations()[0].kills, 1)
+  assert.equal(sending.retryPill.show(), null)
+  assert.deepEqual(sending.toasts, [])
+})
+
+test("a cancel of 5 s or more keeps the clip, recording or transcribing, and inserts nothing", async () => {
+  const long = 44 + 6 * 32000
+  const recording = openWindow({ clipBytes: long })
+  await recording.press()
+  await recording.pass(6)
+  recording.commands.cancel()
+  await recording.settle()
+  assert.equal(recording.dictations().length, 0, "a cancel sends nothing")
+  assert.equal(recording.retryPill.show().label, "Send cancelled dictation")
+
+  const transcribing = openWindow({ clipBytes: long })
+  await transcribing.press()
+  await transcribing.press()
+  transcribing.commands.cancel()
+  await transcribing.settle()
+  assert.equal(transcribing.retryPill.show().label, "Send cancelled dictation")
+  transcribing.commands.retry()
+  await transcribing.settle()
+  transcribing.commands.cancel()
+  await transcribing.settle()
+  assert.equal(transcribing.retryPill.show().label, "Send cancelled dictation", "a cancelled re-send keeps it")
+  assert.deepEqual([transcribing.inserted, transcribing.toasts], [[], []])
+
+  const short = openWindow()
+  await short.press()
+  await short.press()
+  short.commands.cancel()
+  await short.settle()
+  assert.equal(short.retryPill.show(), null)
+})
+
+test("a cancel before the capture has stopped still keeps a long clip", async () => {
+  const host = openWindow({ clipBytes: 44 + 6 * 32000, slowStop: true })
+  await host.press()
+  await host.press()
+  host.commands.cancel()
+  await host.settle()
+  host.stopped()
+  await host.settle()
+  assert.equal(host.dictations().length, 0)
+  assert.equal(host.retryPill.show().label, "Send cancelled dictation")
+})
+
+/** A failed dictation of `clipBytes`, sent again and then dropped while it is being sent. */
+async function dropDuringResend(options) {
+  const host = openWindow(options)
+  await dictate(host, unreachable)
+  host.commands.retry()
+  await host.settle()
+  host.commands.discard()
+  await host.settle()
+  return host
+}
+
+test("a recording dropped during a re-send stays dropped, whatever comes after", async () => {
+  const outcomes = {
+    "a failure": (host, child) => child.answer(unreachable, 1),
+    "a refusal to fix": (host, child) => child.answer('{"error":"not_signed_in"}', 1),
+    "a text": (host, child) => child.answer('{"text":"dropped words"}'),
+    "a text with no prompt": (host, child) => {
+      host.composerOpen = false
+      child.answer('{"text":"dropped words"}')
+    },
+    "a crash": (host, child) => child.exit({ code: null, error: "gone" }),
+    "a cancel": (host) => host.commands.cancel(),
+    "no answer at all": () => {},
+  }
+  for (const [name, outcome] of Object.entries(outcomes)) {
+    const host = await dropDuringResend({ clipBytes: 44 + 6 * 32000 })
+    const child = host.dictations()[1]
+    assert.equal(child.kills, 1, `${name}: the send is stopped`)
+    assert.equal(host.label(), "Dictate", name)
+    const toasts = host.toasts.length
+    outcome(host, child)
+    await host.settle()
+    await host.pass(700)
+    assert.equal(host.retryPill.show(), null, name)
+    assert.deepEqual([host.inserted, host.toasts.length], [[], toasts], name)
+  }
+})
+
+test("a re-send whose clip the host has not taken yet hands nothing over once dropped", async () => {
+  const host = openWindow({ takesClip: false })
+  await host.press()
+  await host.press()
+  await host.pass(6)
+  host.commands.retry()
+  await host.settle()
+  host.commands.discard()
+  await host.settle()
+  const child = host.dictations()[1]
+  const writes = child.writes
+  await host.pass(700)
+  assert.equal(child.writes, writes)
+  assert.equal(host.retryPill.show(), null)
+})
+
+test("a drop right after a cancel, the capture still stopping, keeps nothing", async () => {
+  for (const stopped of [false, true]) {
+    const host = openWindow({ clipBytes: 44 + 6 * 32000, slowStop: true })
+    await host.press()
+    if (stopped) await host.press()
+    host.commands.cancel()
+    await host.settle()
+    host.commands.discard()
+    host.stopped()
+    await host.settle()
+    assert.equal(host.retryPill.show(), null, stopped ? "cancelled while stopping" : "cancelled while recording")
+  }
+})
+
+test("dropping does not stop a first dictation: nothing of it is kept yet", async () => {
+  const host = openWindow()
+  await host.press()
+  await host.press()
+  host.commands.discard()
+  host.dictations()[0].answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual(host.inserted, ["hello"])
+})
+
+// `credential_unreadable` gets its text with the keyring work (spec 767).
+test("every refusal kept until a fix says what to do, never a bare code", () => {
+  const codes = ["not_signed_in", "no_server", "ca_changed", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "http_401", "http_403"]
+  for (const code of codes) {
+    assert.equal(dictation.retryKind(code), "after_fix", code)
+    const message = dictation.messageFor(code)
+    assert.doesNotMatch(message, new RegExp(`${code}|Dictation failed`), code)
+    assert.match(message, /sign in|choose|open|restart|install/i, code)
+  }
 })
