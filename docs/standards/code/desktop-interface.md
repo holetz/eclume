@@ -300,7 +300,10 @@ only loads it after one log-out and in. The AppImage does not carry it.
   (desktop, overview and open menu), `Paste` into a GTK 3 window, the two windows' placement and the
   focus, a changed key, off and on. Loading without an error is not enough: a function the Shell
   removed fails only when it is called. It does not cover a real keyboard, a GPU, several monitors,
-  scaling or the lock screen. A test in `desktop/ui-tests/gnome-extension.spec.ts` fails when
+  scaling or the lock screen. Each container has 1500 MB of memory with no swap, a scenario that
+  takes more than 300 s (`ECLUME_GNOME_TIMEOUT`) fails, and Ctrl+C removes the container and ends the
+  run with an error; the script does that itself, by force, because the first process of a container
+  may ignore a signal. A test in `desktop/ui-tests/gnome-extension.spec.ts` fails when
   `metadata.json` and the script name different versions. GNOME has a new version in March and in
   September; nothing warns about it yet, and a release does not wait for it.
 
