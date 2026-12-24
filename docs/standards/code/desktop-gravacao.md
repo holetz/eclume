@@ -61,6 +61,11 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
   default", the OS default; with a name, that one when it reappears) and requests the switch
   after two consecutive readings, the criterion of the Windows system audio's
   `EndpointFollower`. The `None` of `read` still means a real end.
+- **The silence of an absence ends where the new device opens.** The thread that opens it stamps the
+  instant, and the source gives what is still owed up to it, at the old rate, before the first sample
+  of the new ring, however late the recording loop reads (a [stall](#stalls-and-lost-audio)
+  included); `has_queued()` is `true` in between, as on a switch. The time the device took to open
+  is part of the silence.
 - **A switch loses nothing the old ring held.** The thread that opens the new device cuts the old
   ring as soon as it opens (what the old device delivers afterwards is neither kept nor lost), and
   the source reads the old ring to its end, gap included, at its own rate, before it reads the new
