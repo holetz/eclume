@@ -306,11 +306,19 @@ export class Service {
     const address = parseAddress(input)
     if ('error' in address) return { error: address.error }
     if (!(await this.browser.allowed([`${address.origin}/*`]))) return { error: 'permission' }
-    const reply = await this.pair(address, code, token)
-    // A failed attempt keeps no access: not one address stays allowed without being used.
-    const used = await this.db.run('readonly', (tx) => tx.setting('connection'))
-    if ('error' in reply && used?.origin !== address.origin && !siteOf(address.origin)) await this.browser.release(address.origin)
-    return reply
+    const origin = () => this.db.run('readonly', async (tx) => (await tx.setting('connection'))?.origin)
+    const before = await origin()
+    let connected = false
+    try {
+      const reply = await this.pair(address, code, token)
+      connected = 'ok' in reply
+      return reply
+    } finally {
+      // A failed attempt keeps no access, also when it failed on saving: not one address stays allowed without
+      // being used.
+      const used = connected ? address.origin : await origin().catch(() => before)
+      if (used !== address.origin && !siteOf(address.origin)) await this.browser.release(address.origin)
+    }
   }
 
   private async pair(address: { origin: string; code: string | null }, code: string, token: string): Promise<{ ok: true } | { error: ConnectError }> {

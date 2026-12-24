@@ -574,6 +574,50 @@ describe('connecting', () => {
     expect(h.granted.has(`${ORIGIN}/*`)).toBe(true)
   })
 
+  describe('the connection could not be saved', () => {
+    const { run } = Database.prototype
+    /** The disk still says what it has, and takes nothing. */
+    const full = () => vi.spyOn(Database.prototype, 'run').mockImplementation(function (this: Database, mode, work) {
+      return mode === 'readwrite' ? Promise.reject(new Error('no space')) : (run.call(this, mode, work as never) as never)
+    })
+
+    test('the permission of the new address is given back, and the connection there was stays', async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+      const disk = full()
+      await expect(h.connect('eclp_first', OTHER)).rejects.toThrow('no space')
+      disk.mockRestore()
+      expect(h.granted.has(`${OTHER}/*`)).toBe(false)
+      expect(h.granted.has(`${ORIGIN}/*`)).toBe(true)
+      expect((await h.state()).connection).toMatchObject({ origin: ORIGIN, allowed: true })
+    })
+
+    test('also with no connection before it', async () => {
+      const disk = full()
+      await expect(h.connect()).rejects.toThrow('no space')
+      disk.mockRestore()
+      expect(h.granted.has(`${ORIGIN}/*`)).toBe(false)
+      expect((await h.state()).connection).toBeNull()
+    })
+
+    test('the address already in use, or of a site, keeps its permission, also when the disk stops answering', async () => {
+      await connect({ token: 'eclp_first' })
+      await h.allowSite()
+      for (const address of [ORIGIN, new URL(h.site.origins[0] as string).origin]) {
+        h.origins = [ORIGIN, address]
+        let reads = 0
+        const disk = vi.spyOn(Database.prototype, 'run').mockImplementation(function (this: Database, mode, work) {
+          reads += 1
+          return mode === 'readwrite' || reads > 1 ? Promise.reject(new Error('no space')) : (run.call(this, mode, work as never) as never)
+        })
+        await expect(h.connect('eclp_first', address)).rejects.toThrow('no space')
+        disk.mockRestore()
+        expect(h.granted.has(`${address}/*`)).toBe(true)
+      }
+      expect((await h.state()).connection).toMatchObject({ origin: ORIGIN, allowed: true })
+    })
+  })
+
   test('a failed attempt keeps no permission for its address', async () => {
     expect(await h.connect('eclp_unknown', OTHER)).toEqual({ error: 'unreachable' })
     expect(h.granted.has(`${OTHER}/*`)).toBe(false)
