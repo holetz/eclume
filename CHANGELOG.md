@@ -12,6 +12,10 @@ v1) has its own line and each entry cites it.
 
 ### Added
 
+- Browser extension page: download the extension for Chrome and Edge from your own server, follow the steps
+  and connect it with a link code. On a recording, eclume says when a name or the title came from the meeting,
+  lets you accept or refuse a suggested name (a refused one does not come back, nor does one you unlink) and
+  offers to split a recording that holds two calls (contract 2.42.0, spec 808).
 - Meeting tracks: a client can send what a Teams or Google Meet call page shows (title, start, end and
   who spoke when), and the server matches it to the recording of the same period. A title you did not
   write takes the meeting's, unnamed speakers are linked to the person of that name or get it as a

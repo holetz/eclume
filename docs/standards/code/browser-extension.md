@@ -193,6 +193,11 @@ The manifest has a fixed public `key`, so the id is always `heljcedokljpmmcfhjel
 loaded from another folder keeps the connection and the calls not sent. The version is the one of
 `extension/package.json`, a line of its own: the extension is not published yet. It has no runtime dependency.
 
+**The web page offers it** at `/extensao`, from `web/public/packages/eclume-extension.zip`, a committed
+copy: the web image holds only `web/` and the contract, and nothing is published to a store. After a change
+to `extension/` that changes the package, run `npm --prefix web run pack:extension` and commit the zip;
+`extension/test/web-package.test.ts` builds the source apart and fails while the copy differs.
+
 ## Tests
 
 `npm --prefix extension test` covers the core, the worker, the page script and the package, with a fake server that

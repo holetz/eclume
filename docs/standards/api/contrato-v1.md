@@ -162,6 +162,10 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `ProblemCode` gains `audio_too_long`, `dictation_unavailable`, `rewrite_unavailable`,
   `rewrite_failed` and `shortcut_taken`, and `Problem.quota` gains `gpu_minutes_24h`
   ([dictation.md](dictation.md)). All additive. Minor.
+- **Meeting names (2.42.0, `meeting-tracks`):** `MeetingTrackList` gains `title_from_meeting` and
+  `names`, `Speaker` gains `from_meeting`, `ProblemCode` gains `suggestion_gone`, and
+  `POST /recordings/{recording_id}/meeting-names/accept` and `/refuse` decide a suggested name
+  (§Meeting track). All additive. Minor.
 - **Meeting track (2.41.0, `meeting-tracks`):** what the call page knows (platform `teams` or
   `meet`, title, start, end and caption turns), for a browser extension or any other client. The
   endpoints, limits, authentication and resend rules are in §Meeting track below. `ProblemCode`
@@ -339,6 +343,13 @@ this order:
 - **Authentication.** A user session (with the CSRF header on `PUT`, `POST` and `DELETE`) or a
   token: `recordings:write` to send and delete, `recordings:read` to read. A device credential has
   both. Another account's track is 404.
+- **Suggested names (2.42.0).** `names` lists, for the current transcript, the names still open on
+  speakers nobody named, with the people of each name now. `accept` (`speaker_id`, `name`,
+  `person_id` when `people` is not empty) links or names the speaker and is an edit of who speaks;
+  `refuse` (`speaker_id`, `name`) keeps the name out of the recording for good, for every speaker.
+  Both are a user session only, safe to resend, answer with the list as it is now, and answer 409
+  `suggestion_gone`, changing nothing, once the speaker was named, the name refused or the
+  recording transcribed again. Unlinking a speaker the meeting named refuses that name too.
 - **Limits.** Parts are numbered 1 to 200; 1,000 turns a part and 20,000 a track; `name` up to
   200 characters, `text` up to 2,000, `title` up to 300; offsets and the call's length up to 24
   hours; 1 MiB a request (413, so a client sizes its parts by bytes too). At most 100 tracks with

@@ -573,6 +573,18 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Title.** A title the person neither wrote nor accepted takes the track's, with origin `auto`
   (from the track sharing most with the recording); `fill_fields` then leaves it, and the agenda
   type's pattern uses it as the subject.
+- **A person's decision on a name** (migration 049, `meeting_names.py`). Accept and refuse take the
+  recording `FOR NO KEY UPDATE` before reading anything, like an edit or an apply, and accept only
+  what is still open: the current revision, a speaker with no person and the default label, a name
+  not refused. `recordings.refused_meeting_names` holds the refused names, compared ignoring case,
+  accents and spacing: by name and by recording, because speaker ids do not survive a
+  retranscription. An apply reads it under the lock and neither links nor reports such a name, and
+  both parts of a split get it. `speakers.name_source = 'meeting'` marks a person or label that came
+  from a track, is kept with the link across retranscriptions, and makes an unlink refuse the name.
+  `Speaker.from_meeting` is that mark on a link still automatic (`auto_score`).
+- **Where the title came from** is computed on read: the value's origin is `auto` and the title is
+  still the one of an applied track of the recording. It is `false` when the agenda type's pattern
+  rewrote the title or the track was deleted.
 - **Two calls in one recording.** `GET /recordings/{id}/meeting-tracks` reports `split_at_ms` on
   each later track that does not overlap the previous one: the middle of the gap, when both parts
   keep 30 s. It is computed on read and nothing is cut without the user. A split releases the
