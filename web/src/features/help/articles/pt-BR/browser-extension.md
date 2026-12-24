@@ -3,18 +3,18 @@ title: Dê nomes aos locutores com a extensão do navegador
 topic: conectar
 pages: [extensao]
 related: [link-a-device, link-speaker-to-person, split-a-recording]
-terms: [extensão, legendas, Teams, nomes, reunião, sugestão, dividir]
+terms: [extensão, legendas, Teams, Meet, nomes, reunião, sugestão, dividir]
 order: 5
 updated: 2026-12-24
 ---
-A extensão lê, na página de uma chamada na web, o título e quem diz o quê nas legendas e envia ao seu
+A extensão lê, na página de uma chamada do Microsoft Teams ou do Google Meet, o título e quem diz o quê nas legendas e envia ao seu
 servidor depois da chamada. O eclume então dá nomes à gravação do mesmo período. A extensão não grava áudio:
 grave a chamada como você já faz.
 
 ## Instale e ligue
 
 Abra [Extensão do navegador](/extensao), baixe o arquivo e siga os passos. Para ligar, escreva o endereço do
-servidor e um código de vínculo na configuração da extensão e ligue o site de chamadas que você usa.
+servidor e um código de vínculo na configuração da extensão e ligue o Microsoft Teams ou o Google Meet.
 
 ## O que aparece na gravação
 

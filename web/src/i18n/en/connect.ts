@@ -50,7 +50,7 @@ const connect = {
   },
   extension: {
     title: 'Browser extension',
-    lead: 'On a web call, the extension reads the title and who says what in the captions, and sends it to this server after the call. It gives names to the recording of the same period. It records no audio.',
+    lead: 'On a Microsoft Teams or Google Meet call in the browser, the extension reads the title and who says what in the captions, and sends it to this server after the call. It gives names to the recording of the same period. It records no audio.',
     install: 'Install it in Chrome or Edge',
     download: 'Download the extension',
     unzip: 'Unzip the file into a folder you will keep',
@@ -62,7 +62,7 @@ const connect = {
     connect: 'Connect it to your account',
     connectText: 'In the extension settings, write this server address and a link code, then press Connect.',
     generate: 'Generate a link code',
-    after: 'Then turn on the call site you use, in the same settings page. The browser asks before the extension can read it.',
+    after: 'Then turn on Microsoft Teams or Google Meet, in the same settings page. The browser asks before the extension can read each one.',
     help: 'What it reads, what it sends and how to stop it',
     devices: 'Linked computers and browsers',
     empty: 'No computer or browser linked yet.',
