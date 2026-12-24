@@ -4,7 +4,7 @@ title: Meeting detection and sync in the desktop app
 description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, notices when the meeting changes (title or rejoin) and splits, asks or only marks, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
 resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400, holetz/eclume#401
@@ -338,24 +338,43 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   tentativas; tente em N s" (from the `Retry-After`). These routes have no retry: it is the
   person's action.
 - **The vault** is the usual `PatStore`, because the credential is also `eclp_`: the OS keyring
-  through `keyring` 4 (service `eclume-desktop`, account `pat`: Secret Service on Linux,
-  Credential Manager on Windows, Keychain on macOS). With no keyring (a session without Secret
-  Service), it goes to `pat` in the config directory with permission 0600, and the window warns;
-  when the keyring comes back, the next save deletes the file. The secret never goes back to the
-  window.
-- **Each keyring access runs on its own thread.** `keyring`'s Secret Service does `block_on`
+  (service `eclume-desktop`, account `pat`), which is the Secret Service on Linux, through
+  `secret-service` 5, and the Credential Manager on Windows and the Keychain on macOS, through
+  `keyring` 4. When the keyring refuses to store it (a session without Secret Service), it goes to
+  `pat` in the config directory with permission 0600, and the window warns; the next save the
+  keyring accepts deletes the file. So a credential in the file is the one in use, and it is read
+  before the keyring. The secret never goes back to the window.
+- **On Linux, a session per access** (`secret_service.rs`). A Secret Service session belongs to the
+  daemon that opened it, and `keyring` keeps one for the whole process: after the daemon restarts,
+  every read answers `NoSession` until the app restarts. Nothing is kept between two accesses, and
+  one that fails is tried once more on a new session. The entry has the attributes, label and
+  content type `keyring` wrote, so a credential stored before is found.
+- **A credential that cannot be read is not a missing one.** `PatStore::load` returns a
+  `KeyringError` (`NoService`, `Locked` or `Failed`), never `None`, and nothing is written, deleted
+  or signed out because of it. No match while the default collection is locked is `Locked`, because
+  some services list nothing while locked. Only a session with no keyring service, no account and
+  no credential read before counts as signed out. Signing out is refused while the keyring that
+  holds the credential does not delete it.
+- **Only a person opens the password prompt.** `load`, which the loops use, never unlocks;
+  `load_asking` may, and is used on open, by "Testar conexão" and by a dictation from OpenCode.
+  Signing in and out may open it too.
+- **Each keyring access runs on its own thread.** The Secret Service client does `block_on`
   internally and panics on a thread that already runs a Tokio runtime (a Tauri `async` command,
-  the updater); the panic also poisons the vault's global mutex, and every later access panics
-  too, bringing the app down on the next settings read. On its own thread `block_on` works, and
-  a leftover panic becomes an error (and the `PatStore` falls back to the file). Whoever only
-  needs the pinned CA (the updater) reads it from the config, without going through the keyring.
+  the updater). On its own thread `block_on` works, and a leftover panic becomes a `KeyringError`.
+  Whoever only needs the pinned CA (the updater) reads it from the config, without going through
+  the keyring.
 - **No dependency ties zbus to Tokio.** `ashpd` (the shortcuts portal on Wayland) comes in with
   the `async-io` feature, never `tokio`: with `tokio`, the keyring's and the notifications'
   `zbus::block_on` starts creating its own Tokio runtime and panics the same way when called from
   a Tokio thread. A new dependency that uses zbus follows the same rule.
 - `config.json` gains `account: {email, token_id, server_name}`. `Config::connection(tem
   credencial)` decides the window: with no credential, `first_run`; a credential without
-  `account`, `personal_token`; with both, `account`.
+  `account`, `personal_token`; with both, `account`. While the keyring cannot be read, the state
+  shows `keyring_unavailable`, with the reason in `sync_notice`. Every read updates it, so the
+  window recovers with the loops.
+- **The loops wait for the keyring.** The recordings stay `pending`, no attempt is counted, and the
+  next pass (30 s) reads the credential again. The log has one line when it is lost and one when it
+  is back.
 - **Who already uses a PAT** (0.1.x): with a PAT kept and no `account`, the app does not show the
   first run and keeps syncing. The Server tab says "Conectado com um token pessoal" and offers
   "Entrar com e-mail e senha", which swaps the PAT for the credential. Pasting a PAT left the
@@ -365,7 +384,8 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   stays on the web ("Desvincular"), because the contract has no route for the device to revoke
   itself.
 - **"Testar conexão"** (Test connection) calls `GET /api/v1/me` with the credential and shows
-  "Conectado · último envio 10:38" (the queue's most recent `synced_at`).
+  "Conectado · último envio 10:38" (the queue's most recent `synced_at`). Signed out, it asks for
+  the sign-in; with the keyring unavailable, it says so. When it works, it starts a sync pass.
 
 ## First run, discovery and pinned CA
 
@@ -446,7 +466,7 @@ exist for it and do not change the desktop.
   which on Android requires its own JNI initialization. `UreqTransport::with_trust(modo, user_agent, prazo)` accepts a total deadline smaller than the
   600 s default (the phone's network probe uses 3 s); `UreqTransport::pinned` is the pinned mode's
   shortcut.
-- **`os-keyring` feature** (default): `OsKeyring` and the `keyring` crate only come in with it.
+- **`os-keyring` feature** (default): `OsKeyring`, `secret-service` and `keyring` only come in with it.
   Without it (the phone), `PatStore::new` uses `NoKeyring`, and the credential stays only in the
   private 0600 file; `cargo check -p eclume-sync --no-default-features` proves the crate compiles
   that way.
@@ -490,7 +510,8 @@ exist for it and do not change the desktop.
   PEM with two certificates in the download, on write, in `trim_saved` and in `Pinned` mode), the
   mDNS TXT parser, the account in the state over a scripted network (`account::tests`: sign in,
   sign out, changed CA, old PAT, trust by the CA's origin and `repair_pinned`), the migration on
-  open (`state::tests`), the updater's roots, PAT with a fake keyring, retention and config, and
+  open (`state::tests`), the updater's roots, PAT with a fake keyring, a fake Secret Service that
+  restarts and locks (`secret_service::tests`; no test reaches a real one), retention and config, and
   the recent panel (`recent::tests`: the phase of each state, the alerts, the unknown as
   `needs_you`, the merge of the queue with the page without duplicating, the cut at N and the
   interval). Real mDNS listening stays in an `#[ignore]` test.
