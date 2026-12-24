@@ -92,4 +92,28 @@ impl AudioSource for SystemSource {
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>> {
         self.ring.read(timeout)
     }
+
+    fn dropped_samples(&self) -> u64 {
+        self.ring.dropped_samples()
+    }
+
+    fn label(&self) -> &'static str {
+        "system audio"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_audio_reports_its_dropped_samples() {
+        let (mut writer, ring) = crate::ring::channel(4, 48_000);
+        let source = SystemSource {
+            ring,
+            fell_back: false,
+        };
+        writer.push_interleaved(6, 1, |_| 0.1);
+        assert_eq!(source.dropped_samples(), 2);
+    }
 }

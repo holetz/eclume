@@ -110,7 +110,8 @@ fn update_pipewire_initialization(
 
 // `None` leaves PipeWire on the default sink.
 fn try_pipewire(target: Option<String>) -> Result<RingSource> {
-    let (writer, source) = ring::channel(ring::DEFAULT_CAPACITY, DEFAULT_SAMPLE_RATE);
+    let (writer, source) =
+        ring::channel(ring::capacity_for(DEFAULT_SAMPLE_RATE), DEFAULT_SAMPLE_RATE);
     let closer = writer.closer();
     let (init_tx, init_rx) = std::sync::mpsc::channel();
     let (shutdown_tx, shutdown_rx) = pw::channel::channel::<()>();
@@ -291,7 +292,8 @@ fn ensure_pipewire_initialized() {
 
 // `None` captures the default sink's monitor.
 fn try_pulseaudio(monitor: Option<String>) -> Result<RingSource> {
-    let (writer, source) = ring::channel(ring::DEFAULT_CAPACITY, DEFAULT_SAMPLE_RATE);
+    let (writer, source) =
+        ring::channel(ring::capacity_for(DEFAULT_SAMPLE_RATE), DEFAULT_SAMPLE_RATE);
     let closer = writer.closer();
     let running = Arc::new(AtomicBool::new(true));
     let (init_tx, init_rx) = std::sync::mpsc::channel();

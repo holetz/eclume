@@ -75,7 +75,7 @@ fn open_tap() -> Result<RingSource> {
     let format =
         av::AudioFormat::with_asbd(&asbd).context("formato do áudio do sistema não suportado")?;
     let sample_rate = asbd.sample_rate as u32;
-    let (writer, source) = ring::channel(ring::DEFAULT_CAPACITY, sample_rate);
+    let (writer, source) = ring::channel(ring::capacity_for(sample_rate), sample_rate);
     let mut ctx = Box::new(Ctx {
         common_format: format.common_format(),
         writer,

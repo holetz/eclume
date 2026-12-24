@@ -182,6 +182,8 @@ pub struct Texts {
     pub busy_body: &'static str,
     pub mic_lost: &'static str,
     pub mic_lost_body: &'static str,
+    pub audio_lost: &'static str,
+    pub audio_lost_body: &'static str,
     pub recording_stopped: &'static str,
     pub stopped_body: &'static str,
     pub sources_ended: &'static str,
@@ -332,6 +334,7 @@ pub struct Texts {
     pub split_done_title: &'static str,
     pub split_done_body: &'static str,
     pub marker_meeting: &'static str,
+    pub marker_audio_lost: &'static str,
     pub marker_change: &'static str,
     pub marker_change_titled: &'static str,
 }
@@ -384,6 +387,8 @@ pub const EN: Texts = Texts {
     busy_body: "Stop the current recording to record a note.",
     mic_lost: "Microphone lost",
     mic_lost_body: "recording without your voice, trying to reconnect",
+    audio_lost: "Part of the recording was lost",
+    audio_lost_body: "the computer stalled and {duration} of audio became silence",
     recording_stopped: "Recording stopped",
     stopped_body: "{duration} saved · {reason}",
     sources_ended: "the audio sources disconnected",
@@ -534,6 +539,7 @@ pub const EN: Texts = Texts {
     split_done_title: "New meeting",
     split_done_body: "recording split",
     marker_meeting: "Meeting: {title}",
+    marker_audio_lost: "audio lost: {duration}",
     marker_change: "possible meeting change",
     marker_change_titled: "possible meeting change: {title}",
 };
@@ -586,6 +592,8 @@ pub const PT_BR: Texts = Texts {
     busy_body: "Pare a gravação atual para gravar uma nota.",
     mic_lost: "Microfone perdido",
     mic_lost_body: "gravando sem a sua voz, tentando reconectar",
+    audio_lost: "Parte da gravação se perdeu",
+    audio_lost_body: "o computador travou e {duration} de áudio viraram silêncio",
     recording_stopped: "A gravação parou",
     stopped_body: "{duration} salvos · {reason}",
     sources_ended: "as fontes de áudio caíram",
@@ -737,6 +745,7 @@ pub const PT_BR: Texts = Texts {
     split_done_title: "Nova reunião",
     split_done_body: "gravação dividida",
     marker_meeting: "Reunião: {title}",
+    marker_audio_lost: "áudio perdido: {duration}",
     marker_change: "possível troca de reunião",
     marker_change_titled: "possível troca de reunião: {title}",
 };
@@ -797,6 +806,16 @@ impl Locale {
     /// The marker at 0 ms of a recording that starts with a known meeting title.
     pub fn meeting_marker(self, title: &str) -> String {
         fill(self.texts().marker_meeting, &[("title", title)])
+    }
+
+    /// The marker where audio was lost, with how much (`duration` already formatted).
+    pub fn loss_marker(self, duration: &str) -> String {
+        fill(self.texts().marker_audio_lost, &[("duration", duration)])
+    }
+
+    /// What was lost, for the notification's body and the window's notice.
+    pub fn loss_body(self, duration: &str) -> String {
+        fill(self.texts().audio_lost_body, &[("duration", duration)])
     }
 
     /// The split question's body: the new meeting's title, when known, and the question.
@@ -1137,6 +1156,7 @@ mod catalog_tests {
             assert!(!texts.busy_body.is_empty(), "busy_body");
             assert!(!texts.mic_lost.is_empty(), "mic_lost");
             assert!(!texts.mic_lost_body.is_empty(), "mic_lost_body");
+            assert!(!texts.audio_lost.is_empty(), "audio_lost");
             assert!(!texts.recording_stopped.is_empty(), "recording_stopped");
             assert!(!texts.stopped_body.is_empty(), "stopped_body");
             assert!(!texts.sources_ended.is_empty(), "sources_ended");
@@ -1324,8 +1344,12 @@ mod catalog_tests {
             "Planejamento · Dividir a gravação?"
         );
         assert_eq!(Locale::En.split_body(None), "Split the recording?");
-        let picks: [fn(&Texts) -> &'static str; 2] =
-            [|t| t.marker_meeting, |t| t.marker_change_titled];
+        let picks: [fn(&Texts) -> &'static str; 4] = [
+            |t| t.marker_meeting,
+            |t| t.marker_change_titled,
+            |t| t.marker_audio_lost,
+            |t| t.audio_lost_body,
+        ];
         for pick in picks {
             assert_eq!(placeholders(pick(&EN)), placeholders(pick(&PT_BR)));
         }

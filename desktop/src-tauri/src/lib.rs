@@ -338,6 +338,14 @@ fn reap_once(app: &AppHandle, ticks: u64) {
         Ok(None) => {}
         Err(err) => log::error!("failed to watch recording sources: {err:#}"),
     }
+    match app.state::<AppState>().watch_losses() {
+        Ok(Some(lost_ms)) => {
+            notify::audio_lost(lost_ms);
+            refresh_ui(app);
+        }
+        Ok(None) => {}
+        Err(err) => log::error!("failed to watch lost audio: {err:#}"),
+    }
     match app
         .state::<AppState>()
         .watch_guard(std::time::Instant::now())

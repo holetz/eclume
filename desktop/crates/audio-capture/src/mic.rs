@@ -124,6 +124,10 @@ impl AudioSource for MicSource {
     fn dropped_samples(&self) -> u64 {
         self.source.dropped_samples()
     }
+
+    fn label(&self) -> &'static str {
+        "microphone"
+    }
 }
 
 /// The microphone that should be in use: the selected one if available in the system; otherwise
@@ -266,7 +270,10 @@ fn start_input(name: Option<&str>) -> Result<(cpal::Stream, RingSource, Option<S
         .default_input_config()
         .context("o mic não informou uma configuração padrão")?;
 
-    let (writer, source) = ring::channel(ring::DEFAULT_CAPACITY, config.sample_rate());
+    let (writer, source) = ring::channel(
+        ring::capacity_for(config.sample_rate()),
+        config.sample_rate(),
+    );
     let closer = writer.closer();
     let stream_config = config.config();
     let channels = usize::from(config.channels());

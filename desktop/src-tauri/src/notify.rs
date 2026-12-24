@@ -77,6 +77,8 @@ pub enum Notice {
     RecordingStopped(Option<i64>, StopReason),
     /// The microphone has been unavailable for over 5 s and recording continues without it.
     MicLost,
+    /// The computer stalled and this much audio of the recording was lost.
+    AudioLost(i64),
     /// The forgotten-recording guard asks whether to keep recording.
     GuardAsk(Condition, GuardConfig),
     /// Nobody answered the guard: the recording stopped, with the saved duration.
@@ -110,6 +112,10 @@ impl Notice {
             Self::NoteDiscarded => (texts.note_discarded.into(), texts.no_speech.into()),
             Self::Busy => (texts.busy_title.into(), texts.busy_body.into()),
             Self::MicLost => (texts.mic_lost.into(), texts.mic_lost_body.into()),
+            Self::AudioLost(ms) => (
+                texts.audio_lost.into(),
+                locale.loss_body(&short_duration(ms)),
+            ),
             Self::Split => (texts.split_done_title.into(), texts.split_done_body.into()),
             Self::GuardAsk(condition, config) => (
                 texts.guard_title.into(),
@@ -215,6 +221,11 @@ pub fn recording_stopped(duration_ms: Option<i64>, reason: StopReason) {
 /// The microphone for the current recording has been unavailable for over 5 s.
 pub fn mic_lost() {
     show(Notice::MicLost);
+}
+
+/// The computer stalled and `lost_ms` of the recording became silence.
+pub fn audio_lost(lost_ms: i64) {
+    show(Notice::AudioLost(lost_ms));
 }
 
 /// New voice note requested while another recording is in progress.
@@ -605,6 +616,10 @@ mod tests {
         assert_eq!(
             text(Notice::MicLost),
             "Microfone perdido · gravando sem a sua voz, tentando reconectar"
+        );
+        assert_eq!(
+            text(Notice::AudioLost(20_330)),
+            "Parte da gravação se perdeu · o computador travou e 20 s de áudio viraram silêncio"
         );
         assert_eq!((texts.record, texts.ignore), ("Gravar", "Agora não"));
         assert_eq!((texts.copy, texts.open), ("Copiar", "Abrir"));

@@ -12,6 +12,9 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
 
 - Com o envio automático desligado, o envio em segundo plano não mostra mais "enviando N" nem abre
   o serviço em primeiro plano sem enviar nada; "Sincronizar agora" segue igual.
+- A recording no longer loses audio when the phone stalls for up to a minute; before, 3 seconds were
+  enough. If a longer stall still loses some, silence takes its place, so the recording keeps its length
+  and the markers stay where you put them (spec 821).
 
 ## [0.1.1] - 2026-10-01
 
