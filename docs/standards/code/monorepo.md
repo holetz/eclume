@@ -7,7 +7,7 @@ tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md
 maintainer: holetz
 ---
 
@@ -252,7 +252,10 @@ only goes in with `eclume/gate` = `success` on its SHA (`bash deploy/gate.sh <re
 torch, transformers and nltk stayed out of the audit, holetz/eclume#161),
 `npm audit --omit=dev --audit-level=high` in `web`, `mobile` and `desktop` and
 `cargo deny --locked check advisories` in `desktop` and `mobile`, with tools
-of the same pinned versions in the gate image and in the CI job. An exception only with a reason and a deadline: `deploy/audit-exceptions.txt` (Python; once expired,
+of the same pinned versions in the gate image and in the CI job. The pillar covers production
+dependencies only, on purpose: `--omit=dev` leaves npm development dependencies (the build and test
+toolchain, such as vite) out, so an advisory in one does not fail it; Dependabot alerts are what
+reports them. An exception only with a reason and a deadline: `deploy/audit-exceptions.txt` (Python; once expired,
 it stops applying), the `[advisories] ignore` of `desktop/deny.toml` and `mobile/deny.toml` (Rust) and
 `overrides` in `package.json` (npm).
 
