@@ -21,7 +21,7 @@ from eclume_server.db import tables as t
 from eclume_server.fields import builtin_fields, set_value, validate_value
 from eclume_server.pipeline import current_revision
 from eclume_server.problems import invalid_field
-from eclume_server.quotas import agent_limit, check_open_summaries
+from eclume_server.quotas import agent_limit, check_open_summaries, claim_open_summary
 from eclume_server.recordings import get_visible
 from eclume_server.summaries import (
     create_summary,
@@ -66,7 +66,7 @@ async def create_regeneration(conn: AsyncConnection, owner_id: UUID, recording_i
     The charge came first, so the caller refunds it if this raises (the summary is then not saved).
     """
     transcript = await recording_transcript(conn, recording_id)
-    await check_open_summaries(conn, owner_id)
+    await claim_open_summary(conn, owner_id)
     row = await create_summary(
         conn,
         transcript=transcript,

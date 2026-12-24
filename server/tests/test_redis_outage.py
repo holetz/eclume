@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -392,6 +393,17 @@ def _count(services: Services, query: str, **params: str) -> int:
     return int(run(services.sql(scalar)))
 
 
+def _slow_create(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
+    """`create_summary` of `module` takes 0.3 s before it inserts: requests in the same instant all count first."""
+    create = import_module(module).create_summary
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(0.3)
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(f"{module}.create_summary", slow)
+
+
 def _summaries(services: Services, account: _Account) -> int:
     return _count(services, "SELECT count(*) FROM summaries WHERE transcript_id = :t", t=account.transcript_id)
 
@@ -502,6 +514,38 @@ def test_one_summary_request_is_charged_once_and_saved_once(transcribed_account:
     assert response.status_code == 202, response.text
     assert _summaries(services, account) == before + 1
     assert _charged(account.api) == 1
+
+
+@pytest.mark.parametrize("via", ["http", "mcp", "mixed"])
+def test_concurrent_summary_requests_never_pass_the_open_limit_and_the_refused_are_not_charged(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    via: str,
+):
+    account = transcribed_account
+    # The automatic summary of the transcription, if it left one open, would count.
+    open_now = "SELECT count(*) FROM summaries WHERE owner_id = :o AND status IN ('queued', 'running')"
+    assert _count(services, open_now, o=str(account.user_id)) == 0
+    for module in ("eclume_server.routes.summaries", "eclume_server.operations"):
+        _slow_create(monkeypatch, module)
+
+    def by_http() -> bool:
+        response = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+        assert response.status_code in {202, 429}, response.text
+        return bool(response.status_code == 202)
+
+    def by_mcp() -> bool:
+        return _mcp(client, account)["isError"] is False
+
+    requests = {"http": [by_http] * 8, "mcp": [by_mcp] * 8, "mixed": [by_http, by_mcp] * 4}[via]
+    with ThreadPoolExecutor(8) as threads:
+        accepted = [future.result() for future in [threads.submit(request) for request in requests]]
+    assert _count(services, open_now, o=str(account.user_id)) == quotas.MAX_OPEN_SUMMARIES
+    assert accepted.count(True) == quotas.MAX_OPEN_SUMMARIES
+    assert _charged(account.api) == quotas.MAX_OPEN_SUMMARIES
+    assert _checked_out(client) == 0
 
 
 def test_a_summary_over_the_quota_is_refused_unsaved_and_not_charged(transcribed_account: _Account, services: Services):

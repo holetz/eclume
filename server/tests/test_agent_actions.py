@@ -15,7 +15,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from eclume_server import agent_actions, worker
+from eclume_server import agent_actions, operations, quotas, worker
 from eclume_server.agents.agent import AGENT_SYSTEM_PREFIX
 from eclume_server.db import session
 from eclume_server_testing.fakes import FakeAgents, run_cpu, transcribed
@@ -204,6 +204,44 @@ def test_a_regeneration_waits_for_a_hung_redis_with_no_transaction_open(user: Ap
     [target] = user.get(f"{ACTIONS}/{action_id}").json()["targets"]
     assert (target["result"]["status"], target["result"]["code"]) == ("failed", "internal_error")
     assert _sql(services, summaries, id=recording["id"])[0][0] == before
+
+
+def test_concurrent_regenerations_never_pass_the_open_limit(
+    user: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    recordings = [transcribed(user, services.settings) for _ in range(2)]
+    actions = [_confirmed_regeneration(user, services, recording["id"]) for recording in recordings]
+    for _ in range(quotas.MAX_OPEN_SUMMARIES - 1):  # one place left for the two actions
+        transcript_id = user.get(f"/api/v1/recordings/{recordings[0]['id']}").json()["transcript_id"]
+        assert user.post(f"/api/v1/transcripts/{transcript_id}/summaries", json={}).status_code == 202
+    charged = user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"]
+    create = operations.create_summary
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(0.3)  # both actions count before either inserts
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "create_summary", slow)
+
+    async def go() -> list[str]:
+        engine = session.make_runtime_engine(services.settings, worker=True)
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        ctx = {"engine": engine, "redis": pool}
+        try:
+            outcomes = await asyncio.gather(*(agent_actions.run_agent_action_job(ctx, a) for a in actions))
+            for action_id in actions:  # the rescheduled one must not reach another test
+                await pool.zrem(agent_actions.AGENT_QUEUE, f"agent_action:{action_id}:1")
+                await pool.delete(f"{_job_key(action_id)}:1")
+            return outcomes
+        finally:
+            await pool.aclose()
+            await engine.dispose()
+
+    assert sorted(run(go())) == ["done", "reagendada: resumos em aberto no teto"]
+    owner = user.get("/api/v1/me").json()["user"]["id"]
+    still_open = "SELECT count(*) FROM summaries WHERE owner_id = :o AND status IN ('queued', 'running')"
+    assert _sql(services, still_open, o=owner)[0][0] == quotas.MAX_OPEN_SUMMARIES
+    assert user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"] == charged + 1
 
 
 def test_a_recording_deleted_after_the_charge_is_skipped_and_refunded(

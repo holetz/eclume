@@ -19,7 +19,14 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, check_open_summaries, committing, refunding, take_agent_request
+from eclume_server.quotas import (
+    agent_limit,
+    check_open_summaries,
+    claim_open_summary,
+    committing,
+    refunding,
+    take_agent_request,
+)
 from eclume_server.serialize import Row
 from eclume_server.summaries import (
     INTERNAL_ERROR,
@@ -119,7 +126,7 @@ async def create_transcript_summary(
         async def save() -> Row:
             async with user_tx(ctx.engine, principal.user_id) as conn:
                 transcript = await _transcript(conn, transcript_id)
-                await check_open_summaries(conn, principal.user_id)  # another request may have opened one meanwhile
+                await claim_open_summary(conn, principal.user_id)  # another request may have opened one meanwhile
                 return await create_summary(
                     conn,
                     transcript=transcript,
