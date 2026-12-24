@@ -7,6 +7,7 @@ presigned URL (`?expires=&sig=`): the URL authorizes itself and needs no credent
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from contextlib import asynccontextmanager
@@ -17,16 +18,18 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from eclume_server import quotas
 from eclume_server.agenda_types import apply_type
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
-from eclume_server.dispatch import next_for
+from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import lock_account, settle_recording
@@ -36,6 +39,7 @@ from eclume_server.problems import (
     ApiProblemError,
     conflict,
     forbidden,
+    internal_error,
     invalid_field,
     not_found,
     payload_too_large,
@@ -44,6 +48,7 @@ from eclume_server.problems import (
 )
 from eclume_server.quotas import check_upload, lock_owner_uploads
 from eclume_server.recordings import get_visible, insert_job, render
+from eclume_server.redis_answers import ask
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
 from eclume_server.storage import MultipartGoneError, audio_key
@@ -51,9 +56,13 @@ from eclume_server.storage import MultipartGoneError, audio_key
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+log = logging.getLogger(__name__)
+
 COMPLETING_TTL_S = 120
 COMPLETING_RENEW_S = 30
 COMPLETING_RETRY_S = 5
+# Releases the lock only if it is still this request's.
+_UNLOCK = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end"
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -423,11 +432,18 @@ async def _completing(ctx: AppContext, upload_id: UUID) -> AsyncIterator[None]:
 
     Another `complete` while the lock is held gets 409 `upload_completing`; a dead process's lock
     expires after `COMPLETING_TTL_S` and the next `complete` resumes (the S3 step is idempotent).
+    A Redis silent for `REDIS_TIMEOUT_S` is not waited for: without the lock the request is refused with nothing
+    done, and a release that fails is left to the expiry, because the upload may already be committed.
     """
     redis = ctx.queue.pool
     key = f"eclume:upload:completing:{upload_id}"
     token = uuid4().hex
-    if not await redis.set(key, token, nx=True, ex=COMPLETING_TTL_S):
+    try:
+        locked = await ask(redis, quotas.REDIS_TIMEOUT_S, "SET", key, token, "NX", "EX", COMPLETING_TTL_S)
+    except (RedisError, OSError) as exc:
+        log.warning("complete refused: its lock in Redis did not answer: %r", exc)
+        raise internal_error() from exc
+    if not locked:
         raise ApiProblemError(
             409,
             "upload_completing",
@@ -445,8 +461,10 @@ async def _completing(ctx: AppContext, upload_id: UUID) -> AsyncIterator[None]:
         yield
     finally:
         renewal.cancel()
-        if await redis.get(key) == token.encode():
-            await redis.delete(key)
+        try:
+            await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _UNLOCK, 1, key, token)
+        except (RedisError, OSError) as exc:
+            log.warning("the lock of a complete is left to expire, Redis did not answer: %r", exc)
 
 
 @router.post("/uploads/{upload_id}/complete", status_code=201)
@@ -484,7 +502,7 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
     if discard:
         await ctx.storage.delete_recording(row["audio_key"], row["new_recording_id"])
     if dispatch:
-        await next_for(ctx.engine, ctx.queue.pool, principal.user_id)
+        await dispatch_after_commit(ctx.engine, ctx.queue.pool, principal.user_id)
     return (await render(ctx, principal.user_id, [recording]))[0]
 
 

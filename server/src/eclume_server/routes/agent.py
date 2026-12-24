@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from eclume_server.agent_actions import cancel_action, confirm_action, enqueue_action, list_actions, read_action
+from eclume_server.agent_actions import cancel_action, confirm_action, list_actions, read_action, start_action
 from eclume_server.agent_files import MAX_INPUT_BYTES, MAX_INPUTS_PER_MESSAGE
 from eclume_server.agent_sessions import (
     MAX_MESSAGE,
@@ -222,7 +222,7 @@ async def post_confirm(action_id: UUID, principal: Reader, ctx: Ctx) -> dict[str
     async with user_tx(ctx.engine, principal.user_id) as conn:
         action, enqueue = await confirm_action(conn, principal, action_id)
     if enqueue:
-        await enqueue_action(ctx.queue.pool, action_id)
+        return await start_action(ctx.engine, ctx.queue.pool, principal.user_id, action)
     return action
 
 
