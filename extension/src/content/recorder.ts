@@ -398,7 +398,8 @@ export class Recorder {
   /** An end that is not stored yet, on the page of the next call or of none. */
   private waiting(): void {
     if (this.choice) return this.badge()
-    if (!this.ends.some((end) => end.type === 'call/end')) return this.badge()
+    // A call reported as left holds nothing that was read: with none on the page there is nothing to say.
+    if (!this.inside && !this.ends.some((end) => end.type === 'call/end')) return
     this.o.show({ state: 'problem', reason: null, reading: 'reading', ...(!this.inside && { over: true }) })
   }
 

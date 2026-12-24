@@ -89,6 +89,24 @@ describe('the answer to the start of a call was lost', () => {
     expect((await h.state(tab)).call).toBeNull()
   })
 
+  test('while the worker cannot be told, the next call has its sign, and off there is held to', async () => {
+    await lost()
+    h.answersLost = false
+    h.workerFails = true
+    tab.page.leave()
+    await h.wait(7_000)
+    expect(tab.badge).toBeNull()
+    tab.page.join('Next', { captions: true })
+    await h.wait(2_000)
+    expect(tab.badge).toMatchObject({ state: 'problem' })
+    void tab.recorder.turn(true)
+    await h.settled()
+    tab.page.say('Sam Sample', 'Said while it was off.')
+    h.workerFails = false
+    await h.wait(3_000)
+    expect((await h.state(tab)).call).toMatchObject({ off: true, turns: 0 })
+  })
+
   test('turned off before it was left: nothing of it is kept or said to be kept', async () => {
     await lost()
     void tab.recorder.turn(true)
