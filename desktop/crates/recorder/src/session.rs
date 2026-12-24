@@ -15,7 +15,7 @@
 //! ends on it, and only reports the silence since the last voice ([`Progress::silence_ms`]).
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -494,7 +494,14 @@ fn record_loop(
     stop: &AtomicBool,
     progress: &Progress,
 ) -> Result<u64> {
-    let result = record_until_done(sources, writer, detector, stop, progress);
+    let result =
+        record_until_done(sources, writer, detector, stop, progress).and_then(|(samples, out)| {
+            let file = out
+                .into_inner()
+                .map_err(|err| anyhow!("falha ao descarregar a gravação: {}", err.error()))?;
+            file.sync_all()?;
+            Ok(samples)
+        });
     progress.finish(if result.is_err() {
         StopReason::Failed
     } else if stop.load(Ordering::Acquire) {
@@ -505,13 +512,14 @@ fn record_loop(
     result
 }
 
-fn record_until_done(
+/// The loop itself, over any output: returns the samples recorded and the finished output.
+fn record_until_done<W: Write>(
     mut sources: Vec<Box<dyn AudioSource>>,
-    mut writer: OggOpusWriter<BufWriter<File>>,
+    mut writer: OggOpusWriter<W>,
     mut detector: Option<SilenceDetector>,
     stop: &AtomicBool,
     progress: &Progress,
-) -> Result<u64> {
+) -> Result<(u64, W)> {
     let rates: Vec<u32> = sources.iter().map(|s| s.sample_rate()).collect();
     let mut mixer = Mixer::new(&rates)?;
     let mut live = vec![true; sources.len()];
@@ -561,12 +569,7 @@ fn record_until_done(
     drop(sources);
     writer.write(&mixer.drain()?)?;
     let samples = writer.samples();
-    let file = writer
-        .finish()?
-        .into_inner()
-        .map_err(|err| anyhow!("falha ao descarregar a gravação: {}", err.error()))?;
-    file.sync_all()?;
-    Ok(samples)
+    Ok((samples, writer.finish()?))
 }
 
 /// App startup: fixes what an unexpected shutdown left behind ([`recover_orphans`], without a
@@ -680,6 +683,7 @@ mod tests {
     use super::*;
     use crate::queue::Status;
     use crate::source::{ScriptedSource, SineSource};
+    use eclume_audio_capture::ring::{self, RingWriter};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", now_ms()));
@@ -776,11 +780,7 @@ mod tests {
 
     /// Pushes 10 ms of tone into the ring every 10 ms, until `until` (or `stop`), and closes
     /// it.
-    fn feed(
-        mut writer: eclume_audio_capture::ring::RingWriter,
-        until: Duration,
-        stop: Arc<AtomicBool>,
-    ) {
+    fn feed(mut writer: RingWriter, until: Duration, stop: Arc<AtomicBool>) {
         std::thread::spawn(move || {
             let started = Instant::now();
             while started.elapsed() < until && !stop.load(Ordering::Acquire) {
@@ -794,7 +794,6 @@ mod tests {
     #[test]
     fn session_reconnects_dropped_microphone_without_ending_lane() {
         use eclume_audio_capture::reconnect::{Opener, Reconnecting};
-        use eclume_audio_capture::ring;
 
         let dir = temp_dir("reconecta");
         let queue = Queue::open_in_memory().unwrap();
@@ -1263,5 +1262,101 @@ mod tests {
         assert!((6_300..=6_700).contains(&left), "{left} ms remained");
         active.stop(&queue).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MIC_RATE: u32 = 44_100;
+    const SYSTEM_RATE: u32 = 48_000;
+
+    /// The capture side of a meeting: both rings, fed as the devices would.
+    struct Devices {
+        mic: RingWriter,
+        system: RingWriter,
+    }
+
+    impl Devices {
+        fn open(mic_ring: usize, system_ring: usize) -> (Self, Vec<Box<dyn AudioSource>>) {
+            let (mic, mic_source) = ring::channel(mic_ring, MIC_RATE);
+            let (system, system_source) = ring::channel(system_ring, SYSTEM_RATE);
+            (
+                Self { mic, system },
+                vec![Box::new(mic_source), Box::new(system_source)],
+            )
+        }
+
+        /// Delivers `ms` of tone to both rings, in 10 ms callbacks.
+        fn deliver(&mut self, ms: u32) {
+            for _ in 0..ms / 10 {
+                for (writer, rate) in [(&mut self.mic, MIC_RATE), (&mut self.system, SYSTEM_RATE)] {
+                    writer
+                        .push_interleaved(rate as usize / 100, 1, |i| (i as f32 * 0.1).sin() * 0.3);
+                }
+            }
+        }
+    }
+
+    /// A disk that blocks on the first page of audio for `stall_ms`: the devices keep delivering
+    /// while the write does not return, then the sources end. Nothing sleeps: the blocked write
+    /// itself pushes the audio of the stall.
+    struct BlockedDisk {
+        devices: Option<Devices>,
+        stall_ms: u32,
+        flushes: u32,
+    }
+
+    impl Write for BlockedDisk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            // The first flush is the headers'.
+            if self.flushes == 2 {
+                if let Some(mut devices) = self.devices.take() {
+                    devices.deliver(self.stall_ms);
+                    devices.mic.close();
+                    devices.system.close();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Records 1.5 s, a disk stall of `stall_ms` and the end of the sources; returns the progress
+    /// and the duration recorded, in ms.
+    fn record_with_stall(
+        mic_ring: usize,
+        system_ring: usize,
+        stall_ms: u32,
+    ) -> (Arc<Progress>, u64) {
+        let (mut devices, sources) = Devices::open(mic_ring, system_ring);
+        devices.deliver(1_500);
+        let disk = BlockedDisk {
+            devices: Some(devices),
+            stall_ms,
+            flushes: 0,
+        };
+        let writer = OggOpusWriter::new(disk, DEFAULT_BITRATE, 1).unwrap();
+        let progress = Arc::new(Progress::default());
+        let (samples, disk) =
+            record_until_done(sources, writer, None, &AtomicBool::new(false), &progress).unwrap();
+        assert!(disk.devices.is_none(), "the disk never blocked");
+        (progress, samples * 1_000 / u64::from(TARGET_RATE))
+    }
+
+    /// The cause of the loss in spec 821: the write blocks the only thread that empties the
+    /// rings, and 131072 samples hold less than 3 s of it.
+    #[test]
+    fn blocked_disk_overflows_both_rings() {
+        const RING: usize = 1 << 17;
+        let (progress, duration_ms) = record_with_stall(RING, RING, 13_500);
+        let mic_lost = 13_500 * u64::from(MIC_RATE) / 1_000 - RING as u64;
+        let system_lost = 13_500 * u64::from(SYSTEM_RATE) / 1_000 - RING as u64;
+        assert_eq!(progress.dropped_samples(), mic_lost + system_lost);
+        // 1.5 s and the 2.97 s the microphone's ring held; the other 10.5 s are gone.
+        assert!(
+            (4_400..4_600).contains(&duration_ms),
+            "{duration_ms} ms recorded of 15000"
+        );
     }
 }
