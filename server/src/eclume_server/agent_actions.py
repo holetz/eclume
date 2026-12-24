@@ -22,6 +22,7 @@ from uuid import UUID
 from arq.constants import in_progress_key_prefix, job_key_prefix
 from redis.exceptions import RedisError
 from sqlalchemy import and_, func, insert, or_, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents.agent_tools import ACTION_SCOPES, ProposedAction
 from eclume_server.db import tables as t
@@ -455,14 +456,28 @@ class _Retry(Exception):  # noqa: N818 — internal signal, not an error
 
 
 class _Abandoned(Exception):  # noqa: N818 — internal signal, not an error
-    """The action was failed (stale) while the job ran: the target's operation rolls back and the job stops."""
+    """The action was failed (stale) or deleted with its account while the job ran.
+
+    The target's operation rolls back and the job stops, returning the message.
+    """
+
+
+_DELETED = {"status": "skipped", "detail": "gravação inexistente ou excluída"}
 
 
 async def _record(conn: AsyncConnection, action_id: UUID, rid: str, outcome: dict[str, Any]) -> None:
-    status, current = (await conn.execute(select(A.status, A.results).where(A.id == action_id).with_for_update())).one()
+    found = (await conn.execute(select(A.status, A.results).where(A.id == action_id).with_for_update())).first()
+    if found is None:
+        raise _Abandoned("ação sumiu")
+    status, current = found
     if status not in OPEN:
-        raise _Abandoned
+        raise _Abandoned("abandonada: a ação já falhou por tempo")
     await conn.execute(update(t.agent_actions).where(A.id == action_id).values(results={**current, rid: outcome}))
+
+
+async def _deleted(engine: AsyncEngine, owner_id: UUID, rid: UUID) -> bool:
+    async with user_tx(engine, owner_id) as conn:
+        return (await conn.execute(select(R.id).where(R.id == rid))).first() is None
 
 
 async def _plan(conn: AsyncConnection, owner_id: UUID, row: Row, rid: UUID) -> Regeneration | None:
@@ -487,7 +502,7 @@ async def _apply(  # noqa: PLR0913 — the connection, owner, target, what was c
     params, tool = row["params"], row["tool"]
     current = (await conn.execute(select(R.id, R.agenda_type_id).where(R.id == rid))).first()
     if current is None:
-        return {"status": "skipped", "detail": "gravação inexistente ou excluída"}, None
+        return _DELETED, None
     if plan is not None:
         summary_id = await create_regeneration(conn, owner_id, rid, plan)
         return {"status": "done", "summary_id": str(summary_id)}, summary_id
@@ -527,19 +542,25 @@ async def _one(ctx: dict[str, Any], owner_id: UUID, row: Row, rid: str) -> bool:
                 await _record(conn, row["id"], rid, outcome)
             if summary_id is None and charge.token is not None:  # the recording was deleted after the charge
                 await refund_agent_request(redis, owner_id, charge.token)
-        except ApiProblemError as exc:
+        except (ApiProblemError, IntegrityError) as exc:
             # The transaction was rolled back: the request did not go out, the charged quota comes back.
             if charge.token is not None:
                 await refund_agent_request(redis, owner_id, charge.token)
-            if exc.status_code == 429:  # noqa: PLR2004 — the open summaries at the ceiling
+            go_on = True
+            if await _deleted(engine, owner_id, UUID(rid)):  # deleted meanwhile: as if it had been before
+                outcome = _DELETED
+            elif isinstance(exc, IntegrityError):
+                raise
+            elif exc.status_code == 429:  # noqa: PLR2004 — the open summaries at the ceiling
                 raise _Retry from exc
-            if exc.code == TRANSCRIPT_MISSING:
+            elif exc.code == TRANSCRIPT_MISSING:
                 outcome = {"status": "skipped", "detail": "a gravação ainda não tem transcrição"}
             else:
                 outcome = {"status": "failed", "code": exc.code, "detail": exc.detail or exc.code}
+                go_on = exc.code != "quota_exceeded"
             async with user_tx(engine, owner_id) as conn:
                 await _record(conn, row["id"], rid, outcome)
-            return exc.code != "quota_exceeded"
+            return go_on
         await promote_done_summaries(engine, UUID(rid), promotions)
         if summary_id is not None:
             await enqueue_summary(redis, summary_id)
@@ -589,8 +610,8 @@ async def run_agent_action_job(ctx: dict[str, Any], action_id: str, attempt: int
                     for other in rest:
                         await _record(conn, aid, other, skipped)
                 break
-    except _Abandoned:
-        return "abandonada: a ação já falhou por tempo"
+    except _Abandoned as stop:
+        return str(stop)
     except _Retry:
         if attempt >= MAX_RETRIES:
             error = {"code": "rate_limited", "message": "Os resumos em aberto não liberaram a tempo."}

@@ -7,33 +7,36 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from arq import Retry
 from sqlalchemy import any_, delete, func, insert, literal, select, text, update
+from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents import ProviderConfig, ProviderError, build_provider
 from eclume_server.agents.base import GPU_BUSY, PROVIDER_NOT_CONFIGURED, PROVIDER_TIMEOUT
 from eclume_server.agents.prompting import TranscriptText, render_transcript, summarize
 from eclume_server.crypto import SecretDecryptError, decrypt
 from eclume_server.db import tables as t
-from eclume_server.db.session import system_tx
+from eclume_server.db.session import system_tx, user_tx
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
 from eclume_server.pipeline import UNSUMMARIZED, mark_recording_changed, set_step
-from eclume_server.problems import conflict, invalid_field, not_found
+from eclume_server.problems import ApiProblemError, conflict, invalid_field, not_found, unauthorized
 from eclume_server.queue import GPU_QUEUE
 from eclume_server.settings_admin import ANTHROPIC_API_KEY, secret_encrypted
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from eclume_server.agents import Provider
+    from eclume_server.auth import Principal
     from eclume_server.config import Settings
     from eclume_server.serialize import Row
 
@@ -107,6 +110,31 @@ def summary_json(row: Row) -> dict[str, Any]:
 
 
 # --- creation ----------------------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def deletion_first(
+    engine: AsyncEngine, principal: Principal, reread: Callable[[AsyncConnection], Awaitable[object]]
+) -> AsyncIterator[None]:
+    """A request that lost what it asks about while it ran answers as if the deletion had come first.
+
+    Wrap the whole request, the refund included. After a failure, a new transaction looks again: an account
+    that is gone is 401; `reread`, the request's own first read, raises its own 404. What still exists leaves
+    the failure as it was. The deletion shows as a foreign key violation on the insert, or as whatever a later
+    read makes of the missing rows.
+    """
+    try:
+        yield
+    except (IntegrityError, ApiProblemError) as failure:
+        async with user_tx(engine, principal.user_id) as conn:
+            query = select(t.users.c.id).where(t.users.c.id == principal.user_id)
+            if (await conn.execute(query)).first() is None:
+                detail = (
+                    "Invalid, expired or revoked PAT." if principal.method == "pat" else "Invalid or expired session."
+                )
+                raise unauthorized(detail) from failure
+            await reread(conn)
+        raise
 
 
 async def lock_versions(conn: AsyncConnection, transcript_id: UUID) -> None:
