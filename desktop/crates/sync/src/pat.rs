@@ -221,17 +221,18 @@ impl PatStore {
     /// The PAT in use and where it came from; `None` when there is none. A keyring that cannot be
     /// read is a [`KeyringError`]; a locked one is not unlocked, so this never opens a prompt.
     pub fn load(&self) -> Result<Option<(String, PatSource)>> {
-        self.read(Unlock::Never)
+        self.load_for(Unlock::Never)
     }
 
     /// [`Self::load`] when a person is waiting: a locked keyring may ask for its password.
     pub fn load_asking(&self) -> Result<Option<(String, PatSource)>> {
-        self.read(Unlock::Ask)
+        self.load_for(Unlock::Ask)
     }
 
-    /// The file is read before the keyring: [`Self::save`] writes it only when the keyring refused
-    /// the credential and deletes it otherwise, so a PAT in it is the one in use.
-    fn read(&self, unlock: Unlock) -> Result<Option<(String, PatSource)>> {
+    /// [`Self::load`] or [`Self::load_asking`], by `unlock`. The file is read before the keyring:
+    /// [`Self::save`] writes it only when the keyring refused the credential and deletes it
+    /// otherwise, so a PAT in it is the one in use.
+    pub fn load_for(&self, unlock: Unlock) -> Result<Option<(String, PatSource)>> {
         if let Some(pat) = &self.env {
             return Ok(Some((pat.trim().to_string(), PatSource::Env)));
         }

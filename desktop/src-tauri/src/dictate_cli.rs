@@ -18,9 +18,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use eclume_sync::api::{DictationTranscription, DictationWarmUp};
-use eclume_sync::{
-    keyring_problem, Client, KeyringProblem, PatSource, PatStore, TrustMode, UploaderConfig,
-};
+use eclume_sync::pat::Unlock;
+use eclume_sync::{keyring_problem, Client, KeyringProblem, PatStore, TrustMode, UploaderConfig};
 
 use crate::account;
 use crate::config::{self, Config};
@@ -57,14 +56,14 @@ pub fn main() -> i32 {
         .ok_or_else(|| Failure::new("no_config_dir"))
         .and_then(|dir| {
             if warm_up_requested(&args) {
-                let (uploader, _) = load_uploader_config(&dir, PatStore::load)?;
+                let (uploader, _) = load_uploader_config(&dir, Unlock::Never)?;
                 let client = Client::for_warm_up(&uploader)
                     .map_err(|_| Failure::new("client_unavailable"))?;
                 return warm_up(&client).map(|state| warm_up_json(&state));
             }
             let audio = read_clip(io::stdin().lock())?;
             // A person is waiting for this one: a locked keyring may ask for its password.
-            let (uploader, web_url) = load_uploader_config(&dir, PatStore::load_asking)?;
+            let (uploader, web_url) = load_uploader_config(&dir, Unlock::Ask)?;
             transcribe(&uploader, &web_url, audio).map(|text| success_json(&text))
         });
     let (line, code) = match outcome {
@@ -159,10 +158,10 @@ fn config_dir() -> Option<PathBuf> {
 /// returns the web address, the one a pinned CA is checked against.
 fn load_uploader_config(
     config_dir: &Path,
-    load: fn(&PatStore) -> anyhow::Result<Option<(String, PatSource)>>,
+    unlock: Unlock,
 ) -> Result<(UploaderConfig, String), Failure> {
     let config = read_config(&config_dir.join("config.json"))?;
-    let pat = match load(&PatStore::new(config_dir)) {
+    let pat = match PatStore::new(config_dir).load_for(unlock) {
         Ok(stored) => stored.map(|(pat, _)| pat),
         // No keyring service and no account: nobody signed in here.
         Err(err)
