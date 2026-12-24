@@ -220,11 +220,12 @@ impl Progress {
             .map_or_else(|_| Vec::new(), |losses| losses.clone())
     }
 
-    /// Records a loss of `lost_ms` that ends at the current position.
-    fn lose(&self, lost_ms: i64) {
+    /// Records a loss of `lost_ms` whose silence begins `back_ms` before the current position:
+    /// more than `lost_ms` when audio read in the same turn comes after it.
+    fn lose(&self, lost_ms: i64, back_ms: i64) {
         if let Ok(mut losses) = self.losses.lock() {
             losses.push(AudioLoss {
-                at_ms: self.position_ms().saturating_sub(lost_ms).max(0),
+                at_ms: self.position_ms().saturating_sub(back_ms).max(0),
                 lost_ms,
             });
         }
@@ -619,14 +620,17 @@ fn record_until_done<W: Write>(
             READ_TIMEOUT
         };
         let turn = Instant::now();
-        // The longest loss among the tracks.
-        let mut lost_ms = 0;
+        // The longest loss among the tracks and how far back its silence begins.
+        let mut loss = (0, 0);
         for (lane, source) in sources.iter_mut().enumerate() {
-            let mut lane_lost_ms = 0;
+            let (mut lane_lost_ms, mut lane_back_ms) = (0, 0);
             while live[lane] {
+                let mut read_ms = 0;
                 match source.read(timeout) {
                     Some(samples) if !samples.is_empty() => {
-                        mixer.push(lane, &samples, source.sample_rate())?;
+                        let rate = source.sample_rate();
+                        read_ms = samples.len() as i64 * 1_000 / i64::from(rate.max(1));
+                        mixer.push(lane, &samples, rate)?;
                     }
                     Some(_) => {}
                     None => {
@@ -635,13 +639,17 @@ fn record_until_done<W: Write>(
                         mixer.end(lane)?;
                     }
                 }
-                lane_lost_ms += new_loss_ms(source.as_ref(), &mut drops_seen[lane]);
+                // A read that finds a loss ends in its silence; what the track reads after its
+                // first one comes after it.
+                let new_ms = new_loss_ms(source.as_ref(), &mut drops_seen[lane]);
+                lane_back_ms += if lane_lost_ms > 0 { read_ms } else { new_ms };
+                lane_lost_ms += new_ms;
                 // Everything queued goes in before the mix, which would pad a lane left behind.
                 if !source.has_queued() {
                     break;
                 }
             }
-            lost_ms = lost_ms.max(lane_lost_ms);
+            loss = loss.max((lane_lost_ms, lane_back_ms));
         }
         progress.track_sources(&sources);
         let read = turn.elapsed();
@@ -664,8 +672,9 @@ fn record_until_done<W: Write>(
         }
         let event = detector.as_mut().and_then(|d| d.push(&ready));
         progress.record(&ready, detector.as_ref());
+        let (lost_ms, back_ms) = loss;
         if lost_ms > 0 {
-            progress.lose(lost_ms);
+            progress.lose(lost_ms, back_ms);
         }
         if let Some(event) = event {
             progress.finish(match event {
@@ -1504,11 +1513,16 @@ mod tests {
         }
     }
 
-    /// The microphone is switched just before a 10 s stall, and the new one, at another rate,
-    /// opens 6 s into it: the old ring gives the 6 s, the new one the 4 s, in the same turn as the
-    /// system audio's 10 s, so the mix pads neither (spec 843).
-    #[test]
-    fn switch_during_a_stall_keeps_the_track_beside_the_other() {
+    /// The microphone is switched just before a stall of `stall_ms`, and the new one, at another
+    /// rate, opens `opens_at_ms` into it; with `system`, the system audio is recorded beside it.
+    /// Every ring holds `ring_s` seconds. Records the 1.5 s before the stall and the stall, then
+    /// stops; returns the progress and the duration recorded, in ms.
+    fn switch_during_stall(
+        ring_s: usize,
+        opens_at_ms: u32,
+        stall_ms: u32,
+        system: bool,
+    ) -> (Progress, u64) {
         fn tone(writer: &mut RingWriter, rate: u32, ms: u32) {
             writer.push_interleaved((rate / 1_000 * ms) as usize, 1, |i| {
                 (i as f32 * 0.1).sin() * 0.3
@@ -1523,7 +1537,7 @@ mod tests {
             if rate == 48_000 {
                 wait.recv()?;
             }
-            let (writer, source) = ring::channel(ring::capacity_for(rate), rate);
+            let (writer, source) = ring::channel(rate as usize * ring_s, rate);
             out.lock().unwrap().push(writer);
             Ok(source)
         });
@@ -1531,9 +1545,14 @@ mod tests {
         let mic = Reconnecting::open(opener)
             .unwrap()
             .with_switch(Arc::clone(&switch));
-        let (mut system, system_source) = ring::channel(ring::capacity_for(48_000), 48_000);
+        let mut sources: Vec<Box<dyn AudioSource>> = vec![Box::new(mic)];
         tone(&mut writers.lock().unwrap()[0], 16_000, 1_500);
-        tone(&mut system, 48_000, 1_500);
+        let mut system = system.then(|| {
+            let (mut writer, source) = ring::channel(48_000 * ring_s, 48_000);
+            tone(&mut writer, 48_000, 1_500);
+            sources.push(Box::new(source));
+            writer
+        });
         switch.store(true, Ordering::Release);
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -1541,31 +1560,72 @@ mod tests {
         let devices = Arc::clone(&writers);
         let disk = StallingDisk {
             stall: Some(Box::new(move || {
-                tone(&mut devices.lock().unwrap()[0], 16_000, 6_000);
+                tone(&mut devices.lock().unwrap()[0], 16_000, opens_at_ms);
                 gate.send(()).unwrap();
                 std::thread::sleep(Duration::from_millis(200));
-                tone(&mut devices.lock().unwrap()[1], 48_000, 4_000);
-                tone(&mut system, 48_000, 10_000);
-                // The stop comes some turns later, so a track left behind would show.
+                tone(
+                    &mut devices.lock().unwrap()[1],
+                    48_000,
+                    stall_ms - opens_at_ms,
+                );
+                if let Some(system) = &mut system {
+                    tone(system, 48_000, stall_ms);
+                }
+                // The stop comes some turns later, so a track left behind would show; the
+                // system audio's writer stays alive until then.
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(300));
                     asked.store(true, Ordering::Release);
+                    drop(system);
                 });
             })),
             flushes: 0,
         };
         let writer = OggOpusWriter::new(disk, DEFAULT_BITRATE, 1).unwrap();
         let progress = Progress::default();
-        let sources: Vec<Box<dyn AudioSource>> = vec![Box::new(mic), Box::new(system_source)];
         let (samples, _) =
             record_until_done(sources, writer, &AtomicU64::new(0), None, &stop, &progress).unwrap();
+        (progress, samples * 1_000 / u64::from(TARGET_RATE))
+    }
 
-        let duration_ms = samples * 1_000 / u64::from(TARGET_RATE);
+    /// The old ring gives the 6 s before the new device opened, the new one the 4 s after, in the
+    /// same turn as the system audio's 10 s, so the mix pads neither (spec 843).
+    #[test]
+    fn switch_during_a_stall_keeps_the_track_beside_the_other() {
+        let (progress, duration_ms) = switch_during_stall(60, 6_000, 10_000, true);
         assert!(
             (11_400..=11_700).contains(&duration_ms),
             "{duration_ms} ms recorded of 11500"
         );
         assert_eq!(progress.dropped_samples(), 0);
+    }
+
+    fn assert_one_loss(progress: &Progress, at_ms: i64, lost_ms: i64) {
+        let losses = progress.losses();
+        let [loss] = losses.as_slice() else {
+            panic!("{losses:?}");
+        };
+        assert_eq!(loss.lost_ms, lost_ms);
+        assert!(
+            (at_ms - 200..=at_ms + 200).contains(&loss.at_ms),
+            "{loss:?}"
+        );
+    }
+
+    /// The loss is placed where its silence is, although the audio of the new device, which comes
+    /// after it, enters in the same turn (spec 857). Each ring holds 6 s, so the old one's
+    /// silence begins at 7.5 s: 1.5 s before the stall and the 6 s the ring holds.
+    #[test]
+    fn loss_of_a_switch_during_a_stall_is_placed_at_its_silence() {
+        // The microphone alone: 0.5 s lost by the old ring, then 0.5 s of the new device.
+        let (progress, _) = switch_during_stall(6, 6_500, 7_000, false);
+        assert_one_loss(&progress, 7_500, 500);
+        // The system audio loses longer, from the same instant.
+        let (progress, _) = switch_during_stall(6, 6_500, 7_000, true);
+        assert_one_loss(&progress, 7_500, 1_000);
+        // The old ring loses 1 s and the new one, 7 s later, another: one loss at the first.
+        let (progress, _) = switch_during_stall(6, 7_000, 14_000, false);
+        assert_one_loss(&progress, 7_500, 2_000);
     }
 
     #[test]
