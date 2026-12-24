@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Recording in the desktop app
-description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
+description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the stall limit and what happens to lost audio, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637
+source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, quenching:specs/821.md
 maintainer: holetz
 ---
 
@@ -46,9 +46,10 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
 - Every source implements `AudioSource`: `sample_rate()` and `read(timeout)`, which returns mono
   `f32` samples at the native rate — `Some(vec![])` when the timeout expires with no samples,
   `None` when the source has ended. The rate can change mid-recording and is re-read on every
-  read. Two methods with defaults complete the trait: `state()` (`SourceState::Live` or
-  `Reconnecting { since }`) and `dropped_samples()` (drops due to a full ring); the `impl` for
-  `Box<T>` forwards both.
+  read. Three methods with defaults complete the trait: `state()` (`SourceState::Live` or
+  `Reconnecting { since }`), `dropped_samples()` (drops due to a full ring) and `label()` (the name
+  in the log); the `impl` for `Box<T>` forwards them. **A source that wraps a ring forwards
+  `dropped_samples()`**: with the default, its losses are invisible.
 - **The microphone reconnects.** `MicSource` is a `Reconnecting` (`audio-capture/src/reconnect.rs`)
   over the `cpal` opener: when the ring closes (stream error, device unplugged, Bluetooth profile
   switching), the source releases the old ring on a separate thread and reopens, also on a
@@ -61,14 +62,46 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
   after two consecutive readings, the criterion of the Windows system audio's
   `EndpointFollower`. The `None` of `read` still means a real end.
 - The recording loop copies each track's state and the drops into the `Progress`
-  (`source_states()`, `dropped_samples()`) on every turn; new drops go to the log at most every
-  10 s, and the total enters the "recording X closed" line.
+  (`source_states()`, `dropped_samples()`) on every turn; what happens when the loop itself stalls is
+  in [Stalls and lost audio](#stalls-and-lost-audio).
 - **Microphone out:** the reaper (1 s) calls `AppState::watch_sources()`. A loss above 5 s (the
   Bluetooth profile switch takes 1 to 3 s) puts "gravando sem microfone: tentando reconectar" in
   the window, "sem microfone" in the tray line and the notification "Microfone perdido · gravando
   sem a sua voz, tentando reconectar"; the return clears the warning.
 - Recording proceeds with whatever opens: a source that fails becomes a warning in the window
   ("gravando sem …"), and it is only an error when none opens.
+
+## Stalls and lost audio
+
+One thread reads the sources, mixes, encodes and writes to disk. On a machine starved of CPU, memory
+or disk, any of those steps can hold it for seconds, and nobody empties the rings meanwhile (spec
+821: ten stalls in one meeting, from 3.1 s to 13.5 s).
+
+- **The limit is 60 s.** Each source's ring holds `HOLD_SECONDS` (60) of audio at its rate, counted
+  as 48 kHz at least (`ring::capacity_for`): 11.5 MB per open source. A shorter stall loses nothing,
+  in any track. A source that changes to a rate above 48 kHz after opening holds less (30 s at
+  96 kHz). A stop asked during a stall still records what the rings held.
+- **The capture callback** (`RingWriter`) never allocates, locks or logs. The ring's memory is touched
+  when it opens, so the callback is never the first to use a page.
+- **Past the limit, lost audio becomes silence of the same length, in its place.** The writer counts
+  each dropped sample and where the gap opened (atomics); the read that reaches the gap returns the
+  zeros. The duration, the markers and the two tracks stay aligned, whatever each track's rate.
+- **What is reported is time, per loss.** `Progress::losses()` and `Closed::losses()` list
+  `AudioLoss { at_ms, lost_ms }`, the longest among the tracks that lost audio in the same stall.
+  Dropped samples of tracks at different rates do not add up to a duration. What is discarded during
+  a pause is not a loss.
+- **The person is told.** The reaper calls `AppState::watch_losses()`: a marker "audio lost: 12 s" at
+  the position of the loss, which goes up with the upload; the window notice "Part of the recording was
+  lost · the computer stalled and 12 s of audio became silence", which stays until the next recording;
+  and the same text as a notification. A loss found only when the recording stops is marked before
+  delivery and announced on the next tick. The mobile app has the ring, the silence and the log, not the
+  notice.
+- **Log.** "N ms of microphone (or system audio) lost: its ring was full" for each loss; "recording
+  thread held for N s: read, mix, encode, disk", with the time of each step, for a stall of 1 s or
+  more; and the total in ms in the "recording X closed" line.
+- **Out of reach.** The app cannot count what the operating system never delivered. A system output
+  that delivers nothing while idle and starts playing in the middle of a stall has that stretch placed
+  up to the length of the stall early: the ring carries no clock.
 
 ## File format
 
@@ -155,7 +188,8 @@ erased the system audio after the first pause (holetz/eclume#28).
   and does not notify, so as not to disturb the meeting. The tray tooltip says "3 marcadores".
 - **Automatic markers:** a microphone loss above 5 s marks "microfone perdido" at the instant of
   the drop (the position in the audio minus the time out), and the return marks "microfone de
-  volta". On the phone, also "silenciado pelo sistema" ([mobile-app.md](mobile-app.md)). The
+  volta". Audio lost to a stall marks "audio lost: <duration>" where it was lost, in the app
+  language ([Stalls and lost audio](#stalls-and-lost-audio)). On the phone, also "silenciado pelo sistema" ([mobile-app.md](mobile-app.md)). The
   [forgotten-recording guard](#forgotten-recording-guard) marks "meeting ended" and "no voice
   since here" (in the app language) where its condition began. A detected meeting change marks
   "possible meeting change: <title>" at the audio position of the change, and a meeting recording
