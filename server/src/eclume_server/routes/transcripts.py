@@ -177,11 +177,11 @@ async def update_speaker(
         if "person_id" in values:
             # Linking, confirming or unlinking is a person's decision: it stops being an automatic link.
             values["auto_score"] = None
-            linked_by_meeting = current["meeting_name"] is not None and current["person_id"] is not None
-            if linked_by_meeting and values["person_id"] != current["person_id"]:
+            if current["meeting_name"] is not None and values["person_id"] != current["person_id"]:
+                # The person's own choice from here on, so no longer the meeting's.
                 values["meeting_name"] = None
                 if values["person_id"] is None:
-                    # The meeting's name, undone by the person: it stays out of this recording.
+                    # The meeting's link, undone by the person: its name stays out of this recording.
                     await refuse_name(conn, await _recording_id(conn, transcript_id), current["meeting_name"])
         await conn.execute(update(t.speakers).where(*where).values(**values))
         if "person_id" in values:

@@ -189,6 +189,27 @@ def test_unlinking_a_meeting_name_keeps_it_out(
     assert [name for _, name in _offered(api, recording)] == ["Sam Sample"]
 
 
+@pytest.mark.parametrize("meeting", ["linked by the meeting", "name accepted with no person"])
+def test_unlinking_the_persons_own_link_refuses_nothing(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, meeting: str
+):
+    api = as_user(make_user())
+    turns, recording = _call(api, services)
+    if meeting == "linked by the meeting":
+        _person(api, "Alex Example")
+    _send(api, turns)
+    if meeting != "linked by the meeting":
+        assert _decide(api, recording, "accept", "S1", "Alex Example").status_code == 200
+    speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
+    other = _person(api, "Other Person")
+    assert api.patch(speaker, json={"person_id": other}).status_code == 200  # relinked by hand
+    assert api.patch(speaker, json={"person_id": None}).status_code == 200
+    _retranscribe(api, services, recording)
+    recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
+    _send(api, turns)
+    assert ("S1", "Alex Example") in _offered(api, recording)
+
+
 def test_an_accepted_link_stays_from_the_meeting_after_retranscription(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
