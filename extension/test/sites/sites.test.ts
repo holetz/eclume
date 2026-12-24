@@ -12,7 +12,8 @@ test('every site has a synthetic page, one id and exact https hosts', () => {
 
 test('only the exact origins of a site are the site', () => {
   expect(siteOf('https://teams.microsoft.com')?.id).toBe('teams')
-  for (const origin of ['http://teams.microsoft.com', 'https://teams.microsoft.com.example.com', 'https://example.com', 'https://teams.microsoft.com:8443', 'null']) expect(siteOf(origin)).toBeUndefined()
+  expect(siteOf('https://meet.google.com')?.id).toBe('meet')
+  for (const origin of ['http://teams.microsoft.com', 'https://teams.microsoft.com.example.com', 'https://example.com', 'http://meet.google.com', 'https://meet.google.com.example.com', 'https://google.com', 'https://teams.microsoft.com:8443', 'null']) expect(siteOf(origin)).toBeUndefined()
 })
 
 /** The places where `source` names a site: its id, its product name or one of its hosts. */
