@@ -180,9 +180,10 @@ pub fn set_integration(
     Ok(list(&app))
 }
 
-/// The server's page that connects the browser extension.
+/// The server's page that connects the browser extension. `origem=app` makes it start at connecting
+/// instead of at downloading the extension this app may have installed.
 fn extension_page(web_url: &str) -> String {
-    format!("{}/extensao", web_url.trim_end_matches('/'))
+    format!("{}/extensao?origem=app", web_url.trim_end_matches('/'))
 }
 
 #[tauri::command]
@@ -220,7 +221,7 @@ mod tests {
     fn the_extension_page_is_on_the_server() {
         assert_eq!(
             extension_page("https://eclume.local/"),
-            "https://eclume.local/extensao"
+            "https://eclume.local/extensao?origem=app"
         );
     }
 }

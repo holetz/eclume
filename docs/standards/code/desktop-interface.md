@@ -412,7 +412,7 @@ action that fits.
   title, description, states and notes from `integrations.*` in the catalogs, by id: adding one is that entry and its
   strings.
 - **Commands.** `integrations` returns `[{ id, action, confirm, lines }]`; `set_integration` `{ id, enabled }` saves
-  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao`. A line is
+  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao?origem=app` ([the page](browser-extension.md#the-package)). A line is
   `{ id, name, state, note, reason, version, page, connect, folder }`.
 - **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `disabled_in_browser`,
   `disabled_in_gnome`, `off`, `failed`, `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what
