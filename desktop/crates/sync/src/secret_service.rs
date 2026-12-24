@@ -1,10 +1,11 @@
 //! The OS keyring on Linux: one entry in the Secret Service, the same one the `keyring` crate wrote
 //! (attributes, label and content type), so a credential stored by an earlier version is found.
 //!
-//! One session is opened at the first access and kept for the whole process, as `keyring` does.
+//! Each access opens its own connection and session, and nothing is kept between two. A session
+//! belongs to the daemon that opened it: `keyring` keeps one for the whole process, and after the
+//! daemon restarts every read answers `NoSession` until the app restarts.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use ::secret_service::blocking::{Item, SecretService};
 use ::secret_service::{EncryptionType, Error};
@@ -29,11 +30,10 @@ pub(crate) struct Matches {
 
 /// Opens sessions with the Secret Service.
 pub(crate) trait Service: Send + Sync {
-    type Session: Session + Send;
+    type Session: Session;
     fn connect(&self) -> KeyringResult<Self::Session>;
 }
 
-#[allow(dead_code)] // `default_locked` and `unlock_default` wait for the fix.
 /// What the Secret Service does over one session (the real one, or a fake in tests).
 pub(crate) trait Session {
     fn search(&self) -> KeyringResult<Matches>;
@@ -50,24 +50,20 @@ pub(crate) trait Session {
 }
 
 /// The entry in the keyring that `Service` reaches.
-pub(crate) struct Vault<S: Service> {
-    service: S,
-    session: Mutex<Option<KeyringResult<S::Session>>>,
-}
+pub(crate) struct Vault<S>(S);
 
 impl<S: Service> Vault<S> {
-    pub(crate) const fn new(service: S) -> Self {
-        Self {
-            service,
-            session: Mutex::new(None),
-        }
+    pub(crate) fn new(service: S) -> Self {
+        Self(service)
     }
 
+    /// Runs `access` on a new session, and once more on another when the service failed: a daemon
+    /// that restarts in the middle takes the session with it.
     fn on_session<T>(&self, access: impl Fn(&S::Session) -> KeyringResult<T>) -> KeyringResult<T> {
-        let mut session = self.session.lock().unwrap();
-        match session.get_or_insert_with(|| self.service.connect()) {
-            Ok(session) => access(session),
-            Err(err) => Err(err.clone()),
+        let once = || self.0.connect().and_then(|session| access(&session));
+        match once() {
+            Err(err) if err.problem == KeyringProblem::Failed => once(),
+            answer => answer,
         }
     }
 }
@@ -99,17 +95,31 @@ impl<S: Service> SecretBackend for Vault<S> {
     }
 }
 
-/// The entry, unlocked, whoever asks.
-fn find(session: &impl Session, _unlock: Unlock) -> KeyringResult<Option<String>> {
+/// The entry, unlocked. `None` only when the service says it is not there: some list nothing while
+/// locked, so no match with the default collection locked is an answer about the lock.
+fn find(session: &impl Session, unlock: Unlock) -> KeyringResult<Option<String>> {
     let mut found = session.search()?;
-    if !found.locked.is_empty() {
-        session.unlock(&found.locked)?;
+    if found.unlocked.is_empty() && (!found.locked.is_empty() || session.default_locked()?) {
+        if unlock == Unlock::Never {
+            return Err(locked("the keyring is locked"));
+        }
+        if found.locked.is_empty() {
+            session.unlock_default()?;
+        } else {
+            session.unlock(&found.locked)?;
+        }
         found = session.search()?;
-        if found.unlocked.is_empty() {
+        if found.unlocked.is_empty() && !found.locked.is_empty() {
             return Err(locked("the keyring is still locked"));
         }
     }
-    Ok(found.unlocked.pop())
+    match found.unlocked.len() {
+        0 | 1 => Ok(found.unlocked.pop()),
+        count => Err(KeyringError::new(
+            KeyringProblem::Failed,
+            format!("{count} entries match"),
+        )),
+    }
 }
 
 fn locked(detail: &str) -> KeyringError {

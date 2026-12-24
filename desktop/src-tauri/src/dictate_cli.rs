@@ -18,7 +18,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use eclume_sync::api::{DictationTranscription, DictationWarmUp};
-use eclume_sync::{Client, PatStore, TrustMode, UploaderConfig};
+use eclume_sync::{
+    keyring_problem, Client, KeyringProblem, PatSource, PatStore, TrustMode, UploaderConfig,
+};
 
 use crate::account;
 use crate::config::{self, Config};
@@ -55,13 +57,14 @@ pub fn main() -> i32 {
         .ok_or_else(|| Failure::new("no_config_dir"))
         .and_then(|dir| {
             if warm_up_requested(&args) {
-                let (uploader, _) = load_uploader_config(&dir)?;
+                let (uploader, _) = load_uploader_config(&dir, PatStore::load)?;
                 let client = Client::for_warm_up(&uploader)
                     .map_err(|_| Failure::new("client_unavailable"))?;
                 return warm_up(&client).map(|state| warm_up_json(&state));
             }
             let audio = read_clip(io::stdin().lock())?;
-            let (uploader, web_url) = load_uploader_config(&dir)?;
+            // A person is waiting for this one: a locked keyring may ask for its password.
+            let (uploader, web_url) = load_uploader_config(&dir, PatStore::load_asking)?;
             transcribe(&uploader, &web_url, audio).map(|text| success_json(&text))
         });
     let (line, code) = match outcome {
@@ -154,12 +157,22 @@ fn config_dir() -> Option<PathBuf> {
 /// The same [`UploaderConfig`] `AppState::uploader_config` builds, read without the running app:
 /// the config file as it is (never repaired nor rewritten here) and the stored credential. Also
 /// returns the web address, the one a pinned CA is checked against.
-fn load_uploader_config(config_dir: &Path) -> Result<(UploaderConfig, String), Failure> {
+fn load_uploader_config(
+    config_dir: &Path,
+    load: fn(&PatStore) -> anyhow::Result<Option<(String, PatSource)>>,
+) -> Result<(UploaderConfig, String), Failure> {
     let config = read_config(&config_dir.join("config.json"))?;
-    let pat = PatStore::new(config_dir)
-        .load()
-        .map_err(|_| Failure::new("credential_unreadable"))?
-        .map(|(pat, _)| pat);
+    let pat = match load(&PatStore::new(config_dir)) {
+        Ok(stored) => stored.map(|(pat, _)| pat),
+        // No keyring service and no account: nobody signed in here.
+        Err(err)
+            if config.account.is_none()
+                && keyring_problem(&err) == Some(KeyringProblem::NoService) =>
+        {
+            None
+        }
+        Err(_) => return Err(Failure::new("credential_unreadable")),
+    };
     let web_env = std::env::var(config::WEB_URL_ENV).ok();
     let uploader = uploader_config(
         config_dir,

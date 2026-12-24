@@ -5,6 +5,8 @@
 //! Service, for example), in a `pat` file in the config directory with mode 0600, the same
 //! protection as a `~/.netrc`, and the window warns the user. `ECLUME_PAT` overrides both for
 //! development and tests.
+//!
+//! A keyring that cannot be read is an error ([`KeyringError`]), never "no credential".
 
 use std::path::{Path, PathBuf};
 
@@ -113,20 +115,17 @@ fn isolated<T: Send>(op: impl FnOnce() -> KeyringResult<T> + Send) -> KeyringRes
 }
 
 #[cfg(all(feature = "os-keyring", target_os = "linux"))]
-static VAULT: Vault<Bus> = Vault::new(Bus);
-
-#[cfg(all(feature = "os-keyring", target_os = "linux"))]
 impl SecretBackend for OsKeyring {
     fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>> {
-        isolated(|| VAULT.get(unlock))
+        isolated(|| Vault::new(Bus).get(unlock))
     }
 
     fn set(&self, secret: &str) -> KeyringResult<()> {
-        isolated(|| VAULT.set(secret))
+        isolated(|| Vault::new(Bus).set(secret))
     }
 
     fn delete(&self) -> KeyringResult<()> {
-        isolated(|| VAULT.delete())
+        isolated(|| Vault::new(Bus).delete())
     }
 }
 
@@ -219,7 +218,8 @@ impl PatStore {
         }
     }
 
-    /// The PAT in use and where it came from; `None` when there is none.
+    /// The PAT in use and where it came from; `None` when there is none. A keyring that cannot be
+    /// read is a [`KeyringError`]; a locked one is not unlocked, so this never opens a prompt.
     pub fn load(&self) -> Result<Option<(String, PatSource)>> {
         self.read(Unlock::Never)
     }
@@ -229,16 +229,17 @@ impl PatStore {
         self.read(Unlock::Ask)
     }
 
+    /// The file is read before the keyring: [`Self::save`] writes it only when the keyring refused
+    /// the credential and deletes it otherwise, so a PAT in it is the one in use.
     fn read(&self, unlock: Unlock) -> Result<Option<(String, PatSource)>> {
         if let Some(pat) = &self.env {
             return Ok(Some((pat.trim().to_string(), PatSource::Env)));
         }
-        match self.keyring.get(unlock) {
-            Ok(Some(pat)) => return Ok(Some((pat, PatSource::Keyring))),
-            Ok(None) => {}
-            Err(err) => log::warn!("{err}; trying the file"),
+        if let Some(pat) = self.read_file()? {
+            return Ok(Some((pat, PatSource::File)));
         }
-        Ok(self.read_file()?.map(|pat| (pat, PatSource::File)))
+        let stored = self.keyring.get(unlock)?;
+        Ok(stored.map(|pat| (pat, PatSource::Keyring)))
     }
 
     fn read_file(&self) -> Result<Option<String>> {
@@ -269,9 +270,13 @@ impl PatStore {
         }
     }
 
-    /// Forgets the stored PAT (keyring and file).
+    /// Forgets the stored PAT (keyring and file). A keyring that refuses is an error, and nothing
+    /// is deleted, unless the PAT in use is the file's.
     pub fn clear(&self) -> Result<()> {
         if let Err(err) = self.keyring.delete() {
+            if self.read_file()?.is_none() {
+                return Err(err.into());
+            }
             log::warn!("{err}");
         }
         self.remove_file()
