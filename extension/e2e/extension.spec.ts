@@ -204,6 +204,8 @@ test('a pairing link connects, and a call that cannot be sent is shown and can b
   await settings.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(settings.getByText(`Connected to ${server.origin}`)).toBeVisible()
   await settings.getByLabel(`Read calls on ${extension.site.name}`).click()
+  // The box is checked at the press; this one shows once the site is stored as on and its script registered.
+  await expect(settings.getByLabel('Turn captions on when a call starts')).toBeVisible()
   server.fault = (hit) => (hit.step === 'part' ? { status: 422, body: { code: 'validation_failed' } } : null)
   const call = await extension.visit()
   await call.join('<b>Weekly</b>')
