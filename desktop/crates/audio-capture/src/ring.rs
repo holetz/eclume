@@ -32,6 +32,8 @@ pub fn capacity_for(sample_rate: u32) -> usize {
 
 struct Shared {
     alive: AtomicBool,
+    /// Another ring took over: the writer takes nothing more.
+    cut: AtomicBool,
     sample_rate: AtomicU32,
     /// Samples dropped since startup.
     dropped: AtomicU64,
@@ -48,6 +50,7 @@ pub fn channel(capacity: usize, sample_rate: u32) -> (RingWriter, RingSource) {
     let (producer, consumer) = ring.split();
     let shared = Arc::new(Shared {
         alive: AtomicBool::new(true),
+        cut: AtomicBool::new(false),
         sample_rate: AtomicU32::new(sample_rate),
         dropped: AtomicU64::new(0),
         gap_at: AtomicU64::new(0),
@@ -104,6 +107,9 @@ impl RingWriter {
     /// Counts a dropped sample at once, before any later one enters the ring: whoever reads the
     /// sample after a gap already sees the gap.
     fn push(&mut self, sample: f32) {
+        if self.shared.cut.load(Ordering::Acquire) {
+            return;
+        }
         if self.producer.try_push(sample).is_ok() {
             self.written += 1;
             self.in_gap = false;
@@ -155,6 +161,17 @@ impl RingCloser {
     }
 }
 
+/// Stops a ring from taking samples, without ending it: what it holds, gap included, stays to be
+/// read. What arrives afterwards is neither kept nor counted as lost.
+#[derive(Clone)]
+pub struct RingCutter(Arc<Shared>);
+
+impl RingCutter {
+    pub fn cut(&self) {
+        self.0.cut.store(true, Ordering::Release);
+    }
+}
+
 /// Consumer side. On drop, runs the registered `stop`, which shuts down the backend.
 pub struct RingSource {
     consumer: HeapCons<f32>,
@@ -171,6 +188,11 @@ impl RingSource {
     pub fn on_stop(mut self, stop: impl FnOnce() + Send + 'static) -> Self {
         self.stop = Some(Box::new(stop));
         self
+    }
+
+    /// A handle that cuts the ring from another thread.
+    pub fn cutter(&self) -> RingCutter {
+        RingCutter(Arc::clone(&self.shared))
     }
 
     /// Puts the silence of a gap in `out`, whose first sample is the ring's `first`-th. A gap past

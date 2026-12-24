@@ -117,6 +117,10 @@ impl AudioSource for MicSource {
         self.source.read(timeout)
     }
 
+    fn has_queued(&self) -> bool {
+        self.source.has_queued()
+    }
+
     fn state(&self) -> SourceState {
         self.source.state()
     }

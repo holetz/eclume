@@ -548,21 +548,17 @@ impl<W: Write> Write for Timed<W> {
     }
 }
 
-/// Audio each source lost since the previous call, logged by source; returns the longest, in ms.
-fn new_loss_ms(sources: &[Box<dyn AudioSource>], seen: &mut [u64]) -> i64 {
-    let mut longest = 0;
-    for (source, seen) in sources.iter().zip(seen) {
-        let dropped = source.dropped_samples();
-        let lost = dropped.saturating_sub(*seen);
-        *seen = dropped;
-        if lost == 0 {
-            continue;
-        }
-        let lost_ms = lost * 1_000 / u64::from(source.sample_rate().max(1));
-        log::warn!("{lost_ms} ms of {} lost: its ring was full", source.label());
-        longest = longest.max(i64::try_from(lost_ms).unwrap_or(i64::MAX));
+/// Audio the source lost since the previous call, in ms at the rate of its last read, and logged.
+fn new_loss_ms(source: &dyn AudioSource, seen: &mut u64) -> i64 {
+    let dropped = source.dropped_samples();
+    let lost = dropped.saturating_sub(*seen);
+    *seen = dropped;
+    if lost == 0 {
+        return 0;
     }
-    longest
+    let lost_ms = lost * 1_000 / u64::from(source.sample_rate().max(1));
+    log::warn!("{lost_ms} ms of {} lost: its ring was full", source.label());
+    i64::try_from(lost_ms).unwrap_or(i64::MAX)
 }
 
 /// Reads sources until a stop request (or all end, or the voice note detector requests it),
@@ -623,24 +619,31 @@ fn record_until_done<W: Write>(
             READ_TIMEOUT
         };
         let turn = Instant::now();
+        // The longest loss among the tracks.
+        let mut lost_ms = 0;
         for (lane, source) in sources.iter_mut().enumerate() {
-            if !live[lane] {
-                continue;
-            }
-            match source.read(timeout) {
-                Some(samples) if !samples.is_empty() => {
-                    mixer.push(lane, &samples, source.sample_rate())?;
+            let mut lane_lost_ms = 0;
+            while live[lane] {
+                match source.read(timeout) {
+                    Some(samples) if !samples.is_empty() => {
+                        mixer.push(lane, &samples, source.sample_rate())?;
+                    }
+                    Some(_) => {}
+                    None => {
+                        log::warn!("recording source {lane} ended");
+                        live[lane] = false;
+                        mixer.end(lane)?;
+                    }
                 }
-                Some(_) => {}
-                None => {
-                    log::warn!("recording source {lane} ended");
-                    live[lane] = false;
-                    mixer.end(lane)?;
+                lane_lost_ms += new_loss_ms(source.as_ref(), &mut drops_seen[lane]);
+                // Everything queued goes in before the mix, which would pad a lane left behind.
+                if !source.has_queued() {
+                    break;
                 }
             }
+            lost_ms = lost_ms.max(lane_lost_ms);
         }
         progress.track_sources(&sources);
-        let lost_ms = new_loss_ms(&sources, &mut drops_seen);
         let read = turn.elapsed();
         let ready = mixer.pop_ready();
         let mixed = turn.elapsed();
@@ -791,7 +794,9 @@ mod tests {
     use super::*;
     use crate::queue::Status;
     use crate::source::{ScriptedSource, SineSource};
+    use eclume_audio_capture::reconnect::{Opener, Reconnecting};
     use eclume_audio_capture::ring::{self, RingWriter};
+    use std::sync::mpsc;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", now_ms()));
@@ -1474,6 +1479,93 @@ mod tests {
                 "{duration_ms} ms recorded of 15000 (stopping: {stopping})"
             );
         }
+    }
+
+    /// Runs `stall` once, on the first page of audio: a write that does not return meanwhile.
+    struct StallingDisk {
+        stall: Option<Box<dyn FnOnce()>>,
+        flushes: u32,
+    }
+
+    impl Write for StallingDisk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            // The first flush is the headers'.
+            if self.flushes == 2 {
+                if let Some(stall) = self.stall.take() {
+                    stall();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// The microphone is switched just before a 10 s stall, and the new one, at another rate,
+    /// opens 6 s into it: the old ring gives the 6 s, the new one the 4 s, in the same turn as the
+    /// system audio's 10 s, so the mix pads neither (spec 843).
+    #[test]
+    fn switch_during_a_stall_keeps_the_track_beside_the_other() {
+        fn tone(writer: &mut RingWriter, rate: u32, ms: u32) {
+            writer.push_interleaved((rate / 1_000 * ms) as usize, 1, |i| {
+                (i as f32 * 0.1).sin() * 0.3
+            });
+        }
+        let writers = Arc::new(Mutex::new(Vec::<RingWriter>::new()));
+        let out = Arc::clone(&writers);
+        let (gate, wait) = mpsc::channel::<()>();
+        let mut rates = vec![48_000, 16_000];
+        let opener: Opener = Box::new(move || {
+            let rate = rates.pop().ok_or_else(|| anyhow!("sem dispositivo"))?;
+            if rate == 48_000 {
+                wait.recv()?;
+            }
+            let (writer, source) = ring::channel(ring::capacity_for(rate), rate);
+            out.lock().unwrap().push(writer);
+            Ok(source)
+        });
+        let switch = Arc::new(AtomicBool::new(false));
+        let mic = Reconnecting::open(opener)
+            .unwrap()
+            .with_switch(Arc::clone(&switch));
+        let (mut system, system_source) = ring::channel(ring::capacity_for(48_000), 48_000);
+        tone(&mut writers.lock().unwrap()[0], 16_000, 1_500);
+        tone(&mut system, 48_000, 1_500);
+        switch.store(true, Ordering::Release);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&stop);
+        let devices = Arc::clone(&writers);
+        let disk = StallingDisk {
+            stall: Some(Box::new(move || {
+                tone(&mut devices.lock().unwrap()[0], 16_000, 6_000);
+                gate.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                tone(&mut devices.lock().unwrap()[1], 48_000, 4_000);
+                tone(&mut system, 48_000, 10_000);
+                // The stop comes some turns later, so a track left behind would show.
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    asked.store(true, Ordering::Release);
+                });
+            })),
+            flushes: 0,
+        };
+        let writer = OggOpusWriter::new(disk, DEFAULT_BITRATE, 1).unwrap();
+        let progress = Progress::default();
+        let sources: Vec<Box<dyn AudioSource>> = vec![Box::new(mic), Box::new(system_source)];
+        let (samples, _) =
+            record_until_done(sources, writer, &AtomicU64::new(0), None, &stop, &progress).unwrap();
+
+        let duration_ms = samples * 1_000 / u64::from(TARGET_RATE);
+        assert!(
+            (11_400..=11_700).contains(&duration_ms),
+            "{duration_ms} ms recorded of 11500"
+        );
+        assert_eq!(progress.dropped_samples(), 0);
     }
 
     #[test]
