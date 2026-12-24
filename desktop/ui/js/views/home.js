@@ -341,7 +341,8 @@ export function mount(section, app) {
   /** The account, as in frame "Main window": email and server label, version and sign-out. */
   function drawAccount(state) {
     const account = state.account;
-    $("#account-name", section).textContent = account?.email ?? t("home.tokenAccount");
+    const unnamed = state.connection === "keyring_unavailable" ? t("settings.account.keyring") : t("home.tokenAccount");
+    $("#account-name", section).textContent = account?.email ?? unnamed;
     $("#account-server", section).textContent = serverLabel({ name: account?.server_name, url: state.web_url });
     $("#account-action", section).textContent = state.connection === "account" ? t("home.signOut") : t("home.server");
   }

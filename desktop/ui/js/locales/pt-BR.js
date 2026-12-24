@@ -647,6 +647,8 @@ export default {
       "empty": "Nenhuma conta neste computador",
       "replaceToken": "Entre com e-mail e senha para trocar o token pela conta",
       "signInHint": "Entre para enviar as gravações",
+      "keyring": "Chaveiro do sistema indisponível",
+      "keyringHint": "O eclume não consegue ler a sua credencial no chaveiro do sistema agora. Testar conexão tenta de novo.",
       "connected": "Conectado ao {server}"
     },
     "invalidDays": "Use de 1 a 3650 dias.",
