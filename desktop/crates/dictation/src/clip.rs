@@ -255,6 +255,50 @@ mod tests {
     }
 
     #[test]
+    fn a_release_reads_what_is_queued_up_to_the_new_device() {
+        // The old device, the silence owed and the new device, each at its own rate (spec 851).
+        struct Switched {
+            reads: VecDeque<(u32, Vec<f32>)>,
+            rate: u32,
+            control: Control,
+        }
+
+        impl AudioSource for Switched {
+            fn sample_rate(&self) -> u32 {
+                self.rate
+            }
+
+            fn read(&mut self, _timeout: Duration) -> Option<Vec<f32>> {
+                self.control.stop();
+                let (rate, chunk) = self.reads.pop_front()?;
+                self.rate = rate;
+                Some(chunk)
+            }
+
+            fn has_queued(&self) -> bool {
+                !self.reads.is_empty()
+            }
+        }
+
+        let control = Control::default();
+        let mut source = Switched {
+            reads: [
+                (16_000, vec![]),
+                (16_000, vec![0.5; 1600]),
+                (16_000, vec![0.0; 800]),
+                (48_000, vec![0.25; 4800]),
+            ]
+            .into(),
+            rate: 16_000,
+            control: control.clone(),
+        };
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
+        assert_eq!(clip.ended, Ended::Released);
+        assert_eq!(clip.duration_ms(), 250);
+        assert!((clip.samples[3999] - 0.25).abs() < 0.01, "the new device");
+    }
+
+    #[test]
     fn the_cap_ends_the_clip_and_truncates_it() {
         let control = Control::default();
         let mut source = fake(16_000, vec![Some(vec![0.1; 16_000]); 5]);
