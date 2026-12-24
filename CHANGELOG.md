@@ -42,6 +42,11 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Restoring a backup copies the audio into MinIO 2 objects at a time, so that MinIO is not killed for
+  running out of memory. `restore-backup.sh --test` now says what it could not delete from production and
+  fails, and no longer replays the database roles, which could bring back old passwords. The final script
+  was not run against a real storage: the limit of 2 rests on an earlier reproduction with `mc mirror` on a
+  throwaway MinIO, and the rest on tests with a fake `docker` (spec 799).
 - The first dictation after a pause no longer fails while the GPU worker loads the model or restarts:
   the server waits up to 5 minutes for the text. A worker that is down still fails at once, and one that
   dies with the dictation, within a minute (spec 774).
