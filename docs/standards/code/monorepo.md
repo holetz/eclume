@@ -359,9 +359,12 @@ compiled one.
 
 **ffmpeg in CI.** Jobs that need ffmpeg (`python`, `web-browser`) call the local composite action
 `.github/actions/ffmpeg`, never an inline `apt-get install`: it restores the `.deb` set from
-`actions/cache` (keyed on the runner image version) and contacts the distro mirror only on a miss,
-with its own `timeout-minutes` per step. A slow mirror once ran the `python` job into its 15-minute
-ceiling and cancelled it with no test failure; `deploy/test_ci_ffmpeg.py` fails if an inline install returns.
+`actions/cache` and contacts the distro mirror only on a miss, each script bounding itself with `timeout`.
+The key carries the runner image version, read from the `ImageVersion` process variable into a step
+output (the `env` context does not see it). The `lock` and `partial/` that `apt-get` leaves as root are
+removed before the save, which fails on them with only a warning. A slow mirror once ran the `python`
+job into its 15-minute ceiling and cancelled it with no test failure; `deploy/test_ci_ffmpeg.py` fails if
+an inline install or either cause of a lost cache returns.
 
 **Parallel suite.** The `python` pillar runs pytest with `-n 4 --dist worksteal` (pytest-xdist): in one
 process the suite took 751 s on a runner. `ECLUME_PYTEST_WORKERS` sets the number of processes, and the
