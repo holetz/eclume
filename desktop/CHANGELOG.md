@@ -8,6 +8,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Added
+
+- "Check for updates" in the help menu and in Settings, General: eclume says what it found (up to
+  date, a new version with its notes, downloading, waiting for a recording to end, or why it
+  failed) and installs at a click (spec 817).
+- On Linux, refusing the administrator password no longer brings the prompt back every few minutes:
+  eclume asks once, and you can install the version whenever you want (spec 817).
+
 ### Corrigido
 
 - The synced folder has the speech again: each `.jsonl` was written with only its first line, the

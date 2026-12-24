@@ -98,12 +98,65 @@ export default {
     "change": "Mudar os atalhos nas configurações",
     "import": "Importar arquivo",
     "settings": "Configurações",
-    "version": "eclume {version} · atualizado",
+    "version": "eclume {version}",
     "shortcut": {
       "record": "Iniciar ou parar a gravação",
       "note": "Nova nota",
       "marker": "Adicionar marcador",
       "split": "Dividir a gravação"
+    }
+  },
+  "updates": {
+    "heading": "Atualizações",
+    "check": "Verificar atualizações",
+    "install": "Instalar",
+    "checking": {
+      "title": "Verificando atualizações…",
+      "text": "Consultando o seu servidor eclume."
+    },
+    "current": {
+      "title": "O eclume está atualizado",
+      "text": "A versão {version} é a mais recente que o seu servidor oferece."
+    },
+    "available": {
+      "title": "A versão {version} está disponível",
+      "text": "Instale agora ou deixe para a atualização automática."
+    },
+    "downloading": {
+      "title": "Baixando a versão {version}…",
+      "text": "Você pode continuar usando o eclume."
+    },
+    "waiting": {
+      "title": "A versão {version} está aguardando"
+    },
+    "busy": {
+      "recording": "Há uma gravação em andamento. A instalação começa quando ela terminar.",
+      "syncing": "Há um envio em andamento. A instalação começa quando ele terminar.",
+      "dictating": "Há um ditado em andamento. A instalação começa quando ele terminar."
+    },
+    "installing": {
+      "title": "Instalando a versão {version}…",
+      "text": "O computador pode pedir a senha de administrador."
+    },
+    "installed": {
+      "title": "A versão {version} foi instalada",
+      "text": "Reiniciando o eclume…",
+      "later": "O eclume reinicia quando a gravação, o ditado ou o envio terminar."
+    },
+    "refused": {
+      "title": "A versão {version} não foi instalada",
+      "text": "A senha de administrador foi recusada ou a janela foi fechada. Você pode instalar quando quiser."
+    },
+    "failed": {
+      "title": "A atualização não terminou",
+      "development": "Uma versão de desenvolvimento não se atualiza.",
+      "noServer": "Nenhum servidor configurado. Informe o endereço na aba Servidor.",
+      "ca": "Não foi possível ler a autoridade certificadora do servidor. Confira na aba Servidor.",
+      "unreachable": "Servidor fora de alcance. Confira a conexão e tente de novo.",
+      "manifest": "O servidor não tem informações de atualização legíveis. Avise quem o administra.",
+      "download": "O download falhou. Tente de novo.",
+      "install": "A instalação falhou. Tente de novo ou instale o pacote pelos downloads do seu servidor.",
+      "app": "O eclume não conseguiu fazer a verificação."
     }
   },
   "home": {
