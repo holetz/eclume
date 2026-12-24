@@ -19,11 +19,6 @@
         "default": true
       }
     },
-    "chat": {
-      "budgetUsd": 0.5,
-      "model": "sonnet",
-      "timeoutSeconds": 300
-    },
     "estimate": {
       "writeOnly": []
     }
