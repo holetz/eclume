@@ -4,7 +4,9 @@
 The fake `docker` records each call in `calls.jsonl`, answers the `ps`, `inspect` and `exec` of the
 `eclume` project and plays restic: `backup` and `copy` only record, `restore` writes into the folder
 mounted as target a snapshot with the /eclume layout, and `sh -c` (the sha256 check) prints one line
-per file. `FAKE_FAIL=<subcommand>` makes restic fail in that subcommand.
+per file. `FAKE_FAIL=<subcommand>` makes restic fail in that subcommand. With `FAKE_REAL_DOCKER` (the path of the
+real binary) the calls to staging's Postgres reach the real daemon, in the project `FAKE_REAL_PROJECT`:
+test_rehearsal_restore.py.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import pytest
 
 DEPLOY = Path(__file__).parent
 
-FAKE_DOCKER = r"""#!/usr/bin/env python3
+FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json, os, re, sys
 from pathlib import Path
 
@@ -32,10 +34,58 @@ with open(base / "calls.jsonl", "a") as f:
 running = os.environ.get("FAKE_RUNNING", "postgres minio caddy server worker worker-gpu").split()
 cmd = args[0] if args else ""
 root = Path(os.environ["FAKE_ROOT_CRT"]).read_text() if os.environ.get("FAKE_ROOT_CRT") else "C"
+DEFAULT_ROWS = "public.recordings=1 public.users=2"
+ROLES = """CREATE ROLE eclume;
+ALTER ROLE eclume WITH SUPERUSER LOGIN PASSWORD 'SCRAM-SHA-256$production';
+CREATE ROLE eclume_app;
+ALTER ROLE eclume_app WITH NOSUPERUSER NOLOGIN;
+GRANT eclume_app TO eclume_server;
+"""
+
+
+def table_rows(text):
+    return [x.split("=") for x in text.split()]
+
+
+def real_compose(args):
+    """Hands the call to the real daemon under the test's own project; `migrate` becomes the login it needs."""
+    real, project = os.environ["FAKE_REAL_DOCKER"], os.environ["FAKE_REAL_PROJECT"]
+    files = [x for i, a in enumerate(args) if a == "-f" and "compose" in args[:i] for x in ("-f", args[i + 1]) if args[i + 1].endswith(".yml")]
+    head = [real, "compose", "-p", project, *files]
+    if "up" in args:
+        rest = [a for a in args[args.index("up"):] if a not in ("redis", "minio")]
+    elif "down" in args:
+        rest = args[args.index("down"):]
+    elif "migrate" in args:
+        if "admin" in args:
+            sys.exit(0)
+        rest = ["exec", "-T", "postgres", "sh", "-c",
+                'PGPASSWORD=eclume-staging psql -h "$(hostname -i)" -U eclume -d eclume -qAtc "select 1"']
+    else:
+        rest = args[args.index("logs" if "logs" in args else "exec"):]
+    os.execv(real, head + rest)
+
+
 if cmd == "compose":
     text = " ".join(args)
+    if os.environ.get("FAKE_REAL_DOCKER") and ("postgres" in args or "migrate" in args or "down" in args):
+        real_compose(args)
     if "cat /data/caddy/pki" in text:
         print(root, end="")
+    elif " up " in text and "postgres" in args:
+        sys.exit(int(os.environ.get("FAKE_UP_EXIT", "0")))
+    elif "pg_restore --data-only" in text:
+        sys.stdin.read()
+        for table, rows in table_rows(os.environ.get("FAKE_DUMP_ROWS", DEFAULT_ROWS)):
+            print(f"COPY {table} (id) FROM stdin;\n" + "1\n" * int(rows) + "\\.\n")
+    elif "psql" in args and "-c" not in args:
+        sql = sys.stdin.read()
+        (base / "stdin.sql").open("a").write(sql)
+        if os.environ.get("FAKE_ROLES_EXIT") and "ROLE" in sql:
+            sys.exit(int(os.environ["FAKE_ROLES_EXIT"]))
+        restored = dict(table_rows(os.environ.get("FAKE_RESTORED_ROWS", DEFAULT_ROWS)))
+        for table in re.findall(r"count\(\*\) from (\S+?);", sql):
+            print(f"{table}|{restored[table]}")
     elif "select audio_key" in text:
         print(os.environ.get("FAKE_BATCH", ""))
     sys.exit(int(os.environ.get("FAKE_COMPOSE_EXIT", "0")) if " build " in text else 0)
@@ -132,20 +182,23 @@ elif cmd == "run":
         sys.exit(1)
     if sub == "restore":
         out = mounts["/out"]
-        for rel, txt in {"eclume/pg/roles.sql": "R", "eclume/pg/eclume.dump": "D",
-                         "eclume/minio/rec/audio.ogg": "audio",
-                         "eclume/secrets/env.prod": "ECLUME_ENCRYPTION_KEY=k\n",
-                         "eclume/caddy/data/caddy/pki/authorities/local/root.key": "K",
-                         "eclume/caddy/data/caddy/pki/authorities/local/root.crt": root}.items():
+        pki = "eclume/caddy/data/caddy/pki/authorities/local"
+        files = {"eclume/pg/roles.sql": ROLES, "eclume/pg/eclume.dump": "D",
+                 "eclume/minio/rec/audio.ogg": "audio",
+                 "eclume/secrets/env.prod": "ECLUME_ENCRYPTION_KEY=k\n",
+                 f"{pki}/root.key": "K", f"{pki}/root.crt": root}
+        for rel, txt in files.items():
             p = out / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(txt)
+        for f in Path(os.environ["FAKE_PG_DIR"]).iterdir() if os.environ.get("FAKE_PG_DIR") else ():
+            (out / "eclume/pg" / f.name).write_bytes(f.read_bytes())
     elif sub == "-c":
         print("e3b0  secrets/env.prod\ne3b1  caddy/data/caddy/pki/authorities/local/root.key")
     elif sub == "snapshots":
         print(json.dumps([{"short_id": "aaaa1111", "time": "2026-09-30T03:30:00Z"},
                           {"short_id": "bbbb2222", "time": "2026-10-01T03:30:00Z"}]))
-"""
+'''
 
 
 class Host:
@@ -764,6 +817,63 @@ def test_rehearsal_without_offsite_destination_fails(staging: Host) -> None:
 
     assert r.returncode != 0
     assert "restic-fora.env" in staging.state("ensaio")["detalhe"]
+
+
+def test_rehearsal_names_the_services_that_were_not_ready(staging: Host) -> None:
+    r = staging.run("staging.sh", "rehearse", FAKE_UP_EXIT="1")
+
+    assert r.returncode != 0
+    assert "Postgres, Redis or MinIO not ready in 120 s" in staging.state("ensaio")["detalhe"]
+    calls = compose_calls(staging)
+    assert not any("pg_restore" in c for c in calls)
+    assert any(" logs " in c and c.endswith("postgres") for c in calls)
+    assert "down -v" in calls[-1]
+
+
+def test_rehearsal_restores_the_roles_without_the_superuser(staging: Host) -> None:
+    """The snapshot's `ALTER ROLE eclume … PASSWORD` would lock staging's `migrate` out."""
+    r = staging.run("staging.sh", "rehearse")
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    sql = (staging.bin / "stdin.sql").read_text()
+    assert "ROLE eclume;" not in sql
+    assert "ROLE eclume WITH" not in sql
+    assert "CREATE ROLE eclume_app;" in sql
+    assert "GRANT eclume_app TO eclume_server;" in sql
+
+
+def test_rehearsal_fails_when_a_role_does_not_load(staging: Host) -> None:
+    r = staging.run("staging.sh", "rehearse", FAKE_ROLES_EXIT="3")
+
+    assert r.returncode != 0
+    assert "roles" in staging.state("ensaio")["detalhe"]
+
+
+def test_rehearsal_reports_the_tables_and_rows_that_came_back(staging: Host) -> None:
+    r = staging.run("staging.sh", "rehearse")
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "2 tables and 3 rows" in staging.state("ensaio")["detalhe"]
+
+
+def test_rehearsal_fails_when_a_table_has_fewer_rows_than_the_dump(staging: Host) -> None:
+    r = staging.run("staging.sh", "rehearse", FAKE_RESTORED_ROWS="public.recordings=0 public.users=2")
+
+    assert r.returncode != 0
+    state = staging.state("ensaio")
+    assert state["ok"] is False
+    assert "public.recordings" in state["detalhe"]
+    assert "public.users" not in state["detalhe"]
+    assert not any(" run --rm migrate" in c for c in compose_calls(staging))
+
+
+@pytest.mark.parametrize("rows", ["", "public.recordings=1", "public.recordings=1 public.users=0"])
+def test_rehearsal_fails_on_a_dump_without_users(staging: Host, rows: str) -> None:
+    """An empty dump matches an empty database: equal counts alone would pass."""
+    r = staging.run("staging.sh", "rehearse", FAKE_DUMP_ROWS=rows, FAKE_RESTORED_ROWS=rows)
+
+    assert r.returncode != 0
+    assert "no users" in staging.state("ensaio")["detalhe"]
 
 
 def test_up_leaves_the_stack_and_the_account_without_state(staging: Host) -> None:

@@ -77,6 +77,7 @@ def test_what_the_python_pillar_skips_runs_in_a_pillar_of_the_host() -> None:
         f"{aof}::test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk",
         *(f"{clip}[docker-compose.{name}.yml]" for name in ("prod", "e2e")),
         f"{rehearsal}::test_ready_means_the_final_server_and_not_the_one_of_the_initialization",
+        f"{rehearsal}::test_the_rehearsal_restores_the_backup_into_a_real_postgres",
     }
 
 

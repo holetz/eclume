@@ -16,3 +16,4 @@ deploy/test_redis_aof_reload.py::test_a_worker_that_reads_nothing_keeps_its_subs
 deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone[docker-compose.prod.yml] | docker daemon unreachable
 deploy/test_caddy_body_limits.py::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone[docker-compose.e2e.yml] | docker daemon unreachable
 deploy/test_rehearsal_restore.py::test_ready_means_the_final_server_and_not_the_one_of_the_initialization | docker daemon unreachable
+deploy/test_rehearsal_restore.py::test_the_rehearsal_restores_the_backup_into_a_real_postgres | docker daemon unreachable
