@@ -69,6 +69,14 @@ export class Tab {
   }
 }
 
+/** The site the suites run over: the first of the registry, unless the vitest project names another. */
+function defaultSite(): Site {
+  const id = process.env['ECLUME_SITE']
+  const site = id ? SITES.find((s) => s.id === id) : SITES[0]
+  if (!site) throw new Error(`no site ${id}`)
+  return site
+}
+
 /** The extension around a fake browser and a fake server, with a clock the test moves. */
 export class Harness {
   now = START
@@ -88,7 +96,7 @@ export class Harness {
   private readonly idb = new IDBFactory()
   private generation = 0
 
-  constructor(site: Site = SITES[0] as Site) {
+  constructor(site: Site = defaultSite()) {
     this.site = site
     this.server.account(TOKEN)
     this.restartWorker()

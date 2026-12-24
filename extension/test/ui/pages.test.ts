@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import en from '../../_locales/en/messages.json'
 import type { State } from '../../src/background/service.ts'
+import { meet } from '../../src/sites/meet.ts'
 
 // The two pages as the browser runs them, with the worker's answers made here.
 
@@ -14,7 +15,7 @@ const site = { id: 'site', name: NAME, origins: ['https://site.example.com/*'], 
 const connection = { origin: 'https://eclume.example.com', server: 'eclume', account: 'a0@example.com', rejected: false, allowed: true }
 let state: State
 let reply: (message: { type: string; [key: string]: unknown }) => unknown
-let request: () => Promise<boolean>
+let request: (wanted?: { origins: string[] }) => Promise<boolean>
 const sent: unknown[] = []
 
 beforeEach(() => {
@@ -34,7 +35,7 @@ beforeEach(() => {
         return reply(message)
       },
     },
-    permissions: { request: () => request() },
+    permissions: { request: (wanted: { origins: string[] }) => request(wanted) },
     tabs: { query: async () => [{ id: 1 }], create: () => undefined },
   })
 })
@@ -56,6 +57,17 @@ test('a refused permission: the site stays off, says why, and nothing is stored'
   await vi.waitFor(() => expect(document.body.textContent).toContain(text('site_refused', NAME)))
   expect(document.querySelector<HTMLInputElement>('#site-site')?.checked).toBe(false)
   expect(sent).toEqual([])
+})
+
+test('turning Meet on asks the browser for meet.google.com alone', async () => {
+  const asked: unknown[] = []
+  request = async (wanted) => Boolean(asked.push(wanted))
+  state = { ...state, sites: [{ ...site, id: meet.id, name: meet.name, origins: meet.origins }] }
+  await open('settings', meet.name)
+  expect(asked).toEqual([])
+  document.querySelector<HTMLInputElement>(`#site-${meet.id}`)?.click()
+  await vi.waitFor(() => expect(sent).toEqual([{ type: 'ui/site', site: 'meet', enabled: true }]))
+  expect(asked).toEqual([{ origins: ['https://meet.google.com/*'] }])
 })
 
 test('the popup says when what was read of a call could not be deleted, and stops saying it after the next press', async () => {
