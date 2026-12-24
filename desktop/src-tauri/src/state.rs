@@ -2282,6 +2282,8 @@ pub(crate) mod tests {
         pub secret: Option<String>,
         pub problem: Option<KeyringProblem>,
         pub prompts: u32,
+        /// The person closes the prompt without the password.
+        pub dismisses: bool,
     }
 
     impl FakeKeyring {
@@ -2299,7 +2301,9 @@ pub(crate) mod tests {
             let mut keyring = self.lock();
             if keyring.problem == Some(KeyringProblem::Locked) && unlock == Unlock::Ask {
                 keyring.prompts += 1;
-                keyring.problem = None;
+                if !keyring.dismisses {
+                    keyring.problem = None;
+                }
             }
             match keyring.problem {
                 Some(problem) => Err(KeyringError::new(problem, "fake")),
@@ -2322,6 +2326,12 @@ pub(crate) mod tests {
         }
     }
 
+    const KEYRING_PROBLEMS: [KeyringProblem; 3] = [
+        KeyringProblem::NoService,
+        KeyringProblem::Locked,
+        KeyringProblem::Failed,
+    ];
+
     /// Opens a state in English over `keyring`, with a server and, if asked, an account signed in.
     pub(crate) fn opened_over(
         name: &str,
@@ -2343,8 +2353,19 @@ pub(crate) mod tests {
         }
         .save(&dir.join("config.json"))
         .unwrap();
+        (reopened_over(&dir, keyring), dir)
+    }
+
+    fn reopened_over(dir: &Path, keyring: &FakeKeyring) -> AppState {
         let pat = PatStore::with_backend(dir.join("pat"), Box::new(keyring.clone()), None);
-        (AppState::open_with(&dir, &dir, pat).unwrap(), dir)
+        AppState::open_with(dir, dir, pat).unwrap()
+    }
+
+    /// Saves another credential, as a sign-in does.
+    fn replace_credential(state: &AppState, secret: &str) {
+        let mut input = settings_input(state);
+        input.pat = Some(secret.into());
+        state.save_settings(input).unwrap();
     }
 
     /// The connection as the window reads it.
@@ -4227,20 +4248,135 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn signing_out_needs_the_keyring_that_holds_the_credential() {
-        let keyring = FakeKeyring::with("eclp_a");
-        let (state, dir) = opened_over("sair-sem-chaveiro", &keyring, true);
-        keyring.lock().problem = Some(KeyringProblem::Failed);
-        assert!(state.sign_out().is_err());
-        assert!(state.view().unwrap().account.is_some());
-        assert!(Config::load(&dir.join("config.json")).account.is_some());
+    fn signing_out_works_with_the_keyring_out_and_nobody_comes_back() {
+        for problem in KEYRING_PROBLEMS {
+            // With another account signed in while the keyring was out, and without.
+            for replaced in [false, true] {
+                let keyring = FakeKeyring::with("eclp_a");
+                keyring.lock().dismisses = true;
+                let (state, dir) = opened_over("sair-sem-chaveiro", &keyring, true);
+                keyring.lock().problem = Some(problem);
+                if replaced {
+                    replace_credential(&state, "eclp_b");
+                    assert_eq!(state.uploader_config().unwrap().unwrap().pat, "eclp_b");
+                }
+                state.sign_out().unwrap();
+                assert!(Config::load(&dir.join("config.json")).account.is_none());
+                assert_eq!(connection_of(&state), "first_run");
+                assert!(state.uploader_config().unwrap().is_none());
+                assert_eq!(connection_of(&state), "first_run");
+                assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_a"));
 
+                // The keyring is back, for the running app or for the next one.
+                keyring.lock().problem = None;
+                let state = if replaced {
+                    drop(state);
+                    reopened_over(&dir, &keyring)
+                } else {
+                    state
+                };
+                assert!(state.uploader_config().unwrap().is_none());
+                assert_eq!(connection_of(&state), "first_run");
+                assert_eq!(keyring.lock().secret, None);
+                drop(state);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_replaced_credential_leaves_the_keyring_when_it_is_back() {
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("trocada", &keyring, true);
+        keyring.lock().problem = Some(KeyringProblem::Failed);
+        replace_credential(&state, "eclp_b");
         keyring.lock().problem = None;
-        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_a"));
-        state.sign_out().unwrap();
+        assert_eq!(state.uploader_config().unwrap().unwrap().pat, "eclp_b");
         assert_eq!(keyring.lock().secret, None);
-        assert_eq!(connection_of(&state), "first_run");
+        // Nothing of the new one is lost, and it moves to the keyring with the next save.
+        replace_credential(&state, "eclp_c");
+        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_c"));
+        assert_eq!(state.uploader_config().unwrap().unwrap().pat, "eclp_c");
+        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_c"));
         drop(state);
+
+        // As an earlier version left it: a file, and an older credential in the keyring.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (state, dir) = opened_over("trocada", &FakeKeyring::default(), true);
+        drop(state);
+        std::fs::write(dir.join("pat"), "eclp_b").unwrap();
+        keyring.lock().secret = Some("eclp_a".into());
+        let state = reopened_over(&dir, &keyring);
+        for _ in 0..3 {
+            assert_eq!(state.uploader_config().unwrap().unwrap().pat, "eclp_b");
+        }
+        assert_eq!(keyring.lock().secret, None);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_sign_out_says_the_person_is_still_signed_in() {
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("sair-recusado", &keyring, true);
+        // The app cannot note that the entry is left over, so it cannot promise to ignore it.
+        let note = dir.join("pat-keyring");
+        let _ = std::fs::remove_file(&note);
+        std::fs::create_dir_all(note.join("x")).unwrap();
+        keyring.lock().problem = Some(KeyringProblem::Failed);
+        let err = state.sign_out().unwrap_err();
+        for (locale, expected, wrong) in [
+            (Locale::En, "still signed in", "sign in again"),
+            (Locale::PtBr, "continua conectada", "entrar de novo"),
+        ] {
+            let text = i18n::render(&err, locale);
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains(wrong), "{text}");
+        }
+        assert!(Config::load(&dir.join("config.json")).account.is_some());
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn with_nobody_signed_in_the_keyring_asks_nothing_and_the_first_run_shows() {
+        for problem in KEYRING_PROBLEMS {
+            let keyring = FakeKeyring::default();
+            keyring.lock().problem = Some(problem);
+            keyring.lock().dismisses = true;
+            let (state, dir) = opened_over("ninguem", &keyring, false);
+            assert_eq!(connection_of(&state), "first_run");
+            assert!(state.uploader_config().unwrap().is_none());
+            assert_eq!(connection_of(&state), "first_run");
+            assert_eq!(state.view().unwrap().sync_notice, None);
+            assert_eq!(keyring.lock().prompts, 0);
+            drop(state);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_pasted_token_without_an_account_is_not_taken_for_nobody() {
+        // Locked, and listed: there is something to unlock.
+        let keyring = FakeKeyring::with("eclp_antigo");
+        keyring.lock().problem = Some(KeyringProblem::Locked);
+        let (state, dir) = opened_over("pat-trancado", &keyring, false);
+        assert_eq!(keyring.lock().prompts, 1);
+        assert_eq!(connection_of(&state), "personal_token");
+        assert!(state.uploader_config().unwrap().is_some());
+        drop(state);
+
+        // Read once, it is remembered: a keyring that is out hides it, not a first run.
+        for problem in KEYRING_PROBLEMS {
+            keyring.lock().problem = Some(problem);
+            keyring.lock().dismisses = true;
+            let state = reopened_over(&dir, &keyring);
+            assert_eq!(connection_of(&state), "keyring_unavailable");
+            assert!(state.uploader_config().is_err());
+            keyring.lock().problem = None;
+            assert!(state.uploader_config().unwrap().is_some());
+            assert_eq!(connection_of(&state), "personal_token");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

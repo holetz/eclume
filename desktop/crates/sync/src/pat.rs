@@ -443,17 +443,32 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_the_keyring_does_not_delete_is_not_forgotten() {
-        let dir = dir("apagar");
-        let keyring = FakeKeyring::default();
-        let store = PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
-        store.save("eclp_abc").unwrap();
+    fn a_credential_the_keyring_did_not_delete_is_never_used_again() {
         for problem in PROBLEMS {
+            let dir = dir("sobra");
+            let keyring = FakeKeyring::default();
+            let open =
+                || PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+            let store = open();
+            store.save("eclp_a").unwrap();
             keyring.set_problem(Some(problem));
-            let err = store.clear().unwrap_err();
-            assert_eq!(keyring_problem(&err), Some(problem));
+            // Another account signs in, and out, with the keyring still out.
+            assert_eq!(store.save("eclp_b").unwrap(), PatSource::File);
+            store.clear().unwrap();
+            assert!(!dir.join(PAT_FILE).exists());
+            assert_eq!(store.load().unwrap(), None);
+
+            keyring.set_problem(None);
+            assert_eq!(keyring.secret.lock().unwrap().as_deref(), Some("eclp_a"));
+            assert_eq!(store.load().unwrap(), None);
+            assert_eq!(open().load().unwrap(), None);
+            // The next sign-in takes its place.
+            assert_eq!(store.save("eclp_c").unwrap(), PatSource::Keyring);
+            let stored = Some(("eclp_c".to_string(), PatSource::Keyring));
+            assert_eq!(store.load().unwrap(), stored);
+            assert_eq!(open().load().unwrap(), stored);
+            std::fs::remove_dir_all(dir).unwrap();
         }
-        assert_eq!(keyring.secret.lock().unwrap().as_deref(), Some("eclp_abc"));
     }
 
     #[test]
