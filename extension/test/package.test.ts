@@ -45,3 +45,25 @@ test('the zip has the files of the folder, and the same source gives the same zi
   build()
   expect(sha()).toBe(first)
 })
+
+test('the Firefox package differs only in what Firefox needs, with a fixed id and what it sends declared', () => {
+  const chromium = JSON.parse(read('manifest.json')) as Record<string, unknown>
+  const firefox = JSON.parse(readFileSync('dist/eclume-firefox/manifest.json', 'utf8')) as Record<string, unknown>
+  const shared = { ...chromium }
+  delete shared['key']
+  delete shared['minimum_chrome_version']
+  expect(firefox).toEqual({
+    ...shared,
+    background: { scripts: ['worker.js'] },
+    browser_specific_settings: {
+      gecko: {
+        id: 'extension@eclume',
+        strict_min_version: '140.0',
+        data_collection_permissions: { required: ['personalCommunications', 'personallyIdentifyingInfo', 'websiteContent'] },
+      },
+    },
+  })
+  expect(Object.keys(unzipSync(new Uint8Array(readFileSync('dist/eclume-firefox.zip')))).sort()).toEqual(Object.keys(unzipSync(new Uint8Array(readFileSync(ZIP)))).sort())
+  // Only the worker and the settings page carry the Firefox module.
+  expect(readFileSync('dist/eclume-firefox/page.js', 'utf8')).toBe(read('page.js'))
+})

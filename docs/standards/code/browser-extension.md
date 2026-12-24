@@ -1,13 +1,13 @@
 ---
 type: standard
 title: The browser extension that reads meeting pages
-description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, and how the desktop app signs, installs and updates it in Edge and Chromium on Linux.
-resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
-tags: [code, extension, chrome, edge, teams, meet, meeting-track, security]
+description: How the Chrome, Edge and Firefox extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, how the desktop app signs, installs and updates it in Edge and Chromium on Linux, and what is different in Firefox.
+resource: extension/src/**, extension/test/**, extension/e2e/**, extension/firefox/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
+tags: [code, extension, chrome, edge, firefox, teams, meet, meeting-track, security]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: quenching:specs/806.md, quenching:specs/818.md
+source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md
 maintainer: holetz
 ---
 
@@ -287,6 +287,24 @@ no question and no password. A browser with no config folder gets nothing, and a
 
 The commands and the state are in [desktop-interface.md](desktop-interface.md#the-browser-extension).
 
+## Firefox
+
+The build writes a second package from the same source, `dist/eclume-firefox/` and `dist/eclume-firefox.zip`. It is
+not committed, the web page does not offer it and the desktop app does not install it: **release and beta Firefox
+install only packages signed by Mozilla**, by policy too, and signing is not built yet. Unsigned, it loads as a
+temporary add-on, which Firefox drops when it closes.
+
+What differs, and only there, so the Chromium package does not change:
+
+| | Firefox |
+|---|---|
+| Background | an event page (`background.scripts`), stopped when idle as the worker is |
+| Manifest | the fixed id `extension@eclume`; no `key` and no `minimum_chrome_version`; Firefox 140 or newer |
+| Data declared | `browser_specific_settings.gecko.data_collection_permissions`, required: `personalCommunications` (what was said), `personallyIdentifyingInfo` (speaker names), `websiteContent` (the title). Firefox shows it at installation |
+| Ports | a match pattern takes no port, so `src/firefox/permissions.ts`, injected by the build, asks for the host alone: the permission for a server covers every port of its host |
+| Tab closed | Firefox ends the page script at once, so what appeared in the last moment before the tab closed is not read, whether or not the background was running. Leaving the page in the same tab keeps it |
+| Page script | runs a moment after the page loads: captions already on a call's page then are left out, as when reading starts in the middle of a call |
+
 ## Tests
 
 `npm --prefix extension test` covers the core, the worker, the page script and the package, with a fake server that
@@ -296,5 +314,16 @@ browser and breaks the server. It adds the test hosts to a copy of the manifest,
 browser's permission prompt. `external.spec.ts` signs the built package as the desktop app does and has Chromium
 install it from `External Extensions`, update it with its data and uninstall it, on a virtual screen (`Xvfb`): Chromium
 ignores that folder when headless. The update runs with no debugger attached, which brings Chromium down when the
-worker reloads. **No test joins a real call**: the live call, the prompt and the installed web app are
+worker reloads.
+
+`npm --prefix extension run test:firefox` loads the built Firefox package, as it was built, as a temporary add-on in a
+real headless Firefox with a temporary profile, and runs the behaviour of the sites over each synthetic page. The
+Firefox is Mozilla's own build, pinned by version and SHA-256 in `extension/firefox/install.ts` and downloaded at the
+first run; `ECLUME_FIREFOX` points at another. Playwright is only the runner: the browser is driven by Marionette
+(`extension/firefox/marionette.ts`), the one way that opens the extension's pages, and a proxy of the suite lets only
+the site's addresses out. The permission prompt is answered yes by a preference. Not covered there: a disk that
+refuses the background, Firefox closed and opened again (it drops a temporary add-on), another language, the toolbar
+popup and the prompt as a person sees them. The extension pillar of `deploy/pillars.sh`, so CI, runs both suites.
+
+**No test joins a real call**: the live call, the prompt and the installed web app are
 proved by a person, with the steps of the how-to.

@@ -12,7 +12,8 @@
     "test": "vitest run",
     "build": "node scripts/build.ts",
     "pack": "node scripts/pack.ts",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:firefox": "playwright test -c playwright.firefox.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
