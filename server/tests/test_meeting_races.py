@@ -1,0 +1,106 @@
+"""What happens around a meeting track: neighbouring recordings, dates, deletions and requests at the same time.
+
+Each test failed before its fix (holetz/eclume#809). The two requests of a race are ordered by events, and a
+deadlock shows as the server error of the request that Postgres ends.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.fakes import run_cpu, run_gpu
+from eclume_server_testing.tracks import (
+    RECORDED_AT,
+    captions,
+    execute_sql,
+    send_track,
+    speakers_of,
+    transcribed_call,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from eclume_server_testing.api import Account, Api
+    from eclume_server_testing.harness import Services
+
+EVERYONE = {"S1": "Alex Example", "S2": "Sam Sample", "S3": "Kim Case"}
+CALL_MS = 166_000
+
+
+def _at(seconds: float) -> str:
+    return (datetime.fromisoformat(RECORDED_AT) + timedelta(seconds=seconds)).isoformat()
+
+
+def _recording(api: Api, recording: dict[str, Any]) -> dict[str, Any]:
+    return api.get(f"/api/v1/recordings/{recording['id']}").json()
+
+
+def _state(api: Api, recording: dict[str, Any], step: str) -> str:
+    return next(item["state"] for item in _recording(api, recording)["pipeline"] if item["step"] == step)
+
+
+def _upload(api: Api, at: float = 0, seconds: int = 60, seed: str = "", **more: Any) -> dict[str, Any]:  # noqa: ANN401
+    """An upload that nobody transcribes, `at` seconds after `RECORDED_AT`."""
+    body = {"recorded_at": _at(at), "source": "desktop", "duration_ms": seconds * 1000, **more}
+    return upload_file(api, audio_bytes(300, seed or f"{at}"), **body)
+
+
+# --- a neighbouring recording ---------------------------------------------------------------------------
+
+
+def _held_by_an_ambiguity(
+    api: Api, services: Services, before: Callable[[], object] = lambda: None
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """A recording waiting for the names that a track has, the one that makes the track ambiguous, and the track."""
+    turns = captions(api, services, EVERYONE)
+    for name in EVERYONE.values():
+        api.post("/api/v1/people", json={"name": name})
+    api.patch("/api/v1/me/speaker-naming", json={"required": True})
+    waiting = transcribed_call(api, services)
+    assert waiting["awaiting"] == "speakers"
+    before()
+    other = _upload(api, 1, CALL_MS // 1000, "other")
+    url = send_track(api, turns)
+    assert api.get(url).json()["recording_id"] is None
+    return waiting, other, url
+
+
+def _assert_named_and_released(api: Api, services: Services, waiting: dict[str, Any], url: str, revision: int) -> None:
+    assert api.get(url).json()["recording_id"] == waiting["id"]
+    assert all(speaker["person"] for speaker in speakers_of(api, waiting))
+    transcript = api.get(f"/api/v1/transcripts/{waiting['transcript_id']}").json()
+    assert transcript["revision"] == revision + 1  # `?since=` clients see the names
+    assert _state(api, waiting, "speakers") == "done"
+    run_cpu(services.settings)
+    assert _state(api, waiting, "agenda_type") != "pending"  # the chain went on by itself
+
+
+@pytest.mark.parametrize("event", ["upload", "ingest", "split"])
+def test_a_neighbour_named_by_another_recording_goes_on(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, event: str
+):
+    api = as_user(make_user())
+    # A recording that starts 30 s after the call: its period reaches the track, which is not its own.
+    near = CALL_MS / 1000 + 30
+    first = (lambda: _upload(api, near)) if event == "ingest" else (lambda: None)
+    waiting, other, url = _held_by_an_ambiguity(api, services, first)
+    revision = api.get(f"/api/v1/transcripts/{waiting['transcript_id']}").json()["revision"]
+    if event == "split":  # neither half shares enough with the track to leave it ambiguous
+        execute_sql(
+            services, "UPDATE transcription_jobs SET state = 'succeeded' WHERE recording_id = :id", id=other["id"]
+        )
+        execute_sql(services, "UPDATE recordings SET status = 'transcribed' WHERE id = :id", id=other["id"])
+        answer = api.post(f"/api/v1/recordings/{other['id']}/split", json={"at_ms": CALL_MS // 2000 * 1000})
+        assert answer.status_code == 202, answer.text
+    else:
+        execute_sql(services, "DELETE FROM recordings WHERE id = :id", id=other["id"])
+        if event == "upload":
+            _upload(api, near)
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    _assert_named_and_released(api, services, waiting, url, revision)

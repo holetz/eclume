@@ -209,6 +209,8 @@ class Ingested:
     revision: int | None = None
     # The `speakers` step stopped the chain: the account requires naming the speakers and someone is missing.
     waiting: bool = False
+    # Chains of other recordings, released by a meeting track that names their speakers.
+    released: tuple[tuple[UUID, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -439,7 +441,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         .where(t.recordings.c.id == recording_id)
         .values(duration_ms=recording["duration_ms"] or duration_ms)
     )
-    await settle_recording(conn, owner, recording_id)
+    released = await settle_recording(conn, owner, recording_id)
     # After the restored links and the voice attribution: someone is missing, the chain stops here.
     waiting = await gate_speakers(conn, {"id": recording_id, "owner_id": owner}, job["revision"], transcript_id)
     rendition = await _swap_rendition(conn, recording, listening_key(engine_info, recording_id, job["revision"]))
@@ -459,6 +461,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         persisted=True,
         revision=job["revision"],
         waiting=waiting,
+        released=tuple(released),
     )
 
 

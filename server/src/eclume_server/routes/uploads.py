@@ -11,6 +11,7 @@ import logging
 import math
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -46,6 +47,7 @@ from eclume_server.problems import (
     unauthorized,
     validation_failed,
 )
+from eclume_server.queue import resume_chains
 from eclume_server.quotas import check_upload, lock_owner_uploads
 from eclume_server.recordings import get_visible, insert_job, render
 from eclume_server.redis_answers import ask
@@ -54,7 +56,7 @@ from eclume_server.serialize import Row
 from eclume_server.storage import MultipartGoneError, audio_key
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -481,7 +483,6 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
     if recording is not None:
         return (await render(ctx, principal.user_id, [recording]))[0]
     _require_open(row)
-    dispatch = False
     async with _completing(ctx, upload_id):
         try:
             actual = await _assemble(ctx, row, body)
@@ -492,16 +493,17 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
             async with user_tx(ctx.engine, principal.user_id) as conn:
                 row = await _get_upload(conn, upload_id, lock=True)
                 if row["status"] in {"completed", "deduplicated"}:
-                    recording_id, discard = row["recording_id"], False
+                    finished = _Finished(row["recording_id"])
                 else:
                     _require_open(row)
-                    recording_id, dispatch, discard = await _finish(conn, row, principal, actual)
-                recording = await get_visible(conn, recording_id)
+                    finished = await _finish(conn, row, principal, actual)
+                recording = await get_visible(conn, finished.recording_id)
         except IntegrityError as exc:
             raise conflict("Another upload of this content completed at the same time; try again.") from exc
-    if discard:
+    if finished.discard:
         await ctx.storage.delete_recording(row["audio_key"], row["new_recording_id"])
-    if dispatch:
+    await resume_chains(ctx.queue.pool, finished.released)
+    if finished.dispatch:
         await dispatch_after_commit(ctx.engine, ctx.queue.pool, principal.user_id)
     return (await render(ctx, principal.user_id, [recording]))[0]
 
@@ -574,12 +576,21 @@ def recorded_at_source(requested: dict[str, Any], source: str) -> str:
     return "capture" if source in {"desktop", "mobile"} else "user"
 
 
-async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual: str) -> tuple[UUID, bool, bool]:
-    """Writes the recording and job of the assembled object with hash `actual`.
+@dataclass(frozen=True)
+class _Finished:
+    """What a completed upload left to do after the commit."""
 
-    Returns the recording, whether there is a job to dispatch, and whether the object, a duplicate,
-    must be deleted after the commit.
-    """
+    recording_id: UUID
+    # There is a job to dispatch.
+    dispatch: bool = False
+    # The object is a duplicate, to be deleted.
+    discard: bool = False
+    # Chains of other recordings, released by a meeting track that names their speakers.
+    released: Sequence[tuple[UUID, int]] = ()
+
+
+async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual: str) -> _Finished:
+    """Writes the recording and job of the assembled object with hash `actual`."""
     key = row["audio_key"]
     matches = actual == row["sha256"]
     requested = row["request"]
@@ -628,7 +639,7 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
             .values(status="deduplicated", recording_id=duplicate, completed_at=now)
         )
         await _add_markers(conn, duplicate, requested, principal)
-        return duplicate, False, True
+        return _Finished(duplicate, discard=True)
     # Before the new row is written: every path takes the account, then recording rows.
     await lock_account(conn, principal.user_id)
     await conn.execute(insert(t.recordings).values(**values))
@@ -645,7 +656,7 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     if agenda_type is not None:
         inserted = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
         await apply_type(conn, inserted, agenda_type, "edited")
-    await settle_recording(conn, principal.user_id, recording_id)
+    released = await settle_recording(conn, principal.user_id, recording_id)
     recording = {"id": recording_id, "owner_id": principal.user_id, "language": values["language"]}
     error = None if matches else ("hash_mismatch", "O SHA-256 do arquivo recebido difere do declarado no upload.")
     await insert_job(conn, recording, 1, error=error)
@@ -654,4 +665,4 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         .where(t.uploads.c.id == row["id"])
         .values(status="completed", recording_id=recording_id, completed_at=now)
     )
-    return recording_id, matches, False
+    return _Finished(recording_id, dispatch=matches, released=released)

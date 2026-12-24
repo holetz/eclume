@@ -48,6 +48,7 @@ from eclume_server.stalled import reap
 from eclume_server_testing.api import PASSWORD, audio_bytes, override_quotas, put_parts, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu, transcribed
 from eclume_server_testing.harness import run
+from eclume_server_testing.tracks import captions, transcribed_call, unclosed_track
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -365,6 +366,25 @@ def test_cancelling_against_a_hung_redis_cancels_in_the_database(
         )
         assert _job_states(services, busy_library.running) == [(1, "cancelled")]
         assert _ends(client, lambda: api.post(url)).status_code == 409, "asking again finds nothing to cancel"
+
+
+def test_a_track_that_names_the_speakers_is_applied_and_answers_against_a_hung_redis(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    names = {"S1": "Alex Example", "S2": "Sam Sample", "S3": "Kim Case"}
+    turns = captions(api, services, names)
+    for name in names.values():
+        api.post("/api/v1/people", json={"name": name})
+    api.patch("/api/v1/me/speaker-naming", json={"required": True})
+    recording = transcribed_call(api, services)
+    assert recording["awaiting"] == "speakers"
+    close = unclosed_track(api, turns, title=None)
+    with hung_redis(client):
+        closed = _ends(client, close)
+    assert (closed.status_code, closed.json()["recording_id"]) == (200, recording["id"])
+    released = api.get(f"/api/v1/recordings/{recording['id']}").json()
+    assert released["awaiting"] is None  # its chain, lost here, is put back by the `resume_pipelines` cron
 
 
 def test_cancelling_without_the_progress_still_asks_the_gpu_worker_to_stop(

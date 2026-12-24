@@ -54,6 +54,7 @@ from eclume_server.queue import (
     DEFAULT_QUEUE,
     enqueue_summary,
     progress_key,
+    resume_chains,
     return_revision,
     step_job_id,
 )
@@ -193,6 +194,7 @@ async def ingest_transcript(
         # speaker is waiting to be named (the route that names it enqueues the type).
         if not outcome.waiting:
             await _enqueue_step(ctx, "detect_agenda_type", recording_id, revision)
+        await resume_chains(ctx["redis"], outcome.released)
     log.info("ingest_transcript %s: %s", recording_id, outcome.message)
     # The GPU is free for this account: its next held job enters the queue.
     await next_for_recording(ctx["engine"], ctx["redis"], recording_id)

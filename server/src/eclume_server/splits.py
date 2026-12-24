@@ -28,6 +28,7 @@ from eclume_server.fields import LOCKED, builtin_fields, set_value
 from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, release_tracks, settle
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
+from eclume_server.queue import resume_chains
 from eclume_server.recordings import insert_job, lock_recording
 from eclume_server.storage import audio_key
 
@@ -270,8 +271,11 @@ async def _keep_written_title(conn: AsyncConnection, original: Row, split: Row) 
         await set_value(conn, part_id, field, title.scalar_one(), origin)
 
 
-async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> None:
-    """Re-check the original, insert the parts, their markers and jobs, delete it and close the split."""
+async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) -> list[tuple[UUID, int]]:
+    """Re-check the original, insert the parts, their markers and jobs, delete it and close the split.
+
+    Returns the chains of other recordings that a meeting track released (`settle`).
+    """
     await lock_account(conn, split["owner_id"])
     original = await _original(conn, split, lock=True)
     state = (
@@ -286,20 +290,20 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     await _move_markers(conn, original, split)
     # With or without tracks: one may still arrive for a part.
     await _keep_written_title(conn, original, split)
-    had_tracks = await release_tracks(conn, original["owner_id"], original["id"])
+    await release_tracks(conn, original["owner_id"], original["id"])
     for part_id in split["part_ids"]:
         await insert_job(conn, {"id": part_id, "owner_id": original["owner_id"], "language": original["language"]}, 1)
     # The trigger queues the original's audio and artifacts for deletion in this transaction.
     await conn.execute(delete(t.recordings).where(t.recordings.c.id == original["id"]))
-    if had_tracks:
-        # Each part finds its own call.
-        ends = original["recorded_at"] + timedelta(milliseconds=original["duration_ms"])
-        await settle(conn, original["owner_id"], original["recorded_at"], ends)
+    # Each part finds its own call, and a track the original left ambiguous may find its recording.
+    ends = original["recorded_at"] + timedelta(milliseconds=original["duration_ms"])
+    released = await settle(conn, original["owner_id"], original["recorded_at"], ends)
     await conn.execute(
         update(t.recording_splits)
         .where(t.recording_splits.c.id == split["id"])
         .values(state="done", finished_at=datetime.now(UTC))
     )
+    return released
 
 
 async def _abandon(engine: AsyncEngine, storage: Storage, split_id: str, keys: list[str]) -> None:
@@ -401,7 +405,7 @@ async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, spli
             for path, key in zip(parts, keys, strict=True):
                 await storage.upload_from(path, key, PART_CONTENT_TYPE)
             async with system_tx(engine) as conn:
-                await _commit_parts(conn, split, parts)
+                released = await _commit_parts(conn, split, parts)
     except asyncio.CancelledError:
         # arq's timeout or a worker shutdown: not an `Exception`, so it is cleaned up here and re-raised.
         log.warning("split %s cancelled", split_id)
@@ -422,5 +426,6 @@ async def run_split(engine: AsyncEngine, storage: Storage, redis: ArqRedis, spli
         code = code if code in {AUDIO_CUT_FAILED, RECORDING_CHANGED, RECORDING_GONE} else STORAGE_FAILED
         log.warning("split %s failed: %s", split_id, code, exc_info=code == STORAGE_FAILED)
         return await _after_failure(engine, storage, redis, split_id, original["owner_id"], keys, code, exc)
+    await resume_chains(redis, released)
     await next_for(engine, redis, original["owner_id"])
     return "done"
