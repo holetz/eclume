@@ -12,11 +12,18 @@ from eclume_server import queue_status, quotas
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.fields import field_filters
+from eclume_server.meeting_tracks import lock_account, recording_period, settle
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
 from eclume_server.people import attribute_conditions, participant_filter
 from eclume_server.pipeline import FAILED_STEP, load_pipelines, pipeline_json, set_step
 from eclume_server.problems import conflict, not_found
-from eclume_server.queue import LiveDataUnavailable, RedisBudget, progress_of_revision, transcribe_options
+from eclume_server.queue import (
+    LiveDataUnavailable,
+    RedisBudget,
+    progress_of_revision,
+    resume_chains,
+    transcribe_options,
+)
 from eclume_server.serialize import Row, requester_name, user_ref
 from eclume_server.settings_admin import HF_TOKEN, secret_encrypted
 from eclume_server.speaker_naming import awaiting_condition, awaiting_of
@@ -247,10 +254,17 @@ async def delete_recording_of(ctx: AppContext, user_id: UUID, recording_id: UUID
     and `recordings/{id}/` in the bucket deletion queue in the same transaction (`storage_deletions.py`).
     After the commit, the GPU worker is told to stop and free the GPU, and a result that still
     arrives finds the recording deleted and does nothing.
+
+    With the account lock, no track is matched to a recording being deleted, and one that it left ambiguous finds
+    its recording.
     """
     async with user_tx(ctx.engine, user_id) as conn:
+        await lock_account(conn, user_id)
         row = await lock_recording(conn, recording_id)
+        period = await recording_period(conn, user_id, recording_id)
         await conn.execute(delete(t.recordings).where(t.recordings.c.id == recording_id))
+        released = await settle(conn, user_id, *period)
+    await resume_chains(ctx.queue.pool, released)
     if row["job_state"] in _OPEN:
         await ctx.queue.request_cancel([(recording_id, row["job_revision"])])
 

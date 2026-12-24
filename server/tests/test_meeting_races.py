@@ -11,9 +11,12 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlalchemy import Delete
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu
+from eclume_server_testing.overlap import Gate, overlapping, writes
 from eclume_server_testing.tracks import (
     RECORDED_AT,
     captions,
@@ -22,6 +25,8 @@ from eclume_server_testing.tracks import (
     speakers_of,
     transcribed_call,
     turn_of,
+    two_known_people,
+    unclosed_track,
 )
 
 if TYPE_CHECKING:
@@ -128,3 +133,59 @@ def test_an_upload_that_failed_its_hash_check_receives_no_track(
     run_gpu(services.settings)
     run_cpu(services.settings)
     assert api.get(url).json()["recording_id"] == broken["id"]
+
+
+# --- dates and deletions --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("event", ["date", "deletion"])
+def test_the_end_of_an_ambiguity_matches_the_track_and_releases_the_chain(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, event: str
+):
+    api = as_user(make_user())
+    waiting, other, url = _held_by_an_ambiguity(api, services)
+    revision = api.get(f"/api/v1/transcripts/{waiting['transcript_id']}").json()["revision"]
+    address = f"/api/v1/recordings/{other['id']}"
+    if event == "date":
+        assert api.patch(address, json={"recorded_at": "2026-02-20T09:00:00Z"}).status_code == 200
+    else:
+        assert api.delete(address).status_code == 204
+    _assert_named_and_released(api, services, waiting, url, revision)
+
+
+def test_a_recording_gains_the_track_of_its_new_date(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    turns, _ = two_known_people(api, services)
+    recording = transcribed_call(api, services, recorded_at="2026-02-20T09:00:00Z")
+    url = send_track(api, turns)
+    assert api.get(url).json()["recording_id"] is None
+    answer = api.patch(f"/api/v1/recordings/{recording['id']}", json={"recorded_at": RECORDED_AT}).json()
+    assert (answer["title"], answer["id"]) == ("Project weekly", api.get(url).json()["recording_id"])
+    assert [speaker["person"] is not None for speaker in speakers_of(api, recording)[:2]] == [True, True]
+    # And loses it when the date leaves the call: the track waits for another recording.
+    api.patch(f"/api/v1/recordings/{recording['id']}", json={"recorded_at": "2026-02-20T09:00:00Z"})
+    assert api.get(url).json()["recording_id"] is None
+
+
+@pytest.mark.parametrize("moved", ["closed", "moved"])
+def test_a_track_that_meets_a_recording_being_deleted(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    moved: str,
+):
+    api = as_user(make_user())
+    leaving = _upload(api)
+    if moved == "closed":
+        close = unclosed_track(api, [turn_of(end=59_000)], title="Project weekly")
+    else:  # matched to nobody, and only the close of another track looks at it again
+        url = send_track(api, [turn_of(end=59_000)])
+        execute_sql(services, "UPDATE meeting_tracks SET recording_id = NULL WHERE id = :id", id=url.rsplit("/", 1)[1])
+        close = unclosed_track(api, [turn_of(end=5_000)], title=None)
+    gate = Gate(monkeypatch, AsyncConnection, "execute", writes(Delete, "recordings"), after=True)
+    deleted, closed = overlapping(services, gate, lambda: api.delete(f"/api/v1/recordings/{leaving['id']}"), close)
+    assert (deleted.status_code, closed.status_code) == (204, 200), closed.text
+    assert closed.json()["recording_id"] is None

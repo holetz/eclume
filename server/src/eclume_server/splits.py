@@ -25,7 +25,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
 from eclume_server.fields import LOCKED, builtin_fields, set_value
-from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, release_tracks, settle
+from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, recording_period, release_tracks, settle
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.queue import resume_chains
@@ -285,6 +285,7 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     ).scalar_one()
     if state != "running":
         raise SplitReplacedError(str(split["id"]))
+    period = await recording_period(conn, original["owner_id"], original["id"])
     for index, path in enumerate(parts):
         await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
     await _move_markers(conn, original, split)
@@ -296,8 +297,7 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     # The trigger queues the original's audio and artifacts for deletion in this transaction.
     await conn.execute(delete(t.recordings).where(t.recordings.c.id == original["id"]))
     # Each part finds its own call, and a track the original left ambiguous may find its recording.
-    ends = original["recorded_at"] + timedelta(milliseconds=original["duration_ms"])
-    released = await settle(conn, original["owner_id"], original["recorded_at"], ends)
+    released = await settle(conn, original["owner_id"], *period)
     await conn.execute(
         update(t.recording_splits)
         .where(t.recording_splits.c.id == split["id"])

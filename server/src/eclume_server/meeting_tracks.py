@@ -553,17 +553,17 @@ async def _publish_names(conn: AsyncConnection, recording_id: UUID) -> int | Non
 
 
 async def settle(
-    conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime, *, writing: UUID | None = None
+    conn: AsyncConnection, owner_id: UUID, *periods: tuple[datetime, datetime], writing: UUID | None = None
 ) -> list[tuple[UUID, int]]:
-    """Match and use the tracks around `[start, end]`; return `(recording_id, revision)` of the released chains.
+    """Match and use the tracks around the periods; return `(recording_id, revision)` of the released chains.
 
-    A track of the period may name the speakers of any recording near it, so every caller puts the released chains
+    A track of a period may name the speakers of any recording near it, so every caller puts the released chains
     in the queue after the commit (`queue.resume_chains`). `writing` is the recording whose transcript this
     transaction writes: its revision and its chain are the caller's.
     """
     await lock_account(conn, owner_id)
     # Ascending, the order every transaction that locks several recordings follows.
-    matched = sorted(await rematch(conn, owner_id, start, end))
+    matched = sorted({match for period in periods for match in await rematch(conn, owner_id, *period)})
     heard = [(recording_id, await _hear_tracks(conn, owner_id, recording_id)) for recording_id in matched]
     released = []
     for recording_id, of_recording in heard:
@@ -576,18 +576,24 @@ async def settle(
     return released
 
 
-async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> list[tuple[UUID, int]]:
-    """`settle` around a recording this transaction writes, once it has a date and a duration."""
+async def recording_period(
+    conn: AsyncConnection, owner_id: UUID, recording_id: UUID
+) -> list[tuple[datetime, datetime]]:
+    """When the recording happened, for `settle`; empty while it has no duration."""
     r = t.recordings.c
     query = select(r.recorded_at, r.duration_ms).where(r.owner_id == owner_id, r.id == recording_id)
     row = (await conn.execute(query)).first()
     if row is None or row.duration_ms is None:
         return []
-    end = row.recorded_at + timedelta(milliseconds=row.duration_ms)
-    return await settle(conn, owner_id, row.recorded_at, end, writing=recording_id)
+    return [(row.recorded_at, row.recorded_at + timedelta(milliseconds=row.duration_ms))]
+
+
+async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> list[tuple[UUID, int]]:
+    """`settle` around a recording this transaction writes, once it has a date and a duration."""
+    return await settle(conn, owner_id, *await recording_period(conn, owner_id, recording_id), writing=recording_id)
 
 
 async def use_closed_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID) -> list[tuple[UUID, int]]:
     """`settle` around the just-closed track."""
     track = await require_track(conn, owner_id, track_id)
-    return await settle(conn, owner_id, track["started_at"], track["ended_at"])
+    return await settle(conn, owner_id, (track["started_at"], track["ended_at"]))
