@@ -99,8 +99,8 @@ def uncovered_speech(
 def silero_intervals(audio: Path) -> list[Interval]:
     """Reference speech of an audio: faster-whisper's Silero VAD with its default options.
 
-    The input is decoded with ffmpeg rather than `faster_whisper.audio.decode_audio`: the PyAV in the
-    GPU image rejects the `metadata_errors` argument that function passes to `av.open`.
+    The input is decoded with the ffmpeg CLI rather than `faster_whisper.audio.decode_audio`, which
+    goes through PyAV and works only with the `av` versions that faster-whisper can call.
     """
     import numpy as np  # noqa: PLC0415 — heavy and optional: only the bench needs it
     from faster_whisper.vad import get_speech_timestamps  # noqa: PLC0415
