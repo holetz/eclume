@@ -3,15 +3,25 @@
 //! `<opencode config>/plugins/eclume-dictation/`, where OpenCode Desktop discovers GUI plugins, with
 //! a `config.js` naming this executable (the plugin runs it as `--dictate-stdin`). OpenCode asks the
 //! person to approve the plugin once per content hash, so a file is rewritten only when its content
-//! differs. Without an OpenCode config folder nothing is written. Contract:
+//! differs. Without an OpenCode config folder nothing is written. Turned off, the app removes the
+//! files it wrote, and only them. Contract:
 //! `docs/standards/code/desktop-interface.md` §The OpenCode plugin.
 
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use tauri::{AppHandle, Manager};
+
+use crate::integrations::{Action, Line, LineState, Report};
+use crate::state::AppState;
+
+/// How the app's `config.js` starts: what tells its folder from a copy the person made.
+const CONFIG_HEADER: &str = "// Written by the eclume desktop app at startup";
+const CONFIG_FILE: &str = "config.js";
 
 /// The plugin's folder under `<opencode config>/plugins/`, the `id` of its `plugin.toml`.
 pub const PLUGIN_DIR: &str = "eclume-dictation";
@@ -34,30 +44,193 @@ const FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Writes the plugin off the startup thread. A development build skips it: it would point the
-/// plugin at the `target/` binary, as autostart would.
-pub fn install_in_background() {
+/// What the last run could not do. Its lock also keeps two runs from crossing.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn config_dir() -> Option<PathBuf> {
+    opencode_config_dir(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+    )
+}
+
+/// Applies the preference. A development build writes nothing: it would point the plugin at the
+/// `target/` binary, as autostart would.
+fn run(app: &AppHandle) {
     if cfg!(debug_assertions) {
         return;
     }
-    std::thread::spawn(|| {
-        let Some(config_dir) = opencode_config_dir(
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
-        ) else {
-            return;
-        };
-        let Some(binary) = binary() else {
-            return;
-        };
-        match install(&config_dir, &binary) {
-            Ok(Installed::Written(count)) => {
-                log::info!("wrote {count} file(s) of the OpenCode dictation plugin")
-            }
-            Ok(Installed::Unchanged | Installed::NoOpenCode) => {}
-            Err(err) => log::warn!("could not install the OpenCode dictation plugin: {err:#}"),
+    let mut last_error = LAST_ERROR.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = app
+        .state::<AppState>()
+        .opencode_plugin()
+        .and_then(|enabled| {
+            let Some(config_dir) = config_dir() else {
+                return Ok(());
+            };
+            apply(&config_dir, binary().as_deref(), enabled)
+        });
+    *last_error = result.err().map(|err| format!("{err:#}"));
+    if let Some(err) = last_error.as_deref() {
+        log::warn!("could not change the OpenCode dictation plugin: {err}");
+    }
+}
+
+/// Runs off the startup thread and never fails the start.
+pub fn install_in_background(app: AppHandle) {
+    std::thread::spawn(move || run(&app));
+}
+
+/// Writes the plugin, or removes what the app wrote of it.
+fn apply(config_dir: &Path, binary: Option<&Path>, enabled: bool) -> Result<()> {
+    if !enabled {
+        return remove(config_dir);
+    }
+    let binary = binary.context("the executable's path is unknown")?;
+    if let Installed::Written(count) = install(config_dir, binary)? {
+        log::info!("wrote {count} file(s) of the OpenCode dictation plugin");
+    }
+    Ok(())
+}
+
+fn plugin_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("plugins").join(PLUGIN_DIR)
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// The files in the plugin's folder that are the app's to remove, `config.js` last so that a removal
+/// that stops halfway is finished later. With the app's `config.js`, every file it writes is its own,
+/// of whatever version; without any `config.js`, only those with exactly the content it ships;
+/// with another `config.js`, none: the folder is a copy the person made.
+fn owned(dir: &Path) -> Vec<PathBuf> {
+    if is_link(dir) {
+        return Vec::new();
+    }
+    let config = dir.join(CONFIG_FILE);
+    let written_by_app = match fs::read_to_string(&config) {
+        Ok(content) if content.starts_with(CONFIG_HEADER) => true,
+        Ok(_) => return Vec::new(),
+        Err(_) => false,
+    };
+    let mut files = Vec::new();
+    for (name, content) in FILES
+        .iter()
+        .copied()
+        .map(|(name, content)| (name, Some(content)))
+        .chain([(CONFIG_FILE, None)])
+    {
+        let path = dir.join(name);
+        if path.parent().is_some_and(is_link) {
+            continue;
         }
+        let partial = path.with_extension("eclume-partial");
+        if partial.is_file() {
+            files.push(partial);
+        }
+        let ours = written_by_app
+            || content.is_some_and(|content| {
+                fs::read(&path).is_ok_and(|current| current == content.as_bytes())
+            });
+        if ours && path.is_file() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// Removes what the app wrote. A file of the person stays, and so does its folder.
+fn remove(config_dir: &Path) -> Result<()> {
+    let dir = plugin_dir(config_dir);
+    if is_link(&dir) {
+        bail!(
+            "{} is a link the app did not make: remove it yourself",
+            dir.display()
+        );
+    }
+    for path in owned(&dir) {
+        fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))?;
+    }
+    for folder in [dir.join("lib"), dir.join("icons"), dir] {
+        // Only an empty folder goes; a folder that is not empty is not an error here.
+        let _ = fs::remove_dir(folder);
+    }
+    Ok(())
+}
+
+/// Whether every file of the plugin is there as this app writes it.
+fn is_installed(config_dir: &Path, binary: &Path) -> bool {
+    let dir = plugin_dir(config_dir);
+    let holds = |name: &str, content: &str| {
+        fs::read(dir.join(name)).is_ok_and(|current| current == content.as_bytes())
+    };
+    FILES.iter().all(|(name, content)| holds(name, content))
+        && config_js(binary).is_ok_and(|config| holds(CONFIG_FILE, &config))
+}
+
+/// What the window says of the plugin. Whether OpenCode approved it, the app cannot know.
+fn state_of(
+    config_dir: Option<&Path>,
+    binary: Option<&Path>,
+    enabled: bool,
+    error: Option<String>,
+) -> Report {
+    let line = |state| Line::new("opencode", state);
+    let Some(config_dir) = config_dir.filter(|dir| dir.is_dir()) else {
+        return Report::single(line(LineState::NotFound).note("opencode_not_found"), None);
+    };
+    let dir = plugin_dir(config_dir);
+    let installed = binary.is_some_and(|binary| is_installed(config_dir, binary));
+    if !enabled {
+        let left = !owned(&dir).is_empty();
+        if !left && error.is_none() {
+            return Report::single(line(LineState::Off), Some(Action::TurnOn));
+        }
+        let mut failed = line(LineState::Failed);
+        failed.reason = error;
+        let action = if left {
+            Action::TurnOff
+        } else {
+            Action::TurnOn
+        };
+        return Report::single(failed, Some(action));
+    }
+    if installed {
+        return Report::single(
+            line(LineState::Installed).note("opencode_approval"),
+            Some(Action::TurnOff),
+        );
+    }
+    let mut missing = line(if error.is_some() {
+        LineState::Failed
+    } else {
+        LineState::NotInstalled
     });
+    missing.reason = error;
+    Report::single(missing, Some(Action::Install))
+}
+
+pub fn report(app: &AppHandle) -> Result<Option<Report>> {
+    let enabled = app.state::<AppState>().opencode_plugin()?;
+    let error = LAST_ERROR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    Ok(Some(state_of(
+        config_dir().as_deref(),
+        binary().as_deref(),
+        enabled,
+        error,
+    )))
+}
+
+/// Saves the preference and applies it.
+pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
+    app.state::<AppState>().set_opencode_plugin(enabled)?;
+    run(app);
+    Ok(())
 }
 
 /// OpenCode's global config folder, the same on every platform (opencode.ai/docs/config,
@@ -110,13 +283,13 @@ pub fn install(config_dir: &Path, binary: &Path) -> Result<Installed> {
     if !config_dir.is_dir() {
         return Ok(Installed::NoOpenCode);
     }
-    let dir = config_dir.join("plugins").join(PLUGIN_DIR);
+    let dir = plugin_dir(config_dir);
     let config = config_js(binary)?;
     let mut written = 0;
     for (name, content) in FILES
         .iter()
         .copied()
-        .chain([("config.js", config.as_str())])
+        .chain([(CONFIG_FILE, config.as_str())])
     {
         let path = dir.join(name);
         if write_if_differs(&path, content.as_bytes())
@@ -138,7 +311,7 @@ fn config_js(binary: &Path) -> Result<String> {
         .to_str()
         .with_context(|| format!("the executable's path is not UTF-8: {}", binary.display()))?;
     Ok(format!(
-        "// Written by the eclume desktop app at startup: the executable the plugin runs.\n\
+        "{CONFIG_HEADER}: the executable the plugin runs.\n\
          module.exports = {{ binary: {} }}\n",
         serde_json::to_string(path)?
     ))
@@ -267,5 +440,101 @@ mod tests {
         let manifest = FILES[0].1;
         assert!(manifest.contains(&format!("id = \"{PLUGIN_DIR}\"")));
         assert!(manifest.contains(r#"capabilities = ["microphone", "process"]"#));
+    }
+
+    fn state(config_dir: &Path, binary: &Path, enabled: bool) -> (LineState, Option<Action>) {
+        let report = state_of(Some(config_dir), Some(binary), enabled, None);
+        (report.lines[0].state, report.action)
+    }
+
+    #[test]
+    fn off_removes_the_plugin_stays_off_after_an_update_and_on_writes_it_again() {
+        let config_dir = temp_dir("toggle");
+        let old = Path::new("/opt/eclume/old");
+        let new = Path::new("/opt/eclume/new");
+        apply(&config_dir, Some(old), true).unwrap();
+        assert_eq!(
+            state(&config_dir, old, true),
+            (LineState::Installed, Some(Action::TurnOff))
+        );
+
+        apply(&config_dir, Some(old), false).unwrap();
+        assert!(!plugin(&config_dir).exists());
+        assert!(config_dir.join("plugins").is_dir());
+        // The start of a later version of the app writes nothing.
+        apply(&config_dir, Some(new), false).unwrap();
+        assert!(!plugin(&config_dir).exists());
+        assert_eq!(
+            state(&config_dir, new, false),
+            (LineState::Off, Some(Action::TurnOn))
+        );
+
+        apply(&config_dir, Some(new), true).unwrap();
+        assert!(is_installed(&config_dir, new));
+        // An update changes the binary: not what this app writes until it writes it again.
+        assert_eq!(
+            state(&config_dir, old, true),
+            (LineState::NotInstalled, Some(Action::Install))
+        );
+        fs::remove_dir_all(&config_dir).unwrap();
+    }
+
+    #[test]
+    fn off_removes_an_older_version_and_keeps_what_the_person_put_there() {
+        let config_dir = temp_dir("keep");
+        apply(&config_dir, Some(Path::new("/opt/eclume/app")), true).unwrap();
+        let dir = plugin(&config_dir);
+        fs::write(dir.join("init.js"), "// an older plugin").unwrap();
+        fs::write(dir.join("lib/notes.txt"), "mine").unwrap();
+        apply(&config_dir, None, false).unwrap();
+        assert!(!dir.join("init.js").exists());
+        assert!(!dir.join(CONFIG_FILE).exists());
+        assert!(!dir.join("icons").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("lib/notes.txt")).unwrap(),
+            "mine"
+        );
+        fs::remove_dir_all(&config_dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_the_person_made_is_not_removed() {
+        let config_dir = temp_dir("own-copy");
+        let dir = plugin(&config_dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CONFIG_FILE), "module.exports = {}").unwrap();
+        fs::write(dir.join("init.js"), FILES[1].1).unwrap();
+        apply(&config_dir, None, false).unwrap();
+        assert!(dir.join("init.js").exists() && dir.join(CONFIG_FILE).exists());
+        assert_eq!(
+            state(&config_dir, Path::new("/opt/eclume/app"), false),
+            (LineState::Off, Some(Action::TurnOn))
+        );
+        fs::remove_dir_all(&config_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_left_alone_and_said() {
+        let config_dir = temp_dir("linked");
+        let target = config_dir.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("init.js"), FILES[1].1).unwrap();
+        fs::create_dir_all(config_dir.join("plugins")).unwrap();
+        std::os::unix::fs::symlink(&target, plugin(&config_dir)).unwrap();
+        assert!(apply(&config_dir, None, false).is_err());
+        assert!(target.join("init.js").exists());
+        fs::remove_dir_all(&config_dir).unwrap();
+    }
+
+    #[test]
+    fn without_opencode_there_is_nothing_to_turn_on_or_off() {
+        let parent = temp_dir("absent");
+        let report = state_of(Some(&parent.join("opencode")), None, true, None);
+        assert_eq!(report.lines[0].state, LineState::NotFound);
+        assert_eq!(report.action, None);
+        apply(&parent.join("opencode"), None, false).unwrap();
+        assert!(!parent.join("opencode").exists());
+        fs::remove_dir_all(&parent).unwrap();
     }
 }
