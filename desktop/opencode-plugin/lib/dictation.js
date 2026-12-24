@@ -113,6 +113,12 @@ const MESSAGES = {
   bad_answer: "The eclume app gave an answer the plugin cannot read.",
   prompt_closed: "The prompt closed before the text arrived.",
   failed: "Dictation failed.",
+  unauthorized: "The eclume server refused the app's sign-in: sign in to the eclume app again.",
+  http_401: "The eclume server refused the app's sign-in: sign in to the eclume app again.",
+  insufficient_scope: "The eclume app's sign-in does not allow dictation: sign in to the eclume app again.",
+  http_403: "The eclume server does not allow this dictation: sign in to the eclume app again, or ask your administrator.",
+  config_unreadable: "The eclume app's settings could not be read: open the eclume app again and check its server.",
+  no_config_dir: "The eclume app found no settings folder: restart OpenCode from your own user session.",
 }
 
 /** The message shown for an error code; an unknown code is named as it came. */

@@ -893,3 +893,14 @@ test("dropping does not stop a first dictation: nothing of it is kept yet", asyn
   await host.settle()
   assert.deepEqual(host.inserted, ["hello"])
 })
+
+// `credential_unreadable` gets its text with the keyring work (spec 767).
+test("every refusal kept until a fix says what to do, never a bare code", () => {
+  const codes = ["not_signed_in", "no_server", "ca_changed", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "http_401", "http_403"]
+  for (const code of codes) {
+    assert.equal(dictation.retryKind(code), "after_fix", code)
+    const message = dictation.messageFor(code)
+    assert.doesNotMatch(message, new RegExp(`${code}|Dictation failed`), code)
+    assert.match(message, /sign in|choose|open|restart|install/i, code)
+  }
+})
