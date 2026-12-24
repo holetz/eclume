@@ -32,6 +32,7 @@ const shell: Catalog<typeof en> = {
       fields: 'Campos personalizados',
       account: 'Conta',
       desktopApp: 'App desktop',
+      browserExtension: 'Extensão do navegador',
       mobileApp: 'App móvel',
       mcp: 'Conexão MCP',
       tokens: 'Tokens de acesso',

@@ -77,6 +77,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'account', to: '/config/conta', group: 'settings', part: 'account', section: 'header', enabled: true },
   { id: 'desktopApp', to: '/app-desktop', group: 'settings', part: 'devices', section: 'header', enabled: true },
   { id: 'mobileApp', to: '/app-movel', group: 'settings', part: 'devices', section: 'header', enabled: true },
+  { id: 'browserExtension', to: '/extensao', group: 'settings', part: 'devices', section: 'header', enabled: true },
   { id: 'mcp', to: '/config/mcp', group: 'settings', part: 'integrations', section: 'header', enabled: true },
   { id: 'tokens', to: '/tokens', group: 'settings', part: 'integrations', section: 'header', enabled: true },
   { id: 'environment', to: '/config/ambiente', group: 'settings', part: 'environment', section: 'header', enabled: true },

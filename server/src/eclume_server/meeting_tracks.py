@@ -29,6 +29,7 @@ from eclume_server.meeting_matching import (
 from eclume_server.meeting_matching import (
     Turn as CaptionTurn,
 )
+from eclume_server.name_refusals import is_refused
 from eclume_server.pagination import iso
 from eclume_server.people import normalized
 from eclume_server.pipeline import current_revision, mark_recording_changed
@@ -57,7 +58,7 @@ MAX_UNMATCHED = 100
 # A track with no recording is deleted this long after its last change.
 UNMATCHED_RETENTION = timedelta(days=7)
 # The label diarization gives a speaker; any other one was written by a person.
-_DEFAULT_LABEL = re.compile(r"(Locutor|Speaker) \d+")
+DEFAULT_LABEL = re.compile(r"(Locutor|Speaker) \d+")
 
 Offset = Annotated[int, Field(ge=0, le=MAX_CALL_MS)]
 
@@ -352,7 +353,8 @@ async def rematch(conn: AsyncConnection, owner_id: UUID, start: datetime, end: d
     return list(matched)
 
 
-async def _title_locked(conn: AsyncConnection, recording_id: UUID, field_id: UUID) -> str | None:
+async def title_origin(conn: AsyncConnection, recording_id: UUID, field_id: UUID) -> str | None:
+    """Where the recording's title came from, or `None` when it has no value."""
     fv = t.field_values.c
     query = select(fv.origin).where(fv.recording_id == recording_id, fv.field_id == field_id)
     return (await conn.execute(query)).scalar_one_or_none()
@@ -367,7 +369,7 @@ async def _apply_title(conn: AsyncConnection, owner_id: UUID, recording: Row, tr
     end = start + timedelta(milliseconds=recording["duration_ms"])
     chosen = max(titled, key=lambda tr: min(end, tr["ended_at"]) - max(start, tr["started_at"]))
     field = (await builtin_fields(conn, owner_id)).get("title")
-    if field is None or await _title_locked(conn, recording["id"], field["id"]) in LOCKED:
+    if field is None or await title_origin(conn, recording["id"], field["id"]) in LOCKED:
         return False
     if not chosen["title_applied"]:
         await set_value(conn, recording["id"], field, chosen["title"], "auto")
@@ -389,7 +391,8 @@ async def _turns(conn: AsyncConnection, owner_id: UUID, track: Row, recorded_at:
     ]
 
 
-async def _people_named(conn: AsyncConnection, owner_id: UUID, name: str) -> list[Row]:
+async def people_named(conn: AsyncConnection, owner_id: UUID, name: str) -> list[Row]:
+    """The account's people whose name is this one, ignoring case, accents and spacing."""
     p = t.people.c
     collapsed = func.regexp_replace(func.btrim(p.name), r"\s+", " ", "g")
     query = select(p.id, p.name).where(p.owner_id == owner_id, normalized(collapsed) == normalized(name)).limit(5)
@@ -405,7 +408,7 @@ class _Heard:
     winners: dict[str, Winner]
 
 
-async def _ready_transcript(conn: AsyncConnection, recording_id: UUID) -> tuple[UUID | None, int]:
+async def ready_transcript(conn: AsyncConnection, recording_id: UUID) -> tuple[UUID | None, int]:
     """The transcript of the current revision, when its transcription succeeded, and that revision."""
     revision = await current_revision(conn, recording_id)
     jobs = t.transcription_jobs.c
@@ -443,7 +446,7 @@ async def _hear_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
     recording = (await conn.execute(query)).mappings().first()
     if recording is None or recording["duration_ms"] is None:
         return {}
-    transcript_id, revision = await _ready_transcript(conn, recording_id)
+    transcript_id, revision = await ready_transcript(conn, recording_id)
     if transcript_id is None:
         return {}
     return {
@@ -469,9 +472,12 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
     report, changed = [], False
     for row in sorted(speakers, key=lambda sp: sp["position"]):
         winner = winners.get(row["speaker_id"])
-        if winner is None or row["person_id"] is not None or not _DEFAULT_LABEL.fullmatch(row["label"]):
+        if winner is None or row["person_id"] is not None or not DEFAULT_LABEL.fullmatch(row["label"]):
             continue
-        people = await _people_named(conn, owner_id, winner.name)
+        # A name the person refused here is neither linked nor suggested again.
+        if is_refused(recording, winner.name):
+            continue
+        people = await people_named(conn, owner_id, winner.name)
         person = (
             people[0]
             if not edited and len(people) == 1 and won[winner.name] == 1 and people[0]["id"] not in linked
@@ -484,7 +490,7 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
             await conn.execute(
                 update(t.speakers)
                 .where(sp.transcript_id == transcript_id, sp.speaker_id == row["speaker_id"])
-                .values(person_id=person["id"], label=person["name"], auto_score=winner.share)
+                .values(person_id=person["id"], label=person["name"], auto_score=winner.share, meeting_name=winner.name)
             )
             changed = True
         report.append(
@@ -514,7 +520,7 @@ async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
     if recording is None or not tracks or recording["duration_ms"] is None:
         return False
     changed = await _apply_title(conn, owner_id, recording, tracks)
-    transcript_id, revision = await _ready_transcript(conn, recording_id)
+    transcript_id, revision = await ready_transcript(conn, recording_id)
     linked = False
     if transcript_id is not None:
         for track in tracks:

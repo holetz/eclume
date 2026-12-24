@@ -55,6 +55,7 @@ const APP_ROUTES = [
   /^\/tags$/,
   /^\/config\/(campos|agendas|mcp)$/,
   /^\/tokens$/,
+  /^\/extensao$/,
   /^\/app-(desktop|movel)$/,
   /^\/ajuda$/,
   /^\/downloads\/[\w.-]+$/,
@@ -245,8 +246,8 @@ describe.each(LOCALES)('help center articles (%s)', (locale) => {
     expect(new Set(articles.map((a) => a.slug)).size).toBe(articles.length)
   })
 
-  it('cover the whole center: 45 articles, three or more per topic and one or more per page key', () => {
-    expect(articles).toHaveLength(45)
+  it('cover the whole center: 46 articles, three or more per topic and one or more per page key', () => {
+    expect(articles).toHaveLength(46)
     for (const key of TOPIC_KEYS) expect(articlesByTopic(catalog, key).length, key).toBeGreaterThanOrEqual(3)
     for (const key of HELP_PAGES) expect(articlesForPage(catalog, key).length, `page key ${key}`).toBeGreaterThanOrEqual(1)
   })

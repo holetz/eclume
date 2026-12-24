@@ -208,6 +208,10 @@
             "$ref": "#/$defs/SpeakerSuggestion"
           }
         },
+        "from_meeting": {
+          "description": "Since 2.42.0. The automatic link (`auto_score`, then the part of the speaker's speech the captions cover) came from a meeting track and not from the voice.",
+          "type": "boolean"
+        },
         "talk_ms": {
           "description": "Total speaking time of the speaker, in milliseconds.",
           "type": "integer",

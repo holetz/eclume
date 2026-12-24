@@ -22,7 +22,16 @@ function isReason(code: string): code is Reason {
  * the option to discard the part after the cut and the 30 s limit; the split runs in the background and,
  * when it ends, the page moves to the first new recording (the original no longer exists).
  */
-export function SplitRecording({ recording, markers }: { recording: Recording; markers: readonly Marker[] }) {
+export function SplitRecording({
+  recording,
+  markers,
+  secondCallMs = null,
+}: {
+  recording: Recording
+  markers: readonly Marker[]
+  /** Where the meeting tracks say a second call begins: offered, never cut without the confirmation. */
+  secondCallMs?: number | null
+}) {
   const { t } = useTranslation('transcript')
   const id = useId()
   const navigate = useNavigate()
@@ -48,10 +57,10 @@ export function SplitRecording({ recording, markers }: { recording: Recording; m
   )
     return null
 
-  const openDialog = () => {
-    const offered = cutPoints(markers, clock.get())
+  const openDialog = (preferred: number | null) => {
+    const offered = cutPoints(markers, clock.get(), preferred)
     setPoints(offered)
-    setAtMs((offered.find((point) => withinLimits(point.atMs, durationMs)) ?? offered[0]).atMs)
+    setAtMs(preferred ?? (offered.find((point) => withinLimits(point.atMs, durationMs)) ?? offered[0]).atMs)
     setDiscardAfter(false)
     setSplitId(null)
     request.reset()
@@ -64,9 +73,17 @@ export function SplitRecording({ recording, markers }: { recording: Recording; m
 
   return (
     <>
-      <button type="button" className="btn btn-secondary" onClick={openDialog}>
+      <button type="button" className="btn btn-secondary" onClick={() => openDialog(null)}>
         {t('split.action')}
       </button>
+      {secondCallMs !== null && (
+        <p className="alert">
+          {t('split.secondCall', { time: hms(secondCallMs) })}{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => openDialog(secondCallMs)}>
+            {t('split.there')}
+          </button>
+        </p>
+      )}
       {open && (
         <ConfirmDialog
           title={t('split.title')}
@@ -90,8 +107,10 @@ export function SplitRecording({ recording, markers }: { recording: Recording; m
               disabled={running}
             >
               {points.map((point) => (
-                <option key={point.marker?.id ?? 'current'} value={point.atMs}>
-                  {point.marker === null
+                <option key={point.marker?.id ?? (point.meeting ? 'meeting' : 'current')} value={point.atMs}>
+                  {point.meeting
+                    ? t('split.meetingPoint', { time: hms(point.atMs) })
+                    : point.marker === null
                     ? t('split.current', { time: hms(point.atMs) })
                     : point.marker.note
                       ? t('split.markerNote', {

@@ -253,6 +253,7 @@ describe('AppShell', () => {
       'Conta',
       'App desktop',
       'App móvel',
+      'Extensão do navegador',
       'Conexão MCP',
       'Tokens de acesso',
       'Ambiente',

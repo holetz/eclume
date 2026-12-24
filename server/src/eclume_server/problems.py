@@ -53,6 +53,7 @@ CODES: dict[str, str] = {
     "track_closed": "Meeting track closed",
     "parts_missing": "Meeting track parts missing",
     "track_limit": "Meeting track limit reached",
+    "suggestion_gone": "Suggestion no longer open",
     "tag_exists": "Tag already exists",
     "skill_exists": "Skill already exists",
     "builtin_field": "Built-in field",

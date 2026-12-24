@@ -35,6 +35,7 @@ const codes = {
   track_closed: 'This meeting track is already closed.',
   parts_missing: 'The meeting track is missing parts.',
   track_limit: 'The meeting track limit was reached.',
+  suggestion_gone: 'That suggestion is no longer open. What is shown now is what is stored.',
   tag_exists: 'A tag with this name already exists.',
   skill_exists: 'A skill with this name already exists.',
   builtin_field: 'A built-in field cannot be changed this way.',
