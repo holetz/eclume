@@ -344,11 +344,14 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   `pat` in the config directory with permission 0600, and the window warns; the next save the
   keyring accepts deletes the file. So a credential in the file is the one in use, and it is read
   before the keyring. The secret never goes back to the window.
-- **On Linux, a session per access** (`secret_service.rs`). A Secret Service session belongs to the
-  daemon that opened it, and `keyring` keeps one for the whole process: after the daemon restarts,
-  every read answers `NoSession` until the app restarts. Nothing is kept between two accesses, and
-  one that fails is tried once more on a new session. The entry has the attributes, label and
-  content type `keyring` wrote, so a credential stored before is found.
+- **On Linux, one connection, replaced when it fails** (`secret_service.rs`). KeePassXC ties the
+  person's approval of an entry to the D-Bus connection and lists the entry as locked to any other,
+  so the connection lives as long as the process. A Secret Service session belongs to the daemon
+  that opened it, and after a restart the old one answers `NoSession`: an access that fails is tried
+  once more on a new connection, which is then the kept one. When the entry is locked, a person is
+  asked on a new connection too. No lock is held during an access, so a person at a prompt stops
+  neither the loops nor the window. The entry has the attributes, label and content type `keyring`
+  wrote, so a credential stored before is found.
 - **A credential that cannot be read is not a missing one.** `PatStore::load` returns a
   `KeyringError` (`NoService`, `Locked`, `LockedUnlisted` or `Failed`), never `None`, and the
   credential is not written, deleted or signed out because of it. `LockedUnlisted` is no match while
@@ -361,19 +364,24 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   the next credential is stored there. The app notes it before it asks for the deletion, and keeps
   the note after a deletion that worked, because a service may say there is nothing to delete and
   list the entry later (KeePassXC with its database closed). The same holds for an entry replaced by
-  a credential in `pat`. The loops delete it, without a prompt, when the keyring lets them
-  (`refresh`). So a person can always sign out, unless the keyring refuses and the config directory
+  a credential in `pat`. The loops try to delete it (`refresh`), less and less often, and leave it
+  when the keyring wants the deletion confirmed, as KeePassXC does: it then stays there, unused,
+  until the next sign-in replaces it or the person deletes it. So a person can always sign out, unless the keyring refuses and the config directory
   cannot be written; then the window says that the account is still signed in.
 - **The note** is the `pat-keyring` file in the config directory: one word, no secret. `stored`: the
   credential is there. `left-over`: what is there was signed out or replaced. With no file, as after
   an update, the entry is used, with two exceptions, which are then `left-over`: there is a
   credential in `pat`, or there is a pinned CA and no `account`, which is what a sign-out of an
   earlier version leaves. A sign-out of an earlier version with a public CA looks the same as a
-  pasted PAT, and is taken for one. Only the running app writes the note; `--dictate-stdin` obeys it.
-- **Only a person opens the password prompt.** `load`, which the loops use, never unlocks;
+  pasted PAT, and is taken for one. A note that cannot be read counts as `left-over`, and never
+  blocks a sign-in: when it cannot be replaced, the credential goes to `pat`. Only the running app
+  writes the note; `--dictate-stdin` obeys it. An earlier version does not: after going back to
+  0.12.0 or older and signing in there, the update asks for one more sign-in.
+- **The app asks for an unlock only for a person.** `load`, which the loops use, never unlocks;
   `Unlock::Ask` may, when there is a sign of a credential, and is used on open, by "Testar conexão"
   and by a dictation from OpenCode. Signing in and out may open it too; the sign-out the app does by
-  itself, when the pinned CA has extra certificates, does not.
+  itself, when the pinned CA has extra certificates, does not. What a keyring does on a mere search is
+  its own: KeePassXC may be set to open its unlock window whenever an app looks for an entry.
 - **Each keyring access runs on its own thread.** The Secret Service client does `block_on`
   internally and panics on a thread that already runs a Tokio runtime (a Tauri `async` command,
   the updater). On its own thread `block_on` works, and a leftover panic becomes a `KeyringError`.
