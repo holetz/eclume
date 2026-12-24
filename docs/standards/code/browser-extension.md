@@ -23,7 +23,7 @@ else. It records no audio. How to install and use it is in
 
 | Folder | What it does | What it must not know |
 |---|---|---|
-| `src/core/` | turns out of caption snapshots, packing within the contract's limits, storage, sending | any site, and the browser API (lint fails on both) |
+| `src/core/` | turns out of caption snapshots, packing within the contract's limits, storage, sending | any site, and the browser API (lint and a test fail on them) |
 | `src/sites/` | one adapter per site: page to snapshot; `registry.ts` is the only list of sites | the server, the storage |
 | `src/background/` | the worker: every decision, all storage, every request | how a page looks |
 | `src/content/` | the page script and the sign on the page: reports what the adapter sees | the server address and the token |
@@ -35,21 +35,38 @@ at once.
 
 ## A person's choice wins
 
-`src/core/calls.ts` holds the rules, and `extension/test/background/person.test.ts` has a test for each choice before a
-call, in it, with the tab closed, with the worker restarted and while sending.
+`src/core/calls.ts` holds the rules. The suites `person.test.ts`, `matrix.test.ts` and `crossing.test.ts` of
+`extension/test/background/` have a test for each choice before a call, in it, with the tab closed, with the worker
+restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call.
 
 - Site off, call off, permission withdrawn or disconnected: reading stops at once. What was read before stays
   and is sent when the call ends, unless the person deletes it. A track ends at the moment it was turned off.
 - What was said while it was off is never read, even if it is still on the page when it is turned on again.
 - Off for a call lasts for that call, through a new worker, a new page script and the site turned off and on.
+  A page silent for 5 minutes, as in a sleep, has what was read sent, but its row in `calls` stays, with the
+  choices, until the page leaves the call or the tab closes. **Only the end of a call deletes its row.**
+- A choice ends with its call. The page script tells one call from the next by the moment it saw it begin, and an
+  adapter that sees the join screen (`outside`) ends the call at once.
+- A choice made on the page that could not be stored is sent again before anything else, and nothing is read
+  meanwhile.
 - Captions are turned on only if the person allowed it for the site, at most once per call, and never after
   they were seen on. The person who turned them off is not contradicted.
 - A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
   the connection has both. A new token of the same account sends it; another account or server never does.
-- Deleting removes the track here and, if a request may have reached the connected server, there too. What had
-  reached a server that is no longer the connected one leaves it by itself, 7 days later.
+- Deleting removes the turns here at once and, if a request may have reached the server, the track there too. The
+  deletion stays listed until the server itself confirms it: 204, or a 404 with the API's `code`. No answer to
+  another request ends it. For a server or account no longer connected it waits for the connection, and the person
+  can stop waiting.
+- "Delete what was read" deletes everything the call became, also when the call ended a moment before the press.
+  When nothing of it is here any more, the popup says so.
 
 ## Loses nothing
+
+An answer counts only when it is the API's: a success names the track, and a refusal has a `code`. The page of an
+access portal or of a proxy is a reason to wait. The one exception is a 413, which a proxy gives for a real limit.
+
+While the worker cannot store what the page reads, the page script keeps it all in memory and says so. The end of a
+call waits the same way, and the next call starts only after it.
 
 Turns are stored as they are read and **sent only after the call ends**: until then a person can delete them
 and nothing has left the browser. Everything is in the extension's IndexedDB, and the worker may be stopped
@@ -64,11 +81,11 @@ A call whose tab, browser or computer went away ends at the last moment it was r
 
 | Answer | What happens |
 |---|---|
-| none, a redirect, 408, 429, 5xx, or a 200 that is not the API's | tried again after 30 s, doubling up to 30 min, or after `Retry-After` |
+| none, a redirect, 408, 429, 5xx, or anything that is not the API's | tried again after 30 s, doubling up to 30 min, or after `Retry-After` |
 | 401, 403 | the connection is marked as refused; the tracks wait for a new one |
 | 404, 409 `parts_missing` | sent again from the start |
 | 409 `track_limit` | shown, tried again after 6 hours |
-| 409 `track_closed` | stopped and shown; trying again sends it as a new track |
+| 409 `track_closed` | stopped and shown; trying again sends it as a new track and deletes the old one |
 | 413 | the same turns in parts of half the size; stopped and shown when one turn alone does not fit |
 | 422 and the rest | stopped and shown |
 
@@ -76,8 +93,8 @@ A track that is not sent is listed in the popup and in the settings with its rea
 deleted. It is never dropped. A call with a title and no captions is sent with `parts: 0`, and the popup says no
 captions were read; with no title either, nothing is sent and the popup says so.
 
-The limit of this promise: a caption that was on the page for less than 200 ms when the tab closed, with the
-worker stopped at that moment, may be lost.
+The limits of this promise: the last caption may be lost when the tab closes a moment after it appears and the
+browser had stopped the worker, and what is only in the memory of the page goes with the tab.
 
 ## A new site
 
@@ -89,7 +106,7 @@ worker stopped at that moment, may be lost.
    (`extension/test/pages/page.ts`) with invented people, and add it to `extension/test/pages/index.ts`.
 
 `extension/test/sites/sites.test.ts` then runs the behaviour suite (`extension/test/sites/behaviour.ts`) over the site, with
-the real page script, worker and sender: growing and corrected captions, people alternating, a list drawn again,
+the real page script, worker and sender, and `playwright.config.ts` runs the whole browser suite once per site: growing and corrected captions, people alternating, a list drawn again,
 a title that changes, two calls without a reload, captions or names absent. What only that page has goes in a
 test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state and returns `null` for a title it is not
 sure of. Real meeting content never enters the repository, not even as a fixture.
@@ -106,7 +123,7 @@ The markers of Teams came from public projects that read the same page, not from
 | `optional_host_permissions` `https://*/*`, `http://localhost/*`, `http://127.0.0.1/*` | the ceiling of what may be asked: the address of a self-hosted server is unknown to the package |
 
 **No host is granted on install.** The settings page asks for one exact set of origins at a person's click: the
-server on connecting, the site on turning it on. The permission of a server no longer used is given back.
+server on connecting, the site on turning it on. The permission of a server no longer used is given back, and so is the one of an attempt to connect that failed.
 There is no `storage` permission, because `chrome.storage` is open to page scripts of the extension by default and
 IndexedDB is not reachable by them. `extension/test/package.test.ts` compares the manifest with this list: a new permission
 goes in with its reason here.

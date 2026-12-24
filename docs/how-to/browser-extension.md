@@ -69,7 +69,11 @@ computers**.
   something needs you, such as captions that are off.
 - **Turn off for this call** is in the sign and in the popup. What was read before is kept and sent at the end;
   **Delete what was read** in the popup removes it.
+- A person whose captions show no name is said by the sign, and what that person says is not kept.
+- If you close the tab a moment after someone speaks, the last caption may be missing. Leave the call first.
 - The call is sent when it ends. If the server is away it stays under **Calls not sent yet** and goes by itself later.
+- A call you delete stays as **Being deleted** until the server confirms it. If that server is gone for good, press
+  **Stop trying to delete**.
 
 ## Prove it in a real call
 
