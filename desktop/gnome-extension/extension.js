@@ -109,7 +109,9 @@ export default class EclumeDictation extends Extension {
     if (!events) return new GLib.Variant("(b)", [false]);
     try {
       if (!this._virtualKeyboard) {
-        const seat = Clutter.get_default_backend().get_default_seat();
+        // GNOME 51 removed `Clutter.get_default_backend`; 46 has no way to the backend but that one.
+        const backend = Clutter.get_default_backend?.() ?? global.stage.get_context().get_backend();
+        const seat = backend.get_default_seat();
         this._virtualKeyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
       }
       let time = GLib.get_monotonic_time();

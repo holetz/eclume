@@ -15,7 +15,7 @@
 # several monitors, scaling and the lock screen.
 set -euo pipefail
 
-declare -A FEDORA=([46]=40 [47]=41 [48]=42 [49]=43 [50]=44)
+declare -A FEDORA=([46]=40 [47]=41 [48]=42 [49]=43 [50]=44 [51]=45)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${ECLUME_GNOME_PREFIX:-eclume-gnome-shell}"
@@ -62,7 +62,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if [ $# -eq 0 ]; then set -- 46 47 48 49 50; fi
+if [ $# -eq 0 ]; then set -- 46 47 48 49 50 51; fi
 for version in "$@"; do
   fedora="${FEDORA[$version]:-}"
   if [ -z "$fedora" ]; then
