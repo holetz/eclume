@@ -29,6 +29,8 @@ v1) has its own line and each entry cites it.
   can be turned off per site and per call (spec 806).
 - The browser extension also reads Google Meet calls: the title or meeting code, the limits and who speaks, turned
   on separately in the settings, as Teams is. Not yet proven on a live call (spec 807).
+- The browser extension has its own version number that goes up with each change, and a copy installed by the
+  desktop app updates itself when no call is being read (spec 818).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.

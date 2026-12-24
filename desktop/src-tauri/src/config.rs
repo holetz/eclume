@@ -177,6 +177,10 @@ pub struct Config {
     /// each open and save. Enabled by default, also for config from an earlier version.
     #[serde(default = "default_true")]
     pub autostart: bool,
+    /// Install the browser extension in the browsers that take it from the app. Enabled by default,
+    /// also for config from an earlier version.
+    #[serde(default = "default_true")]
+    pub browser_extension: bool,
     /// Number of recent recordings in the panel at the top of the window (0 to 10, `0` hides it).
     /// Five by default, also for config from an earlier version.
     #[serde(default = "default_recent_count")]
@@ -324,6 +328,7 @@ impl Default for Config {
             theme: default_theme(),
             notify_summary: true,
             autostart: true,
+            browser_extension: true,
             recent_count: DEFAULT_RECENT_COUNT,
             tray_recent_count: DEFAULT_TRAY_RECENT_COUNT,
             mirror: MirrorConfig::default(),
@@ -587,6 +592,7 @@ mod tests {
     fn autostart_defaults_to_enabled_and_remembers_disabling() {
         let old: Config = serde_json::from_str("{}").unwrap();
         assert!(old.autostart);
+        assert!(old.browser_extension);
         let disabled = Config {
             autostart: false,
             ..Config::default()
