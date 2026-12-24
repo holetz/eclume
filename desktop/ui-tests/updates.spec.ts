@@ -107,3 +107,14 @@ for (const viewport of [{ width: 520, height: 600 }, { width: 380, height: 420 }
     expect(overflow).toBeLessThanOrEqual(0)
   })
 }
+
+test('an outcome published before the answer is not overwritten', async ({ open }) => {
+  const page = await open()
+  await page.locator('#open-settings').click()
+  await page.evaluate(() => {
+    const state = (window as unknown as { __mock: { state: { overtaken: boolean } } }).__mock.state
+    state.overtaken = true
+  })
+  await page.locator('#update-check').click()
+  await expect(box(page)).toContainText('O eclume está atualizado')
+})

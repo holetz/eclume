@@ -597,6 +597,11 @@
     open_log_dir: () => null,
     update_status: (e) => e.update,
     check_update(e) {
+      // `overtaken`: the outcome is published before the command answers "checking".
+      if (e.overtaken) {
+        mock.emit("update-changed", e.updateAnswer);
+        return { state: "checking" };
+      }
       e.update = e.updateAnswer;
       return e.update;
     },

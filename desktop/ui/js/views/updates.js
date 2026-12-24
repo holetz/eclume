@@ -50,6 +50,8 @@ export function wire(section, app) {
   const box = $("#update-result", section);
   let update = { state: "idle" };
   let installed = null;
+  /** Events received, to tell an answer that an event has already overtaken. */
+  let published = 0;
 
   function draw() {
     if (installed != null) $("#update-version", section).textContent = t("help.version", { version: installed });
@@ -69,8 +71,11 @@ export function wire(section, app) {
   }
 
   async function request(command) {
+    const before = published;
     try {
-      show(await app.invoke(command));
+      const answer = await app.invoke(command);
+      // A quick failure can be published before the command's own answer arrives.
+      if (published === before) show(answer);
     } catch (failure) {
       show({ state: "failed", reason: "app", detail: String(failure) });
     }
@@ -78,7 +83,10 @@ export function wire(section, app) {
 
   check.addEventListener("click", () => request("check_update"));
   install.addEventListener("click", () => request("install_update"));
-  app.listen("update-changed", ({ payload }) => show(payload));
+  app.listen("update-changed", ({ payload }) => {
+    published += 1;
+    show(payload);
+  });
   app.onLocaleChange(draw);
   version().then((number) => {
     installed = number;
