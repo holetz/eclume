@@ -46,6 +46,10 @@ v1) has its own line and each entry cites it.
 - On the recording page, a click is no longer lost when a notice or content that arrives late moves or
   covers the button before the mouse is released: "Copiar com título" always answers, with the copy done
   or with the notice that it failed (spec 782).
+- The nightly restore rehearsal can reach its end, which it never had: it waits for the final Postgres
+  server, no longer takes production's password for its own database, checks the root in use after the CA
+  switch and serves its smoke behind production's headers and body ceilings. It now also proves that the
+  data came back, comparing the rows of every table with the dump (spec 797).
 
 ### Removed
 

@@ -11,7 +11,8 @@
 #
 # The code is the `main` tarball (gh api, the releases' authenticated `gh`); ECLUME_STAGING_SRC
 # points at another tree. Rehearsal checks: sha256 of secrets/ and the PKI against
-# estado/secrets.sha256, fingerprint of the restored root against downloads/eclume-root.crt,
+# estado/secrets.sha256, fingerprint of the restored root against downloads/eclume-root.crt, the rows of
+# every restored table against the ones the dump holds,
 # content_hash of a batch of restored audio files and `restic check --read-data-subset` of a
 # rotating 1/7 of the off-host repository. Refuses with the disk at 90% or more. Nothing touches
 # the `eclume` project. The state file (estado/ensaio.json) and the `conta` file keep their pt-BR
@@ -44,8 +45,8 @@ RCLONE_IMAGE="${RCLONE_IMAGE:-rclone/rclone:1.75.1@sha256:45401ad7410db1d67ffdb5
 
 case "${1:-}" in
   rehearse|up|down) action="$1" ;;
-  --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
-  *) sed -n '2,26p' "$0" >&2; exit 2 ;;
+  --help|-h) sed -n '2,27p' "$0"; exit 0 ;;
+  *) sed -n '2,27p' "$0" >&2; exit 2 ;;
 esac
 
 full=1
@@ -199,11 +200,42 @@ if (( ${#build[@]} > 0 )); then
   log "build (:staging): ${build[*]}"
   BUILDKIT_PROGRESS=plain compose build "${build[@]}"
 fi
-step="restored database and bucket"
-compose up -d --wait --wait-timeout 120 postgres redis minio
-# The roles come before the dump; "already exists" (the eclume superuser) is expected.
-compose exec -T postgres psql -U eclume -q -d postgres < "$R/pg/roles.sql" >/dev/null 2>&1 || true
+# rows_in_dump: `<table>|<rows>` of each table the dump on stdin holds, from its COPY blocks (one line per row).
+rows_in_dump() {
+  compose exec -T postgres pg_restore --data-only -f - | LC_ALL=C awk '
+    copying && $0 == "\\." { print table "|" rows; copying = 0; next }
+    copying { rows++; next }
+    /^COPY .* FROM stdin;$/ { table = $0; sub(/^COPY /, "", table); sub(/ \(.*$/, "", table); rows = 0; copying = 1 }
+  ' | LC_ALL=C sort
+}
+# rows_restored: the same lines for the tables on stdin, counted in the restored database.
+rows_restored() {
+  while IFS='|' read -r table _; do
+    printf "select '%s|' || count(*) from %s;\n" "$table" "$table"
+  done | compose exec -T postgres psql -U eclume -d eclume -v ON_ERROR_STOP=1 -qAt | LC_ALL=C sort
+}
+step="Postgres, Redis or MinIO not ready in 120 s"
+compose up -d --wait --wait-timeout 120 postgres redis minio ||
+  { compose logs --no-color --tail 20 postgres >&2 || true; exit 1; }
+# The roles come before the dump, without staging's own superuser: the snapshot's `ALTER ROLE eclume`
+# carries production's password, and `migrate` would be refused.
+step="restored roles"
+sed -E '/^(CREATE ROLE eclume;|ALTER ROLE eclume WITH )/d' "$R/pg/roles.sql" |
+  compose exec -T postgres psql -U eclume -q -v ON_ERROR_STOP=1 -d postgres >/dev/null
+step="restored database"
 compose exec -T postgres pg_restore -U eclume -d eclume --exit-on-error < "$R/pg/eclume.dump"
+# Proof that the data came back, before `migrate` changes it. `users` is never empty in production: an
+# empty dump would match an empty database.
+step="rows of the restored database"
+expected="$(rows_in_dump < "$R/pg/eclume.dump")"
+grep -Eq '^public\.users\|[1-9]' <<< "$expected" || { step="the restored dump has no users"; exit 1; }
+restored="$(rows_restored <<< "$expected")"
+if [[ "$restored" != "$expected" ]]; then
+  step="rows of the restored database differ from the dump: $(LC_ALL=C comm -23 <(echo "$expected") <(echo "$restored") | cut -d'|' -f1 | paste -sd' ')"
+  exit 1
+fi
+rows="$(awk -F'|' '{n += $2} END {print NR " tables and " n " rows"}' <<< "$expected")"
+log "restored database: $rows, as in the dump"
 # The batch of checked audio files: drawn from the restored database. In the partial rehearsal only they come back from the snapshot.
 step="audio batch from the restored database"
 batch="$(compose exec -T postgres psql -U eclume -d eclume -qAt -c \
@@ -216,7 +248,7 @@ if [[ "$full" -eq 0 ]]; then
   done <<< "$batch"
   (( ${#include[@]} == 0 )) || restore "${include[@]}"
 fi
-step="restored database and bucket"
+step="restored bucket"
 mkdir -p "$R/minio"
 compose run --rm -e GOMAXPROCS=1 -v "$R/minio:/mirror:ro" --entrypoint sh minio-init -c \
   'mc alias set local http://minio:9000 eclume eclume-staging-secret >/dev/null && mc mb --ignore-existing local/eclume >/dev/null && mc mirror --quiet /mirror local/eclume >/dev/null'
@@ -248,9 +280,14 @@ step="sha256 of the restored secrets/ and PKI"
 log "checks"
 [[ -s "$STATE/secrets.sha256" ]] || exit 1
 (cd "$R" && sha256sum --quiet -c "$STATE/secrets.sha256")
-step="fingerprint of the restored Caddy root"
+# The active root, as in deploy.sh: Caddy's `local` one or, after the switch, the own root of secrets/ca.
+step="fingerprint of the restored root"
+root="$R/caddy/data/caddy/pki/authorities/local/root.crt"
+[[ "$(sed -n 's/^ECLUME_TLS_CA=//p' "$R/secrets/env.prod" | tail -n 1)" != eclume ]] || root="$R/secrets/ca/raiz.crt"
 fingerprint() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
-[[ "$(fingerprint "$R/caddy/data/caddy/pki/authorities/local/root.crt")" == "$(fingerprint "$DATA_DIR/downloads/eclume-root.crt")" ]]
+restored_root="$(fingerprint "$root")"
+published_root="$(fingerprint "$DATA_DIR/downloads/eclume-root.crt")"
+[[ -n "$restored_root" && "$restored_root" == "$published_root" ]]
 step="content_hash of the restored audio files"
 n=0
 while IFS='|' read -r key hash; do
@@ -272,8 +309,8 @@ grep -q -- "--read-only" "$SRC/deploy/smoke_prod.py" || read_only=--somente-leit
 [[ "$full" -eq 1 ]] || smoke+=("$read_only")
 ECLUME_SMOKE_PASSWORD="$password" python3 "$SRC/deploy/smoke_prod.py" "${smoke[@]}"
 if [[ "$full" -eq 1 ]]; then
-  summary="off-host repository snapshot restored; migrate and smoke ok; $n audio files and the slice $slice checked"
+  summary="off-host repository snapshot restored ($rows); migrate and smoke ok; $n audio files and the slice $slice checked"
 else
-  summary="partial rehearsal (database, secrets, Caddy and a sample of audio files); migrate and read-only smoke ok; $n audio files and the slice $slice checked"
+  summary="partial rehearsal (database, secrets, Caddy and a sample of audio files; $rows); migrate and read-only smoke ok; $n audio files and the slice $slice checked"
 fi
 log "ok: $summary"

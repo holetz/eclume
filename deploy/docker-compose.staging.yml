@@ -116,7 +116,9 @@ services:
     volumes:
       - pg:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U eclume -d eclume"]
+      # Over TCP: on an empty volume the image initializes with a temporary server that listens only on the
+      # socket and is then stopped; by the socket, `up --wait` would accept it.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U eclume -d eclume"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -176,13 +178,31 @@ configs:
       }
       https://127.0.0.1:8443 {
         tls internal
+        # Production's headers and body ceilings: smoke_prod.py, which the rehearsal runs, demands them.
+        header {
+          ?X-Content-Type-Options nosniff
+          ?Referrer-Policy no-referrer
+          ?Content-Security-Policy "frame-ancestors 'none'"
+        }
+        handle /api/v1/dictation/transcriptions {
+          request_body {
+            max_size 11MiB
+          }
+          reverse_proxy server:8000
+        }
         handle /api/* {
+          request_body {
+            max_size 9MiB
+          }
           reverse_proxy server:8000
         }
         handle /media/* {
           reverse_proxy server:8000
         }
         handle /mcp {
+          request_body {
+            max_size 9MiB
+          }
           reverse_proxy server:8000
         }
         handle_path /downloads/* {
