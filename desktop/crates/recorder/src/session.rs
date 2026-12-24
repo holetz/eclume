@@ -220,11 +220,12 @@ impl Progress {
             .map_or_else(|_| Vec::new(), |losses| losses.clone())
     }
 
-    /// Records a loss of `lost_ms` that ends at the current position.
-    fn lose(&self, lost_ms: i64) {
+    /// Records a loss of `lost_ms` whose silence begins `back_ms` before the current position:
+    /// more than `lost_ms` when audio read in the same turn comes after it.
+    fn lose(&self, lost_ms: i64, back_ms: i64) {
         if let Ok(mut losses) = self.losses.lock() {
             losses.push(AudioLoss {
-                at_ms: self.position_ms().saturating_sub(lost_ms).max(0),
+                at_ms: self.position_ms().saturating_sub(back_ms).max(0),
                 lost_ms,
             });
         }
@@ -619,14 +620,17 @@ fn record_until_done<W: Write>(
             READ_TIMEOUT
         };
         let turn = Instant::now();
-        // The longest loss among the tracks.
-        let mut lost_ms = 0;
+        // The longest loss among the tracks and how far back its silence begins.
+        let mut loss = (0, 0);
         for (lane, source) in sources.iter_mut().enumerate() {
-            let mut lane_lost_ms = 0;
+            let (mut lane_lost_ms, mut lane_back_ms) = (0, 0);
             while live[lane] {
+                let mut read_ms = 0;
                 match source.read(timeout) {
                     Some(samples) if !samples.is_empty() => {
-                        mixer.push(lane, &samples, source.sample_rate())?;
+                        let rate = source.sample_rate();
+                        read_ms = samples.len() as i64 * 1_000 / i64::from(rate.max(1));
+                        mixer.push(lane, &samples, rate)?;
                     }
                     Some(_) => {}
                     None => {
@@ -635,13 +639,17 @@ fn record_until_done<W: Write>(
                         mixer.end(lane)?;
                     }
                 }
-                lane_lost_ms += new_loss_ms(source.as_ref(), &mut drops_seen[lane]);
+                // A read that finds a loss ends in its silence; what the track reads after its
+                // first one comes after it.
+                let new_ms = new_loss_ms(source.as_ref(), &mut drops_seen[lane]);
+                lane_back_ms += if lane_lost_ms > 0 { read_ms } else { new_ms };
+                lane_lost_ms += new_ms;
                 // Everything queued goes in before the mix, which would pad a lane left behind.
                 if !source.has_queued() {
                     break;
                 }
             }
-            lost_ms = lost_ms.max(lane_lost_ms);
+            loss = loss.max((lane_lost_ms, lane_back_ms));
         }
         progress.track_sources(&sources);
         let read = turn.elapsed();
@@ -664,8 +672,9 @@ fn record_until_done<W: Write>(
         }
         let event = detector.as_mut().and_then(|d| d.push(&ready));
         progress.record(&ready, detector.as_ref());
+        let (lost_ms, back_ms) = loss;
         if lost_ms > 0 {
-            progress.lose(lost_ms);
+            progress.lose(lost_ms, back_ms);
         }
         if let Some(event) = event {
             progress.finish(match event {
