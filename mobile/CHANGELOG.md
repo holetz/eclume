@@ -17,6 +17,8 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
   and the markers stay where you put them (spec 821).
 - Changing the microphone while the phone is stalled no longer loses the audio recorded up to the
   change (spec 843).
+- A microphone that comes back while the phone is stalled keeps the recording's length: the time it was
+  away becomes silence, where before it could be skipped (spec 847).
 
 ## [0.1.1] - 2026-10-01
 
