@@ -166,6 +166,8 @@ export async function report(tx: Tx, id: string, page: Page, gate: Gate, sent: R
 /** The page left the call at `at`, with what it read last and a choice it had not handed over. */
 export async function endCall(tx: Tx, id: string, page: Page, gate: Gate, sent: Report, at: number, choice: Choice | null, now: number): Promise<void> {
   const open = await callOf(tx, page)
+  // Also an end already stored whose answer was lost, or a call the person deleted: it is never made again,
+  // or deleted words could come back. If the row was lost, so are the last words.
   if (open?.id !== id) return
   // Left while it said nothing: what was read is already in its track, and there was nothing after it.
   if (open.asleep && sent.turns.length === 0) return tx.delete('calls', id)

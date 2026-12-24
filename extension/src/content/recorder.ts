@@ -60,7 +60,10 @@ export class Recorder {
   private pending = new Map<number, Turn>()
   /** The person's choice for the call on the page, until the worker has it. Only leaving the call drops it. */
   private choice: Choice | null = null
-  /** The last choice known for the call on the page, made here or anywhere, in case the worker loses it. */
+  /**
+   * The last choice known for the call on the page, made here or anywhere, in case the worker loses it. Null
+   * while the call was read without a break: "on" also says that something on the page was not read.
+   */
   private known: Choice | null = null
   /** Grows each time a call is left: an answer about an earlier one never touches the next. */
   private visit = 0
@@ -205,7 +208,7 @@ export class Recorder {
       if (start.choice) tracker.skip(this.o.adapter.captions(this.o.doc).entries, now)
       const chosen = this.choice !== null
       this.call = { id: reply.call, epoch: reply.epoch, on: reply.state === 'on' && !chosen, reason: chosen ? 'call' : reply.reason, tracker }
-      if (!chosen) this.learn(reply.reason)
+      if (!chosen) this.learn(reply.reason, reply.gap)
       this.readingSince = { names: now, captions: now }
       this.captionsSeen = false
       this.reported = this.summary()
@@ -221,9 +224,10 @@ export class Recorder {
     if (this.call) this.tick()
   }
 
-  private learn(reason: OffReason | null): void {
+  /** `broken`: reading started again after a time in which it was off, or what was read was deleted. */
+  private learn(reason: OffReason | null, broken: boolean): void {
     const off = reason === 'call'
-    if (off !== (this.known?.off ?? false)) this.known = off ? { off, at: this.o.now() } : null
+    if (this.known ? this.known.off !== off : off || broken) this.known = { off, at: this.o.now() }
   }
 
   private beginning(): Start {
@@ -263,8 +267,9 @@ export class Recorder {
       if (this.call !== call) return
       if (reply.state === 'gone' || reply.state === 'none') {
         // The worker no longer has it: the call on the page goes on as a new one, with what is pending and
-        // with what the person chose for it.
-        if (this.known?.off) this.choice ??= this.known
+        // with what the person chose for it. "On" goes too: only with it does the start leave out what is on
+        // the page from the time it was off.
+        this.choice ??= this.known
         this.call = null
         this.joined = false
         if (this.inside && !this.starting) void this.start()
@@ -282,7 +287,7 @@ export class Recorder {
       const paused = !call.on
       call.on = reply.state === 'on'
       call.reason = reply.reason
-      this.learn(reply.reason)
+      this.learn(reply.reason, call.on && !wasOn)
       call.epoch = reply.epoch
       if (call.on && !wasOn) {
         this.title = null

@@ -337,6 +337,90 @@ describe('the worker lost the call', () => {
     expect(await stored()).not.toContain(secret)
   })
 
+  /** Not one word of `gap` reaches the worker, the disk or the server; everything else does, once. */
+  async function goesOn(before: string[], messages: unknown[]) {
+    await h.wait(3_000)
+    expect(tab.badge?.state).toBe('on')
+    await say('Said after.')
+    await h.wait(12_000)
+    tab.page.redraw()
+    await h.wait(2_000)
+    expect(await call()).toMatchObject({ off: false, capturing: true })
+    expect(await stored()).not.toContain(secret)
+    expect(JSON.stringify(messages)).not.toContain(secret)
+    await h.leave(tab)
+    expect(h.sent()).toEqual([...before, 'Sam Sample: Said after.'])
+    expect(JSON.stringify(h.server.hits)).not.toContain(secret)
+  }
+  const listen = () => {
+    const messages: unknown[] = []
+    const page = h.service.page.bind(h.service)
+    h.service.page = (message, sender) => {
+      messages.push(message)
+      return page(message, sender)
+    }
+    return messages
+  }
+
+  test.each([[true, 'another caption'], [true, 'the same caption'], [false, 'another caption'], [false, 'the same caption']])('turned off and on, neither stored, with something read and not stored: %s, and the words in between in %s', async (pending, where) => {
+    tab.page.join('Weekly', { captions: true })
+    await h.wait(5_000)
+    const messages = listen()
+    if (pending) h.workerFails = true
+    const caption = tab.page.say('Alex Example', 'Said before.')
+    await h.wait(2_000)
+    h.workerFails = true
+    await press(true)
+    if (where === 'the same caption') caption.becomes(`Said before. ${secret}`)
+    else await say(secret)
+    await h.wait(1_000)
+    await press(false)
+    await lose()
+    h.workerFails = false
+    // What the worker had already stored went with the row: nothing deletes it but the browser.
+    await goesOn(pending ? ['Alex Example: Said before.'] : [], messages)
+  })
+
+  /** Read again long before the call is lost, with a caption still not stored at that moment. */
+  test.each<[string, () => Promise<unknown>, () => Promise<unknown>]>([
+    ['turned off and on on the page', () => press(true), () => press(false)],
+    ['turned off and on in the popup', () => act('off'), () => act('on')],
+    ['the site turned off and on', () => h.ui({ type: 'ui/site', site: h.site.id, enabled: false }), () => h.ui({ type: 'ui/site', site: h.site.id, enabled: true })],
+  ])('%s, both stored: what was said in between stays out of the call that takes its place', async (_, off, on) => {
+    await inCall()
+    const messages = listen()
+    await off()
+    await say(secret)
+    await on()
+    await h.wait(2_000)
+    h.workerFails = true
+    const first = tab.page.say('Alex Example', 'Not stored yet.')
+    await h.wait(1_000)
+    tab.page.say('Sam Sample', 'Nor this.')
+    await h.wait(1_000)
+    // The site drops a caption from the page, so what is left does not say by itself where reading began.
+    first.remove()
+    await lose()
+    h.workerFails = false
+    await goesOn(['Alex Example: Not stored yet.', 'Sam Sample: Nor this.'], messages)
+  })
+
+  test('what was read was deleted before: it does not come back in the call that takes its place', async () => {
+    await inCall(secret)
+    await act('erase')
+    await h.wait(2_000)
+    const messages = listen()
+    h.workerFails = true
+    const first = tab.page.say('Alex Example', 'Not stored yet.')
+    await h.wait(1_000)
+    tab.page.say('Sam Sample', 'Nor this.')
+    await h.wait(1_000)
+    first.remove()
+    await lose()
+    h.workerFails = false
+    await goesOn(['Alex Example: Not stored yet.', 'Sam Sample: Nor this.'], messages)
+  })
+
   test('turned off in the popup, the page script replaced, and then lost: off', async () => {
     await inCall()
     await act('off')
