@@ -233,7 +233,13 @@ loaded from another folder keeps the connection and the calls not sent. A copy t
 id (below). The version is the one of `extension/package.json`, a line of its own. It has no runtime dependency.
 
 **The web page offers it** at `/extensao`, from `web/public/packages/eclume-extension.zip`, a committed
-copy: the web image holds only `web/` and the contract, and nothing is published to a store. The desktop app
+copy: the web image holds only `web/` and the contract, and nothing is published to a store.
+
+**The page asks before it tells anyone to install**, because it cannot see an installed extension (no message
+channel from a page, and adding one changes the package) and a copy loaded beside the app's reads the same call
+twice. The desktop app opens it as `/extensao?origem=app`, and then connecting comes first and loading by hand after.
+The hint says who opened the page, not what this browser has, so the question stays. Without it, as on the web or
+from an older app, the order is load then connect, with the question and a link to connecting before the steps. The desktop app
 embeds a second copy, `desktop/browser-extension/eclume-extension.zip`. After a change to `extension/` that changes
 the package, run `npm --prefix web run pack:extension` and commit what it writes: both copies and, when the content
 changed under the same version, the next patch version, because **a browser ignores a package whose version is not
