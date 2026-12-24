@@ -280,9 +280,14 @@ step="sha256 of the restored secrets/ and PKI"
 log "checks"
 [[ -s "$STATE/secrets.sha256" ]] || exit 1
 (cd "$R" && sha256sum --quiet -c "$STATE/secrets.sha256")
-step="fingerprint of the restored Caddy root"
+# The active root, as in deploy.sh: Caddy's `local` one or, after the switch, the own root of secrets/ca.
+step="fingerprint of the restored root"
+root="$R/caddy/data/caddy/pki/authorities/local/root.crt"
+[[ "$(sed -n 's/^ECLUME_TLS_CA=//p' "$R/secrets/env.prod" | tail -n 1)" != eclume ]] || root="$R/secrets/ca/raiz.crt"
 fingerprint() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
-[[ "$(fingerprint "$R/caddy/data/caddy/pki/authorities/local/root.crt")" == "$(fingerprint "$DATA_DIR/downloads/eclume-root.crt")" ]]
+restored_root="$(fingerprint "$root")"
+published_root="$(fingerprint "$DATA_DIR/downloads/eclume-root.crt")"
+[[ -n "$restored_root" && "$restored_root" == "$published_root" ]]
 step="content_hash of the restored audio files"
 n=0
 while IFS='|' read -r key hash; do

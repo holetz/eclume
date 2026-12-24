@@ -185,8 +185,12 @@ elif cmd == "run":
         pki = "eclume/caddy/data/caddy/pki/authorities/local"
         files = {"eclume/pg/roles.sql": ROLES, "eclume/pg/eclume.dump": "D",
                  "eclume/minio/rec/audio.ogg": "audio",
-                 "eclume/secrets/env.prod": "ECLUME_ENCRYPTION_KEY=k\n",
+                 "eclume/secrets/env.prod": "ECLUME_ENCRYPTION_KEY=k\n" + os.environ.get("FAKE_ENV_PROD", ""),
                  f"{pki}/root.key": "K", f"{pki}/root.crt": root}
+        if os.environ.get("FAKE_OWN_ROOT"):
+            # After the CA switch (#101): the own root in secrets/ca, and Caddy's `local` one retired.
+            del files[f"{pki}/root.crt"]
+            files["eclume/secrets/ca/raiz.crt"] = Path(os.environ["FAKE_OWN_ROOT"]).read_text()
         for rel, txt in files.items():
             p = out / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -874,6 +878,55 @@ def test_rehearsal_fails_on_a_dump_without_users(staging: Host, rows: str) -> No
 
     assert r.returncode != 0
     assert "no users" in staging.state("ensaio")["detalhe"]
+
+
+def own_root(staging: Host) -> dict[str, str]:
+    """The state after the CA switch (#101): the own root active, published and in the snapshot's secrets/."""
+    lines = (staging.data / "estado" / "secrets.sha256").read_text().splitlines()
+    env = b"ECLUME_ENCRYPTION_KEY=k\nECLUME_TLS_CA=eclume\n"
+    lines[0] = f"{hashlib.sha256(env).hexdigest()}  secrets/env.prod"
+    (staging.data / "estado" / "secrets.sha256").write_text("\n".join(lines) + "\n")
+    return {"FAKE_ENV_PROD": "ECLUME_TLS_CA=eclume\n", "FAKE_OWN_ROOT": staging.env["FAKE_ROOT_CRT"]}
+
+
+def test_rehearsal_checks_the_own_root_once_it_is_the_active_one(staging: Host) -> None:
+    r = staging.run("staging.sh", "rehearse", **own_root(staging))
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert staging.state("ensaio")["ok"] is True
+
+
+@pytest.mark.parametrize("published", ["another", "missing"])
+def test_rehearsal_fails_when_the_restored_root_is_not_the_published_one(staging: Host, published: str) -> None:
+    root = staging.data / "downloads" / "eclume-root.crt"
+    root.unlink()
+    if published == "another":
+        subprocess.run(
+            [
+                *("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=other", "-days", "1"),
+                *("-keyout", str(staging.bin / "other.key"), "-out", str(root)),
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    r = staging.run("staging.sh", "rehearse", **own_root(staging))
+
+    assert r.returncode != 0
+    assert "root" in staging.state("ensaio")["detalhe"]
+
+
+def test_rehearsal_fails_when_neither_root_can_be_read(staging: Host) -> None:
+    """Two unreadable certificates have the same empty fingerprint."""
+    (staging.data / "downloads" / "eclume-root.crt").unlink()
+
+    env = own_root(staging)
+    del env["FAKE_OWN_ROOT"]
+
+    r = staging.run("staging.sh", "rehearse", **env)
+
+    assert r.returncode != 0
+    assert "root" in staging.state("ensaio")["detalhe"]
 
 
 def test_up_leaves_the_stack_and_the_account_without_state(staging: Host) -> None:
