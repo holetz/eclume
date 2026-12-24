@@ -304,20 +304,31 @@ count_sql="select string_agg(t || '=' || n, ' ' order by t) from (
   select 'transcripts', count(*) from transcripts union all
   select 'summaries', count(*) from summaries) c"
 
-# The roles (eclume_app, eclume_server) belong to the cluster, not the database; on a new cluster they come before the dump.
-# "already exists" is expected on a cluster that already has them.
-docker exec -i "$pg" psql -U eclume -q -d postgres < "$roles" >/dev/null 2>&1 || true
-
 if [[ "$mode" == --test ]]; then
   db=eclume_restore_test
   bucket=eclume-restore-test
-  trap 'psql_ -d postgres -c "drop database if exists $db" >/dev/null; mc rb --force "dst/$bucket" >/dev/null 2>&1 || true; cleanup' EXIT
+  bucket_tried=""
+  # test_cleanup: deletes what --test created in production; what stays behind is named and fails the run.
+  test_cleanup() {
+    local rc=$? left=0
+    psql_ -d postgres -c "drop database if exists $db" >/dev/null ||
+      { echo "ALERT: could not drop the database $db; it stays in the production cluster, drop it by hand" >&2; left=1; }
+    if [[ -n "$bucket_tried" ]] && ! mc rb --force "dst/$bucket" >/dev/null; then
+      echo "ALERT: could not remove the bucket $bucket; it may stay in the production MinIO, remove it by hand" >&2
+      left=1
+    fi
+    cleanup
+    if [[ "$rc" -eq 0 && "$left" -ne 0 ]]; then exit 1; fi
+    exit "$rc"
+  }
+  trap test_cleanup EXIT
   psql_ -d postgres -c "drop database if exists $db" -c "create database $db"
   docker exec -i "$pg" pg_restore -U eclume -d "$db" --exit-on-error < "$dump"
   restored="$(psql_ -d "$db" -c "$count_sql")"
   current="$(psql_ -d eclume -c "$count_sql")"
   echo "restored database:   $restored"
   echo "production database: $current"
+  bucket_tried=1
   mc mb --ignore-existing "dst/$bucket" >/dev/null
   mc mirror --max-workers 2 --quiet /snap "dst/$bucket" >/dev/null
   n_restored="$(mc ls --recursive "dst/$bucket" | wc -l)"
@@ -335,6 +346,10 @@ if [[ "$mode" == --test ]]; then
 fi
 
 # --apply
+# The roles (eclume_app, eclume_server) belong to the cluster, not the database; on a new cluster they come before the dump.
+# "already exists" is expected on a cluster that already has them. Only here: the replay sets the passwords of the
+# snapshot, so --test, on a cluster that has the roles, leaves them alone.
+docker exec -i "$pg" psql -U eclume -q -d postgres < "$roles" >/dev/null 2>&1 || true
 restore_validating "$dump"
 echo "database: $(psql_ -d eclume -c "$count_sql")"
 mc mb --ignore-existing dst/eclume >/dev/null
