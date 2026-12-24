@@ -1,6 +1,6 @@
 import { type Fetch, call as request } from '../core/api.ts'
 import { parseAddress } from '../core/address.ts'
-import { type CallReply, type Gate, type Page, callOf, endCall, eraseCall, reap, report, settle, startCall, turnCall } from '../core/calls.ts'
+import { type CallReply, type Gate, type Page, callOf, endCall, eraseCall, leaveCall, reap, report, settle, startCall, turnCall } from '../core/calls.ts'
 import type { Database, Tx } from '../core/db.ts'
 import type { Call, Connection, Outcome, Problem, Reading, SiteSettings } from '../core/model.ts'
 import { Outbox, deleteTrack, forgetTrack, retryTrack } from '../core/outbox.ts'
@@ -138,6 +138,9 @@ export class Service {
             else if (message.choice) await turnCall(tx, call, message.choice, gate, now)
             return { state: 'gone' }
           }
+          case 'call/left':
+            await leaveCall(tx, page, gate, message.at, message.choice, now)
+            return { state: 'gone' }
           case 'call/end':
             await endCall(tx, message.call, page, gate, message, message.at, message.choice, now)
             return { state: 'gone' }
