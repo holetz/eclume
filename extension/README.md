@@ -1,6 +1,6 @@
 # eclume — browser extension
 
-A Chrome and Edge extension that reads, on the page of a Teams call, who speaks, the title and the limits of the
+A Chrome and Edge extension that reads, on the page of a Teams or Google Meet call, who speaks, the title and the limits of the
 call, and sends them to your own eclume server when the call ends. It records no audio.
 
 - **Install and use it:** [docs/how-to/browser-extension.md](../docs/how-to/browser-extension.md).

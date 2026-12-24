@@ -3,8 +3,8 @@ type: standard
 title: The browser extension that reads meeting pages
 description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, and the package at a stable path.
 resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json
-tags: [code, extension, chrome, edge, teams, meeting-track, security]
-timestamp: 2026-12-23
+tags: [code, extension, chrome, edge, teams, meet, meeting-track, security]
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: quenching:specs/806.md
@@ -37,7 +37,8 @@ at once.
 
 `src/core/calls.ts` holds the rules. The suites `person.test.ts`, `matrix.test.ts`, `crossing.test.ts` and `choice.test.ts` of
 `extension/test/background/` have a test for each choice before a call, in it, with the tab closed, with the worker
-restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call.
+restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call. They run over the
+page of every site: the first in the project `all`, each other one in a project of its own (`vitest.config.ts`).
 
 - Site off, call off, permission withdrawn or disconnected: reading stops at once. What was read before stays
   and is sent when the call ends, unless the person deletes it. A track ends at the moment it was turned off.
@@ -132,10 +133,34 @@ The limits of this promise:
 `extension/test/sites/sites.test.ts` then runs the behaviour suite (`extension/test/sites/behaviour.ts`) over the site, with
 the real page script, worker and sender, and `playwright.config.ts` runs the whole browser suite once per site: growing and corrected captions, people alternating, a list drawn again,
 a title that changes, two calls without a reload, captions or names absent. What only that page has goes in a
-test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state and returns `null` for a title it is not
-sure of. Real meeting content never enters the repository, not even as a fixture.
+test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state (the one exception is under [Google Meet](#google-meet)) and returns
+`null` for a title it is not sure of. Real meeting content never enters the repository, not even as a fixture.
 
 The markers of Teams came from public projects that read the same page, not from a recorded call.
+
+## Google Meet
+
+`src/sites/meet.ts`. **No marker was proven on a call of ours**: they come from public projects that read the same
+page, and the live call of the how-to is what proves them.
+
+| What | Markers, most trusted first | Where from |
+|---|---|---|
+| in the call | a button with the icon ligature `call_end` (any language); `jsname="CQylAd"`; the label "Leave call" or "Sair da chamada" | vivek-nexus/transcriptonic, abdielotzoy/escriba, a public Meet user script |
+| outside for certain | no leave button, and `jsname="Qx7uuf"` or a button "Join now", "Ask to join", "Rejoin", "Return to home screen" or the Portuguese ones | public meeting-bot projects |
+| title | `[data-meeting-title]`, `.u6vdEc`, the tab name `Meet - <title or code>` | transcriptonic, meeting bots |
+| captions box | the region labelled "Captions" or "Legendas"; a focusable region that holds a caption name; or the captions button pressed | transcriptonic and several caption scrapers |
+| name and text | `.NWpY1d` and `.ygicle`; without them, a block with a picture, its first span and its last text block | several caption scrapers |
+| turning captions on | the button with the `closed_caption_off` icon or its label, behind the `translate_cc` menu if needed; never one that is pressed or says turn off | escriba, transcriptonic |
+
+A meeting with no title shows its code where the title goes, so the code is its title.
+
+**The person's own captions** carry "You" in Meet's language (en, pt-BR, es and fr are known). The adapter puts the
+name of `[data-self-name]` there; without it the name is empty, so the words are not kept and the sign says names
+cannot be read. "You" is never sent as a name.
+
+**The one state an adapter keeps.** Meet has one block per speaker and empties it when it grows long, and the core
+would read the short new text as a correction of the long one. The adapter remembers in memory, per block element,
+what left it, and hands the core the whole text.
 
 ## Permissions
 

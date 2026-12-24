@@ -1,18 +1,18 @@
 ---
 type: how-to
-title: Use the browser extension on Teams calls
-description: How to build the eclume extension, load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams, and prove it in a real call in the browser and in Teams installed as an app.
+title: Use the browser extension on Teams and Google Meet calls
+description: How to build the eclume extension, load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams and Google Meet, and prove it in a real call of each.
 resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
-tags: [extension, chrome, edge, teams, instalacao]
-timestamp: 2026-12-23
+tags: [extension, chrome, edge, teams, meet, instalacao]
+timestamp: 2026-12-24
 audience: both
 source: quenching:specs/806.md
 maintainer: holetz
 ---
 
-# Use the browser extension on Teams calls
+# Use the browser extension on Teams and Google Meet calls
 
-The extension reads who speaks, the title and the limits of a Teams call from its page and sends them to your
+The extension reads who speaks, the title and the limits of a Teams or Google Meet call from its page and sends them to your
 eclume server after the call, where they give names to the recording of the same period. It records no audio:
 record the call as you already do. How it works is in
 [browser-extension.md](../standards/code/browser-extension.md).
@@ -54,9 +54,10 @@ authority. Press **Open the server in a tab**. If the browser warns about the ce
 server on this computer ([auto-hospedar.md](auto-hospedar.md)), close the browser completely, open it and connect
 again. Going past the warning in the tab is not a fix, because the browser forgets it. If the page does not load at all, the server is out of reach.
 
-## 4. Turn it on for Teams
+## 4. Turn it on for your sites
 
-1. On the same page, check **Read calls on Microsoft Teams** and allow it in the browser.
+1. On the same page, check **Read calls on Microsoft Teams** or **Read calls on Google Meet**, and allow it in the
+   browser. Each site is asked for on its own, only when you check it.
 2. Names come from the captions, so they must be on. Check **Turn captions on when a call starts**, or turn them on
    yourself in each call. Other people do not see it.
 
@@ -78,7 +79,7 @@ computers**.
 
 ## Prove it in a real call
 
-No automated test joins a real call. Do this once in each browser you use, and again when Teams changes its page.
+No automated test joins a real call. Do this once in each browser you use, and again when a site changes its page.
 Use a call of your own, with someone who knows about the test.
 
 1. Record the call with eclume as usual, and join it from the browser at `https://teams.microsoft.com`.
@@ -96,3 +97,22 @@ the **⋯** menu of the window.
 
 If the sign never appears in a call, or says it reads no names, Teams changed its page: the markers to correct are in
 `extension/src/sites/teams.ts`.
+
+### Google Meet
+
+In a meeting of your own, with someone who knows about the test:
+
+1. Record with eclume as usual and join from the browser at `https://meet.google.com`. The join screen shows no sign.
+2. In the call the sign appears and the icon says **ON**. The popup shows the meeting's title, or its code.
+3. Turn captions on. Speak, and have the other person speak for more than two minutes without a pause. The popup's
+   count goes up. **Your own words must appear under your name, not "You"**: if the sign says names cannot be read
+   when only you speak, note it.
+4. Press **Turn off for this call**, say something, and turn it on again. What was said meanwhile must not count.
+   What the same person goes on saying may stay out until Meet starts a new caption for someone.
+5. Leave the call. Within a minute the popup lists it under **Last calls** as **Sent**.
+6. In eclume, open the recording after it is transcribed: the title and the names are right, and nothing that was
+   said once is missing or repeated.
+
+If the sign never appears, or says it reads no names, the markers to correct are in `extension/src/sites/meet.ts`.
+With Meet in a language other than English, Portuguese, Spanish or French, your own words go under the word Meet
+uses for "You".
