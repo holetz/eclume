@@ -28,6 +28,10 @@ const FILES: &[(&str, &str)] = &[
         "lib/dictation.js",
         include_str!("../../opencode-plugin/lib/dictation.js"),
     ),
+    (
+        "icons/microphone.svg",
+        include_str!("../../opencode-plugin/icons/microphone.svg"),
+    ),
 ];
 
 /// Writes the plugin off the startup thread. A development build skips it: it would point the
