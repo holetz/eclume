@@ -27,7 +27,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - On Linux, eclume no longer stops uploading when the system keyring restarts: it reads your credential again
   by itself, and the recordings that waited go up. While the keyring is locked or not answering, the window
   and "Test connection" say so, instead of "connected" or "sign in", and the uploads never open the password
-  prompt: "Test connection" does. Signing out needs the keyring, so that the account does not come back (spec 767).
+  prompt: "Test connection" does. You can sign out while the keyring is locked or not answering: the credential
+  left in it is not used again, and is deleted when the keyring is back. With nobody signed in, eclume no
+  longer asks for the keyring password when it starts (spec 767).
 - With the key that signs the browser extension damaged or gone, eclume no longer lets the browser delete
   the installed copy, with the calls it did not send, without asking: turning it off asks first, a lost key is
   not replaced while a browser has, or may have, the copy, and the Integrations tab says what to do (spec 854).

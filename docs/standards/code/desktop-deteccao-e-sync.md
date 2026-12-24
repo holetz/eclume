@@ -350,14 +350,30 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   one that fails is tried once more on a new session. The entry has the attributes, label and
   content type `keyring` wrote, so a credential stored before is found.
 - **A credential that cannot be read is not a missing one.** `PatStore::load` returns a
-  `KeyringError` (`NoService`, `Locked` or `Failed`), never `None`, and nothing is written, deleted
-  or signed out because of it. No match while the default collection is locked is `Locked`, because
-  some services list nothing while locked. Only a session with no keyring service, no account and
-  no credential read before counts as signed out. Signing out is refused while the keyring that
-  holds the credential does not delete it.
+  `KeyringError` (`NoService`, `Locked`, `LockedUnlisted` or `Failed`), never `None`, and the
+  credential is not written, deleted or signed out because of it. `LockedUnlisted` is no match while
+  the default collection is locked: some services list nothing while locked.
+- **With no sign of a credential, it is the first run**, whatever the keyring says, and nobody is
+  asked for a password (`load_for`). The signs are an `account`, a locked entry the keyring lists
+  (`Locked`), and the note below. A PAT pasted in an old version has no `account`: until it is read
+  once, a service that is out or hides it shows the first run, and the next good read ends it.
+- **After a sign-out, the keyring entry is never used**, not even after a restart of the app, until
+  the next credential is stored there. The app notes it before it asks for the deletion, and keeps
+  the note after a deletion that worked, because a service may say there is nothing to delete and
+  list the entry later (KeePassXC with its database closed). The same holds for an entry replaced by
+  a credential in `pat`. The loops delete it, without a prompt, when the keyring lets them
+  (`refresh`). So a person can always sign out, unless the keyring refuses and the config directory
+  cannot be written; then the window says that the account is still signed in.
+- **The note** is the `pat-keyring` file in the config directory: one word, no secret. `stored`: the
+  credential is there. `left-over`: what is there was signed out or replaced. With no file, as after
+  an update, the entry is used, with two exceptions, which are then `left-over`: there is a
+  credential in `pat`, or there is a pinned CA and no `account`, which is what a sign-out of an
+  earlier version leaves. A sign-out of an earlier version with a public CA looks the same as a
+  pasted PAT, and is taken for one. Only the running app writes the note; `--dictate-stdin` obeys it.
 - **Only a person opens the password prompt.** `load`, which the loops use, never unlocks;
-  `load_asking` may, and is used on open, by "Testar conexão" and by a dictation from OpenCode.
-  Signing in and out may open it too.
+  `Unlock::Ask` may, when there is a sign of a credential, and is used on open, by "Testar conexão"
+  and by a dictation from OpenCode. Signing in and out may open it too; the sign-out the app does by
+  itself, when the pinned CA has extra certificates, does not.
 - **Each keyring access runs on its own thread.** The Secret Service client does `block_on`
   internally and panics on a thread that already runs a Tokio runtime (a Tauri `async` command,
   the updater). On its own thread `block_on` works, and a leftover panic becomes a `KeyringError`.
