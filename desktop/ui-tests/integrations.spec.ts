@@ -111,6 +111,7 @@ test('turning off and on applies at once and keeps the focus on the action', asy
   await expect(opencode.locator('.badge')).toHaveText('Desligada aqui')
   const on = opencode.getByRole('button', { name: 'Ligar: Ditado no OpenCode' })
   await expect(on).toBeFocused()
+  await expect(on).not.toHaveAttribute('aria-disabled', 'true')
   await on.press('Enter')
   await expect(opencode.locator('.badge')).toHaveText('Instalada')
   expect(await sets(page)).toEqual([
@@ -175,3 +176,99 @@ test('in English the strings come from the English catalog', async ({ open }) =>
   await expect(row(page, 'opencode').getByRole('button')).toHaveText('Turn off')
   await expect(page.locator('#integrations')).not.toContainText('integrations.')
 })
+
+type Mock = { __mock: { state: Record<string, unknown> } }
+
+const set = (page: Page, values: Record<string, unknown>) =>
+  page.evaluate((entries) => Object.assign((window as unknown as Mock).__mock.state, entries), values)
+
+const reads = async (page: Page) => (await calls(page)).filter((call) => call.command === 'integrations').length
+
+test('a change that never answers holds only its own integration, and reopening the tab reads again', async ({ open }) => {
+  const page = await open()
+  await openTab(page)
+  await set(page, { integrationHangs: true })
+  const action = row(page, 'opencode').locator('[data-key="opencode:primary"]')
+  await action.click()
+  await expect(action).toHaveAttribute('aria-disabled', 'true')
+  await expect(row(page, 'gnome').locator('[data-key="gnome:primary"]')).not.toHaveAttribute('aria-disabled', 'true')
+  await page.locator('[data-tab="general"]').click()
+  const before = await reads(page)
+  await page.locator('[data-tab="integrations"]').click()
+  await expect(action).toHaveText('Desligar')
+  await expect(action).not.toHaveAttribute('aria-disabled', 'true')
+  expect(await reads(page)).toBeGreaterThan(before)
+})
+
+test('a reading that never answers shows that it is reading and is not piled up', async ({ open, page }) => {
+  await page.clock.install()
+  await open()
+  await set(page, { integrationsReads: ['never'] })
+  await page.locator('#open-help').click()
+  await page.locator('#help-integrations').click()
+  await expect(page.locator('#integrations-loading')).toBeVisible()
+  await page.clock.runFor(10_000)
+  expect(await reads(page)).toBe(1)
+})
+
+test('a good reading clears the message of a failed one', async ({ open, page }) => {
+  await page.clock.install()
+  await open()
+  await set(page, { integrationsReads: ['sem acesso'] })
+  await page.locator('#open-help').click()
+  await page.locator('#help-integrations').click()
+  await expect(page.locator('#integrations-message')).toHaveText('sem acesso')
+  await page.clock.runFor(3_500)
+  await expect(page.locator('#integrations > li')).toHaveCount(3)
+  await expect(page.locator('#integrations-message')).toBeHidden()
+})
+
+test('the action of the whole integration sits by its title', async ({ open }) => {
+  const page = await open()
+  await openTab(page)
+  for (const id of ['browser_extension', 'opencode', 'gnome']) {
+    await expect(row(page, id).locator('.integration-head [data-key$=":primary"]')).toHaveCount(1)
+  }
+})
+
+test('a double click changes once', async ({ open }) => {
+  const page = await open()
+  await openTab(page)
+  await row(page, 'opencode').locator('[data-key="opencode:primary"]').dblclick()
+  await expect(row(page, 'opencode').locator('.badge')).toHaveText('Desligada aqui')
+  expect(await sets(page)).toEqual([{ id: 'opencode', enabled: false }])
+})
+
+test('only a change of state is announced', async ({ open, page }) => {
+  await page.clock.install()
+  await open()
+  await openTab(page)
+  const announcer = page.locator('#integrations-announcer')
+  await expect(announcer).toHaveAttribute('aria-live', 'polite')
+  await page.clock.runFor(3_500)
+  await expect(announcer).toBeEmpty()
+  await given(page, { id: 'gnome', action: 'turn_off', line: { id: 'gnome', state: 'installed' } })
+  await page.clock.runFor(3_500)
+  await expect(announcer).toHaveText('Extensão do GNOME Shell: Instalada')
+})
+
+const NEXT_STEPS = [
+  { id: 'gnome', state: 'disabled_in_gnome', note: 'gnome_turn_on', label: 'Desligada no GNOME', says: 'Ligue por aqui' },
+  { id: 'gnome', state: 'unavailable', note: 'gnome_version', label: 'Não disponível', says: 'não é suportada' },
+  { id: 'gnome', state: 'failed', note: 'gnome_silent', label: 'Falhou', says: 'não respondeu' },
+  { id: 'gnome', state: 'failed', note: 'gnome_error', label: 'Falhou', says: 'Saia da sessão' },
+  { id: 'opencode', state: 'failed', note: 'opencode_left', label: 'Falhou', says: 'Desligue de novo' },
+  { id: 'browser_extension', state: 'disabled_in_browser', note: 'browser_disabled', label: 'Desligada no navegador', says: 'edge://extensions' },
+  { id: 'browser_extension', state: 'by_hand', note: 'browser_by_hand_off', label: 'Carregada à mão', says: 'continua aí' },
+  { id: 'browser_extension', state: 'manual', note: 'browser_store', label: 'Instale à mão', says: 'não procura navegadores' },
+]
+
+for (const { id, state, note, label, says } of NEXT_STEPS) {
+  test(`${id} · ${note}: says what is so and what to do`, async ({ open }) => {
+    const page = await open()
+    await given(page, { id, action: 'turn_on', line: { id: 'x', state, note, page: 'edge://extensions' } })
+    await openTab(page)
+    await expect(row(page, id).locator('.badge')).toHaveText(label)
+    await expect(row(page, id).locator('[data-line]')).toContainText(says)
+  })
+}

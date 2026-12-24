@@ -408,7 +408,9 @@ export default {
       "manual": "Instale à mão",
       "by_hand": "Carregada à mão",
       "duplicated": "Instalada duas vezes",
-      "removed": "Removida no navegador"
+      "removed": "Removida no navegador",
+      "disabled_in_browser": "Desligada no navegador",
+      "disabled_in_gnome": "Desligada no GNOME"
     },
     "note": {
       "browser_pending": "O navegador a instala na próxima vez que abrir.",
@@ -417,7 +419,7 @@ export default {
       "browser_removed": "O navegador não a aceita de novo. Carregue à mão: abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
       "browser_by_hand": "Você a carregou de uma pasta, por isso o eclume não instala nada aqui.",
       "browser_duplicated": "Há duas cópias, a do eclume e uma carregada à mão. Remova uma no navegador.",
-      "browser_store": "Neste sistema o navegador só instala pela loja dele. Abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
+      "browser_store": "O eclume não procura navegadores neste sistema. Se você usa este, ele só instala pela loja dele: abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
       "browser_administrator": "Este navegador só aceita extensões das pastas do administrador. Abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
       "firefox_not_built": "A extensão para Firefox ainda não está disponível.",
       "no_browser": "Nenhum Chrome, Edge, Chromium ou Firefox foi encontrado.",
@@ -426,15 +428,28 @@ export default {
       "gnome_not_found": "A extensão vem no pacote .deb.",
       "gnome_log_out": "Saia da sessão e entre de novo.",
       "gnome_older": "Esta sessão ainda roda a versão anterior. Saia e entre de novo.",
-      "gnome_version": "A extensão não suporta esta versão do GNOME.",
+      "gnome_version": "Esta versão do GNOME não é suportada pela extensão.",
       "gnome_enabled_outside": "Ligada no próprio GNOME.",
-      "gnome_disabled_outside": "Desligada no próprio GNOME."
+      "browser_by_hand_off": "A cópia que você carregou à mão continua aí. Para pará-la, remova no navegador.",
+      "browser_by_hand_leaving": "A cópia que você carregou à mão continua aí. O navegador remove a do eclume na próxima vez que abrir.",
+      "browser_disabled": "Ligue-a em {page}.",
+      "browser_failed": "O eclume não conseguiu mudar a extensão aqui. Saia do eclume pela bandeja e abra de novo.",
+      "report_failed": "O eclume não conseguiu ler isto. Saia desta aba e abra de novo.",
+      "opencode_left": "Os arquivos do plugin continuam lá. Desligue de novo para removê-los.",
+      "opencode_link": "A pasta do plugin é um link que o eclume não fez, por isso ela fica. Remova-a você para desligar o plugin.",
+      "opencode_off_failed": "O eclume não conseguiu desligar o plugin. Ligue e desligue de novo.",
+      "opencode_install_failed": "O eclume não conseguiu gravar o plugin. Use Instalar para tentar de novo.",
+      "gnome_turn_on": "Ligue por aqui. Se continuar desligada, permita extensões no app Extensões do GNOME.",
+      "gnome_silent": "O GNOME Shell não respondeu. Saia da sessão e entre de novo.",
+      "gnome_error": "O GNOME não conseguiu rodar a extensão. Saia da sessão e entre de novo; se repetir, desligue-a.",
+      "gnome_still_on": "O GNOME continua rodando a extensão. Desligue de novo, ou pelo app Extensões do GNOME.",
+      "gnome_enable_failed": "O GNOME não ligou a extensão. Tente de novo, ou saia da sessão e entre."
     },
     "browser_extension": {
       "title": "Extensão do navegador",
       "description": "Grava a chamada que roda no navegador.",
       "confirmTitle": "Desligar a extensão do navegador?",
-      "confirmText": "O navegador a remove na próxima vez que abrir, com a conexão e as chamadas ainda não enviadas. Elas não podem ser recuperadas."
+      "confirmText": "O navegador remove, na próxima vez que abrir, a cópia que o eclume instalou, com a conexão e as chamadas ainda não enviadas. Elas não podem ser recuperadas."
     },
     "opencode": {
       "title": "Ditado no OpenCode",
@@ -443,7 +458,8 @@ export default {
     "gnome": {
       "title": "Extensão do GNOME Shell",
       "description": "Segura as teclas do ditado, cola o texto e posiciona o indicador."
-    }
+    },
+    "loading": "Lendo as integrações…"
   },
   "settings": {
     "title": "Configurações",

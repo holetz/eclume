@@ -22,6 +22,10 @@ pub enum LineState {
     Restart,
     /// Waits for something only the person does.
     Approval,
+    /// Installed, and the person turned it off in the browser's own settings.
+    DisabledInBrowser,
+    /// Installed, and the person turned it off in GNOME.
+    DisabledInGnome,
     Off,
     Failed,
     /// Not possible on this system, or not built yet.
@@ -143,6 +147,7 @@ fn list(app: &AppHandle) -> Vec<Integration> {
                 Ok(report) => report?,
                 Err(err) => {
                     let mut line = Line::new(entry.id, LineState::Failed);
+                    line.note = Some("report_failed");
                     line.reason = Some(format!("{err:#}"));
                     Report::single(line, None)
                 }

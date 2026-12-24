@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use eclume_dictation::paste::PasteKey;
@@ -26,6 +26,8 @@ const DESTINATION: &str = "io.github.holetz.eclume.Shell";
 const OBJECT_PATH: &str = "/io/github/holetz/eclume/Shell";
 /// A reply that takes longer than this is a Shell that is not answering.
 const CALL_TIMEOUT_SECONDS: &str = "2";
+/// How long a program of GNOME may run before it is killed.
+const RUN_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether the session is GNOME on Wayland, the only place the extension exists.
 pub fn applies() -> bool {
@@ -41,11 +43,28 @@ fn is_gnome(current_desktop: &str) -> bool {
 }
 
 fn run(program: &str, args: &[String]) -> Result<String> {
-    let output = Command::new(program)
+    run_within(program, args, RUN_LIMIT)
+}
+
+/// Runs a program that prints little, and kills it when it does not end within `limit`.
+fn run_within(program: &str, args: &[String], limit: Duration) -> Result<String> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("{program} not found"))?;
+    let end = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{program} did not answer within {} s", limit.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         bail!(
             "{program}: {}",
@@ -247,6 +266,29 @@ fn state_of(
     if !files {
         return Report::single(line(LineState::NotFound).note("gnome_not_found"), None);
     }
+    let failed = |note, reason: Option<String>, action| {
+        let mut failed = line(LineState::Failed).note(note);
+        failed.reason = reason.filter(|reason| !reason.is_empty());
+        Report::single(failed, Some(action))
+    };
+    // No preference makes it run on a GNOME it does not support.
+    if matches!(
+        shell,
+        Shell::Listed {
+            state: OUT_OF_DATE,
+            ..
+        }
+    ) {
+        let action = if enabled {
+            Action::TurnOff
+        } else {
+            Action::TurnOn
+        };
+        return Report::single(
+            line(LineState::Unavailable).note("gnome_version"),
+            Some(action),
+        );
+    }
     let running = matches!(
         shell,
         Shell::Listed {
@@ -254,14 +296,9 @@ fn state_of(
             ..
         }
     );
-    let failed = |reason: String, action: Option<Action>| {
-        let mut failed = line(LineState::Failed);
-        failed.reason = Some(reason).filter(|reason| !reason.is_empty());
-        Report::single(failed, action)
-    };
     if !enabled {
         return match (running, error) {
-            (true, Some(error)) => failed(error, Some(Action::TurnOff)),
+            (true, Some(error)) => failed("gnome_still_on", Some(error), Action::TurnOff),
             (true, None) => Report::single(
                 line(LineState::Installed).note("gnome_enabled_outside"),
                 Some(Action::TurnOff),
@@ -270,7 +307,7 @@ fn state_of(
         };
     }
     match shell {
-        Shell::Silent => failed(error.unwrap_or_default(), Some(Action::TurnOff)),
+        Shell::Silent => failed("gnome_silent", error, Action::TurnOff),
         Shell::NotListed => Report::single(
             line(LineState::Approval).note("gnome_log_out"),
             Some(Action::TurnOff),
@@ -278,13 +315,7 @@ fn state_of(
         Shell::Listed {
             state: ERROR,
             error,
-        } => failed(error.clone(), Some(Action::TurnOff)),
-        Shell::Listed {
-            state: OUT_OF_DATE, ..
-        } => Report::single(
-            line(LineState::Unavailable).note("gnome_version"),
-            Some(Action::TurnOff),
-        ),
+        } => failed("gnome_error", Some(error.clone()), Action::TurnOff),
         _ if running && version.is_some_and(|version| version < INTERFACE_VERSION) => {
             Report::single(
                 line(LineState::Restart).note("gnome_older"),
@@ -293,9 +324,9 @@ fn state_of(
         }
         _ if running => Report::single(line(LineState::Installed), Some(Action::TurnOff)),
         Shell::Listed { .. } => match error {
-            Some(error) => failed(error, Some(Action::TurnOn)),
+            Some(error) => failed("gnome_enable_failed", Some(error), Action::TurnOn),
             None => Report::single(
-                line(LineState::NotInstalled).note("gnome_disabled_outside"),
+                line(LineState::DisabledInGnome).note("gnome_turn_on"),
                 Some(Action::TurnOn),
             ),
         },
@@ -466,7 +497,7 @@ mod tests {
         // After an update the session still runs the version it loaded.
         assert_eq!(of(true, listed(1), Some(2)), (LineState::Restart, off));
         assert_eq!(of(true, Shell::NotListed, None), (LineState::Approval, off));
-        assert_eq!(of(true, listed(2), None), (LineState::NotInstalled, on));
+        assert_eq!(of(true, listed(2), None), (LineState::DisabledInGnome, on));
         assert_eq!(of(true, listed(3), None), (LineState::Failed, off));
         assert_eq!(of(true, listed(4), None), (LineState::Unavailable, off));
         assert_eq!(of(true, Shell::Silent, None), (LineState::Failed, off));
@@ -485,5 +516,48 @@ mod tests {
         assert!(source.contains(&format!(
             "get Version() {{\n    return {INTERFACE_VERSION};"
         )));
+    }
+
+    #[test]
+    fn an_unsupported_gnome_is_said_whatever_the_preference() {
+        // As GNOME Shell 50.1 answers for an extension that declares 46 to 48.
+        let shell = parse_info(
+            "({'uuid': <'dictation@eclume.holetz.github.io'>, 'state': <4.0>, 'error': <''>, \
+             'enabled': <true>},)",
+        );
+        for enabled in [true, false] {
+            let report = state_of(enabled, true, &shell, None, None);
+            assert_eq!(report.lines[0].state, LineState::Unavailable);
+            assert_eq!(report.lines[0].note, Some("gnome_version"));
+        }
+    }
+
+    #[test]
+    fn every_failure_says_what_to_do() {
+        let errored = |error: &str| Shell::Listed {
+            state: ERROR,
+            error: error.to_string(),
+        };
+        for (enabled, shell, error, note) in [
+            (true, Shell::Silent, None, "gnome_silent"),
+            (true, errored(""), None, "gnome_error"),
+            (true, errored("boom"), None, "gnome_error"),
+            (true, listed(2), Some("no"), "gnome_enable_failed"),
+            (false, listed(1), Some("no"), "gnome_still_on"),
+        ] {
+            let report = state_of(enabled, true, &shell, None, error.map(str::to_string));
+            assert_eq!(report.lines[0].state, LineState::Failed);
+            assert_eq!(report.lines[0].note, Some(note));
+            assert!(report.action.is_some());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_end_is_killed() {
+        let start = Instant::now();
+        let error = run_within("sleep", &["30".to_string()], Duration::from_millis(100));
+        assert!(error.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

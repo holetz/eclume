@@ -408,7 +408,9 @@ export default {
       "manual": "Install by hand",
       "by_hand": "Loaded by hand",
       "duplicated": "Installed twice",
-      "removed": "Removed in the browser"
+      "removed": "Removed in the browser",
+      "disabled_in_browser": "Turned off in the browser",
+      "disabled_in_gnome": "Turned off in GNOME"
     },
     "note": {
       "browser_pending": "The browser installs it the next time it starts.",
@@ -417,7 +419,7 @@ export default {
       "browser_removed": "The browser does not take it again. Load it by hand: open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
       "browser_by_hand": "You loaded it from a folder, so eclume installs nothing here.",
       "browser_duplicated": "There are two copies, the one from eclume and one loaded by hand. Remove one in the browser.",
-      "browser_store": "This system lets the browser install only from its store. Open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "browser_store": "eclume does not look for browsers on this system. If you use this one, it installs only from its store: open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
       "browser_administrator": "This browser takes extensions only from the administrator's folders. Open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
       "firefox_not_built": "The Firefox extension is not available yet.",
       "no_browser": "No Chrome, Edge, Chromium or Firefox was found.",
@@ -426,15 +428,28 @@ export default {
       "gnome_not_found": "The extension comes with the .deb package.",
       "gnome_log_out": "Log out of your session and back in.",
       "gnome_older": "This session still runs the earlier version. Log out and back in.",
-      "gnome_version": "The extension does not support this GNOME version.",
+      "gnome_version": "This GNOME version is not supported by the extension.",
       "gnome_enabled_outside": "Turned on in GNOME itself.",
-      "gnome_disabled_outside": "Turned off in GNOME itself."
+      "browser_by_hand_off": "The copy you loaded by hand is still there. To stop it, remove it in the browser.",
+      "browser_by_hand_leaving": "The copy you loaded by hand is still there. The browser removes the one from eclume the next time it starts.",
+      "browser_disabled": "Turn it on in {page}.",
+      "browser_failed": "eclume could not change the extension here. Quit eclume from the tray and open it again.",
+      "report_failed": "eclume could not read this. Leave this tab and open it again.",
+      "opencode_left": "The plugin files are still there. Turn off again to remove them.",
+      "opencode_link": "The plugin folder is a link eclume did not make, so it stays. Remove it yourself to turn the plugin off.",
+      "opencode_off_failed": "eclume could not turn the plugin off. Turn it on and off again.",
+      "opencode_install_failed": "eclume could not write the plugin. Press Install to try again.",
+      "gnome_turn_on": "Turn it on here. If it stays off, allow extensions in the GNOME Extensions app.",
+      "gnome_silent": "GNOME Shell did not answer. Log out and back in.",
+      "gnome_error": "GNOME could not run the extension. Log out and back in; if it repeats, turn it off.",
+      "gnome_still_on": "GNOME still runs the extension. Turn it off again, or in the GNOME Extensions app.",
+      "gnome_enable_failed": "GNOME did not turn the extension on. Try again, or log out and back in."
     },
     "browser_extension": {
       "title": "Browser extension",
       "description": "Records a call that runs in the browser.",
       "confirmTitle": "Turn off the browser extension?",
-      "confirmText": "The browser removes it at its next start, with its connection and the calls it has not sent. They cannot be recovered."
+      "confirmText": "The browser removes the copy eclume installed at its next start, with its connection and the calls it has not sent. They cannot be recovered."
     },
     "opencode": {
       "title": "OpenCode dictation",
@@ -443,7 +458,8 @@ export default {
     "gnome": {
       "title": "GNOME Shell extension",
       "description": "Holds the dictation keys, pastes the text and places the indicator."
-    }
+    },
+    "loading": "Reading the integrations…"
   },
   "settings": {
     "title": "Settings",

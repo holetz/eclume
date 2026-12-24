@@ -127,6 +127,8 @@ pub enum State {
     Installed,
     /// The person removed it in the browser, which does not take it again.
     Removed,
+    /// In the browser, which records it as turned off.
+    Disabled,
     /// Loaded from a folder by the person; the app installs nothing.
     ByHand,
     /// Both the app's copy and one loaded by hand: the person removes one.
@@ -154,6 +156,10 @@ pub struct BrowserStatus {
     /// The version the browser has from the app.
     version: Option<String>,
     manual: Option<Manual>,
+    /// Turning it off may delete something: the browser has the app's copy, or its profile could
+    /// not be read.
+    #[serde(skip)]
+    may_lose: bool,
 }
 
 /// What an installation could not do, in which browser.
@@ -169,13 +175,28 @@ struct Failure {
 struct Copies {
     by_hand: bool,
     installed: Option<String>,
+    /// A profile that has it does not record it as turned off.
+    enabled: bool,
     removed: bool,
+    /// A profile the app could not read: what it holds is unknown.
+    unreadable: bool,
+}
+
+/// Whether the profile records the extension as turned off: `disable_reasons` with something in it
+/// (seen in Chromium 153), or `state` 0 in earlier versions.
+fn is_disabled(settings: &Value) -> bool {
+    let reasons = &settings["disable_reasons"];
+    reasons.as_array().is_some_and(|list| !list.is_empty())
+        || reasons.as_u64().is_some_and(|bits| bits != 0)
+        || settings["state"] == 0
 }
 
 fn copies(config: &Path, id: Option<&str>) -> Copies {
     let mut copies = Copies::default();
     for profile in fs::read_dir(config).into_iter().flatten().flatten() {
-        let Some(preferences) = read_json(&profile.path().join("Preferences")) else {
+        let path = profile.path().join("Preferences");
+        let Some(preferences) = read_json(&path) else {
+            copies.unreadable |= path.is_file();
             continue;
         };
         let extensions = &preferences["extensions"];
@@ -185,6 +206,7 @@ fn copies(config: &Path, id: Option<&str>) -> Copies {
         };
         if let Some(version) = extensions["settings"][id]["manifest"]["version"].as_str() {
             copies.installed = Some(version.to_string());
+            copies.enabled |= !is_disabled(&extensions["settings"][id]);
         }
         copies.removed |= extensions["external_uninstalls"]
             .as_array()
@@ -206,14 +228,19 @@ fn browser_status(found: &Found, enabled: bool, id: Option<&str>) -> BrowserStat
         ..
     } = *found.browser;
     let copies = copies(&found.config, id);
-    let state = if automatic && !enabled {
-        State::Off
-    } else if copies.by_hand && copies.installed.is_some() {
-        State::Duplicated
-    } else if copies.by_hand {
-        State::ByHand
+    // A copy loaded by hand runs whatever the app does: it is said first.
+    let state = if copies.by_hand {
+        if enabled && copies.installed.is_some() {
+            State::Duplicated
+        } else {
+            State::ByHand
+        }
     } else if !automatic {
         State::Manual
+    } else if !enabled {
+        State::Off
+    } else if copies.installed.is_some() && !copies.enabled {
+        State::Disabled
     } else if copies.installed.is_some() {
         State::Installed
     } else if copies.removed {
@@ -226,6 +253,7 @@ fn browser_status(found: &Found, enabled: bool, id: Option<&str>) -> BrowserStat
         name,
         extensions_page,
         state,
+        may_lose: automatic && (copies.installed.is_some() || copies.unreadable),
         version: copies.installed,
         manual: (!automatic).then_some(Manual::Administrator),
     }
@@ -243,6 +271,7 @@ fn store_only() -> Vec<BrowserStatus> {
             state: State::Manual,
             version: None,
             manual: Some(Manual::Store),
+            may_lose: false,
         })
         .collect()
 }
@@ -459,7 +488,7 @@ fn has_firefox(xdg_config_home: Option<OsString>, home: Option<OsString>) -> boo
         })
 }
 
-fn line(browser: BrowserStatus, current: &str) -> Line {
+fn line(browser: BrowserStatus, current: &str, enabled: bool) -> Line {
     let older = browser.version.as_deref().is_some_and(|had| had != current);
     let (state, note) = match browser.state {
         State::Off => (
@@ -470,7 +499,12 @@ fn line(browser: BrowserStatus, current: &str) -> Line {
         State::Installed if older => (LineState::Restart, Some("browser_older")),
         State::Installed => (LineState::Installed, None),
         State::Removed => (LineState::Removed, Some("browser_removed")),
-        State::ByHand => (LineState::ByHand, Some("browser_by_hand")),
+        State::Disabled => (LineState::DisabledInBrowser, Some("browser_disabled")),
+        State::ByHand if enabled => (LineState::ByHand, Some("browser_by_hand")),
+        State::ByHand if browser.version.is_some() => {
+            (LineState::ByHand, Some("browser_by_hand_leaving"))
+        }
+        State::ByHand => (LineState::ByHand, Some("browser_by_hand_off")),
         State::Duplicated => (LineState::Duplicated, Some("browser_duplicated")),
         State::Manual if browser.manual == Some(Manual::Store) => {
             (LineState::Manual, Some("browser_store"))
@@ -481,9 +515,9 @@ fn line(browser: BrowserStatus, current: &str) -> Line {
     line.name = Some(browser.name);
     line.note = note;
     line.version = browser.version;
+    line.folder = matches!(state, LineState::Manual | LineState::Removed);
     line.page =
-        matches!(state, LineState::Manual | LineState::Removed).then_some(browser.extensions_page);
-    line.folder = line.page.is_some();
+        (line.folder || state == LineState::DisabledInBrowser).then_some(browser.extensions_page);
     line.connect = state != LineState::Off;
     line
 }
@@ -498,23 +532,24 @@ fn lines(
 ) -> Report {
     // Only where a browser takes it from the app is there something to turn off.
     let automatic = browsers.iter().any(|browser| browser.manual.is_none());
+    let may_lose = browsers.iter().any(|browser| browser.may_lose);
     let mut lines: Vec<Line> = browsers
         .into_iter()
         .map(|browser| {
             let failure = failures
                 .iter()
                 .find(|failure| failure.browser == Some(browser.id));
-            let mut line = line(browser, current);
+            let mut line = line(browser, current, enabled);
             if let Some(failure) = failure {
                 line.state = LineState::Failed;
-                line.note = None;
+                line.note = Some("browser_failed");
                 line.reason = Some(failure.error.clone());
             }
             line
         })
         .collect();
     for failure in failures.iter().filter(|failure| failure.browser.is_none()) {
-        let mut line = Line::new("app", LineState::Failed);
+        let mut line = Line::new("app", LineState::Failed).note("browser_failed");
         line.reason = Some(failure.error.clone());
         lines.push(line);
     }
@@ -533,7 +568,7 @@ fn lines(
     });
     Report {
         action,
-        confirm: action == Some(Action::TurnOff),
+        confirm: action == Some(Action::TurnOff) && may_lose,
         lines,
     }
 }
@@ -557,7 +592,7 @@ pub fn report(app: &AppHandle) -> Result<Option<Report>> {
         );
         (statuses, firefox)
     } else {
-        // Windows and macOS: the app looks for no browser, and lists what it has to say of each.
+        // Windows and macOS: the app looks for no browser; the lines say so and claim none.
         (store_only(), true)
     };
     let failures = LAST_FAILURES
@@ -946,6 +981,84 @@ mod tests {
         let report = lines(true, "1.0", statuses, &failures, false);
         assert_eq!(report.lines[0].state, LineState::Failed);
         assert!(report.lines[0].reason.is_some());
+        assert_eq!(report.lines[0].note, Some("browser_failed"));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_copy_loaded_by_hand_is_still_said_when_off_and_loses_nothing() {
+        let (app, home, browsers) = home("by-hand-off", &[".config/chromium"]);
+        let config = home.join(".config/chromium");
+        let by_hand = json!({ "location": 4 });
+        preferences(
+            &config,
+            "Default",
+            json!({ "settings": { HAND_ID: by_hand } }),
+        );
+        for enabled in [true, false] {
+            let report = report_of(&app, &browsers, enabled);
+            assert_eq!(report.lines[0].state, LineState::ByHand);
+            assert!(!report.confirm);
+        }
+        let report = report_of(&app, &browsers, false);
+        assert_eq!(report.lines[0].note, Some("browser_by_hand_off"));
+
+        let id = signing_key(&app).unwrap().extension_id();
+        preferences(
+            &config,
+            "Default",
+            json!({ "settings": {
+                HAND_ID: by_hand,
+                id.as_str(): { "manifest": { "version": "0.0.1" } },
+            } }),
+        );
+        assert!(report_of(&app, &browsers, true).confirm);
+        let report = report_of(&app, &browsers, false);
+        assert_eq!(report.lines[0].state, LineState::ByHand);
+        assert_eq!(report.lines[0].note, Some("browser_by_hand_leaving"));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_copy_turned_off_in_the_browser_is_not_called_installed() {
+        let (app, home, browsers) = home("disabled", &[".config/chromium"]);
+        let config = home.join(".config/chromium");
+        let id = signing_key(&app).unwrap().extension_id();
+        // Nothing of the app's in the profile: nothing to lose, nothing to ask.
+        assert!(!report_of(&app, &browsers, true).confirm);
+        for off in [
+            json!({ "disable_reasons": [1] }),
+            json!({ "disable_reasons": 8192 }),
+            json!({ "state": 0 }),
+        ] {
+            let mut settings = off;
+            settings["manifest"] = json!({ "version": version().unwrap() });
+            preferences(
+                &config,
+                "Default",
+                json!({ "settings": { id.as_str(): settings } }),
+            );
+            let report = report_of(&app, &browsers, true);
+            assert_eq!(report.lines[0].state, LineState::DisabledInBrowser);
+            assert_eq!(report.lines[0].page, Some("chrome://extensions"));
+            assert!(!report.lines[0].folder);
+            assert!(report.confirm);
+        }
+        // On in another profile: it is running there.
+        preferences(
+            &config,
+            "Profile 1",
+            json!({ "settings": { id.as_str(): { "manifest": { "version": version().unwrap() } } } }),
+        );
+        assert_eq!(
+            report_of(&app, &browsers, true).lines[0].state,
+            LineState::Installed
+        );
+
+        // A profile that cannot be read may hold calls: ask.
+        fs::remove_dir_all(config.join("Profile 1")).unwrap();
+        fs::write(config.join("Default/Preferences"), "{").unwrap();
+        assert!(report_of(&app, &browsers, true).confirm);
         fs::remove_dir_all(&home).unwrap();
     }
 }

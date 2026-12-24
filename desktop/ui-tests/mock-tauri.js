@@ -612,9 +612,16 @@
     dictation_close_window: () => null,
     dictation_open_window: () => null,
     storage_info: (e) => e.storage,
-    integrations: (e) => e.integrations,
+    // `integrationsReads`: answers to give first, in order; "never" does not answer.
+    integrations(e) {
+      const next = e.integrationsReads?.shift();
+      if (next === "never") return new Promise(() => {});
+      if (next) throw next;
+      return e.integrations;
+    },
     // As in Rust: the choice is applied at once and the states come back.
     set_integration(e, { id, enabled }) {
+      if (e.integrationHangs) return new Promise(() => {});
       if (e.integrationFailure) throw e.integrationFailure;
       const found = e.integrations.find((item) => item.id === id);
       found.action = enabled ? "turn_off" : "turn_on";
@@ -752,7 +759,7 @@
         mock.calls.push({ command, args: args ?? null });
         const handler = commands[command];
         if (!handler) throw `command without a mock: ${command}`;
-        return structuredClone(handler(mock.state, args ?? {}));
+        return structuredClone(await handler(mock.state, args ?? {}));
       },
     },
     app: {

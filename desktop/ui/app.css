@@ -526,3 +526,27 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+
+/* The action of the whole integration sits by its title, never under one of its lines. */
+.integration-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.integration .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Read by a screen reader only. */
+.integration-announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

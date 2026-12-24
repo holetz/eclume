@@ -413,21 +413,33 @@ action that fits.
   strings.
 - **Commands.** `integrations` returns `[{ id, action, confirm, lines }]`; `set_integration` `{ id, enabled }` saves
   the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao`. A line is
-  `{ id, name, state, note, reason, version, page, connect, folder }`. The tab reads them again every 3 s while open.
-- **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `off`, `failed` (with the reason),
-  `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what the app can read: whether OpenCode
-  approved the plugin is not one, and the installed line says OpenCode asks after every change.
+  `{ id, name, state, note, reason, version, page, connect, folder }`.
+- **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `disabled_in_browser`,
+  `disabled_in_gnome`, `off`, `failed`, `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what
+  the app can read: whether OpenCode approved the plugin is not one, and the installed line says OpenCode asks after
+  every change. **Every `failed` line has a note that says what happened and what to do**, plus the reason when there
+  is one.
+- **What "installed" means for a browser.** A profile's `Preferences` lists the app's copy and does not record it as
+  turned off. `disable_reasons` with something in it (seen in Chromium 153 on an extension turned off by hand) or, in
+  earlier versions, `state` 0 is `disabled_in_browser`. It says nothing about the copy working, and the browser writes
+  the file some seconds after a change.
+- **The window.** The action of the whole integration sits by its title. Only the integration being changed waits, and
+  a button that just swapped is deaf for 600 ms, so a double click acts once. Readings are one at a time, with a loading
+  line, every 3 s while the tab is open; a good reading clears the message of a failed one, and leaving and reopening
+  the tab reads again. A change of state is said in a polite live region. In Rust, a program of GNOME that does not end
+  in 5 s is killed.
 - **Off is kept.** `browser_extension`, `opencode_plugin` and `gnome_extension` in `config.json`, all `true` by
   default, are read at every start, so an update does not turn an integration back on.
 
 | Integration | Lines | Turning it off |
 |---|---|---|
-| `browser_extension` | each Chromium browser found (on Windows and macOS, Edge and Chrome, by hand) and Firefox, `unavailable` until there is a signed package | removes the app's package and entries from `External Extensions`; asks first (`confirm`), because the browser deletes the unsent calls. No action where no browser takes it from the app |
+| `browser_extension` | on Linux, each browser found; on Windows and macOS, Edge, Chrome (by hand) and Firefox are listed without being looked for, and the lines say so. Firefox is `unavailable` until there is a signed package. A copy loaded by hand is `by_hand` also when off | removes the app's package and entries from `External Extensions`; asks first (`confirm`) only when a browser has the app's copy, or a profile that could not be read, because the browser deletes the unsent calls. No action where no browser takes it from the app |
 | `opencode` | one | removes the files the app wrote in `plugins/eclume-dictation/` and the folders it leaves empty. With another `config.js` the folder is a copy the person made and stays; a linked folder stays and the row says so |
 | `gnome` | one, and no row outside GNOME on Wayland | `gnome-extensions disable`; the package's files stay. The state comes from the Shell's `GetExtensionInfo`; off, the start runs nothing, so what the person enables in GNOME stays |
 
-In `gnome`, `approval` is a session that began before the files arrived (log out and in) and `restart` one still
-running an earlier interface `Version`. After a change the dictation shortcuts are registered again.
+In `gnome`, `approval` is a session that began before the files arrived (log out and in), `restart` one still
+running an earlier interface `Version`, and a GNOME the extension does not declare (`OUT_OF_DATE`) is `unavailable`
+whatever the preference. After a change the dictation shortcuts are registered again.
 
 ## Window on Linux
 

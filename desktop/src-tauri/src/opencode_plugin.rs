@@ -183,19 +183,22 @@ fn state_of(
     };
     let dir = plugin_dir(config_dir);
     let installed = binary.is_some_and(|binary| is_installed(config_dir, binary));
+    let failed = |note, reason: Option<String>, action| {
+        let mut failed = line(LineState::Failed).note(note);
+        failed.reason = reason;
+        Report::single(failed, Some(action))
+    };
     if !enabled {
-        let left = !owned(&dir).is_empty();
-        if !left && error.is_none() {
-            return Report::single(line(LineState::Off), Some(Action::TurnOn));
-        }
-        let mut failed = line(LineState::Failed);
-        failed.reason = error;
-        let action = if left {
-            Action::TurnOff
+        // Through a link the plugin keeps running, whatever the preference says.
+        return if is_link(&dir) {
+            failed("opencode_link", error, Action::TurnOn)
+        } else if !owned(&dir).is_empty() {
+            failed("opencode_left", error, Action::TurnOff)
+        } else if error.is_some() {
+            failed("opencode_off_failed", error, Action::TurnOn)
         } else {
-            Action::TurnOn
+            Report::single(line(LineState::Off), Some(Action::TurnOn))
         };
-        return Report::single(failed, Some(action));
     }
     if installed {
         return Report::single(
@@ -203,13 +206,10 @@ fn state_of(
             Some(Action::TurnOff),
         );
     }
-    let mut missing = line(if error.is_some() {
-        LineState::Failed
-    } else {
-        LineState::NotInstalled
-    });
-    missing.reason = error;
-    Report::single(missing, Some(Action::Install))
+    if error.is_some() {
+        return failed("opencode_install_failed", error, Action::Install);
+    }
+    Report::single(line(LineState::NotInstalled), Some(Action::Install))
 }
 
 pub fn report(app: &AppHandle) -> Result<Option<Report>> {
@@ -524,6 +524,9 @@ mod tests {
         std::os::unix::fs::symlink(&target, plugin(&config_dir)).unwrap();
         assert!(apply(&config_dir, None, false).is_err());
         assert!(target.join("init.js").exists());
+        let report = state_of(Some(&config_dir), None, false, None);
+        assert_eq!(report.lines[0].state, LineState::Failed);
+        assert_eq!(report.lines[0].note, Some("opencode_link"));
         fs::remove_dir_all(&config_dir).unwrap();
     }
 
@@ -536,5 +539,36 @@ mod tests {
         apply(&parent.join("opencode"), None, false).unwrap();
         assert!(!parent.join("opencode").exists());
         fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn every_failure_says_what_to_do() {
+        let config_dir = temp_dir("failures");
+        let binary = Path::new("/opt/eclume/app");
+        let note = |enabled, error: Option<&str>| {
+            let report = state_of(
+                Some(&config_dir),
+                Some(binary),
+                enabled,
+                error.map(str::to_string),
+            );
+            assert_eq!(report.lines[0].state, LineState::Failed);
+            (report.lines[0].note, report.action)
+        };
+        assert_eq!(
+            note(true, Some("denied")),
+            (Some("opencode_install_failed"), Some(Action::Install))
+        );
+        assert_eq!(
+            note(false, Some("denied")),
+            (Some("opencode_off_failed"), Some(Action::TurnOn))
+        );
+        apply(&config_dir, Some(binary), true).unwrap();
+        // Off, the files still there and no failure kept: a later visit of the tab.
+        assert_eq!(
+            note(false, None),
+            (Some("opencode_left"), Some(Action::TurnOff))
+        );
+        fs::remove_dir_all(&config_dir).unwrap();
     }
 }
