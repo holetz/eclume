@@ -1,14 +1,19 @@
 //! The OS keyring on Linux: one entry in the Secret Service, the same one the `keyring` crate wrote
 //! (attributes, label and content type), so a credential stored by an earlier version is found.
 //!
-//! Each access opens its own connection and session, and nothing is kept between two. A session
-//! belongs to the daemon that opened it: `keyring` keeps one for the whole process, and after the
-//! daemon restarts every read answers `NoSession` until the app restarts.
+//! One connection is kept while it works, and replaced when an access over it fails. Kept, because
+//! KeePassXC ties the person's approval of an entry to the connection: on a new one, the entry is
+//! locked again. Replaced, because a session belongs to the daemon that opened it: `keyring` keeps
+//! one for the whole process, and after the daemon restarts every read answers `NoSession`.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ::secret_service::blocking::{Item, SecretService};
 use ::secret_service::{EncryptionType, Error};
+use zbus::blocking::Connection;
+use zbus::zvariant::OwnedObjectPath;
 
 use crate::pat::{
     KeyringError, KeyringProblem, KeyringResult, SecretBackend, Unlock, KEYRING_ACCOUNT,
@@ -16,6 +21,10 @@ use crate::pat::{
 };
 
 const CONTENT_TYPE: &str = "application/octet-stream";
+const SERVICE: &str = "org.freedesktop.secrets";
+const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
+/// The prompt path of an answer that needs no prompt.
+const NO_PROMPT: &str = "/";
 /// D-Bus errors of a session in which nobody provides the service, nor can be started to.
 const NO_SERVICE: [&str; 2] = ["ServiceUnknown", "NameHasNoOwner"];
 /// The service locked the entry between the search and the read.
@@ -35,7 +44,7 @@ pub(crate) trait Service: Send + Sync {
 }
 
 /// What the Secret Service does over one session (the real one, or a fake in tests).
-pub(crate) trait Session {
+pub(crate) trait Session: Send + Sync {
     fn search(&self) -> KeyringResult<Matches>;
     /// Whether the default collection is locked; `false` when there is none.
     fn default_locked(&self) -> KeyringResult<bool>;
@@ -46,31 +55,103 @@ pub(crate) trait Session {
     fn read(&self, item: &str) -> KeyringResult<Vec<u8>>;
     fn write(&self, item: &str, secret: &str) -> KeyringResult<()>;
     fn create(&self, secret: &str) -> KeyringResult<()>;
-    fn remove(&self, item: &str) -> KeyringResult<()>;
+    /// Deletes the item. A service that wants it confirmed asks only with [`Unlock::Ask`].
+    fn remove(&self, item: &str, unlock: Unlock) -> KeyringResult<()>;
 }
 
 /// The entry in the keyring that `Service` reaches.
-pub(crate) struct Vault<S>(S);
+pub(crate) struct Vault<S: Service> {
+    service: S,
+    /// Held only to take or change it, never during an access: a person may be at a prompt.
+    kept: Mutex<Option<Arc<S::Session>>>,
+}
 
 impl<S: Service> Vault<S> {
-    pub(crate) fn new(service: S) -> Self {
-        Self(service)
+    pub(crate) const fn new(service: S) -> Self {
+        Self {
+            service,
+            kept: Mutex::new(None),
+        }
     }
 
-    /// Runs `access` on a new session, and once more on another when the service failed: a daemon
-    /// that restarts in the middle takes the session with it.
-    fn on_session<T>(&self, access: impl Fn(&S::Session) -> KeyringResult<T>) -> KeyringResult<T> {
-        let once = || self.0.connect().and_then(|session| access(&session));
-        match once() {
-            Err(err) if err.problem == KeyringProblem::Failed => once(),
-            answer => answer,
+    fn kept(&self) -> MutexGuard<'_, Option<Arc<S::Session>>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `access` on the kept session, or on a new one when there is none or the service failed
+    /// on it: a daemon that restarts takes the session with it. A new one that fails is tried once
+    /// more. A person is asked about a locked entry on a new session too, because their answer to
+    /// a session of a daemon that is gone would be lost.
+    fn on_session<T>(
+        &self,
+        unlock: Unlock,
+        access: impl Fn(&S::Session) -> KeyringResult<T>,
+    ) -> KeyringResult<T> {
+        let kept = self.kept().clone();
+        if let Some(session) = kept {
+            let locked =
+                unlock == Unlock::Ask && is_locked(problem_of(&find(&*session, Unlock::Never)));
+            if !locked {
+                let answer = access(&session);
+                match problem_of(&answer) {
+                    Some(KeyringProblem::Failed) => {
+                        self.forget(&session);
+                        return self.on_new_session(&access);
+                    }
+                    Some(KeyringProblem::NoService) => self.forget(&session),
+                    _ => {}
+                }
+                return answer;
+            }
+        }
+        let answer = self.on_new_session(&access);
+        match problem_of(&answer) {
+            Some(KeyringProblem::Failed) => self.on_new_session(&access),
+            _ => answer,
+        }
+    }
+
+    fn on_new_session<T>(
+        &self,
+        access: impl Fn(&S::Session) -> KeyringResult<T>,
+    ) -> KeyringResult<T> {
+        let session = Arc::new(self.service.connect()?);
+        let answer = access(&session);
+        let problem = problem_of(&answer);
+        if problem.is_none() {
+            let _old = self.kept().replace(session);
+        } else if is_locked(problem) {
+            // The kept one, if any, may have an approval.
+            let mut kept = self.kept();
+            if kept.is_none() {
+                *kept = Some(session);
+            }
+        }
+        answer
+    }
+
+    fn forget(&self, session: &Arc<S::Session>) {
+        let mut kept = self.kept();
+        if kept.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, session)) {
+            *kept = None;
         }
     }
 }
 
+fn problem_of<T>(answer: &KeyringResult<T>) -> Option<KeyringProblem> {
+    answer.as_ref().err().map(|err| err.problem)
+}
+
+fn is_locked(problem: Option<KeyringProblem>) -> bool {
+    matches!(
+        problem,
+        Some(KeyringProblem::Locked | KeyringProblem::LockedUnlisted)
+    )
+}
+
 impl<S: Service> SecretBackend for Vault<S> {
     fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>> {
-        self.on_session(|session| {
+        self.on_session(unlock, |session| {
             let Some(item) = find(session, unlock)? else {
                 return Ok(None);
             };
@@ -81,15 +162,15 @@ impl<S: Service> SecretBackend for Vault<S> {
     }
 
     fn set(&self, secret: &str) -> KeyringResult<()> {
-        self.on_session(|session| match find(session, Unlock::Ask)? {
+        self.on_session(Unlock::Ask, |session| match find(session, Unlock::Ask)? {
             Some(item) => session.write(&item, secret),
             None => session.create(secret),
         })
     }
 
     fn delete(&self, unlock: Unlock) -> KeyringResult<()> {
-        self.on_session(|session| match find(session, unlock)? {
-            Some(item) => session.remove(&item),
+        self.on_session(unlock, |session| match find(session, unlock)? {
+            Some(item) => session.remove(&item, unlock),
             None => Ok(()),
         })
     }
@@ -135,16 +216,27 @@ fn locked(detail: &str) -> KeyringError {
 pub(crate) struct Bus;
 
 impl Service for Bus {
-    type Session = SecretService<'static>;
+    type Session = BusSession;
 
-    fn connect(&self) -> KeyringResult<Self::Session> {
-        SecretService::connect(EncryptionType::Dh).map_err(error_of)
+    fn connect(&self) -> KeyringResult<BusSession> {
+        let connection = Connection::session().map_err(|err| error_of(err.into()))?;
+        let service = SecretService::connect_with_existing(EncryptionType::Dh, connection.clone())
+            .map_err(error_of)?;
+        Ok(BusSession {
+            connection,
+            service,
+        })
     }
 }
 
-impl Session for SecretService<'static> {
+pub(crate) struct BusSession {
+    connection: Connection,
+    service: SecretService<'static>,
+}
+
+impl Session for BusSession {
     fn search(&self) -> KeyringResult<Matches> {
-        let found = self.search_items(attributes()).map_err(error_of)?;
+        let found = self.service.search_items(attributes()).map_err(error_of)?;
         Ok(Matches {
             unlocked: paths(&found.unlocked),
             locked: paths(&found.locked),
@@ -152,7 +244,7 @@ impl Session for SecretService<'static> {
     }
 
     fn default_locked(&self) -> KeyringResult<bool> {
-        match self.get_default_collection() {
+        match self.service.get_default_collection() {
             Ok(collection) => collection.is_locked().map_err(error_of),
             Err(Error::NoResult) => Ok(false),
             Err(err) => Err(error_of(err)),
@@ -162,29 +254,29 @@ impl Session for SecretService<'static> {
     fn unlock(&self, items: &[String]) -> KeyringResult<()> {
         let items = items
             .iter()
-            .map(|path| item_at(self, path))
+            .map(|path| item_at(&self.service, path))
             .collect::<KeyringResult<Vec<_>>>()?;
         let items: Vec<&Item<'_>> = items.iter().collect();
-        self.unlock_all(&items).map_err(error_of)
+        self.service.unlock_all(&items).map_err(error_of)
     }
 
     fn unlock_default(&self) -> KeyringResult<()> {
-        let collection = self.get_default_collection().map_err(error_of)?;
+        let collection = self.service.get_default_collection().map_err(error_of)?;
         collection.unlock().map_err(error_of)
     }
 
     fn read(&self, item: &str) -> KeyringResult<Vec<u8>> {
-        item_at(self, item)?.get_secret().map_err(error_of)
+        item_at(&self.service, item)?.get_secret().map_err(error_of)
     }
 
     fn write(&self, item: &str, secret: &str) -> KeyringResult<()> {
-        item_at(self, item)?
+        item_at(&self.service, item)?
             .set_secret(secret.as_bytes(), CONTENT_TYPE)
             .map_err(error_of)
     }
 
     fn create(&self, secret: &str) -> KeyringResult<()> {
-        let collection = self.get_default_collection().map_err(error_of)?;
+        let collection = self.service.get_default_collection().map_err(error_of)?;
         let label = format!("keyring:{KEYRING_ACCOUNT}@{KEYRING_SERVICE}");
         collection
             .create_item(&label, attributes(), secret.as_bytes(), true, CONTENT_TYPE)
@@ -192,8 +284,24 @@ impl Session for SecretService<'static> {
         Ok(())
     }
 
-    fn remove(&self, item: &str) -> KeyringResult<()> {
-        item_at(self, item)?.delete().map_err(error_of)
+    fn remove(&self, item: &str, unlock: Unlock) -> KeyringResult<()> {
+        if unlock == Unlock::Ask {
+            return item_at(&self.service, item)?.delete().map_err(error_of);
+        }
+        // `Item::delete` opens the prompt it gets. The person is not asked here, so it is left.
+        let answer = self
+            .connection
+            .call_method(Some(SERVICE), item, Some(ITEM_INTERFACE), "Delete", &())
+            .map_err(|err| error_of(err.into()))?;
+        let prompt: OwnedObjectPath = answer
+            .body()
+            .deserialize()
+            .map_err(|err| error_of(err.into()))?;
+        if prompt.as_str() == NO_PROMPT {
+            Ok(())
+        } else {
+            Err(locked("the keyring wants the deletion confirmed"))
+        }
     }
 }
 
@@ -218,6 +326,12 @@ fn item_at<'a>(service: &'a SecretService<'a>, path: &str) -> KeyringResult<Item
 fn error_of(err: Error) -> KeyringError {
     let detail = err.to_string();
     let problem = match err {
+        Error::Zbus(zbus::Error::InterfaceNotFound | zbus::Error::Address(_)) => {
+            KeyringProblem::NoService
+        }
+        Error::Zbus(zbus::Error::InputOutput(err)) if err.kind() == ErrorKind::NotFound => {
+            KeyringProblem::NoService
+        }
         Error::Locked | Error::Prompt => KeyringProblem::Locked,
         Error::Unavailable => KeyringProblem::NoService,
         _ if detail.contains(IS_LOCKED) => KeyringProblem::Locked,
@@ -399,9 +513,12 @@ mod tests {
             Ok(())
         }
 
-        fn remove(&self, item: &str) -> KeyringResult<()> {
+        fn remove(&self, item: &str, unlock: Unlock) -> KeyringResult<()> {
             assert_eq!(item, ITEM);
             if self.secrets()?.confirms_deletion {
+                if unlock == Unlock::Never {
+                    return Err(locked("a prompt was left"));
+                }
                 self.prompt()?;
             }
             self.secrets()?.secret = None;

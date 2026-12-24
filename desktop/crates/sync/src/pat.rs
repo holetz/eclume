@@ -12,6 +12,7 @@
 //! again, and leaves when the keyring lets it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use anyhow::{bail, Context, Result};
@@ -111,6 +112,10 @@ pub trait SecretBackend: Send + Sync {
 #[cfg(feature = "os-keyring")]
 pub struct OsKeyring;
 
+/// One for the process: what a person approved lasts as long as its connection.
+#[cfg(all(feature = "os-keyring", target_os = "linux"))]
+static VAULT: Vault<Bus> = Vault::new(Bus);
+
 /// Runs `op` on its own thread. The Secret Service client uses `block_on` internally and panics
 /// on a thread already running a Tokio runtime (a Tauri `async` command, the updater). On a thread
 /// without a runtime, `block_on` works, and any remaining panic becomes an error.
@@ -130,15 +135,15 @@ fn isolated<T: Send>(op: impl FnOnce() -> KeyringResult<T> + Send) -> KeyringRes
 #[cfg(all(feature = "os-keyring", target_os = "linux"))]
 impl SecretBackend for OsKeyring {
     fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>> {
-        isolated(|| Vault::new(Bus).get(unlock))
+        isolated(|| VAULT.get(unlock))
     }
 
     fn set(&self, secret: &str) -> KeyringResult<()> {
-        isolated(|| Vault::new(Bus).set(secret))
+        isolated(|| VAULT.set(secret))
     }
 
     fn delete(&self, unlock: Unlock) -> KeyringResult<()> {
-        isolated(|| Vault::new(Bus).delete(unlock))
+        isolated(|| VAULT.delete(unlock))
     }
 }
 
@@ -225,6 +230,8 @@ pub struct PatStore {
     /// Held while the keyring entry changes, so that deleting a left-over entry never deletes the
     /// one a sign-in has just stored.
     changing: Mutex<()>,
+    /// Reads since the entry was left over ([`Self::delete_left_over`]).
+    left_over_reads: AtomicU32,
     keyring: Box<dyn SecretBackend>,
     env: Option<String>,
 }
@@ -252,6 +259,7 @@ impl PatStore {
         Self {
             file,
             changing: Mutex::new(()),
+            left_over_reads: AtomicU32::new(0),
             keyring,
             env: env.filter(|pat| !pat.trim().is_empty()),
         }
@@ -272,8 +280,7 @@ impl PatStore {
         let Some(problem) = read.as_ref().err().and_then(keyring_problem) else {
             return read;
         };
-        let expected =
-            signed_in || problem == KeyringProblem::Locked || self.entry()? == Entry::Stored;
+        let expected = signed_in || problem == KeyringProblem::Locked || self.noted(Entry::Stored);
         match problem {
             _ if !expected => Ok(None),
             KeyringProblem::Locked | KeyringProblem::LockedUnlisted if unlock == Unlock::Ask => {
@@ -286,9 +293,7 @@ impl PatStore {
     /// [`Self::load_for`] for the running app, the one process that keeps the note about the
     /// keyring entry: first deletes a left-over one, if the keyring lets it without a prompt.
     pub fn refresh(&self, unlock: Unlock, signed_in: bool) -> Result<Option<(String, PatSource)>> {
-        if let Err(err) = self.delete_left_over() {
-            log::warn!("{err:#}");
-        }
+        self.delete_left_over();
         let read = self.load_for(unlock, signed_in);
         if let Ok(read) = &read {
             if let Err(err) = self.note_read(read.as_ref().map(|(_, source)| *source)) {
@@ -307,8 +312,13 @@ impl PatStore {
         if let Some(pat) = self.read_file()? {
             return Ok(Some((pat, PatSource::File)));
         }
-        if self.entry()? == Entry::LeftOver {
-            return Ok(None);
+        match self.entry() {
+            Ok(Entry::Unknown | Entry::Stored) => {}
+            Ok(Entry::LeftOver) => return Ok(None),
+            Err(err) => {
+                log::debug!("the keyring entry is taken for left over: {err:#}");
+                return Ok(None);
+            }
         }
         let stored = self.keyring.get(unlock)?;
         Ok(stored.map(|pat| (pat, PatSource::Keyring)))
@@ -329,20 +339,26 @@ impl PatStore {
         }
     }
 
-    fn delete_left_over(&self) -> Result<()> {
-        if self.entry()? != Entry::LeftOver {
-            return Ok(());
+    /// Deletes a left-over entry, if the keyring lets it without a prompt: at the first read, the
+    /// second, the fourth, and so on. It is not used anyway, and each access may bother the person
+    /// (KeePassXC may ask for its database to be unlocked).
+    fn delete_left_over(&self) {
+        if !self.noted(Entry::LeftOver) {
+            return;
         }
         // A sign-in or sign-out under way settles it by itself.
         let Some(_change) = self.change_now() else {
-            return Ok(());
+            return;
         };
-        if self.entry()? == Entry::LeftOver {
+        if !self.noted(Entry::LeftOver) {
+            return;
+        }
+        let read = self.left_over_reads.fetch_add(1, Ordering::Relaxed) + 1;
+        if read.is_power_of_two() {
             if let Err(err) = self.keyring.delete(Unlock::Never) {
                 log::debug!("{err}; the entry is still left over");
             }
         }
-        Ok(())
     }
 
     /// Notes what a read said, never over a left-over entry.
@@ -354,34 +370,42 @@ impl PatStore {
             (None, Entry::Stored) => Some(Entry::Unknown),
             _ => None,
         };
-        if next(self.entry()?).is_none() {
+        let next = || self.entry().ok().and_then(next);
+        if next().is_none() {
             return Ok(());
         }
         let Some(_change) = self.change_now() else {
             return Ok(());
         };
-        next(self.entry()?).map_or(Ok(()), |entry| self.note(entry))
+        next().map_or(Ok(()), |entry| self.note(entry))
     }
 
     fn entry_file(&self) -> PathBuf {
         self.file.with_file_name(ENTRY_FILE)
     }
 
+    /// What the note says. One that cannot be read may have said that the entry is left over, so
+    /// the entry is not used until the next credential is stored.
     fn entry(&self) -> Result<Entry> {
         let file = self.entry_file();
         match std::fs::read_to_string(&file) {
-            Ok(noted) => Ok(Entry::NOTED
+            Ok(noted) => Entry::NOTED
                 .iter()
                 .find(|(_, name)| *name == noted.trim())
-                .map_or(Entry::Unknown, |(entry, _)| *entry)),
+                .map(|(entry, _)| *entry)
+                .with_context(|| format!("{} says nothing known", file.display())),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Unknown),
             Err(err) => Err(err).with_context(|| format!("falha ao ler {}", file.display())),
         }
     }
 
+    fn noted(&self, entry: Entry) -> bool {
+        self.entry().is_ok_and(|noted| noted == entry)
+    }
+
     /// Writes the note whole or not at all.
     fn note(&self, entry: Entry) -> Result<()> {
-        if !self.keyring.stores() || self.entry()? == entry {
+        if !self.keyring.stores() || self.noted(entry) {
             return Ok(());
         }
         let file = self.entry_file();
@@ -411,20 +435,28 @@ impl PatStore {
         let _change = self.change();
         match self.keyring.set(pat) {
             Ok(()) => {
-                self.note(Entry::Stored)?;
+                if let Err(err) = self.note(Entry::Stored) {
+                    if !matches!(self.entry(), Ok(Entry::Unknown | Entry::Stored)) {
+                        // What is in the keyring would not be used.
+                        return self.save_in_file(pat, &err);
+                    }
+                    log::warn!("{err:#}");
+                }
                 remove(&self.file)?;
                 Ok(PatSource::Keyring)
             }
-            Err(err) => {
-                log::warn!("{err}; storing the PAT in {}", self.file.display());
-                write_private(&self.file, pat)?;
-                // The file is read first, so a note that fails here brings nothing back.
-                if let Err(err) = self.leave(Unlock::Never) {
-                    log::warn!("{err:#}");
-                }
-                Ok(PatSource::File)
-            }
+            Err(err) => self.save_in_file(pat, &err.into()),
         }
+    }
+
+    fn save_in_file(&self, pat: &str, why: &anyhow::Error) -> Result<PatSource> {
+        log::warn!("{why:#}; storing the PAT in {}", self.file.display());
+        write_private(&self.file, pat)?;
+        // The file is read first, so a note that fails here brings nothing back.
+        if let Err(err) = self.leave(Unlock::Never) {
+            log::warn!("{err:#}");
+        }
+        Ok(PatSource::File)
     }
 
     /// Forgets the stored PAT (keyring and file), for a person who is waiting.
@@ -444,16 +476,17 @@ impl PatStore {
     /// over.
     pub fn signed_out_before(&self) -> Result<()> {
         let _change = self.change();
-        match self.entry()? {
-            Entry::Unknown => self.note(Entry::LeftOver),
-            _ => Ok(()),
+        if self.noted(Entry::Unknown) {
+            self.note(Entry::LeftOver)?;
         }
+        Ok(())
     }
 
     /// Stops using the entry of the keyring, and deletes it if the keyring lets it. The note comes
     /// first, so the app closing in between brings nothing back; without it, only the deletion is
     /// left to trust.
     fn leave(&self, unlock: Unlock) -> Result<()> {
+        self.left_over_reads.store(0, Ordering::Relaxed);
         let noted = self.note(Entry::LeftOver);
         match self.keyring.delete(unlock) {
             Ok(()) => {
