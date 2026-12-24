@@ -66,15 +66,22 @@ fn opencode_config_dir(
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
 ) -> Option<PathBuf> {
+    Some(config_home(xdg_config_home, home)?.join("opencode"))
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+pub(crate) fn config_home(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
     let xdg = xdg_config_home
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute());
-    let base = xdg.or_else(|| {
+    xdg.or_else(|| {
         home.filter(|dir| !dir.is_empty())
             .map(|home| PathBuf::from(home).join(".config"))
-    })?;
-    Some(base.join("opencode"))
+    })
 }
 
 /// The executable the plugin should run: an AppImage's own path (`$APPIMAGE`), since the mounted
@@ -112,7 +119,7 @@ pub fn install(config_dir: &Path, binary: &Path) -> Result<Installed> {
         .chain([("config.js", config.as_str())])
     {
         let path = dir.join(name);
-        if write_if_differs(&path, content)
+        if write_if_differs(&path, content.as_bytes())
             .with_context(|| format!("failed to write {}", path.display()))?
         {
             written += 1;
@@ -138,9 +145,9 @@ fn config_js(binary: &Path) -> Result<String> {
 }
 
 /// Writes `content` unless the file already holds it, through a sibling temporary file renamed into
-/// place, so OpenCode never reads half a file. Returns whether it wrote.
-fn write_if_differs(path: &Path, content: &str) -> io::Result<bool> {
-    if fs::read(path).is_ok_and(|current| current == content.as_bytes()) {
+/// place, so nobody reads half a file. Returns whether it wrote.
+pub(crate) fn write_if_differs(path: &Path, content: &[u8]) -> io::Result<bool> {
+    if fs::read(path).is_ok_and(|current| current == content) {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {

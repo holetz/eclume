@@ -15,6 +15,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   failed) and installs at a click (spec 817).
 - On Linux, refusing the administrator password no longer brings the prompt back every few minutes:
   eclume asks once, and you can install the version whenever you want (spec 817).
+- On Linux, eclume installs the browser extension in Microsoft Edge and Chromium by itself and keeps it up
+  to date: open the browser again and connect it. Google Chrome does not allow it and still needs the
+  extension loaded by hand. A copy you loaded yourself stays as it is (spec 818).
 
 ### Corrigido
 

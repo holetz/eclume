@@ -21,6 +21,8 @@ export interface Browser {
   /** Wakes the worker every minute while there is something to do. */
   wake(on: boolean): Promise<void>
   show(icons: Icons): Promise<void>
+  /** A page of the extension is open: replacing the extension closes it, and the browser with it when it is the only tab. */
+  visible(): Promise<boolean>
   system(): Promise<'windows' | 'macos' | 'linux'>
   /** Name of the device at the server, in the browser's language. */
   deviceName(): string
@@ -166,11 +168,22 @@ export class Service {
 
   /** The worker started, a minute went by, a tab closed: whatever was left behind goes on from the disk. */
   async tick(): Promise<void> {
+    await this.reap()
+    await this.refresh()
+  }
+
+  private async reap(): Promise<void> {
     await this.serial(async () => {
       const tabs = await this.browser.tabs()
       await this.db.run('readwrite', (tx) => reap(tx, tabs, this.now()))
     })
-    await this.refresh()
+  }
+
+  /** Replacing the extension now loses nothing and closes nothing: what waits to be sent is on the disk. */
+  async free(): Promise<boolean> {
+    await this.reap()
+    if (await this.browser.visible()) return false
+    return (await this.db.run('readonly', (tx) => tx.all('calls'))).length === 0
   }
 
   /** Resolves when sending stops; the worker is kept awake by the caller meanwhile. */
