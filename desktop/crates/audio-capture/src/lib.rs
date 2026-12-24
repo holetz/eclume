@@ -57,6 +57,14 @@ pub trait AudioSource: Send {
     /// samples.
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>>;
 
+    /// Whether another read, right now, gives audio captured after what the last one returned: a
+    /// device switch keeps the two apart, as each has its own rate. The recorder reads again in the
+    /// same turn, so the track does not lag behind the others. A source wrapping one that can must
+    /// forward it.
+    fn has_queued(&self) -> bool {
+        false
+    }
+
     /// Whether the source is delivering device audio or reconnecting. A source that never
     /// reconnects is
     /// always [`SourceState::Live`].
@@ -83,6 +91,10 @@ impl<T: AudioSource + ?Sized> AudioSource for Box<T> {
 
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>> {
         (**self).read(timeout)
+    }
+
+    fn has_queued(&self) -> bool {
+        (**self).has_queued()
     }
 
     fn state(&self) -> SourceState {

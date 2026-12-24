@@ -5,6 +5,7 @@
 //! the recording exists. While reconnecting, it delivers silence at wall-clock pace at the last
 //! rate:
 //! the track does not fall behind, and its duration matches the meeting.
+//! On a switch, the old ring is cut when the new device opens and read to its end before the new one.
 //! Contract: docs/standards/code/desktop-gravacao.md §Sources.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,8 @@ pub type Opener = Box<dyn FnMut() -> Result<RingSource> + Send>;
 pub struct Reconnecting {
     open: Arc<Mutex<Opener>>,
     current: Option<RingSource>,
+    /// The switched-to ring buffer, waiting for `current` to be read to its end.
+    next: Option<RingSource>,
     /// The last ring buffer's rate, used for silence during reconnection.
     rate: u32,
     /// When the device disconnected, and how many silent samples have been emitted since.
@@ -48,6 +51,7 @@ impl Reconnecting {
         Ok(Self {
             rate: first.sample_rate(),
             current: Some(first),
+            next: None,
             open: Arc::new(Mutex::new(open)),
             lost: None,
             pending: None,
@@ -90,6 +94,7 @@ impl Reconnecting {
     fn try_reopen(&mut self) {
         let (tx, rx) = mpsc::channel();
         let open = Arc::clone(&self.open);
+        let old = self.current.as_ref().map(RingSource::cutter);
         let spawned = std::thread::Builder::new()
             .name("eclume-reabre".into())
             .spawn(move || {
@@ -97,6 +102,11 @@ impl Reconnecting {
                     Ok(mut open) => open(),
                     Err(_) => Err(anyhow::anyhow!("abridor envenenado por um pânico")),
                 };
+                // Cut here, not on the recording thread, which may be stalled: the old ring ends
+                // where the new one starts.
+                if let (Ok(_), Some(old)) = (&result, old) {
+                    old.cut();
+                }
                 let _ = tx.send(result);
             });
         match spawned {
@@ -118,9 +128,12 @@ impl Reconnecting {
         self.pending = None;
         match result {
             Ok(ring) => {
-                self.release();
-                self.rate = ring.sample_rate();
-                self.current = Some(ring);
+                if self.current.is_some() {
+                    self.next = Some(ring);
+                } else {
+                    self.rate = ring.sample_rate();
+                    self.current = Some(ring);
+                }
                 if let Some((since, _)) = self.lost.take() {
                     log::info!("audio device back after {:?}", now - since);
                 }
@@ -160,6 +173,7 @@ impl AudioSource for Reconnecting {
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>> {
         let now = Instant::now();
         if self.pending.is_none()
+            && self.next.is_none()
             && self
                 .switch
                 .as_ref()
@@ -170,6 +184,21 @@ impl AudioSource for Reconnecting {
             self.try_reopen();
         }
         self.poll_pending(now);
+        if self.next.is_some() {
+            // The old ring is cut: once it gives nothing, it has been read to its end.
+            let old = self
+                .current
+                .as_mut()
+                .and_then(|ring| ring.read(Duration::ZERO));
+            if let Some(samples) = old.filter(|samples| !samples.is_empty()) {
+                return Some(samples);
+            }
+            self.release();
+            self.current = self.next.take();
+            if let Some(ring) = &self.current {
+                self.rate = ring.sample_rate();
+            }
+        }
         if let Some(ring) = self.current.as_mut() {
             if let Some(samples) = ring.read(timeout) {
                 return Some(samples);
@@ -185,6 +214,10 @@ impl AudioSource for Reconnecting {
         let now = Instant::now();
         self.poll_pending(now);
         Some(self.silence(now))
+    }
+
+    fn has_queued(&self) -> bool {
+        self.next.is_some()
     }
 
     fn state(&self) -> SourceState {
@@ -296,5 +329,51 @@ mod tests {
         assert_eq!(source.sample_rate(), 48_000);
         assert_eq!(source.state(), SourceState::Live);
         assert_eq!(writers.lock().unwrap().len(), 2);
+    }
+
+    /// Audio the old ring still holds when the new device arrives (a recording thread that stalled
+    /// after the switch was asked), gap included, is read first and at its own rate (spec 843).
+    #[test]
+    fn switch_reads_the_old_ring_to_its_end_before_the_new_one() {
+        let writers = Arc::new(Mutex::new(VecDeque::new()));
+        let out = Arc::clone(&writers);
+        // The second open waits for the test, so the unread audio is in place before it returns.
+        let (gate, wait) = mpsc::channel::<()>();
+        let mut rates: VecDeque<u32> = [16_000, 48_000].into();
+        let opener: Opener = Box::new(move || {
+            let rate = rates
+                .pop_front()
+                .ok_or_else(|| anyhow::anyhow!("sem dispositivo"))?;
+            if rate == 48_000 {
+                wait.recv()?;
+            }
+            let (writer, source) = ring::channel(1 << 12, rate);
+            out.lock().unwrap().push_back(writer);
+            Ok(source)
+        });
+        let switch = Arc::new(AtomicBool::new(false));
+        let mut source = Reconnecting::open(opener)
+            .unwrap()
+            .with_switch(Arc::clone(&switch));
+        switch.store(true, Ordering::Release);
+        assert_eq!(source.read(Duration::ZERO), Some(Vec::new()));
+
+        // Ring buffer of 4096: 5000 samples leave a gap of 904 still open.
+        writers.lock().unwrap()[0].push_interleaved(5_000, 1, |_| 0.5);
+        gate.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        writers.lock().unwrap()[1].push_interleaved(80, 1, |_| 0.25);
+
+        let old = source.read(Duration::ZERO).unwrap();
+        assert_eq!(source.sample_rate(), 16_000);
+        assert_eq!(old.len(), 5_000);
+        assert!(old[..4_096].iter().all(|s| *s == 0.5));
+        assert!(old[4_096..].iter().all(|s| *s == 0.0));
+        assert_eq!(source.dropped_samples(), 904);
+
+        assert_eq!(source.read(Duration::ZERO), Some(vec![0.25; 80]));
+        assert_eq!(source.sample_rate(), 48_000);
+        assert_eq!(source.state(), SourceState::Live);
+        assert_eq!(source.dropped_samples(), 904);
     }
 }

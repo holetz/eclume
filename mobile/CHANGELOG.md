@@ -15,6 +15,8 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
 - A recording no longer loses audio when the phone stalls for up to a minute; before, 3 seconds were
   enough. If a longer stall still loses some, silence takes its place, so the recording keeps its length
   and the markers stay where you put them (spec 821).
+- Changing the microphone while the phone is stalled no longer loses the audio recorded up to the
+  change (spec 843).
 
 ## [0.1.1] - 2026-10-01
 
