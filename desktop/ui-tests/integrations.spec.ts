@@ -254,7 +254,7 @@ test('only a change of state is announced', async ({ open, page }) => {
 
 const NEXT_STEPS = [
   { id: 'gnome', state: 'disabled_in_gnome', note: 'gnome_turn_on', label: 'Desligada no GNOME', says: 'Ligue por aqui' },
-  { id: 'gnome', state: 'unavailable', note: 'gnome_version', label: 'Não disponível', says: 'vai para a área de transferência' },
+  { id: 'gnome', state: 'unavailable', note: 'gnome_version', label: 'Não disponível', says: 'segurar pode não funcionar. O texto vai para a área de transferência, o indicador não aparece' },
   { id: 'gnome', state: 'failed', note: 'gnome_silent', label: 'Falhou', says: 'não respondeu' },
   { id: 'gnome', state: 'failed', note: 'gnome_error', label: 'Falhou', says: 'Saia da sessão' },
   { id: 'opencode', state: 'failed', note: 'opencode_left', label: 'Falhou', says: 'Desligue de novo' },
