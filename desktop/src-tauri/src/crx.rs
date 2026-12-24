@@ -124,7 +124,7 @@ fn id_bytes(public_key: &[u8]) -> Vec<u8> {
 }
 
 /// The first 16 bytes of the hash, each half byte as a letter from `a` to `p`.
-fn extension_id(public_key: &[u8]) -> String {
+pub fn extension_id(public_key: &[u8]) -> String {
     id_bytes(public_key)
         .iter()
         .flat_map(|byte| [byte >> 4, byte & 15])

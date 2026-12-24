@@ -1514,6 +1514,17 @@ impl AppState {
         Ok(self.inner()?.config.autostart)
     }
 
+    /// Whether the app installs the browser extension.
+    pub fn browser_extension(&self) -> Result<bool> {
+        Ok(self.inner()?.config.browser_extension)
+    }
+
+    pub fn set_browser_extension(&self, enabled: bool) -> Result<()> {
+        let mut inner = self.inner()?;
+        inner.config.browser_extension = enabled;
+        inner.config.save(&self.config_path)
+    }
+
     /// Synced folder status for the window.
     pub fn mirror_status(&self) -> Result<MirrorStatus> {
         Ok(self.inner()?.mirror.clone())
