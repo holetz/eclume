@@ -428,7 +428,7 @@ export default {
       "gnome_not_found": "A extensão vem no pacote .deb.",
       "gnome_log_out": "Saia da sessão e entre de novo.",
       "gnome_older": "Esta sessão ainda roda a versão anterior. Saia e entre de novo.",
-      "gnome_version": "Esta versão do GNOME não é suportada pela extensão.",
+      "gnome_version": "Esta versão do GNOME não é suportada pela extensão, por isso o eclume não cola por você: o texto ditado vai para a área de transferência. Uma versão mais nova do eclume pode aceitá-la.",
       "gnome_enabled_outside": "Ligada no próprio GNOME.",
       "browser_by_hand_off": "A cópia que você carregou à mão continua aí. Para pará-la, remova no navegador.",
       "browser_by_hand_leaving": "A cópia que você carregou à mão continua aí. O navegador remove a do eclume na próxima vez que abrir.",

@@ -428,7 +428,7 @@ export default {
       "gnome_not_found": "The extension comes with the .deb package.",
       "gnome_log_out": "Log out of your session and back in.",
       "gnome_older": "This session still runs the earlier version. Log out and back in.",
-      "gnome_version": "This GNOME version is not supported by the extension.",
+      "gnome_version": "This GNOME version is not supported by the extension, so eclume does not paste for you: the dictated text goes to the clipboard. A newer eclume may support it.",
       "gnome_enabled_outside": "Turned on in GNOME itself.",
       "browser_by_hand_off": "The copy you loaded by hand is still there. To stop it, remove it in the browser.",
       "browser_by_hand_leaving": "The copy you loaded by hand is still there. The browser removes the one from eclume the next time it starts.",
