@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use eclume_dictation::paste::PasteKey;
@@ -253,7 +254,7 @@ fn state_of(
             ..
         }
     );
-    let failed = |reason: String, action| {
+    let failed = |reason: String, action: Option<Action>| {
         let mut failed = line(LineState::Failed);
         failed.reason = Some(reason).filter(|reason| !reason.is_empty());
         Report::single(failed, action)
@@ -357,6 +358,15 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
     app.state::<AppState>().set_gnome_extension(enabled)?;
     if applies() {
         switch(enabled);
+        if !enabled {
+            // The Shell lets go of the name a moment later; the shortcuts depend on it.
+            for _ in 0..10 {
+                if !present() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         crate::shortcuts::register(app);
     }
     Ok(())
