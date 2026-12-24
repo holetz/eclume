@@ -35,7 +35,7 @@ at once.
 
 ## A person's choice wins
 
-`src/core/calls.ts` holds the rules. The suites `person.test.ts`, `matrix.test.ts` and `crossing.test.ts` of
+`src/core/calls.ts` holds the rules. The suites `person.test.ts`, `matrix.test.ts`, `crossing.test.ts` and `choice.test.ts` of
 `extension/test/background/` have a test for each choice before a call, in it, with the tab closed, with the worker
 restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call.
 
@@ -48,7 +48,13 @@ restarted, while sending, and crossed with a sleep, an answer on its way or the 
 - A choice ends with its call. The page script tells one call from the next by the moment it saw it begin, and an
   adapter that sees the join screen (`outside`) ends the call at once.
 - A choice made on the page that could not be stored is sent again before anything else, and nothing is read
-  meanwhile.
+  meanwhile. While the worker has no call yet, or lost it, the choice goes **inside** the message that starts the
+  call, so there is no moment at which the call is on. The page script keeps it through every failed try and every
+  answer, and only leaving the call drops it. The call before never answers for the next one.
+- Each choice carries the moment it was pressed. The last press wins, also when it arrives first, and a track turned
+  off ends at the press and not at the moment the worker learned about it.
+- The interface shows what is stored. A choice for a site that was not saved is said beside it, with a button to try
+  again (`chooseSite` in `src/ui/view.ts`).
 - Captions are turned on only if the person allowed it for the site, at most once per call, and never after
   they were seen on. The person who turned them off is not contradicted.
 - A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
@@ -89,12 +95,17 @@ A call whose tab, browser or computer went away ends at the last moment it was r
 | 413 | the same turns in parts of half the size; stopped and shown when one turn alone does not fit |
 | 422 and the rest | stopped and shown |
 
+An answer that says the server is away makes every track for it wait. **A deletion is the exception**: whatever it is
+answered, except a refused token, only the deletion waits, so one the server never accepts does not hold back the calls
+to be sent.
+
 A track that is not sent is listed in the popup and in the settings with its reason, and can be retried or
 deleted. It is never dropped. A call with a title and no captions is sent with `parts: 0`, and the popup says no
 captions were read; with no title either, nothing is sent and the popup says so.
 
 The limits of this promise: the last caption may be lost when the tab closes a moment after it appears and the
-browser had stopped the worker, and what is only in the memory of the page goes with the tab.
+browser had stopped the worker, and what is only in the memory of the page goes with the tab or with an update of the
+extension.
 
 ## A new site
 
