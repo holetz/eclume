@@ -4,10 +4,10 @@ title: Desktop app distribution
 description: How the eclume desktop app becomes installers and updates itself — version in tauri.conf.json, tag desktop-v<versão>, release on the host through deploy/release-desktop.sh (Linux; Windows optional by cross-compilation; macOS out) and the desktop-release workflow as the manual alternative, the server address and fingerprint embedded in the build, updater packages signed with the project's own minisign key, latest.json and instaladores.json with eclume server URLs, publication to /srv/eclume/downloads through deploy/publish-desktop.sh and the "Atualizado para X" notice.
 resource: desktop/scripts/sign-windows.sh, desktop/src-tauri/tauri.conf.json, desktop/src-tauri/build.rs, desktop/src-tauri/icons/**, desktop/src-tauri/Info.plist, desktop/src-tauri/src/updater.rs, desktop/src-tauri/src/config.rs, desktop/scripts/release_manifests.py, desktop/scripts/tray_icons.py, desktop/INSTALACAO.md, desktop/build.Dockerfile, desktop/build-windows.Dockerfile, .github/workflows/desktop-release.yml, .github/workflows/desktop-platforms.yml, deploy/release-desktop.sh, deploy/publish-desktop.sh
 tags: [code, desktop, release, updater, tauri, ci, instaladores]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#16, holetz/eclume#26, holetz/eclume#40, holetz/eclume#57, holetz/eclume#60, holetz/eclume#88, holetz/eclume#89, holetz/eclume#90, holetz/eclume#109, holetz/eclume#126, holetz/eclume#102, holetz/eclume#101, holetz/eclume#128
+source: holetz/eclume#16, holetz/eclume#26, holetz/eclume#40, holetz/eclume#57, holetz/eclume#60, holetz/eclume#88, holetz/eclume#89, holetz/eclume#90, holetz/eclume#109, holetz/eclume#126, holetz/eclume#102, holetz/eclume#101, holetz/eclume#128, holetz/eclume#817
 maintainer: holetz
 ---
 
@@ -227,9 +227,21 @@ on the next launch.
   not require a release. The `endpoints` of `tauri.conf.json` only exists because the plugin
   requires a value: it is neutral (`https://eclume.invalid/downloads/latest.json`) and `updater.rs`
   always replaces it with the one from `web_url`; with no server configured, there is no check.
-- It only downloads and installs with the app **idle** (neither recording nor syncing) and only
+- It only downloads and installs with the app **idle** (not recording, dictating or syncing) and only
   restarts if it stays idle. On Windows, the installer runs in `passive` mode and reopens the app.
   A debug build does not update itself.
+- **One job at a time, one published state.** `update_status`, `check_update` and `install_update`
+  live in `updater.rs`; every check and install, automatic or asked for, holds the same lock and
+  publishes each phase (`update-changed`). A request made while a job runs starts nothing: the
+  window follows the running one. A check a person asked for stops at **available** and downloads
+  only on Install; if the app is busy then, it waits and installs when idle.
+- **One password prompt on a Linux package.** For a `.deb` or `.rpm` the app runs `pkexec` itself,
+  on the package `download` already verified, because the plugin follows a dismissed prompt with a
+  second one and ends with the same error as a failed install. Exit 126 or 127 is **refused**.
+  After a refusal, or any other failed install there, the automatic check leaves that version
+  alone until the app restarts and waits the full interval; Install still tries. Without `pkexec`,
+  the plugin's `install` runs.
+- A version installed and waiting for the restart is never installed again.
 - TLS follows the sync's trust (`AppState::trust`, which reads only the config; see
   [desktop-deteccao-e-sync.md](desktop-deteccao-e-sync.md)), applied through
   `UpdaterBuilder::configure_client` (holetz/eclume#102):
@@ -245,7 +257,7 @@ on the next launch.
   No `dangerousAcceptInvalidCerts`.
 - `configure_client` exposes the plugin's `reqwest`, which may change in a minor: the plugin is
   pinned at `2.12` and the app's `reqwest` is the same `0.13`, with no features of its own.
-- **"Atualizado para X".** Before `update.install`, the updater writes to `config.json`
+- **"Atualizado para X".** Before installing, the updater writes to `config.json`
   `pending_update: {version, notes}` (the `body` of `latest.json`). On launch, if `last_version`
   differs from the current version and the `pending_update` is for this version, the window shows
   the `.alert-success` "Atualizado para 0.2.0" with the notes, and the notification "eclume
