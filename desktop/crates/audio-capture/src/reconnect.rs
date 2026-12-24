@@ -376,4 +376,125 @@ mod tests {
         assert_eq!(source.state(), SourceState::Live);
         assert_eq!(source.dropped_samples(), 904);
     }
+
+    /// An opener for a device that goes away: 16 kHz first, then `failures` refused reopens, then a
+    /// reopen that waits for the gate, the time the new device takes to open, and returns at 8 kHz
+    /// with 80 samples already captured.
+    fn gated(failures: usize) -> (Opener, Arc<Mutex<VecDeque<RingWriter>>>, mpsc::Sender<()>) {
+        let writers = Arc::new(Mutex::new(VecDeque::new()));
+        let out = Arc::clone(&writers);
+        let (gate, wait) = mpsc::channel::<()>();
+        let mut calls = 0;
+        let opener: Opener = Box::new(move || {
+            calls += 1;
+            if calls > 1 && calls <= 1 + failures {
+                return Err(anyhow::anyhow!("sumiu"));
+            }
+            let rate = if calls == 1 { 16_000 } else { 8_000 };
+            if calls > 1 {
+                wait.recv()?;
+            }
+            let (mut writer, source) = ring::channel(1 << 12, rate);
+            if calls > 1 {
+                writer.push_interleaved(80, 1, |_| 0.25);
+            }
+            out.lock().unwrap().push_back(writer);
+            Ok(source)
+        });
+        (opener, writers, gate)
+    }
+
+    /// Samples of 16 kHz in `time`.
+    fn at_old_rate(time: Duration) -> usize {
+        (time.as_secs_f64() * 16_000.0) as usize
+    }
+
+    #[test]
+    fn device_back_during_a_stall_leaves_silence_up_to_its_opening() {
+        let (opener, writers, gate) = gated(0);
+        let mut source = Reconnecting::open(opener).unwrap();
+        writers.lock().unwrap()[0].close();
+        let before_loss = Instant::now();
+        let mut silence = source.read(Duration::ZERO).unwrap().len();
+        let after_loss = Instant::now();
+
+        // The recording thread stalls; the device opens 300 ms into the stall.
+        std::thread::sleep(Duration::from_millis(300));
+        let before_open = Instant::now();
+        gate.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+
+        let owed = source.read(Duration::ZERO).unwrap();
+        assert_eq!(source.sample_rate(), 16_000);
+        assert!(owed.iter().all(|s| *s == 0.0));
+        assert!(source.has_queued());
+        silence += owed.len();
+        let least = at_old_rate(before_open - after_loss);
+        let most = at_old_rate(before_open - before_loss + Duration::from_millis(150));
+        assert!(
+            (least.saturating_sub(1)..=most).contains(&silence),
+            "{silence} silent samples, {least} to {most} due"
+        );
+
+        assert_eq!(source.read(Duration::ZERO), Some(vec![0.25; 80]));
+        assert_eq!(source.sample_rate(), 8_000);
+        assert_eq!(source.state(), SourceState::Live);
+        assert!(!source.has_queued());
+        assert_eq!(source.read(Duration::ZERO), Some(Vec::new()));
+    }
+
+    /// The device comes back while the recording thread keeps reading: the silence is as long as
+    /// the time away, none of it counted twice. With `asked`, a reopen fails and a switch is asked
+    /// while the device is away.
+    fn returns_without_a_stall(asked: bool) {
+        let (opener, writers, gate) = gated(usize::from(asked));
+        let switch = Arc::new(AtomicBool::new(false));
+        let mut source = Reconnecting::open(opener)
+            .unwrap()
+            .with_switch(Arc::clone(&switch));
+        writers.lock().unwrap()[0].close();
+        let before_loss = Instant::now();
+        let mut silence = source.read(Duration::ZERO).unwrap().len();
+        let after_loss = Instant::now();
+        if asked {
+            std::thread::sleep(Duration::from_millis(50));
+            silence += source.read(Duration::ZERO).unwrap().len();
+            switch.store(true, Ordering::Release);
+        }
+        while after_loss.elapsed() < Duration::from_millis(300) {
+            silence += source.read(Duration::from_millis(5)).unwrap().len();
+        }
+        let before_open = Instant::now();
+        gate.send(()).unwrap();
+        loop {
+            assert!(before_open.elapsed() < Duration::from_secs(2), "not back");
+            let chunk = source.read(Duration::from_millis(5)).unwrap();
+            if chunk.first().is_some_and(|s| *s != 0.0) {
+                assert_eq!(chunk, vec![0.25; 80]);
+                assert_eq!(source.sample_rate(), 8_000);
+                break;
+            }
+            assert!(chunk.iter().all(|s| *s == 0.0));
+            assert!(chunk.is_empty() || source.sample_rate() == 16_000);
+            silence += chunk.len();
+        }
+        // 20 ms of slack below: the last interval before the return.
+        let least = at_old_rate(before_open - after_loss - Duration::from_millis(20));
+        let most = at_old_rate(before_open - before_loss + Duration::from_millis(150));
+        assert!(
+            (least..=most).contains(&silence),
+            "{silence} silent samples, {least} to {most} due"
+        );
+        assert_eq!(source.state(), SourceState::Live);
+    }
+
+    #[test]
+    fn device_back_without_a_stall_counts_no_silence_twice() {
+        returns_without_a_stall(false);
+    }
+
+    #[test]
+    fn switch_asked_while_the_device_is_away_counts_no_silence_twice() {
+        returns_without_a_stall(true);
+    }
 }
