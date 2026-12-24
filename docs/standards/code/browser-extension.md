@@ -2,7 +2,7 @@
 type: standard
 title: The browser extension that reads meeting pages
 description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, and how the desktop app signs, installs and updates it in Edge and Chromium on Linux.
-resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
+resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
 tags: [code, extension, chrome, edge, teams, meet, meeting-track, security]
 timestamp: 2026-12-24
 audience: both
