@@ -578,6 +578,19 @@ def test_restore_failing_docker_stop_restarts_and_removes_the_temporary_one(host
     assert databases(host) == {"eclume"}
 
 
+@pytest.mark.parametrize(
+    ("args", "destination"),
+    [(("--test",), "dst/eclume-restore-test"), (("--apply", "latest", "--confirm"), "dst/eclume")],
+)
+def test_restore_mirrors_into_minio_with_two_workers(host: Host, args: tuple[str, ...], destination: str) -> None:
+    r = host.run("restore-backup.sh", *args)
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    (mirror,) = [c for c in host.calls() if "mirror" in c]
+    assert mirror[-1] == destination
+    assert mirror[mirror.index("--max-workers") + 1] == "2"
+
+
 def test_restore_apply_with_a_failing_mirror_restarts_the_services(host: Host) -> None:
     r = host.run("restore-backup.sh", "--apply", "latest", "--confirm", FAKE_MIRROR_FAIL="1")
 

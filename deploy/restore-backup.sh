@@ -291,6 +291,7 @@ pass="$(sed -n 's/^ECLUME_MINIO_PASSWORD=//p' "$ENV_FILE" | tail -n 1)"
 # The project's internal `dados` network (MinIO is also on `fila-gpu`).
 network="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$minio" | grep '_dados$')"
 image="$(docker inspect -f '{{.Config.Image}}' "$minio")"
+# Both mirrors pass --max-workers 2: with mc's own count the production MinIO ran out of its memory limit.
 mc() {
   docker run --rm -i --network "$network" --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -e "MC_HOST_dst=http://$user:$pass@minio:9000" -v "$snapshot:/snap:ro" --entrypoint mc "$image" "$@"
@@ -318,7 +319,7 @@ if [[ "$mode" == --test ]]; then
   echo "restored database:   $restored"
   echo "production database: $current"
   mc mb --ignore-existing "dst/$bucket" >/dev/null
-  mc mirror --quiet /snap "dst/$bucket" >/dev/null
+  mc mirror --max-workers 2 --quiet /snap "dst/$bucket" >/dev/null
   n_restored="$(mc ls --recursive "dst/$bucket" | wc -l)"
   n_snapshot="$(find "$snapshot" -type f | wc -l)"
   n_current="$(mc ls --recursive dst/eclume | wc -l)"
@@ -337,7 +338,7 @@ fi
 restore_validating "$dump"
 echo "database: $(psql_ -d eclume -c "$count_sql")"
 mc mb --ignore-existing dst/eclume >/dev/null
-mc mirror --overwrite --quiet /snap dst/eclume >/dev/null ||
+mc mirror --max-workers 2 --overwrite --quiet /snap dst/eclume >/dev/null ||
   { echo "FAILURE: mirroring the bucket failed after the swap; the database was already restored" >&2; exit 1; }
 echo "bucket: $(mc ls --recursive dst/eclume | wc -l) objects"
 restart
