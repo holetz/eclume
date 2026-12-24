@@ -68,6 +68,7 @@ def test_what_the_python_pillar_skips_runs_in_a_pillar_of_the_host() -> None:
     aof = "deploy/test_redis_aof_reload.py"
     edge = "deploy/test_caddy_body_limits.py"
     clip = f"{edge}::test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone"
+    headers = f"{edge}::test_the_api_answers_with_the_security_headers_the_smoke_demands"
     rehearsal = "deploy/test_rehearsal_restore.py"
     assert ci < gate
     assert gate - ci == {
@@ -75,7 +76,7 @@ def test_what_the_python_pillar_skips_runs_in_a_pillar_of_the_host() -> None:
         f"{aof}::test_deploy_probe_is_granted_by_the_acl",
         f"{aof}::test_the_acl_covers_the_warm_up_and_the_restart",
         f"{aof}::test_a_worker_that_reads_nothing_keeps_its_subscription_and_no_clip_reaches_the_disk",
-        *(f"{clip}[docker-compose.{name}.yml]" for name in ("prod", "e2e")),
+        *(f"{test}[docker-compose.{name}.yml]" for test in (clip, headers) for name in ("prod", "e2e", "staging")),
         f"{rehearsal}::test_ready_means_the_final_server_and_not_the_one_of_the_initialization",
         f"{rehearsal}::test_the_rehearsal_restores_the_backup_into_a_real_postgres",
     }
