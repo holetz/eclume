@@ -1,0 +1,98 @@
+---
+type: how-to
+title: Use the browser extension on Teams calls
+description: How to build the eclume extension, load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams, and prove it in a real call in the browser and in Teams installed as an app.
+resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
+tags: [extension, chrome, edge, teams, instalacao]
+timestamp: 2026-12-23
+audience: both
+source: quenching:specs/806.md
+maintainer: holetz
+---
+
+# Use the browser extension on Teams calls
+
+The extension reads who speaks, the title and the limits of a Teams call from its page and sends them to your
+eclume server after the call, where they give names to the recording of the same period. It records no audio:
+record the call as you already do. How it works is in
+[browser-extension.md](../standards/code/browser-extension.md).
+
+You need Chrome or Edge 120 or newer, and a server on contract 2.41.0 or newer.
+
+## 1. Build the package
+
+```bash
+npm --prefix extension ci
+npm --prefix extension run build
+```
+
+It lands in the `dist/` folder of `extension/`: the folder `eclume-extension/`, and `eclume-extension.zip` with the same files, to
+take to another computer. There, unzip it into a folder you will keep: the browser reads it from there.
+
+## 2. Load it
+
+1. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge.
+2. Turn on **Developer mode** (top right in Chrome, left panel in Edge).
+3. Press **Load unpacked** and choose the folder `eclume-extension` (the one with `manifest.json` inside).
+4. The settings page of eclume opens. Pin the icon to the toolbar: it shows whether a call is being read.
+
+To update, replace the files of the folder and press the reload arrow of the extension on that same page. The
+connection and the calls not sent yet stay.
+
+## 3. Connect it to your server
+
+1. In eclume, open **Mobile app** and copy the code under the QR. It works once, for 10 minutes. The code
+   serves any device, not only a phone.
+2. On the settings page of the extension, write the server address with its port, such as
+   `https://eclume.example.com:8443`, and the code. Press **Connect**.
+3. The browser asks to allow the extension on that address. Allow it. The page then says **Connected to**.
+
+An access token with the `recordings:write` scope serves instead of the code, under **Use an access token instead**.
+
+**The page says the browser may not trust the certificate.** A self-hosted server usually has its own certificate
+authority. Press **Open the server in a tab**. If the browser warns about the certificate, install the root of your
+server on this computer ([auto-hospedar.md](auto-hospedar.md)), close the browser completely, open it and connect
+again. Going past the warning in the tab is not a fix, because the browser forgets it. If the page does not load at all, the server is out of reach.
+
+## 4. Turn it on for Teams
+
+1. On the same page, check **Read calls on Microsoft Teams** and allow it in the browser.
+2. Names come from the captions, so they must be on. Check **Turn captions on when a call starts**, or turn them on
+   yourself in each call. Other people do not see it.
+
+To stop using it, press **Disconnect**, and revoke **Browser extension** in eclume under **Desktop app › Linked
+computers**.
+
+## In a call
+
+- A sign at the bottom of the page and the icon say what is happening: **ON** reading, **OFF** not reading, **!**
+  something needs you, such as captions that are off.
+- **Turn off for this call** is in the sign and in the popup. What was read before is kept and sent at the end;
+  **Delete what was read** in the popup removes it.
+- A person whose captions show no name is said by the sign, and what that person says is not kept.
+- If you close the tab a moment after someone speaks, the last caption may be missing. Leave the call first.
+- If you clear the browser's data during a call, what was read of it is gone, and its last words may be too.
+- The call is sent when it ends. If the server is away it stays under **Calls not sent yet** and goes by itself later.
+- A call you delete stays as **Being deleted** until the server confirms it. If that server is gone for good, press
+  **Stop trying to delete**.
+
+## Prove it in a real call
+
+No automated test joins a real call. Do this once in each browser you use, and again when Teams changes its page.
+Use a call of your own, with someone who knows about the test.
+
+1. Record the call with eclume as usual, and join it from the browser at `https://teams.microsoft.com`.
+2. Within a few seconds the sign says that eclume is reading the captions and the icon says **ON**.
+3. Speak, and have the other person speak. The popup shows the title of the call and the number of captions going up.
+4. Turn captions off in Teams. The sign says so and they stay off. Turn them on again.
+5. Press **Turn off for this call**, say something, and turn it on again. What was said meanwhile must not count.
+6. Leave the call. Within a minute the popup lists it under **Last calls** as **Sent**.
+7. In eclume, open the recording after it is transcribed: the title and the names come from the call.
+
+**Teams installed as an app (Edge).** Open Teams in Edge, then the menu **⋯ › More tools › Apps › Install this site as
+an app**, with the names your version uses. Join a call from the app window and repeat steps 2 to 7. The app window has no toolbar: the
+sign on the page is what tells you, and you turn the call off there. The popup, where your version offers it, is under
+the **⋯** menu of the window.
+
+If the sign never appears in a call, or says it reads no names, Teams changed its page: the markers to correct are in
+`extension/src/sites/teams.ts`.

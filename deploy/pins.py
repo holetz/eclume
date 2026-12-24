@@ -37,8 +37,8 @@ COPY_FROM = re.compile(r"--from=(?P<image>\S+)")
 IMAGE = re.compile(r"^\s*image:\s*(?P<image>\S+)")
 
 # The repository's npm and cargo projects, with the Dependabot ecosystem that covers them.
-NPM_PROJECTS = ("web", "mobile", "desktop", "desktop/ui-tests")
-NODE_PROJECTS = ("web", "mobile", "desktop/ui-tests")
+NPM_PROJECTS = ("web", "extension", "mobile", "desktop", "desktop/ui-tests")
+NODE_PROJECTS = ("web", "extension", "mobile", "desktop/ui-tests")
 CARGO_PROJECTS = ("desktop", "mobile")
 
 

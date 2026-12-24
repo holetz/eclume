@@ -6,7 +6,7 @@
 #
 # Usage: bash deploy/pillars.sh <pillar>   runs the pillar's commands, stopping at the first failure
 #        bash deploy/pillars.sh --list     lists the pillars, one per line
-# Pillars: python contracts web web-browser desktop mobile docs windows audit android claude gpu-e2e
+# Pillars: python contracts web web-browser extension desktop mobile docs windows audit android claude gpu-e2e
 # (the last two run only on the host: claude needs its credential, and gpu-e2e its GPU, through
 # deploy/gpu-e2e.sh; the others have a job in CI).
 # Contract: docs/standards/code/monorepo.md.
@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PILLARS=(python contracts web web-browser desktop mobile docs windows audit android claude gpu-e2e)
+PILLARS=(python contracts web web-browser extension desktop mobile docs windows audit android claude gpu-e2e)
 
 # One foldable group per command in the CI log; on the gate, just a header.
 run() {
@@ -84,6 +84,17 @@ pillar_web_browser() {
     run npm --prefix web run test:browser -- --project "$engine"
   done
   run npm --prefix web run test:e2e -- "${E2E_WORKERS[@]}"
+}
+
+# The browser extension: its suites, the package and the built package in a clean Chromium, over synthetic
+# pages and a mock server the suite starts. An extension needs the full Chromium, not the headless shell.
+pillar_extension() {
+  run npm --prefix extension ci
+  run npm --prefix extension run lint
+  run npm --prefix extension test
+  run npm --prefix extension run build
+  run npm --prefix extension exec -- playwright install --no-shell chromium
+  run npm --prefix extension run test:e2e -- "${E2E_WORKERS[@]}"
 }
 
 pillar_desktop() {
@@ -255,6 +266,6 @@ pillar_gpu_e2e() {
 
 case "${1:-}" in
   --list) printf '%s\n' "${PILLARS[@]}" ;;
-  python|contracts|web|web-browser|desktop|mobile|docs|windows|audit|android|claude|gpu-e2e) "pillar_${1//-/_}" ;;
+  python|contracts|web|web-browser|extension|desktop|mobile|docs|windows|audit|android|claude|gpu-e2e) "pillar_${1//-/_}" ;;
   *) echo "Usage: bash deploy/pillars.sh <$(IFS='|'; echo "${PILLARS[*]}")> | --list" >&2; exit 2 ;;
 esac

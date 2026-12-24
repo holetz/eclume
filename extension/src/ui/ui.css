@@ -1,0 +1,38 @@
+/* The roles of design-system/styles.css that these two small pages use, without its remote fonts. */
+:root {
+  color-scheme: light;
+  --bg: #f7f5f2;
+  --surface: #ece8e2;
+  --text: #262420;
+  --muted: #625b52;
+  --accent: #6f5a44;
+  --accent-ink: #5e4c39;
+  --failure: #a33a26;
+  --success: #56663a;
+  --border: #7c746a;
+}
+* { box-sizing: border-box; border-radius: 0; }
+body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font: 14px/1.45 Archivo, system-ui, sans-serif; overflow-wrap: anywhere; }
+.popup { width: 340px; }
+.settings { max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+h1 { margin: 0 0 12px; font-size: 20px; font-weight: 800; }
+h2 { margin: 0 0 8px; font-size: 14px; font-weight: 800; }
+section { margin: 16px 0; padding-top: 12px; border-top: 2px solid var(--text); }
+p { margin: 4px 0; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.title { font-weight: 600; }
+.muted { color: var(--muted); }
+.problem { color: var(--failure); }
+.on { color: var(--success); }
+.sub { margin-left: 26px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+label { display: block; margin: 8px 0 4px; }
+input[type='checkbox'] { width: 16px; height: 16px; margin: 0 8px 0 0; vertical-align: -3px; accent-color: var(--accent); }
+input:not([type='checkbox']) { width: 100%; padding: 8px; border: 2px solid var(--border); background: #fff; color: var(--text); font: inherit; }
+button { padding: 6px 12px; border: 2px solid var(--border); background: transparent; color: var(--accent-ink); font: inherit; font-weight: 600; cursor: pointer; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+button.danger { color: var(--failure); }
+button:disabled { opacity: 0.6; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+summary { margin: 12px 0; cursor: pointer; }

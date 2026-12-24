@@ -1,13 +1,13 @@
 ---
 type: standard
 title: Monorepo layout and commands per pillar
-description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates) — and these are the build, lint and test commands that CI, the host gate and the specs use.
-resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
+description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates), the browser extension in extension/ (npm) — and these are the build, lint and test commands that CI, the host gate and the specs use.
+resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-12-22
+timestamp: 2026-12-23
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md
 maintainer: holetz
 ---
 
@@ -31,6 +31,7 @@ the host, with the table of equivalents, is in
 | `web/` | React + Vite + TS frontend | npm, Node from `.nvmrc` (22) |
 | `desktop/` | Tauri 2 app (`desktop/src-tauri`) | cargo (workspace in `desktop/Cargo.toml`) |
 | `mobile/` | Tauri 2 mobile app (Android; `mobile/src-tauri`) | npm in `mobile/` and cargo (workspace in `mobile/Cargo.toml`) |
+| `extension/` | Chrome and Edge extension (Manifest V3) | npm in `extension/`, bundled by esbuild |
 | `contracts/` | OpenAPI v1 and the transcript JSON Schema | — |
 | `deploy/` | dev, test and production compose files, server and web images, deploy and backup scripts ([deploy-producao.md](../../project/deploy-producao.md)) | Docker compose |
 | `docs/` | OKF bundle | `cq knowledge` |
@@ -107,6 +108,22 @@ up, and `ECLUME_MOCK_URL` names the port when 4010 is taken.
 ```bash
 remote-run web 'npx playwright install webkit firefox && npm run fixtures && npm run test:browser'
 remote-run . 'ECLUME_MOCK_PORT=4110 docker compose -p eclume-mock-web -f deploy/docker-compose.mock.yml up -d --wait && cd web && npx playwright install chromium && ECLUME_MOCK_URL=http://127.0.0.1:4110 npm run test:e2e'
+```
+
+## Extension — npm in `extension/`
+
+The browser extension ([browser-extension.md](browser-extension.md)): TypeScript with eslint, vitest and
+Playwright, bundled by esbuild through `extension/scripts/build.ts`, which Node runs without a compile step. It has only
+development dependencies, so `audit` has nothing of it to read. `test:e2e` needs the build and the full Chromium
+of Playwright: the headless shell does not run extensions. It starts its own mock server.
+
+```bash
+npm --prefix extension ci
+npm --prefix extension run lint
+npm --prefix extension test
+npm --prefix extension run build
+npm --prefix extension exec -- playwright install --no-shell chromium
+npm --prefix extension run test:e2e
 ```
 
 ## Desktop — cargo workspace in `desktop/`
@@ -224,7 +241,7 @@ Each toolchain has one source, and everything that runs the pillar reads it:
 if a directory with a manifest is left without an entry in `.github/dependabot.yml`.
 
 **Updates.** Dependabot opens weekly PRs, grouped by ecosystem and with a wait
-(`cooldown`) of 7 days after publication, for uv, npm (`web`, `mobile`, `desktop`,
+(`cooldown`) of 7 days after publication, for uv, npm (`web`, `extension`, `mobile`, `desktop`,
 `desktop/ui-tests`), cargo (`desktop`, `mobile`), gradle, github-actions, docker, docker-compose and
 rust-toolchain; alerts and security updates are on in the repository. A Dependabot PR
 only goes in with `eclume/gate` = `success` on its SHA (`bash deploy/gate.sh <ref>`). A major
@@ -242,9 +259,9 @@ it stops applying), the `[advisories] ignore` of `desktop/deny.toml` and `mobile
 ## CI and gate — `deploy/pillars.sh`, `.github/workflows/ci.yml` and `deploy/gate.sh`
 
 The proof commands of each pillar live in a single place, `deploy/pillars.sh <pilar>`
-(`--list` lists the twelve: `python`, `contracts`, `web`, `web-browser`, `desktop`, `mobile`,
+(`--list` lists the thirteen: `python`, `contracts`, `web`, `web-browser`, `extension`, `desktop`, `mobile`,
 `docs`, `windows`, `audit`, `android`, `claude` and `gpu-e2e`), with `--locked` on uv and cargo, `gen:api -- --check` and
-`budget` after the build in `web`, `playwright install webkit firefox` in `web-browser` and
+`budget` after the build in `web`, `playwright install webkit firefox` in `web-browser`, `playwright install --no-shell chromium` in `extension` and
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` in the cargo pillars (the `Bus error` at link time; local dev
 keeps full debuginfo). The caller prepares the environment — the script brings up no service and reads the
 services and the mock from `ECLUME_TEST_*` and `ECLUME_MOCK_URL`. CI and the host call the same script.
@@ -255,7 +272,7 @@ place that can run it:
 
 | Where | Pillars | Why there |
 |---|---|---|
-| GitHub CI | `python`, `contracts`, `web`, `web-browser`, `desktop`, `mobile`, `docs`, `windows`, `audit`, `android` | they need nothing of ours, and the runners of a public repository are free |
+| GitHub CI | `python`, `contracts`, `web`, `web-browser`, `extension`, `desktop`, `mobile`, `docs`, `windows`, `audit`, `android` | they need nothing of ours, and the runners of a public repository are free |
 | the GPU host | `claude`, `gpu-e2e` (`GATE_ONLY` in `deploy/gate.py`) | they need the Claude credential and the GPU, which never go to GitHub |
 
 How a commit turns green, with `bash deploy/gate.sh <ref>` or the pre-push hook:
@@ -328,7 +345,7 @@ the host smoke test. On Windows the test skips for lack of a POSIX `bash`.
 on `push` to `main`, by hand and nightly (`schedule` at 06:00 UTC), one per pillar of the table above, each with
 its own setup (actions, apt, services of
 `deploy/docker-compose.test.yml` in `python`, mock in `contracts` and `web-browser`, Chromium
-dependencies in `desktop`, WebKit and Firefox ones in `web-browser`) and one call to
+dependencies in `desktop` and `extension`, WebKit and Firefox ones in `web-browser`) and one call to
 `bash deploy/pillars.sh <job>`. `web-browser` uses the runner's Google Chrome (`E2E_CHANNEL=chrome`)
 and Playwright's WebKit and Firefox, with the system dependencies of `playwright install-deps`
 (in the gate, already in `deploy/gate.Dockerfile`); `python` runs with `ECLUME_TEST_REQUIRE_SERVICES=1`, so
@@ -469,13 +486,13 @@ green of the gate and not the base of the PR, so when they differ the diff may r
 skipped: the `error` names it, and a manual run of CI, which runs every job, proves it.
 
 **The gate does not prove the same tree twice.** A gate that publishes `success` writes a proof record on
-the host, `~/eclume-gate/proofs/<tree>.json`: for each of the twelve pillars, the commit whose gate took
+the host, `~/eclume-gate/proofs/<tree>.json`: for each of the thirteen pillars, the commit whose gate took
 the proof, the UTC time it ran and where (`host`, or the address of the CI run). A run reduced by the diff takes the pillars it waived from the record of its green base,
 and without that record it writes none. The gate of another commit with the same git tree then publishes
 `success` naming the commit that proved it, without running, when all of this holds:
 
 - the run publishes and has no `--all`;
-- GitHub answers the tree of the commit, and the record is of that tree and covers the twelve pillars;
+- GitHub answers the tree of the commit, and the record is of that tree and covers the thirteen pillars;
 - every commit the record names has `eclume/gate` = `success` at that moment;
 - the record was written by another commit.
 

@@ -18,6 +18,10 @@ v1) has its own line and each entry cites it.
   suggestion, and two calls in one recording are reported with the point to split them. Once you
   edit who speaks in a recording, the track only suggests names there, even after a new
   transcription, and an edit made while a track is being applied is not overwritten. A title you wrote stays yours on the parts of a split recording. A track with no recording is deleted after 7 days (contract 2.41.0, spec 805).
+- Browser extension for Chrome and Edge, loaded by hand: on Teams web calls it reads the title, the limits and
+  who speaks from the captions, and sends them to your server as a meeting track when the call ends. It asks
+  for permission for your server and for each site, shows on the page and on the icon when it is reading, and
+  can be turned off per site and per call. Google Meet is not read yet (spec 806).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.

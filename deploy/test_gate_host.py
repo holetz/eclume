@@ -332,7 +332,7 @@ def _proved(tmp_path_factory: pytest.TempPathFactory) -> Path:
         host.answer(f"trees/{sha}", tree)
     host.answer(f"diff/{HEAD}...{MERGE}", "")
     last, ran = host.gate(HEAD, "--all", "--host")
-    assert (last, sorted(ran)) == ("success 12 pillars green", EVERY)
+    assert (last, sorted(ran)) == ("success 13 pillars green", EVERY)
     return host.root
 
 
@@ -346,7 +346,7 @@ def test_the_merge_of_a_proved_tree_publishes_without_running(merged: Host) -> N
     """The status names the commit that proved the tree, and the log says where each pillar ran."""
     last, ran = merged.gate(MERGE)
     assert ran == []
-    assert last == "success same tree as bbbbbbb: 12 pillars reused"
+    assert last == "success same tree as bbbbbbb: 13 pillars reused"
     log = (merged.gate_dir / "logs" / f"{MERGE}.log").read_text(encoding="utf-8")
     assert log.count(HEAD) >= len(EVERY)
 
@@ -354,7 +354,7 @@ def test_the_merge_of_a_proved_tree_publishes_without_running(merged: Host) -> N
 def test_all_runs_every_pillar_of_a_proved_tree(merged: Host) -> None:
     """`--all` is the way to prove again."""
     last, ran = merged.gate(MERGE, "--all", "--host")
-    assert last == "success 12 pillars green"
+    assert last == "success 13 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -370,7 +370,7 @@ def test_audit_of_another_day_runs_alone(merged: Host) -> None:
     merged.record(TREE).write_text(json.dumps(record), encoding="utf-8")
     last, ran = merged.gate(MERGE)
     assert ran == ["audit"]
-    assert last == "success 1 green (audit); 11 reused from bbbbbbb, same tree"
+    assert last == "success 1 green (audit); 12 reused from bbbbbbb, same tree"
     pillars = json.loads(merged.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["sha"] for p, entry in pillars.items()} == dict.fromkeys(EVERY, HEAD) | {"audit": MERGE}
 
@@ -380,7 +380,7 @@ def test_a_proof_whose_commit_is_no_longer_green_is_not_used(merged: Host, state
     """The record is the host's; the status on GitHub still has the last word."""
     merged.answer(f"status/{HEAD}", state)
     last, ran = merged.gate(MERGE, "--host")
-    assert last == "success 12 pillars green"
+    assert last == "success 13 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -400,7 +400,7 @@ def test_a_green_commit_without_a_record_does_not_prove_the_same_tree(merged: Ho
     """The diff to HEAD is empty, but nothing says that its green covered every pillar."""
     merged.record(TREE).unlink()
     last, ran = merged.gate(MERGE, "--host")
-    assert last == "success 12 pillars green"
+    assert last == "success 13 pillars green"
     assert sorted(ran) == EVERY
 
 
@@ -439,7 +439,7 @@ def _reduced(host: Host) -> list[str]:
     host.answer(f"trees/{MERGE}", TREE)
     host.answer(f"diff/{BASE}...{HEAD}", "docs/index.md\n")
     last, ran = host.gate(HEAD, "--host")
-    assert last == "success 1 green (docs); 11 skipped since aaaaaaa"
+    assert last == "success 1 green (docs); 12 skipped since aaaaaaa"
     host.answer("history", f"{MERGE}\n{HEAD}\n{BASE}\n")
     host.answer(f"diff/{HEAD}...{MERGE}", "")
     return ran
@@ -453,7 +453,7 @@ def test_a_reduced_run_proves_the_tree_through_the_record_of_its_base(host: Host
     pillars = json.loads(host.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["sha"] for p, entry in pillars.items()} == dict.fromkeys(EVERY, BASE) | {"docs": HEAD}
     last, ran = host.gate(MERGE)
-    assert (last, ran) == ("success same tree as bbbbbbb: 12 pillars reused", [])
+    assert (last, ran) == ("success same tree as bbbbbbb: 13 pillars reused", [])
     host.answer(f"status/{BASE}", "failure")
     assert sorted(host.gate(MERGE, "--host")[1]) == EVERY
 
@@ -512,7 +512,7 @@ def test_ci_and_the_short_host_run_make_one_green(pushed: Host) -> None:
     """The host runs only what needs it, with no test service, and the record says where each pillar ran."""
     pushed.ci(HEAD)
     last, ran = pushed.gate(HEAD, "--all")
-    assert (last, sorted(ran)) == ("success 12 pillars green", ON_HOST)
+    assert (last, sorted(ran)) == ("success 13 pillars green", ON_HOST)
     assert " up " not in (pushed.state / "compose").read_text(encoding="utf-8")
     pillars = json.loads(pushed.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {p: entry["where"] for p, entry in pillars.items()} == dict.fromkeys(IN_CI, ci_url()) | dict.fromkeys(
@@ -526,7 +526,7 @@ def test_the_record_of_ci_and_host_proves_the_merge(pushed: Host) -> None:
     pushed.gate(HEAD, "--all")
     pushed.answer("history", f"{MERGE}\n{HEAD}\n")
     pushed.answer(f"trees/{MERGE}", TREE)
-    assert pushed.gate(MERGE) == ("success same tree as bbbbbbb: 12 pillars reused", [])
+    assert pushed.gate(MERGE) == ("success same tree as bbbbbbb: 13 pillars reused", [])
 
 
 @pytest.mark.parametrize(
@@ -591,7 +591,7 @@ def test_the_gate_waits_for_ci_to_end(pushed: Host) -> None:
     pushed.ci(HEAD, status="in_progress", conclusion=None)
     waiting = Host(pushed.root, pushed.env | {"ECLUME_GATE_CI_WAIT": "1"})
     last, ran = waiting.gate(HEAD, "--all")
-    assert (last, sorted(ran)) == ("success 12 pillars green", ON_HOST)
+    assert (last, sorted(ran)) == ("success 13 pillars green", ON_HOST)
     published = (pushed.state / "published").read_text(encoding="utf-8").splitlines()
     assert [line.split(" · ")[0] for line in published[:-1]] == [
         "pending waiting for CI",
@@ -609,14 +609,14 @@ def test_the_merge_takes_the_jobs_of_the_pull_request(pushed: Host) -> None:
     pushed.answer(f"parents/{tested}", f"{BASE} {HEAD}")
     pushed.ci(HEAD, event="pull_request", display_title=f"Title · {tested}")
     last, ran = pushed.gate(MERGE, "--all")
-    assert (last, sorted(ran)) == ("success 12 pillars green", ON_HOST)
+    assert (last, sorted(ran)) == ("success 13 pillars green", ON_HOST)
 
 
 @pytest.mark.parametrize(
     ("files", "jobs", "status"),
     [
-        ("docs/index.md", {"docs": "success", "web": "skipped"}, "success 1 green (docs); 11 skipped since aaaaaaa"),
-        (".design/tokens.json", None, "success no pillar required; 12 skipped since aaaaaaa"),
+        ("docs/index.md", {"docs": "success", "web": "skipped"}, "success 1 green (docs); 12 skipped since aaaaaaa"),
+        (".design/tokens.json", None, "success no pillar required; 13 skipped since aaaaaaa"),
         ("web/src/App.jsx\ndocs/index.md", {"docs": "success"}, "error no proof: web, web-browser (not proved in CI)"),
     ],
 )
@@ -641,7 +641,7 @@ def test_gates_without_a_slot_do_not_share_the_file_of_their_record(pushed: Host
     pushed.answer(f"diff/{BASE}...{HEAD}", "docs/index.md\n")
     pushed.ci(HEAD, jobs={"docs": "success"})
     (pushed.gate_dir / "proofs" / ".new-").mkdir()
-    assert pushed.gate(HEAD) == ("success 1 green (docs); 11 skipped since aaaaaaa", [])
+    assert pushed.gate(HEAD) == ("success 1 green (docs); 12 skipped since aaaaaaa", [])
     pillars = json.loads(pushed.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert (pillars["docs"]["where"], pillars["web"]["where"]) == (ci_url(), "host")
 
@@ -650,7 +650,7 @@ def test_the_host_runs_audit_when_ci_has_none_of_today(pushed: Host) -> None:
     """Its proof lasts one UTC day: a branch gated today and merged tomorrow would always miss it."""
     pushed.ci(HEAD, day=f"{datetime.now(UTC) - timedelta(days=1):%Y-%m-%d}")
     last, ran = pushed.gate(HEAD, "--all")
-    assert (last, sorted(ran)) == ("success 12 pillars green", sorted(["audit", *ON_HOST]))
+    assert (last, sorted(ran)) == ("success 13 pillars green", sorted(["audit", *ON_HOST]))
     pillars = json.loads(pushed.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert (pillars["audit"]["where"], pillars["web"]["where"]) == ("host", ci_url())
 
@@ -676,7 +676,7 @@ def test_host_runs_everything_without_asking_ci(pushed: Host) -> None:
     """For when GitHub Actions is down: the same status, from the host alone, even beside a red run."""
     pushed.ci(HEAD, conclusion="failure", jobs=dict.fromkeys(IN_CI, "failure"))
     last, ran = pushed.gate(HEAD, "--all", "--host")
-    assert (last, sorted(ran)) == ("success 12 pillars green", EVERY)
+    assert (last, sorted(ran)) == ("success 13 pillars green", EVERY)
     assert " up " in (pushed.state / "compose").read_text(encoding="utf-8")
     pillars = json.loads(pushed.record(TREE).read_text(encoding="utf-8"))["pillars"]
     assert {entry["where"] for entry in pillars.values()} == {"host"}
@@ -721,7 +721,7 @@ def test_a_published_gate_waits_for_the_gpu_and_says_so(pushed: Host) -> None:
         "pending running 2 pillars on the host",
         "pending waiting for the GPU, up to 75 min",
         "pending running gpu-e2e on the host",
-        "success 12 pillars green",
+        "success 13 pillars green",
     ]
     log = (host.gate_dir / "logs" / f"{HEAD}.log").read_text(encoding="utf-8")
     assert "free VRAM 2000 MiB, below the minimum of 4096 MiB" in log, output
@@ -733,7 +733,7 @@ def test_a_free_gpu_changes_no_status(pushed: Host) -> None:
     pushed.ci(HEAD)
     host = _with_gpu(pushed, "6000\n")
     host.end(host.start(HEAD, "--all"))
-    assert _statuses(host) == ["pending running 2 pillars on the host", "success 12 pillars green"]
+    assert _statuses(host) == ["pending running 2 pillars on the host", "success 13 pillars green"]
 
 
 def test_a_partial_run_waits_less_and_publishes_nothing(pushed: Host) -> None:
@@ -775,5 +775,5 @@ def test_the_gpu_of_another_gate_is_the_same_wait(pushed: Host) -> None:
     assert _statuses(host)[1:] == [
         "pending waiting for the GPU, up to 75 min",
         "pending running gpu-e2e on the host",
-        "success 12 pillars green",
+        "success 13 pillars green",
     ]

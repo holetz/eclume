@@ -1,0 +1,304 @@
+{
+  "name": {
+    "message": "eclume: nomes para as suas reuniões"
+  },
+  "short_name": {
+    "message": "eclume"
+  },
+  "description": {
+    "message": "Lê quem fala, o título e os limites das suas reuniões na web e envia ao seu próprio servidor eclume."
+  },
+  "device_name": {
+    "message": "Extensão do navegador"
+  },
+  "icon_on": {
+    "message": "eclume: lendo esta reunião"
+  },
+  "icon_off": {
+    "message": "eclume: desligado"
+  },
+  "icon_problem": {
+    "message": "eclume: algo precisa da sua atenção"
+  },
+  "icon_waiting": {
+    "message": "eclume: aguardando uma reunião"
+  },
+  "badge_on": {
+    "message": "O eclume está lendo as legendas desta reunião"
+  },
+  "badge_off": {
+    "message": "O eclume está desligado nesta reunião"
+  },
+  "badge_disconnected": {
+    "message": "O eclume não está conectado a um servidor"
+  },
+  "badge_captions_off": {
+    "message": "As legendas estão desligadas: o eclume não consegue ler quem fala"
+  },
+  "badge_no_captions": {
+    "message": "Nenhuma legenda lida ainda nesta reunião"
+  },
+  "badge_no_names": {
+    "message": "Algumas legendas não têm nome. O que essas pessoas dizem não é guardado"
+  },
+  "badge_not_saved": {
+    "message": "O eclume não conseguiu guardar as últimas legendas e está tentando de novo"
+  },
+  "badge_turn_off": {
+    "message": "Desligar nesta reunião"
+  },
+  "badge_turn_on": {
+    "message": "Ligar"
+  },
+  "badge_turn_captions_on": {
+    "message": "Ligar legendas"
+  },
+  "this_call": {
+    "message": "Esta reunião"
+  },
+  "no_call": {
+    "message": "Nenhuma reunião nesta aba."
+  },
+  "untitled": {
+    "message": "Reunião sem título"
+  },
+  "captions_read": {
+    "message": "Legendas lidas: $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "call_kept": {
+    "message": "O que foi lido fica neste dispositivo e é enviado quando a reunião termina."
+  },
+  "erase": {
+    "message": "Apagar o que foi lido"
+  },
+  "confirm_delete": {
+    "message": "Apagar de vez?"
+  },
+  "sites": {
+    "message": "Sites de reunião"
+  },
+  "site_on": {
+    "message": "Ler as reuniões no $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "site_captions": {
+    "message": "Ligar as legendas quando a reunião começa"
+  },
+  "site_captions_hint": {
+    "message": "As outras pessoas não veem. Se você desligar as legendas em uma reunião, elas continuam desligadas."
+  },
+  "site_blocked": {
+    "message": "O navegador não permite mais o eclume neste site."
+  },
+  "site_refused": {
+    "message": "O navegador não recebeu a sua permissão, então o $VALUE$ continua desligado.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "allow": {
+    "message": "Permitir"
+  },
+  "connection": {
+    "message": "Servidor"
+  },
+  "connected_to": {
+    "message": "Conectado a $VALUE$",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "not_connected": {
+    "message": "Não conectado. Nada é lido até você conectar ao seu servidor eclume."
+  },
+  "connection_rejected": {
+    "message": "O servidor não aceita mais esta conexão. Conecte de novo; as reuniões não enviadas foram guardadas."
+  },
+  "connection_blocked": {
+    "message": "O navegador não permite mais que o eclume acesse o servidor. Conecte de novo."
+  },
+  "address": {
+    "message": "Endereço do servidor ou link de pareamento"
+  },
+  "code": {
+    "message": "Código de pareamento"
+  },
+  "code_hint": {
+    "message": "No eclume, abra a página que conecta um dispositivo e copie o código. Ele vale uma vez, por 10 minutos."
+  },
+  "use_token": {
+    "message": "Usar um token de acesso"
+  },
+  "token": {
+    "message": "Token de acesso com o escopo recordings:write"
+  },
+  "connect": {
+    "message": "Conectar"
+  },
+  "connecting": {
+    "message": "Conectando…"
+  },
+  "change_server": {
+    "message": "Conectar a outro servidor ou renovar a conexão"
+  },
+  "disconnect": {
+    "message": "Desconectar"
+  },
+  "disconnect_hint": {
+    "message": "As reuniões não enviadas ficam aqui para este servidor. Para cancelar também o acesso, revogue o dispositivo no eclume."
+  },
+  "open_settings": {
+    "message": "Configurações"
+  },
+  "open_server": {
+    "message": "Abrir o servidor em uma aba"
+  },
+  "error_address": {
+    "message": "Isto não é um endereço de servidor. Exemplo: https://eclume.example.com"
+  },
+  "error_insecure": {
+    "message": "O endereço precisa começar com https://. Sem isso, as legendas iriam sem proteção."
+  },
+  "error_permission": {
+    "message": "O navegador não recebeu a sua permissão para acessar este servidor."
+  },
+  "error_unreachable": {
+    "message": "O navegador não conseguiu abrir uma conexão com este servidor. Ou ele está desligado ou fora de alcance, ou este navegador não confia no certificado dele, o que é comum quando o servidor usa a própria autoridade certificadora. Abra o servidor em uma aba: um aviso de certificado significa que a autoridade precisa ser instalada neste computador; uma página que não carrega significa que o servidor está fora de alcance."
+  },
+  "error_redirect": {
+    "message": "Este endereço leva o navegador a outro. Use o endereço final do servidor."
+  },
+  "error_not_eclume": {
+    "message": "Não há um servidor eclume neste endereço."
+  },
+  "error_old_server": {
+    "message": "Este servidor é mais antigo do que a extensão precisa. Atualize o eclume e tente de novo."
+  },
+  "error_code": {
+    "message": "O código de pareamento está errado, venceu ou já foi usado. Crie outro no eclume."
+  },
+  "error_token": {
+    "message": "O servidor não aceitou o token de acesso."
+  },
+  "error_scope": {
+    "message": "O token de acesso não tem permissão para enviar gravações (recordings:write)."
+  },
+  "error_too_many": {
+    "message": "Tentativas demais. Espere alguns minutos e tente de novo."
+  },
+  "error_answer_lost": {
+    "message": "A conexão caiu antes de a resposta do servidor chegar. Crie outro código de pareamento e tente de novo."
+  },
+  "error_missing": {
+    "message": "Informe o código de pareamento ou um token de acesso."
+  },
+  "error_failed": {
+    "message": "A extensão não conseguiu salvar. Tente de novo."
+  },
+  "tracks": {
+    "message": "Reuniões ainda não enviadas"
+  },
+  "track_waiting": {
+    "message": "Aguardando envio."
+  },
+  "track_deleting": {
+    "message": "Sendo apagada do servidor."
+  },
+  "track_other": {
+    "message": "Lida para $VALUE$. Só é enviada para lá: conecte de novo a esse servidor ou apague a reunião.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "problem_network": {
+    "message": "O servidor não respondeu. O eclume continua tentando."
+  },
+  "problem_busy": {
+    "message": "O servidor não pôde receber agora. O eclume continua tentando."
+  },
+  "problem_rejected": {
+    "message": "O servidor recusou a conexão. Conecte de novo para enviar."
+  },
+  "problem_track_limit": {
+    "message": "O servidor já tem o máximo de reuniões sem gravação que aceita. O eclume tenta de novo em algumas horas."
+  },
+  "problem_too_large": {
+    "message": "Algo entre este navegador e o servidor recusa envios deste tamanho."
+  },
+  "problem_refused": {
+    "message": "O servidor não aceitou o conteúdo desta reunião."
+  },
+  "problem_closed": {
+    "message": "O servidor já tem esta reunião com outro conteúdo. Tentar de novo substitui o que está lá."
+  },
+  "problem_permission": {
+    "message": "O navegador não permite mais que o eclume acesse o servidor. Conecte de novo."
+  },
+  "unsaved_on": {
+    "message": "Não foi guardado: você ligou, mas continua desligado."
+  },
+  "unsaved_off": {
+    "message": "Não foi guardado: você desligou, mas continua ligado."
+  },
+  "retry": {
+    "message": "Tentar de novo"
+  },
+  "delete": {
+    "message": "Apagar"
+  },
+  "recent": {
+    "message": "Últimas reuniões"
+  },
+  "outcome_sent": {
+    "message": "Enviada"
+  },
+  "outcome_sent_without_captions": {
+    "message": "Enviada só com o título e os limites: nenhuma legenda foi lida"
+  },
+  "outcome_nothing_read": {
+    "message": "Nada foi lido desta reunião, então nada foi enviado"
+  },
+  "track_other_account": {
+    "message": "Lida para outra conta deste servidor ($VALUE$). Só é enviada para essa conta: conecte de novo com ela ou apague a reunião.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "track_deleting_other": {
+    "message": "Será apagada de $VALUE$ quando você conectar de novo com a mesma conta.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "forget": {
+    "message": "Parar de tentar apagar"
+  },
+  "confirm_forget": {
+    "message": "O servidor fica com a cópia dele. Pressione de novo para confirmar"
+  },
+  "error_unreadable": {
+    "message": "O eclume não conseguiu ler o que está guardado neste navegador e está tentando de novo."
+  },
+  "error_nothing_kept": {
+    "message": "Nada desta reunião está mais guardado aqui. Se ela foi enviada, apague no servidor."
+  }
+}

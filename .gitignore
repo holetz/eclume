@@ -53,3 +53,7 @@ token.json
 
 # quenching runtime state (Codex run logs, session scratch); not source
 .quenching/
+
+# Saídas do Playwright (extension/e2e)
+extension/test-results/
+extension/playwright-report/
