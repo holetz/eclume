@@ -237,8 +237,9 @@ In the order of `index.html`:
 On GNOME 46 or newer in Wayland an app hears no key release, cannot type into another window and
 cannot place its own, so `desktop/gnome-extension/` (uuid `dictation@eclume.holetz.github.io`,
 `shell-version` 46 to 50, no network) does it inside the Shell. The `.deb` installs it under
-`/usr/share/gnome-shell/extensions/`; the app runs `gnome-extensions enable` at start, and Wayland
-only loads it after one log-out and in. The AppImage does not carry it.
+`/usr/share/gnome-shell/extensions/`; the app runs `gnome-extensions enable` at start while the
+integration is on ([the Integrations tab](#the-integrations-tab)), and Wayland only loads it after one
+log-out and in. The AppImage does not carry it.
 
 - **Bindings.** The extension reads `dictation.enabled` and `dictation.shortcuts` from the app's
   `config.json` (`$XDG_CONFIG_HOME/io.github.holetz.eclume/`), with the app's defaults

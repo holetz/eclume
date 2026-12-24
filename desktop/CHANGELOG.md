@@ -35,7 +35,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   credential left in it is not used again, and eclume deletes it later if the keyring allows it without
   asking you. With nobody signed in, eclume no longer asks for the keyring to be unlocked when it starts. A
   keyring that asks you to approve each app, such as KeePassXC, asks once each time eclume or the keyring
-  starts (spec 767).
+  starts if you tick "Remember", and at each dictation from OpenCode, which runs as a process of its own
+  (spec 767).
 - With the key that signs the browser extension damaged or gone, eclume no longer lets the browser delete
   the installed copy, with the calls it did not send, without asking: turning it off asks first, a lost key is
   not replaced while a browser has, or may have, the copy, and the Integrations tab says what to do (spec 854).
@@ -60,6 +61,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   away becomes silence, where before it could be skipped (spec 847).
 - The marker of audio lost while the computer is stalled stays where the silence is, also when the microphone
   changed during the stall; before, it could land where the audio was already back (spec 857).
+- Browser extension 0.1.3, carried by this version: its settings page and popup keep their texts when the
+  browser returns no translations right after the install; a successful connection takes away an old "could
+  not save" line, and a saved deletion is no longer said to have failed; a failed attempt to connect no longer
+  keeps the permission of an address that was not saved, nor gives back that of a saved one; turning a call
+  off on the page reaches the icon and the popup at once; a call left after its start went unanswered ends;
+  and a speaker with no name is reported even when the caption leaves quickly (spec 811).
 
 ## [0.12.0] - 2026-12-23
 

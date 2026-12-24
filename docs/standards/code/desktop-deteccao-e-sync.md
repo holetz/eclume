@@ -381,7 +381,8 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   `Unlock::Ask` may, when there is a sign of a credential, and is used on open, by "Testar conexão"
   and by a dictation from OpenCode. Signing in and out may open it too; the sign-out the app does by
   itself, when the pinned CA has extra certificates, does not. What a keyring does on a mere search is
-  its own: KeePassXC may be set to open its unlock window whenever an app looks for an entry.
+  its own: KeePassXC, by default (`UnlockBeforeSearch`), opens its unlock window whenever an app
+  looks for an entry.
 - **Each keyring access runs on its own thread.** The Secret Service client does `block_on`
   internally and panics on a thread that already runs a Tokio runtime (a Tauri `async` command,
   the updater). On its own thread `block_on` works, and a leftover panic becomes a `KeyringError`.
