@@ -57,10 +57,10 @@ pub trait AudioSource: Send {
     /// samples.
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>>;
 
-    /// Whether another read, right now, gives audio captured after what the last one returned: a
-    /// device switch keeps the two apart, as each has its own rate. The recorder reads again in the
-    /// same turn, so the track does not lag behind the others. A source wrapping one that can must
-    /// forward it.
+    /// Whether another read, right now, gives what follows the last one returned: a device switch,
+    /// or a device back from a disconnection, keeps the two apart, as each has its own rate. The
+    /// recorder reads again in the same turn, so the track does not lag behind the others. A source
+    /// wrapping one that can must forward it.
     fn has_queued(&self) -> bool {
         false
     }
