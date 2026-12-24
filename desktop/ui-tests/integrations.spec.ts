@@ -272,3 +272,31 @@ for (const { id, state, note, label, says } of NEXT_STEPS) {
     await expect(row(page, id).locator('[data-line]')).toContainText(says)
   })
 }
+
+const KEY_NOTES = [
+  { note: 'browser_key_damaged', says: 'não a troca' },
+  { note: 'browser_key_missing', says: 'sumiu' },
+]
+
+for (const { note, says } of KEY_NOTES) {
+  test(`${note} at 380 x 420: says what to do, and turning off asks`, async ({ open }) => {
+    const page = await open()
+    await page.setViewportSize({ width: 380, height: 420 })
+    const reason = '/home/ana/.local/share/eclume/browser-extension/signing-key.pk8'
+    await given(page, {
+      id: 'browser_extension',
+      action: 'turn_off',
+      confirm: true,
+      line: { id: 'edge', name: 'Microsoft Edge', state: 'failed', note, reason },
+    })
+    await openTab(page)
+    const extension = row(page, 'browser_extension')
+    await expect(extension.locator('[data-line]')).toContainText(says)
+    await expect(extension.locator('[data-line]')).toContainText(reason)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    const overflowing = await extension.evaluate((node) => node.scrollWidth > node.clientWidth)
+    expect(overflowing).toBe(false)
+    await extension.getByRole('button', { name: 'Desligar: Extensão do navegador' }).click()
+    await expect(extension.getByRole('alertdialog')).toContainText('ainda não enviadas')
+  })
+}

@@ -424,7 +424,7 @@ action that fits.
   title, description, states and notes from `integrations.*` in the catalogs, by id: adding one is that entry and its
   strings.
 - **Commands.** `integrations` returns `[{ id, action, confirm, lines }]`; `set_integration` `{ id, enabled }` saves
-  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao`. A line is
+  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao?origem=app` ([the page](browser-extension.md#the-package)). A line is
   `{ id, name, state, note, reason, version, page, connect, folder }`.
 - **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `disabled_in_browser`,
   `disabled_in_gnome`, `off`, `failed`, `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what
@@ -445,7 +445,7 @@ action that fits.
 
 | Integration | Lines | Turning it off |
 |---|---|---|
-| `browser_extension` | on Linux, each browser found; on Windows and macOS, Edge, Chrome (by hand) and Firefox are listed without being looked for, and the lines say so. Firefox is `unavailable` until there is a signed package. A copy loaded by hand is `by_hand` also when off | removes the app's package and entries from `External Extensions`; asks first (`confirm`) only when a browser has the app's copy, or a profile that could not be read, because the browser deletes the unsent calls. No action where no browser takes it from the app |
+| `browser_extension` | on Linux, each browser found; on Windows and macOS, Edge, Chrome (by hand) and Firefox are listed without being looked for, and the lines say so. Firefox is `unavailable` until there is a signed package. A copy loaded by hand is `by_hand` also when off | removes the app's package and entries from `External Extensions`; asks first (`confirm`) when a browser has the app's copy or a profile that could not be read, or, without a readable signing key, the app's files in its folder, because the browser deletes the unsent calls. No action where no browser takes it from the app |
 | `opencode` | one | removes the files the app wrote in `plugins/eclume-dictation/` and the folders it leaves empty. With another `config.js` the folder is a copy the person made and stays; a linked folder stays and the row says so |
 | `gnome` | one, and no row outside GNOME on Wayland | `gnome-extensions disable`; the package's files stay. The state comes from the Shell's `GetExtensionInfo`; off, the start runs nothing, so what the person enables in GNOME stays |
 

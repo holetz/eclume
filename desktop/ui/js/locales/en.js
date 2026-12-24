@@ -434,6 +434,8 @@ export default {
       "browser_by_hand_leaving": "The copy you loaded by hand is still there. The browser removes the one from eclume the next time it starts.",
       "browser_disabled": "Turn it on in {page}.",
       "browser_failed": "eclume could not change the extension here. Quit eclume from the tray and open it again.",
+      "browser_key_damaged": "eclume cannot read the key that signs the extension and does not replace it. Restore the file below, or its permission, then quit eclume from the tray and open it again. If you cannot restore it: click the extension's icon, where the calls not sent yet are listed, wait for them to be sent, delete the file, then turn the extension off and on here.",
+      "browser_key_missing": "The key that signs the extension is gone, and a browser on this computer has, or may have, the installed copy. eclume makes no other key, so that what was not sent is not deleted. Restore the file below, then quit eclume from the tray and open it again. If you cannot restore it: click the extension's icon, where the calls not sent yet are listed, wait for them to be sent, then turn the extension off and on here.",
       "report_failed": "eclume could not read this. Leave this tab and open it again.",
       "opencode_left": "The plugin files are still there. Turn off again to remove them.",
       "opencode_link": "The plugin folder is a link eclume did not make, so it stays. Remove it yourself to turn the plugin off.",

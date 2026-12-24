@@ -233,7 +233,13 @@ loaded from another folder keeps the connection and the calls not sent. A copy t
 id (below). The version is the one of `extension/package.json`, a line of its own. It has no runtime dependency.
 
 **The web page offers it** at `/extensao`, from `web/public/packages/eclume-extension.zip`, a committed
-copy: the web image holds only `web/` and the contract, and nothing is published to a store. The desktop app
+copy: the web image holds only `web/` and the contract, and nothing is published to a store.
+
+**The page asks before it tells anyone to install**, because it cannot see an installed extension (no message
+channel from a page, and adding one changes the package) and a copy loaded beside the app's reads the same call
+twice. The desktop app opens it as `/extensao?origem=app`, and then connecting comes first and loading by hand after.
+The hint says who opened the page, not what this browser has, so the question stays. Without it, as on the web or
+from an older app, the order is load then connect, with the question and a link to connecting before the steps. The desktop app
 embeds a second copy, `desktop/browser-extension/eclume-extension.zip`. After a change to `extension/` that changes
 the package, run `npm --prefix web run pack:extension` and commit what it writes: both copies and, when the content
 changed under the same version, the next patch version, because **a browser ignores a package whose version is not
@@ -261,7 +267,9 @@ no question and no password. A browser with no config folder gets nothing, and a
   the person, made at the first installation. The id of the extension is the hash of its public half, so the key is
   what keeps the connection, the permission for the server and the calls not sent across an update. **A key that
   cannot be read is an error and is never replaced**: another key is another extension, and the browser deletes the
-  data of the old one.
+  data of the old one. For the same reason, **a key that is gone is not made again while a browser has the copy** an
+  entry of the app names, or a profile that cannot be read: the files stay, and every browser line says so
+  (`browser_key_damaged`, `browser_key_missing`) with what the person can do. With no such copy, a new key is made.
 - **What is the app's** is `eclume-extension.crx` and each `.json` that points to a file of that name. The app
   removes nothing else.
 - **The update.** The browser finds the new version when it starts, but holds it back while the worker runs. On
@@ -271,7 +279,8 @@ no question and no password. A browser with no config folder gets nothing, and a
 - **A copy loaded by hand** (the fixed id, in a profile's `Preferences`) stops the installation, or two copies would
   read the same call. If the browser already has both, the app removes neither and the state says so.
 - **Turning it off** removes the app's files. The browser then uninstalls the extension at its next start, **with its
-  connection and the calls not sent**.
+  connection and the calls not sent**. It needs no key; without a readable one, the app's files in the browser's
+  folder are enough for the window to ask first, because it cannot tell which copy is its own.
 - **By hand**: the app unpacks the extension in `<app data>/browser-extension/eclume-extension/`, with the fixed id,
   and brings that folder up to date at each start once it exists. A program cannot open a browser's extensions page,
   so the state gives its address.
