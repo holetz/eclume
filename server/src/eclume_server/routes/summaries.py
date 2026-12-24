@@ -19,12 +19,20 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
-from eclume_server.quotas import agent_limit, check_open_summaries, committing, refunding, take_agent_request
+from eclume_server.quotas import (
+    agent_limit,
+    check_open_summaries,
+    claim_open_summary,
+    committing,
+    refunding,
+    take_agent_request,
+)
 from eclume_server.serialize import Row
 from eclume_server.summaries import (
     INTERNAL_ERROR,
     create_summary,
     delete_all,
+    deletion_first,
     edit_summary,
     fail_summary,
     recording_transcript,
@@ -105,33 +113,34 @@ async def create_transcript_summary(
     transcript_id: UUID, body: SummaryCreate, principal: Writer, ctx: Ctx
 ) -> dict[str, Any]:
     """Generate a new version of the summary for that agenda type, on the CPU worker queue."""
-    # The quota is charged between two short transactions, never inside one: a Redis that stops answering must
-    # not hold the API's database connections. The charge comes first, so nothing is saved without it.
-    async with user_tx(ctx.engine, principal.user_id) as conn:
-        transcript = await _transcript(conn, transcript_id)
-        agenda_type = await summary_agenda_type(conn, transcript, body.agenda_type_id)
-        provider = await summary_provider(conn, body.provider_id)
-        await check_open_summaries(conn, principal.user_id)
-        quota = await agent_limit(conn, principal.user_id)
-    async with refunding(ctx.queue.pool, principal.user_id) as charge:
-        charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
+    async with deletion_first(ctx.engine, principal, lambda conn: _transcript(conn, transcript_id)):
+        # The quota is charged between two short transactions, never inside one: a Redis that stops answering must
+        # not hold the API's database connections. The charge comes first, so nothing is saved without it.
+        async with user_tx(ctx.engine, principal.user_id) as conn:
+            transcript = await _transcript(conn, transcript_id)
+            agenda_type = await summary_agenda_type(conn, transcript, body.agenda_type_id)
+            provider = await summary_provider(conn, body.provider_id)
+            await check_open_summaries(conn, principal.user_id)
+            quota = await agent_limit(conn, principal.user_id)
+        async with refunding(ctx.queue.pool, principal.user_id) as charge:
+            charge.token = await take_agent_request(ctx.queue.pool, principal.user_id, quota)
 
-        async def save() -> Row:
-            async with user_tx(ctx.engine, principal.user_id) as conn:
-                transcript = await _transcript(conn, transcript_id)
-                await check_open_summaries(conn, principal.user_id)  # another request may have opened one meanwhile
-                return await create_summary(
-                    conn,
-                    transcript=transcript,
-                    agenda_type=agenda_type,
-                    provider=provider,
-                    trigger="manual",
-                    created_by=principal.user_id,
-                )
+            async def save() -> Row:
+                async with user_tx(ctx.engine, principal.user_id) as conn:
+                    transcript = await _transcript(conn, transcript_id)
+                    await claim_open_summary(conn, principal.user_id)  # another request may have opened one meanwhile
+                    return await create_summary(
+                        conn,
+                        transcript=transcript,
+                        agenda_type=agenda_type,
+                        provider=provider,
+                        trigger="manual",
+                        created_by=principal.user_id,
+                    )
 
-        row = await committing(
-            charge, save, lambda row: ctx.queue.enqueue_summarize(row["id"]), lambda row: _abandon(ctx, row["id"])
-        )
+            row = await committing(
+                charge, save, lambda row: ctx.queue.enqueue_summarize(row["id"]), lambda row: _abandon(ctx, row["id"])
+            )
     return summary_json(row)
 
 

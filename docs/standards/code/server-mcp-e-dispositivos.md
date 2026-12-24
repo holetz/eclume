@@ -4,7 +4,7 @@ title: MCP server and device linking
 description: How the server serves assistants and devices — the MCP server at /mcp (mcp 2.x SDK, stateless streamable HTTP, Bearer eclp_ through the BearerGate, tools × scopes, a tool error that names the scope), the scope groups of the MCP Connection screen, the device credential (login by e-mail and password or a 6-character pairing code with the QR link), the attempt limit, the public /server descriptor with the fingerprint of the root CA and of the next one, and the own root with name constraints and the announced rotation.
 resource: server/src/eclume_server/mcp_server/**, server/src/eclume_server/ca.py, server/src/eclume_server/devices.py, server/src/eclume_server/ratelimit.py, server/src/eclume_server/server_info.py, server/src/eclume_server/routes/devices.py, server/src/eclume_server/routes/server_info.py, server/src/eclume_server/db/migrations/015_dispositivos_e_mcp.sql, server/src/eclume_server/db/migrations/017_dispositivo_le_resumo.sql, server/src/eclume_server/operations.py
 tags: [code, server, mcp, dispositivos, pareamento, tokens, escopos]
-timestamp: 2026-12-12
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145, holetz/eclume#479, holetz/eclume#501
@@ -75,9 +75,10 @@ route handlers; whatever lived only in the handler moves down to the domain modu
 - **Listing.** `tools/list` shows every tool to any token (it is static in the
   `MCPServer`); the refusal names the scope, and the assistant explains to the user what is missing.
 - **Shared operations** (holetz/eclume#145). The writes the Agent also makes live in
-  `operations.py` (`regenerate_summary`, `edit_tags`, `edit_collections`, `change_agenda_type`):
-  `request_summary` without an instruction calls `regenerate_summary`, `PATCH /recordings/{id}` calls
-  `change_agenda_type`, and the `agent_action` job calls all four, always under the owner's RLS and with the
+  `operations.py` (`prepare_regeneration` and `create_regeneration`, `edit_tags`, `edit_collections`,
+  `change_agenda_type`): `request_summary` without an instruction checks with `prepare_regeneration`, charges the
+  quota and saves with `create_regeneration`, `PATCH /recordings/{id}` calls
+  `change_agenda_type`, and the `agent_action` job calls them all, always under the owner's RLS and with the
   same scopes. The Agent does not call `/mcp` over HTTP
   ([agents](server-agentes.md#agent)).
 

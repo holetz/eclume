@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-    from eclume_server.queue import Queue
+    from eclume_server.queue import Queue, RedisBudget
     from eclume_server.serialize import Row
 
 # Processor pace: the median of the latest successful transcriptions, kept in Redis.
@@ -40,9 +40,9 @@ PACE_WINDOW = timedelta(days=7)
 _OPEN = ("queued", "running")
 
 
-async def pace(engine: AsyncEngine, redis: ArqRedis) -> tuple[float, float] | None:
+async def pace(engine: AsyncEngine, redis: ArqRedis, budget: RedisBudget) -> tuple[float, float] | None:
     """`(processing per ms of audio, median processing in ms)`, or `None` without history."""
-    cached = await redis.get(PACE_KEY)
+    cached = await budget.wait(redis.get(PACE_KEY))
     if cached is not None:
         data = json.loads(cached)
         return None if data is None else (data[0], data[1])
@@ -73,7 +73,7 @@ async def pace(engine: AsyncEngine, redis: ArqRedis) -> tuple[float, float] | No
             )
         ).one()
     found = None if count < PACE_MIN_SAMPLES or ratio is None else (float(ratio), float(median_ms))
-    await redis.set(PACE_KEY, json.dumps(found), ex=PACE_TTL_S)
+    await budget.wait(redis.set(PACE_KEY, json.dumps(found), ex=PACE_TTL_S))
     return found
 
 
@@ -108,9 +108,9 @@ class _Processor:
     def json(self) -> dict[str, Any]:
         return {"online": self.online, "offline_since": None if self.online else self.offline_since}
 
-    async def load_estimates(self, engine: AsyncEngine, queue: Queue, now: datetime) -> None:
+    async def load_estimates(self, engine: AsyncEngine, queue: Queue, now: datetime, budget: RedisBudget) -> None:
         """How much is left, in ms, for each job in the queue; without a known pace, nothing."""
-        found = await pace(engine, queue.pool)
+        found = await pace(engine, queue.pool, budget)
         if found is None:
             return
         ratio, median_ms = found
@@ -124,7 +124,7 @@ class _Processor:
         for job_id in self.job_ids:
             pipe.exists(in_progress_key_prefix + job_id)
             pipe.hget(progress_key(_recording_of(job_id) or ""), "started_at")
-        flags = await pipe.execute()
+        flags = await budget.wait(pipe.execute())
         estimates = []
         for index, job_id in enumerate(self.job_ids):
             rid = _recording_of(job_id)
@@ -195,8 +195,13 @@ async def _held(engine: AsyncEngine, owner_id: UUID) -> dict[str, dict[str, Any]
     return waits
 
 
-async def waiting(engine: AsyncEngine, queue: Queue, rows: list[Row]) -> dict[UUID, dict[str, Any]]:
-    """The `Job.queue` of each recording whose job is `queued` (no progress), by recording id."""
+async def waiting(
+    engine: AsyncEngine, queue: Queue, rows: list[Row], budget: RedisBudget
+) -> dict[UUID, dict[str, Any]]:
+    """The `Job.queue` of each recording whose job is `queued` (no progress), by recording id.
+
+    `LiveDataUnavailable` if Redis does not answer within what is left of `budget`.
+    """
     if not rows:
         return {}
     now = datetime.now(UTC)
@@ -204,14 +209,14 @@ async def waiting(engine: AsyncEngine, queue: Queue, rows: list[Row]) -> dict[UU
     pipe.zrange(GPU_QUEUE, 0, -1)
     pipe.exists(GPU_HEALTH_KEY)
     pipe.get(GPU_LAST_SEEN_KEY)
-    job_ids, online, last_seen = await pipe.execute()
+    job_ids, online, last_seen = await budget.wait(pipe.execute())
     processor = _Processor(
         [job_id.decode() for job_id in job_ids],
         online=bool(online),
         offline_since=last_seen.decode() if last_seen else None,
     )
     if processor.online and any(row["job_dispatched_at"] is not None for row in rows):
-        await processor.load_estimates(engine, queue, now)
+        await processor.load_estimates(engine, queue, now, budget)
     held: dict[str, dict[str, Any]] = {}
     for owner_id in {row["owner_id"] for row in rows if row["job_dispatched_at"] is None}:
         held |= await _held(engine, owner_id)

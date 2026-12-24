@@ -61,6 +61,11 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
   default", the OS default; with a name, that one when it reappears) and requests the switch
   after two consecutive readings, the criterion of the Windows system audio's
   `EndpointFollower`. The `None` of `read` still means a real end.
+- **The silence of an absence ends where the new device opens.** The thread that opens it stamps the
+  instant, and the source gives what is still owed up to it, at the old rate, before the first sample
+  of the new ring, however late the recording loop reads (a [stall](#stalls-and-lost-audio)
+  included); `has_queued()` is `true` in between, as on a switch. The time the device took to open
+  is part of the silence.
 - **A switch loses nothing the old ring held.** The thread that opens the new device cuts the old
   ring as soon as it opens (what the old device delivers afterwards is neither kept nor lost), and
   the source reads the old ring to its end, gap included, at its own rate, before it reads the new
@@ -356,6 +361,10 @@ Implemented by `holetz/eclume#13`; the detail is in
   untouched. The clip is WAV 16 kHz mono 16-bit, capped at 300 s, 9.6 MB (the server takes 305 s and
   10 MiB, [dictation.md](../api/dictation.md#the-clip-and-the-ceilings-it-crosses)); a clip with no
   usable audio is discarded silently.
+- **The end of the clip.** After the stop there is one more read, and further ones while
+  `has_queued()` says the source keeps what follows apart (a microphone that changed or came back), so
+  the clip ends with the new device's audio. At most 8 of those further reads, so a source that always
+  says so cannot hold the dictation; the 300 s cap applies to them too, and a cancel still discards.
 - **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
   slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
   failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:

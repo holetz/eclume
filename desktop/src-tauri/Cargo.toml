@@ -49,6 +49,10 @@ tauri-plugin-updater = "2.12"
 # The same `reqwest` as the updater (no features of its own): adds the extra CA to its client.
 reqwest = { version = "0.13", default-features = false }
 tokio = { version = "1", features = ["time", "sync", "macros"] }
+# The browser extension: `ring` signs the package on this computer, `zip` unpacks it for the browsers
+# that take it by hand. Both are the versions rustls and the updater already bring.
+ring = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Wayland `GlobalShortcuts` portal (KDE, GNOME 48+): `global-hotkey` only listens to X11 windows.

@@ -29,6 +29,8 @@ v1) has its own line and each entry cites it.
   can be turned off per site and per call (spec 806).
 - The browser extension also reads Google Meet calls: the title or meeting code, the limits and who speaks, turned
   on separately in the settings, as Teams is. Not yet proven on a live call (spec 807).
+- The browser extension has its own version number that goes up with each change, and a copy installed by the
+  desktop app updates itself when no call is being read (spec 818).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.
@@ -55,6 +57,14 @@ v1) has its own line and each entry cites it.
   server, no longer takes production's password for its own database, checks the root in use after the CA
   switch and serves its smoke behind production's headers and body ceilings. It now also proves that the
   data came back, comparing the rows of every table with the dump (spec 797).
+- While Redis does not answer, the library and the page of a recording open again within about 2 s when a
+  recording is being transcribed, instead of never: the recordings appear without live progress until Redis
+  is back (contract 2.42.1, spec 738).
+- The limit of 3 summaries in progress per account now holds for requests sent at the same moment, from the
+  web, the MCP or the Agent; the refused ones are not charged (spec 738).
+- Asking for a summary, or for an adjustment to it, while the recording or the account is being deleted no
+  longer ends in a server error: it answers as if the deletion had come first, and charges nothing
+  (web, the MCP and the Agent; spec 848).
 - The CPU engine (without a GPU) transcribes again: with the `av` that was locked, it failed to open every
   audio. The new `av` also carries the fix for a memory corruption when decoding custom channel layouts
   (spec 789).

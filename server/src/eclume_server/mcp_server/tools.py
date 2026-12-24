@@ -31,6 +31,7 @@ from eclume_server.recordings import Library, delete_recording_of, get_visible, 
 from eclume_server.search import SearchFilters, search
 from eclume_server.summaries import (
     INTERNAL_ERROR,
+    deletion_first,
     edit_current,
     fail_summary,
     recording_transcript,
@@ -343,46 +344,47 @@ async def _request_summary(
     Never inside one: a Redis that stops answering must not hold the API's database connections. The charge
     comes first, so nothing is saved without it, and `refunding` gives it back if the save or the enqueue fails.
     """
-    async with user_tx(app.engine, principal.user_id) as conn:
-        if request:
-            await ensure_not_busy(conn, await recording_transcript(conn, rid))
-            plan, quota = None, await agent_limit(conn, principal.user_id)
-        else:
-            # The same operation the Agent uses to regenerate summaries in bulk.
-            plan = await prepare_regeneration(conn, principal.user_id, rid)
-            quota = plan.quota
-    async with refunding(app.queue.pool, principal.user_id) as charge:
-        charge.token = await take_agent_request(app.queue.pool, principal.user_id, quota)
+    async with deletion_first(app.engine, principal, lambda conn: recording_transcript(conn, rid)):
+        async with user_tx(app.engine, principal.user_id) as conn:
+            if request:
+                await ensure_not_busy(conn, await recording_transcript(conn, rid))
+                plan, quota = None, await agent_limit(conn, principal.user_id)
+            else:
+                # The same operation the Agent uses to regenerate summaries in bulk.
+                plan = await prepare_regeneration(conn, principal.user_id, rid)
+                quota = plan.quota
+        async with refunding(app.queue.pool, principal.user_id) as charge:
+            charge.token = await take_agent_request(app.queue.pool, principal.user_id, quota)
 
-        async def save() -> tuple[Row | None, UUID | None]:
-            async with user_tx(app.engine, principal.user_id) as conn:
+            async def save() -> tuple[Row | None, UUID | None]:
+                async with user_tx(app.engine, principal.user_id) as conn:
+                    if plan is None:
+                        _, reply = await open_request(
+                            conn, await recording_transcript(conn, rid), request, principal.user_id
+                        )
+                        return reply, None
+                    return None, await create_regeneration(conn, principal.user_id, rid, plan)
+
+            async def enqueue(saved: tuple[Row | None, UUID | None]) -> None:
+                reply, summary_id = saved
                 if plan is None:
-                    _, reply = await open_request(
-                        conn, await recording_transcript(conn, rid), request, principal.user_id
+                    await app.queue.enqueue_summary_chat(reply["id"])  # type: ignore[index]
+                else:
+                    await app.queue.enqueue_summarize(summary_id)
+
+            async def abandon(saved: tuple[Row | None, UUID | None]) -> None:
+                reply, summary_id = saved
+                if plan is None:
+                    await abandon_reply(app.engine, reply["id"])  # type: ignore[index]
+                else:
+                    await fail_summary(
+                        app.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0
                     )
-                    return reply, None
-                return None, await create_regeneration(conn, principal.user_id, rid, plan)
 
-        async def enqueue(saved: tuple[Row | None, UUID | None]) -> None:
-            reply, summary_id = saved
+            reply, summary_id = await committing(charge, save, enqueue, abandon)
             if plan is None:
-                await app.queue.enqueue_summary_chat(reply["id"])  # type: ignore[index]
-            else:
-                await app.queue.enqueue_summarize(summary_id)
-
-        async def abandon(saved: tuple[Row | None, UUID | None]) -> None:
-            reply, summary_id = saved
-            if plan is None:
-                await abandon_reply(app.engine, reply["id"])  # type: ignore[index]
-            else:
-                await fail_summary(
-                    app.engine, summary_id, INTERNAL_ERROR, "O pedido não chegou ao worker; peça de novo.", 0
-                )
-
-        reply, summary_id = await committing(charge, save, enqueue, abandon)
-        if plan is None:
-            return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}  # type: ignore[index]
-        return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
+                return {"recording_id": recording_id, "mode": "chat", "pending_id": str(reply["id"])}  # type: ignore[index]
+            return {"recording_id": recording_id, "mode": "generate", "pending_id": str(summary_id)}
 
 
 def _write_tools(server: MCPServer) -> None:

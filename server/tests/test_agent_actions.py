@@ -15,7 +15,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from eclume_server import agent_actions, worker
+from eclume_server import agent_actions, operations, quotas, worker
 from eclume_server.agents.agent import AGENT_SYSTEM_PREFIX
 from eclume_server.db import session
 from eclume_server_testing.fakes import FakeAgents, run_cpu, transcribed
@@ -158,6 +158,124 @@ def test_regenerate_summaries_opens_one_summary_per_target(user: Api, services: 
     assert target["result"]["summary_id"]
     after = _sql(services, count, id=recording["id"])[0][0]
     assert after == before + 1
+
+
+def _confirmed_regeneration(user: Api, services: Services, recording_id: str) -> str:
+    """A confirmed action that regenerates one summary, with its job taken off the queue (the test runs it)."""
+    replies = [
+        _json(action="regenerate_summaries", targets={"recording_ids": [recording_id]}),
+        _json(action="reply", message="Proponho regenerar 1 resumo."),
+    ]
+    [action] = _turn(user, services, replies)["answer"]["actions"]
+    assert user.post(f"{ACTIONS}/{action['id']}/confirm").status_code == 202
+    _drop_job(services, action["id"])
+    return str(action["id"])
+
+
+def test_a_regeneration_waits_for_a_hung_redis_with_no_transaction_open(user: Api, services: Services):
+    recording = transcribed(user, services.settings)
+    action_id = _confirmed_regeneration(user, services, recording["id"])
+    summaries = "SELECT count(*) FROM summaries s JOIN transcripts t ON t.id = s.transcript_id WHERE recording_id = :id"
+    before = _sql(services, summaries, id=recording["id"])[0][0]
+
+    async def go() -> tuple[int, str]:
+        async def silent(_reader: asyncio.StreamReader, _writer: asyncio.StreamWriter) -> None:
+            await asyncio.sleep(60)  # accepts, never answers
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        client = aioredis.Redis(host="127.0.0.1", port=server.sockets[0].getsockname()[1])
+        engine = session.make_runtime_engine(services.settings, worker=True)
+        try:
+            job = asyncio.ensure_future(
+                agent_actions.run_agent_action_job({"engine": engine, "redis": client}, action_id)
+            )
+            await asyncio.sleep(1)  # the job is waiting for the quota counter
+            assert not job.done()
+            held = engine.pool.checkedout()  # type: ignore[attr-defined]
+            return held, await asyncio.wait_for(job, timeout=15)
+        finally:
+            await client.aclose()
+            server.close()
+            await engine.dispose()
+
+    held, outcome = run(go())
+    assert held == 0, "the worker awaits Redis with a transaction open"
+    assert outcome == "done"
+    [target] = user.get(f"{ACTIONS}/{action_id}").json()["targets"]
+    assert (target["result"]["status"], target["result"]["code"]) == ("failed", "internal_error")
+    assert _sql(services, summaries, id=recording["id"])[0][0] == before
+
+
+def test_concurrent_regenerations_never_pass_the_open_limit(
+    user: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    recordings = [transcribed(user, services.settings) for _ in range(2)]
+    actions = [_confirmed_regeneration(user, services, recording["id"]) for recording in recordings]
+    for _ in range(quotas.MAX_OPEN_SUMMARIES - 1):  # one place left for the two actions
+        transcript_id = user.get(f"/api/v1/recordings/{recordings[0]['id']}").json()["transcript_id"]
+        assert user.post(f"/api/v1/transcripts/{transcript_id}/summaries", json={}).status_code == 202
+    charged = user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"]
+    create = operations.create_summary
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(0.3)  # both actions count before either inserts
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "create_summary", slow)
+
+    async def go() -> list[str]:
+        engine = session.make_runtime_engine(services.settings, worker=True)
+        pool = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
+        ctx = {"engine": engine, "redis": pool}
+        try:
+            outcomes = await asyncio.gather(*(agent_actions.run_agent_action_job(ctx, a) for a in actions))
+            for action_id in actions:  # the rescheduled one must not reach another test
+                await pool.zrem(agent_actions.AGENT_QUEUE, f"agent_action:{action_id}:1")
+                await pool.delete(f"{_job_key(action_id)}:1")
+            return outcomes
+        finally:
+            await pool.aclose()
+            await engine.dispose()
+
+    assert sorted(run(go())) == ["done", "reagendada: resumos em aberto no teto"]
+    owner = user.get("/api/v1/me").json()["user"]["id"]
+    still_open = "SELECT count(*) FROM summaries WHERE owner_id = :o AND status IN ('queued', 'running')"
+    assert _sql(services, still_open, o=owner)[0][0] == quotas.MAX_OPEN_SUMMARIES
+    assert user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"] == charged + 1
+
+
+def test_a_recording_deleted_after_the_charge_is_skipped_and_refunded(
+    user: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    recording = transcribed(user, services.settings)
+    action_id = _confirmed_regeneration(user, services, recording["id"])
+    charged = user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"]
+    take = agent_actions.take_agent_request
+
+    async def take_then_delete(*args: Any) -> str:  # noqa: ANN401
+        token = await take(*args)
+
+        async def delete(conn: Any) -> None:  # noqa: ANN401
+            await conn.execute(text("DELETE FROM recordings WHERE id = :id"), {"id": recording["id"]})
+
+        await services.sql(delete)
+        return token
+
+    monkeypatch.setattr(agent_actions, "take_agent_request", take_then_delete)
+
+    async def go() -> str:
+        engine = session.make_runtime_engine(services.settings, worker=True)
+        client = aioredis.Redis.from_url(services.settings.redis_url)
+        try:
+            return await agent_actions.run_agent_action_job({"engine": engine, "redis": client}, action_id)
+        finally:
+            await client.aclose()
+            await engine.dispose()
+
+    assert run(go()) == "done"
+    [target] = user.get(f"{ACTIONS}/{action_id}").json()["targets"]
+    assert target["result"]["status"] == "skipped"
+    assert user.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"] == charged
 
 
 def test_unknown_agenda_type_does_not_become_a_proposal(user: Api, services: Services):

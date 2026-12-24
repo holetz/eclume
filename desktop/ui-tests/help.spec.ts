@@ -11,6 +11,7 @@ test("the help icon opens the DS menu with the version", async ({ open }) => {
     'Permissões de microfone',
     'Pasta sincronizada',
     /Atalhos de teclado\s*Ctrl\+\//,
+    'Integrações',
     /Abrir a central de ajuda\s*↗/,
     /Relatar um problema…\s*Anexe o eclume\.log/,
     'Verificar atualizações',

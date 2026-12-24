@@ -5,10 +5,20 @@
 //! side is small: it asks the extension over the session bus through `gdbus` (already a GNOME
 //! dependency, like `gsettings`), and without the extension everything stays as it was.
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use eclume_dictation::paste::PasteKey;
+use tauri::{AppHandle, Manager};
+
+use crate::integrations::{Action, Line, LineState, Report};
+use crate::state::AppState;
+
+/// The interface `Version` this app's extension has.
+const INTERFACE_VERSION: u32 = 3;
 
 /// The extension's uuid, its directory name under `/usr/share/gnome-shell/extensions/`.
 pub const UUID: &str = "dictation@eclume.holetz.github.io";
@@ -16,6 +26,8 @@ const DESTINATION: &str = "io.github.holetz.eclume.Shell";
 const OBJECT_PATH: &str = "/io/github/holetz/eclume/Shell";
 /// A reply that takes longer than this is a Shell that is not answering.
 const CALL_TIMEOUT_SECONDS: &str = "2";
+/// How long a program of GNOME may run before it is killed.
+const RUN_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether the session is GNOME on Wayland, the only place the extension exists.
 pub fn applies() -> bool {
@@ -31,11 +43,28 @@ fn is_gnome(current_desktop: &str) -> bool {
 }
 
 fn run(program: &str, args: &[String]) -> Result<String> {
-    let output = Command::new(program)
+    run_within(program, args, RUN_LIMIT)
+}
+
+/// Runs a program that prints little, and kills it when it does not end within `limit`.
+fn run_within(program: &str, args: &[String], limit: Duration) -> Result<String> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("{program} not found"))?;
+    let end = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{program} did not answer within {} s", limit.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         bail!(
             "{program}: {}",
@@ -147,20 +176,231 @@ pub fn version() -> Option<u32> {
     }
 }
 
-/// Asks the Shell to enable the extension; it only knows one that was there when the session
-/// began, so right after an install this fails until the next log-out and in, which is expected.
-pub fn enable_in_background() {
+/// What the Shell says of the extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shell {
+    /// It did not answer.
+    Silent,
+    /// It does not know it: the files came after the session began.
+    NotListed,
+    /// Its `ExtensionState` and the error it has.
+    Listed { state: u32, error: String },
+}
+
+/// `ExtensionState` of the Shell: running, and on its way to it.
+const ACTIVE: u32 = 1;
+const ACTIVATING: u32 = 8;
+const ERROR: u32 = 3;
+const OUT_OF_DATE: u32 = 4;
+
+/// The value after `'name': <` in the dictionary `gdbus` prints.
+fn property<'a>(reply: &'a str, name: &str) -> Option<&'a str> {
+    let rest = reply.split_once(&format!("'{name}': <"))?.1;
+    rest.split_once('>').map(|(value, _)| value)
+}
+
+/// The reply of `GetExtensionInfo`: `({'state': <1.0>, 'error': <''>, …},)`, or an empty dictionary
+/// for an extension the Shell does not know.
+fn parse_info(reply: &str) -> Shell {
+    let state = property(reply, "state")
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|value| value as u32);
+    match state {
+        Some(state) => Shell::Listed {
+            state,
+            error: property(reply, "error")
+                .map(|value| value.trim_matches(['\'', '"']).to_string())
+                .unwrap_or_default(),
+        },
+        None if reply.contains("{}") => Shell::NotListed,
+        None => Shell::Silent,
+    }
+}
+
+fn shell() -> Shell {
+    let args = [
+        "call",
+        "--session",
+        "--timeout",
+        CALL_TIMEOUT_SECONDS,
+        "--dest",
+        "org.gnome.Shell.Extensions",
+        "--object-path",
+        "/org/gnome/Shell/Extensions",
+        "--method",
+        "org.gnome.Shell.Extensions.GetExtensionInfo",
+        UUID,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    gdbus(args).map_or(Shell::Silent, |reply| parse_info(&reply))
+}
+
+/// Whether the extension's files are where the Shell looks for them.
+fn has_files() -> bool {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    [Some(PathBuf::from("/usr/share")), data]
+        .into_iter()
+        .flatten()
+        .any(|base| {
+            base.join("gnome-shell/extensions")
+                .join(UUID)
+                .join("metadata.json")
+                .is_file()
+        })
+}
+
+/// What the window says of the extension, from what the Shell answers and not from the preference
+/// alone: the person may enable it in GNOME itself.
+fn state_of(
+    enabled: bool,
+    files: bool,
+    shell: &Shell,
+    version: Option<u32>,
+    error: Option<String>,
+) -> Report {
+    let line = |state| Line::new("gnome", state);
+    if !files {
+        return Report::single(line(LineState::NotFound).note("gnome_not_found"), None);
+    }
+    let failed = |note, reason: Option<String>, action| {
+        let mut failed = line(LineState::Failed).note(note);
+        failed.reason = reason.filter(|reason| !reason.is_empty());
+        Report::single(failed, Some(action))
+    };
+    // No preference makes it run on a GNOME it does not support.
+    if matches!(
+        shell,
+        Shell::Listed {
+            state: OUT_OF_DATE,
+            ..
+        }
+    ) {
+        let action = if enabled {
+            Action::TurnOff
+        } else {
+            Action::TurnOn
+        };
+        return Report::single(
+            line(LineState::Unavailable).note("gnome_version"),
+            Some(action),
+        );
+    }
+    let running = matches!(
+        shell,
+        Shell::Listed {
+            state: ACTIVE | ACTIVATING,
+            ..
+        }
+    );
+    if !enabled {
+        return match (running, error) {
+            (true, Some(error)) => failed("gnome_still_on", Some(error), Action::TurnOff),
+            (true, None) => Report::single(
+                line(LineState::Installed).note("gnome_enabled_outside"),
+                Some(Action::TurnOff),
+            ),
+            (false, _) => Report::single(line(LineState::Off), Some(Action::TurnOn)),
+        };
+    }
+    match shell {
+        Shell::Silent => failed("gnome_silent", error, Action::TurnOff),
+        Shell::NotListed => Report::single(
+            line(LineState::Approval).note("gnome_log_out"),
+            Some(Action::TurnOff),
+        ),
+        Shell::Listed {
+            state: ERROR,
+            error,
+        } => failed("gnome_error", Some(error.clone()), Action::TurnOff),
+        _ if running && version.is_some_and(|version| version < INTERFACE_VERSION) => {
+            Report::single(
+                line(LineState::Restart).note("gnome_older"),
+                Some(Action::TurnOff),
+            )
+        }
+        _ if running => Report::single(line(LineState::Installed), Some(Action::TurnOff)),
+        Shell::Listed { .. } => match error {
+            Some(error) => failed("gnome_enable_failed", Some(error), Action::TurnOn),
+            None => Report::single(
+                line(LineState::DisabledInGnome).note("gnome_turn_on"),
+                Some(Action::TurnOn),
+            ),
+        },
+    }
+}
+
+/// What the last change could not do. Its lock also keeps two changes from crossing.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Asks the Shell to enable or disable the extension. It only knows one that was there when the
+/// session began, so right after an install this fails until the next log-out and in, which is
+/// expected and no error. The files belong to the package and stay.
+fn switch(enabled: bool) {
+    let mut last_error = LAST_ERROR.lock().unwrap_or_else(PoisonError::into_inner);
+    let verb = if enabled { "enable" } else { "disable" };
+    let result = run("gnome-extensions", &[verb.to_string(), UUID.to_string()]);
+    *last_error = result
+        .err()
+        .filter(|_| shell() != Shell::NotListed)
+        .map(|err| format!("{err:#}"));
+    if let Some(err) = last_error.as_deref() {
+        log::warn!("could not {verb} the GNOME extension: {err}");
+    }
+}
+
+/// At startup, enables the extension unless the person turned it off. Off, nothing is run: what the
+/// person enables in GNOME itself stays.
+pub fn enable_in_background(app: AppHandle) {
     if !applies() {
         return;
     }
-    std::thread::spawn(|| {
-        if let Err(err) = run(
-            "gnome-extensions",
-            &["enable".to_string(), UUID.to_string()],
-        ) {
-            log::debug!("the GNOME extension is not enabled: {err:#}");
-        }
+    std::thread::spawn(move || match app.state::<AppState>().gnome_extension() {
+        Ok(true) => switch(true),
+        Ok(false) => {}
+        Err(err) => log::warn!("{err:#}"),
     });
+}
+
+pub fn report(app: &AppHandle) -> Result<Option<Report>> {
+    if !applies() {
+        return Ok(None);
+    }
+    let enabled = app.state::<AppState>().gnome_extension()?;
+    let error = LAST_ERROR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    Ok(Some(state_of(
+        enabled,
+        has_files(),
+        &shell(),
+        version(),
+        error,
+    )))
+}
+
+/// Saves the preference and applies it, and the dictation shortcuts follow: GNOME's own serve while
+/// the extension does not.
+pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
+    app.state::<AppState>().set_gnome_extension(enabled)?;
+    if applies() {
+        switch(enabled);
+        if !enabled {
+            // The Shell lets go of the name a moment later; the shortcuts depend on it.
+            for _ in 0..10 {
+                if !present() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        crate::shortcuts::register(app);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -218,5 +458,106 @@ mod tests {
         assert!(source.contains(&format!("\"{OBJECT_PATH}\"")));
         let metadata = include_str!("../../gnome-extension/metadata.json");
         assert!(metadata.contains(&format!("\"{UUID}\"")));
+    }
+
+    fn listed(state: u32) -> Shell {
+        Shell::Listed {
+            state,
+            error: String::new(),
+        }
+    }
+
+    fn of(enabled: bool, shell: Shell, version: Option<u32>) -> (LineState, Option<Action>) {
+        let report = state_of(enabled, true, &shell, version, None);
+        (report.lines[0].state, report.action)
+    }
+
+    #[test]
+    fn the_shell_reply_says_whether_it_knows_the_extension_and_how_it_is() {
+        assert_eq!(
+            parse_info("({'uuid': <'a@b'>, 'state': <1.0>, 'error': <''>},)"),
+            listed(1)
+        );
+        assert_eq!(
+            parse_info("({'state': <3.0>, 'error': <'boom'>},)"),
+            Shell::Listed {
+                state: 3,
+                error: "boom".to_string()
+            }
+        );
+        assert_eq!(parse_info("(@a{sv} {},)"), Shell::NotListed);
+        assert_eq!(parse_info(""), Shell::Silent);
+    }
+
+    #[test]
+    fn on_off_and_update_show_what_the_shell_has() {
+        let off = Some(Action::TurnOff);
+        let on = Some(Action::TurnOn);
+        assert_eq!(of(true, listed(1), Some(3)), (LineState::Installed, off));
+        // After an update the session still runs the version it loaded.
+        assert_eq!(of(true, listed(1), Some(2)), (LineState::Restart, off));
+        assert_eq!(of(true, Shell::NotListed, None), (LineState::Approval, off));
+        assert_eq!(of(true, listed(2), None), (LineState::DisabledInGnome, on));
+        assert_eq!(of(true, listed(3), None), (LineState::Failed, off));
+        assert_eq!(of(true, listed(4), None), (LineState::Unavailable, off));
+        assert_eq!(of(true, Shell::Silent, None), (LineState::Failed, off));
+        // Turned off here, and then enabled in GNOME by the person.
+        assert_eq!(of(false, listed(2), None), (LineState::Off, on));
+        assert_eq!(of(false, Shell::NotListed, None), (LineState::Off, on));
+        assert_eq!(of(false, listed(1), Some(3)), (LineState::Installed, off));
+        let report = state_of(true, false, &Shell::NotListed, None, None);
+        assert_eq!(report.lines[0].state, LineState::NotFound);
+        assert_eq!(report.action, None);
+    }
+
+    #[test]
+    fn the_version_the_app_expects_is_the_extensions() {
+        let source = include_str!("../../gnome-extension/extension.js");
+        assert!(source.contains(&format!(
+            "get Version() {{\n    return {INTERFACE_VERSION};"
+        )));
+    }
+
+    #[test]
+    fn an_unsupported_gnome_is_said_whatever_the_preference() {
+        // As GNOME Shell 50.1 answers for an extension that declares 46 to 48.
+        let shell = parse_info(
+            "({'uuid': <'dictation@eclume.holetz.github.io'>, 'state': <4.0>, 'error': <''>, \
+             'enabled': <true>},)",
+        );
+        for enabled in [true, false] {
+            let report = state_of(enabled, true, &shell, None, None);
+            assert_eq!(report.lines[0].state, LineState::Unavailable);
+            assert_eq!(report.lines[0].note, Some("gnome_version"));
+        }
+    }
+
+    #[test]
+    fn every_failure_says_what_to_do() {
+        let errored = |error: &str| Shell::Listed {
+            state: ERROR,
+            error: error.to_string(),
+        };
+        for (enabled, shell, error, note) in [
+            (true, Shell::Silent, None, "gnome_silent"),
+            (true, errored(""), None, "gnome_error"),
+            (true, errored("boom"), None, "gnome_error"),
+            (true, listed(2), Some("no"), "gnome_enable_failed"),
+            (false, listed(1), Some("no"), "gnome_still_on"),
+        ] {
+            let report = state_of(enabled, true, &shell, None, error.map(str::to_string));
+            assert_eq!(report.lines[0].state, LineState::Failed);
+            assert_eq!(report.lines[0].note, Some(note));
+            assert!(report.action.is_some());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_end_is_killed() {
+        let start = Instant::now();
+        let error = run_within("sleep", &["30".to_string()], Duration::from_millis(100));
+        assert!(error.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

@@ -11,6 +11,7 @@ import { activeLocale, t } from "../i18n.js";
 import { keys } from "./home.js";
 import { serverLabel } from "./first-run.js";
 import * as updates from "./updates.js";
+import * as integrations from "./integrations.js";
 
 /** Catalog keys use the app IDs returned by Rust. */
 const APPS = new Set(["teams", "zoom", "meet", "webex", "slack", "whatsapp", "navegador", "outro"]);
@@ -114,6 +115,7 @@ export function mount(section, app) {
   const testBars = Array.from({ length: 16 }, () => el("i", { "data-quiet": true }));
   replace($("#meter-test", section), testBars);
   const updatesSection = updates.wire(section, app);
+  const integrationsPanel = integrations.wire(section, app);
   let config = null;
   /** The extra CA chosen in the Server tab, until saved. */
   let caPath = null;
@@ -141,6 +143,8 @@ export function mount(section, app) {
     if (name !== "folder") stopFolderPoll();
     if (name === "storage") readStorage();
     if (name === "folder") readFolder();
+    if (name === "integrations") integrationsPanel.enter();
+    else integrationsPanel.leave();
     if (name === "audio") {
       readMicrophones();
       readOutputs();
@@ -786,6 +790,7 @@ export function mount(section, app) {
     leave() {
       capturing = null;
       stopFolderPoll();
+      integrationsPanel.leave();
       if (testing) endTest();
     },
 

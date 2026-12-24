@@ -1,7 +1,7 @@
 {
   "name": "eclume-extension",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.2",
   "type": "module",
   "engines": {
     "node": "22"
@@ -11,7 +11,9 @@
     "lint": "eslint . && tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.ts",
-    "test:e2e": "playwright test"
+    "pack": "node scripts/pack.ts",
+    "test:e2e": "playwright test",
+    "test:firefox": "playwright test -c playwright.firefox.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

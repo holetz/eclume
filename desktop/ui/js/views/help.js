@@ -73,6 +73,10 @@ export function wireMenu(app) {
     open(false);
     app.go("shortcuts");
   });
+  $("#help-integrations").addEventListener("click", () => {
+    open(false);
+    app.go("settings", { tab: "integrations" });
+  });
   $("#help-center").addEventListener("click", () => execute("open_help", { article: null }));
   $("#help-problem").addEventListener("click", () => execute("open_log_dir"));
   $("#help-updates").addEventListener("click", () => {

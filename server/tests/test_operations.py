@@ -6,14 +6,18 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
-from arq import create_pool
-from arq.connections import RedisSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
-from eclume_server.operations import change_agenda_type, edit_collections, edit_tags, regenerate_summary
+from eclume_server.operations import (
+    change_agenda_type,
+    create_regeneration,
+    edit_collections,
+    edit_tags,
+    prepare_regeneration,
+)
 from eclume_server.problems import ApiProblemError
 from eclume_server_testing.api import agenda_types
 from eclume_server_testing.fakes import transcribed
@@ -90,17 +94,12 @@ def test_recording_from_another_account_is_404(
     assert collections.value.status_code == 404
 
 
-def test_regenerate_summary_opens_a_queued_version(
-    owner: Account, as_user: Callable[[Account], Api], services: Services
-):
+def test_a_regeneration_opens_a_queued_version(owner: Account, as_user: Callable[[Account], Api], services: Services):
     rid = UUID(transcribed(as_user(owner), services.settings)["id"])
 
     async def regenerate(conn: Any) -> Any:  # noqa: ANN401
-        redis = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
-        try:
-            summary_id, _token = await regenerate_summary(conn, redis, owner.user_id, rid)
-        finally:
-            await redis.aclose()
+        plan = await prepare_regeneration(conn, owner.user_id, rid)
+        summary_id = await create_regeneration(conn, owner.user_id, rid, plan)
         row = (await conn.execute(select(t.summaries).where(t.summaries.c.id == summary_id))).mappings().one()
         return row["status"], row["trigger"]
 

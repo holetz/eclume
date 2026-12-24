@@ -10,14 +10,25 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Added
 
+- Settings has an Integrations tab, also in the help menu: the browser extension, OpenCode dictation and the
+  GNOME Shell extension, each with its real state and next step, to turn on or off. What you turn off stays off
+  after an update (spec 819).
 - "Check for updates" in the help menu and in Settings, General: eclume says what it found (up to
   date, a new version with its notes, downloading, waiting for a recording to end, or why it
   failed) and installs at a click (spec 817).
 - On Linux, refusing the administrator password no longer brings the prompt back every few minutes:
   eclume asks once, and you can install the version whenever you want (spec 817).
+- On Linux, eclume installs the browser extension in Microsoft Edge and Chromium by itself and keeps it up
+  to date: open the browser again and connect it. Google Chrome does not allow it and still needs the
+  extension loaded by hand. A copy you loaded yourself stays as it is (spec 818).
 
 ### Corrigido
 
+- With the key that signs the browser extension damaged or gone, eclume no longer lets the browser delete
+  the installed copy, with the calls it did not send, without asking: turning it off asks first, a lost key is
+  not replaced while a browser has, or may have, the copy, and the Integrations tab says what to do (spec 854).
+- Releasing the dictation key right after the microphone changes, or comes back, no longer drops what the new
+  one captured: the end of the dictation (spec 851).
 - The synced folder has the speech again: each `.jsonl` was written with only its first line, the
   recording's data, and none of what was said. The files already in the folder are repaired on the first
   sync after the update, with nothing for you to do; in a large library it may take a while. A transcript
@@ -30,6 +41,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   step (spec 821).
 - Changing the microphone while the computer is stalled no longer loses the audio recorded up to the
   change (spec 843).
+- A microphone that comes back while the computer is stalled keeps your track in step: the time it was
+  away becomes silence, where before it could be skipped (spec 847).
 
 ## [0.12.0] - 2026-12-23
 

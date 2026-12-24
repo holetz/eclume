@@ -84,6 +84,7 @@ export default {
     }
   },
   "help": {
+    "integrations": "Integrations",
     "title": "Help",
     "firstSteps": "First steps",
     "permissions": "Microphone permissions",
@@ -383,6 +384,85 @@ export default {
       "cancelled": "Cancelled"
     }
   },
+  "integrations": {
+    "connect": "Connect to the server",
+    "folder": "Show folder",
+    "version": "version {version}",
+    "working": "Working…",
+    "keep": "Keep it on",
+    "turnOffConfirm": "Turn off and delete",
+    "action": {
+      "turn_on": "Turn on",
+      "turn_off": "Turn off",
+      "install": "Install"
+    },
+    "state": {
+      "not_found": "Not found on this computer",
+      "installed": "Installed",
+      "not_installed": "Not installed",
+      "restart": "Waiting for a restart",
+      "approval": "Waiting for you",
+      "off": "Turned off here",
+      "failed": "Failed",
+      "unavailable": "Not available",
+      "manual": "Install by hand",
+      "by_hand": "Loaded by hand",
+      "duplicated": "Installed twice",
+      "removed": "Removed in the browser",
+      "disabled_in_browser": "Turned off in the browser",
+      "disabled_in_gnome": "Turned off in GNOME"
+    },
+    "note": {
+      "browser_pending": "The browser installs it the next time it starts.",
+      "browser_older": "The browser has an earlier version. Restart it to update.",
+      "browser_leaving": "The browser removes it the next time it starts.",
+      "browser_removed": "The browser does not take it again. Load it by hand: open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "browser_by_hand": "You loaded it from a folder, so eclume installs nothing here.",
+      "browser_duplicated": "There are two copies, the one from eclume and one loaded by hand. Remove one in the browser.",
+      "browser_store": "eclume does not look for browsers on this system. If you use this one, it installs only from its store: open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "browser_administrator": "This browser takes extensions only from the administrator's folders. Open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "firefox_not_built": "The Firefox extension is not available yet.",
+      "no_browser": "No Chrome, Edge, Chromium or Firefox was found.",
+      "opencode_not_found": "eclume found no OpenCode settings folder.",
+      "opencode_approval": "OpenCode picks it up the next time it starts, and asks you to approve it after every change. eclume cannot see your answer.",
+      "gnome_not_found": "The extension comes with the .deb package.",
+      "gnome_log_out": "Log out of your session and back in.",
+      "gnome_older": "This session still runs the earlier version. Log out and back in.",
+      "gnome_version": "This GNOME version is not supported by the extension.",
+      "gnome_enabled_outside": "Turned on in GNOME itself.",
+      "browser_by_hand_off": "The copy you loaded by hand is still there. To stop it, remove it in the browser.",
+      "browser_by_hand_leaving": "The copy you loaded by hand is still there. The browser removes the one from eclume the next time it starts.",
+      "browser_disabled": "Turn it on in {page}.",
+      "browser_failed": "eclume could not change the extension here. Quit eclume from the tray and open it again.",
+      "browser_key_damaged": "eclume cannot read the key that signs the extension and does not replace it. Restore the file below, or its permission, then quit eclume from the tray and open it again. If you cannot restore it: click the extension's icon, where the calls not sent yet are listed, wait for them to be sent, delete the file, then turn the extension off and on here.",
+      "browser_key_missing": "The key that signs the extension is gone, and a browser on this computer has, or may have, the installed copy. eclume makes no other key, so that what was not sent is not deleted. Restore the file below, then quit eclume from the tray and open it again. If you cannot restore it: click the extension's icon, where the calls not sent yet are listed, wait for them to be sent, then turn the extension off and on here.",
+      "report_failed": "eclume could not read this. Leave this tab and open it again.",
+      "opencode_left": "The plugin files are still there. Turn off again to remove them.",
+      "opencode_link": "The plugin folder is a link eclume did not make, so it stays. Remove it yourself to turn the plugin off.",
+      "opencode_off_failed": "eclume could not turn the plugin off. Turn it on and off again.",
+      "opencode_install_failed": "eclume could not write the plugin. Press Install to try again.",
+      "gnome_turn_on": "Turn it on here. If it stays off, allow extensions in the GNOME Extensions app.",
+      "gnome_silent": "GNOME Shell did not answer. Log out and back in.",
+      "gnome_error": "GNOME could not run the extension. Log out and back in; if it repeats, turn it off.",
+      "gnome_still_on": "GNOME still runs the extension. Turn it off again, or in the GNOME Extensions app.",
+      "gnome_enable_failed": "GNOME did not turn the extension on. Try again, or log out and back in."
+    },
+    "browser_extension": {
+      "title": "Browser extension",
+      "description": "Records a call that runs in the browser.",
+      "confirmTitle": "Turn off the browser extension?",
+      "confirmText": "The browser removes the copy eclume installed at its next start, with its connection and the calls it has not sent. They cannot be recovered."
+    },
+    "opencode": {
+      "title": "OpenCode dictation",
+      "description": "Dictate into OpenCode Desktop."
+    },
+    "gnome": {
+      "title": "GNOME Shell extension",
+      "description": "Holds the dictation keys, pastes the text and places the indicator."
+    },
+    "loading": "Reading the integrations…"
+  },
   "settings": {
     "title": "Settings",
     "back": "Back",
@@ -393,7 +473,8 @@ export default {
       "dictation": "Dictation",
       "storage": "Storage",
       "folder": "Folder",
-      "server": "Server"
+      "server": "Server",
+      "integrations": "Integrations"
     },
     "appearance": "Appearance",
     "theme": "Theme",

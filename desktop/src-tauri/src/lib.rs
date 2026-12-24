@@ -4,15 +4,18 @@
 
 mod account;
 mod auto;
+mod browser_extension;
 pub mod capture;
 mod commands;
 pub mod config;
+mod crx;
 mod dictate_cli;
 mod dictation;
 mod gnome_extension;
 pub mod i18n;
 mod import;
 mod indicator;
+mod integrations;
 mod legacy_migration;
 mod mirror_sync;
 mod notify;
@@ -460,8 +463,9 @@ pub fn run() {
             reconcile_autostart(app.handle());
             dictation::init(app.handle());
             indicator::init(app.handle());
-            gnome_extension::enable_in_background();
-            opencode_plugin::install_in_background();
+            gnome_extension::enable_in_background(app.handle().clone());
+            opencode_plugin::install_in_background(app.handle().clone());
+            browser_extension::install_in_background(app.handle().clone());
             shortcuts::init(app.handle());
             // Opened by a system shortcut with no running instance: performs the action now.
             if let Some(action) = shortcuts::action_from_args(&std::env::args().collect::<Vec<_>>())
@@ -578,6 +582,10 @@ pub fn run() {
             dictation::dictation_open_window,
             dictation::dictation_close_window,
             indicator::dictation_indicator_hide,
+            integrations::integrations,
+            integrations::set_integration,
+            integrations::open_extension_page,
+            browser_extension::browser_extension_folder,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the eclume desktop app");

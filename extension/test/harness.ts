@@ -91,6 +91,8 @@ export class Harness {
   scripts: string[] = []
   icons: Icons = { all: 'off', tabs: new Map() }
   awake = false
+  /** The popup or the settings page is open. */
+  visible = false
   service!: Service
   origins = [ORIGIN]
   private readonly idb = new IDBFactory()
@@ -121,6 +123,7 @@ export class Harness {
       nudge: async (tabs) => tabs.forEach((id) => this.openTabs.get(id)?.recorder.nudge()),
       wake: async (on) => void (this.awake = on),
       show: async (icons) => void (this.icons = icons),
+      visible: async () => this.visible,
       system: async () => 'linux',
       deviceName: () => 'Browser extension',
     }
