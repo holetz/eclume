@@ -542,7 +542,7 @@ pub fn fetch_count(window: u8, tray: u8) -> u8 {
 fn fetch(app: &AppHandle, forced: bool, fast: bool) -> Result<()> {
     let state = app.state::<AppState>();
     let count = fetch_count(state.recent_count()?, state.tray_recent_count()?);
-    let Some(config) = state.uploader_config()? else {
+    let Some(config) = state.background_config()? else {
         return Ok(());
     };
     if count == 0 {

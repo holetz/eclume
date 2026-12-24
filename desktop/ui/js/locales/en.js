@@ -647,6 +647,8 @@ export default {
       "empty": "No account on this computer",
       "replaceToken": "Sign in with email and password to replace the token with your account",
       "signInHint": "Sign in to upload recordings",
+      "keyring": "System keyring unavailable",
+      "keyringHint": "eclume cannot read your credential from the system keyring now. Test connection tries again.",
       "connected": "Connected to {server}"
     },
     "invalidDays": "Use 1 to 3650 days.",

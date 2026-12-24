@@ -18,7 +18,9 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use eclume_recorder::{now_ms, sync_pending, Queue, QueuedRecording, Status};
 use eclume_sync::api::LibraryRecording;
-use eclume_sync::{Client, Ended, HttpUploader, Outcome, UploaderConfig, Watermark};
+use eclume_sync::{
+    keyring_problem, Client, Ended, HttpUploader, Outcome, UploaderConfig, Watermark,
+};
 use tauri::{AppHandle, Manager};
 
 use crate::i18n::{self, Locale, Msg};
@@ -177,6 +179,25 @@ fn lock(queue: &Mutex<Queue>) -> Result<std::sync::MutexGuard<'_, Queue>> {
         .map_err(|_| anyhow!(Msg::new(|t| t.err_queue_poisoned)))
 }
 
+/// What to send the `pending` recordings with; `None` keeps for the window what blocks them. With
+/// the keyring unavailable they just wait: they stay `pending`, and the next pass reads the
+/// credential again.
+fn config_to_send(
+    state: &AppState,
+    pending: u32,
+    locale: Locale,
+) -> Result<Option<UploaderConfig>> {
+    let notice = match state.uploader_config() {
+        Ok(None) if state.pinned_ca_changed()? => return Ok(None),
+        Ok(None) => Some(sign_in_to_send(pending, locale)),
+        // The window says it, from the state of the credential.
+        Err(err) if keyring_problem(&err).is_some() => None,
+        config => return config,
+    };
+    state.set_sync_notice(notice)?;
+    Ok(None)
+}
+
 fn run_once(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     let locale = state.locale()?;
@@ -186,38 +207,34 @@ fn run_once(app: &AppHandle) -> Result<()> {
         queue.counts()?.pending
     };
     if pending > 0 {
-        match state.uploader_config()? {
-            None if state.pinned_ca_changed()? => {}
-            None => state.set_sync_notice(Some(sign_in_to_send(pending, locale)))?,
-            Some(config) => {
-                let uploader = HttpUploader::new(&config, state.shared_queue())
-                    .map(|uploader| uploader.with_language(state.language().ok().flatten()));
-                let notice = match uploader {
-                    Ok(uploader) => {
-                        let syncing = state.syncing();
-                        crate::refresh_ui(app);
-                        let report = sync_pending(state.queue(), &uploader);
-                        drop(syncing);
-                        let report = report?;
-                        log::info!("sync: {report:?}");
-                        // The recent panel replaces the local row with the server row.
-                        crate::recent::nudge(app);
-                        (report.failed > 0)
-                            .then(|| last_failure(state.queue()))
-                            .transpose()?
-                            .flatten()
-                    }
-                    Err(err) => Some(i18n::render(&err, locale)),
-                };
-                let failed = notice.is_some();
-                state.set_sync_notice(notice.map(|err| {
-                    Msg::new(|t| t.notice_sync_failed)
-                        .arg("error", err)
-                        .text(locale)
-                }))?;
-                if failed {
-                    check_pinned_ca(&state)?;
+        if let Some(config) = config_to_send(&state, pending, locale)? {
+            let uploader = HttpUploader::new(&config, state.shared_queue())
+                .map(|uploader| uploader.with_language(state.language().ok().flatten()));
+            let notice = match uploader {
+                Ok(uploader) => {
+                    let syncing = state.syncing();
+                    crate::refresh_ui(app);
+                    let report = sync_pending(state.queue(), &uploader);
+                    drop(syncing);
+                    let report = report?;
+                    log::info!("sync: {report:?}");
+                    // The recent panel replaces the local row with the server row.
+                    crate::recent::nudge(app);
+                    (report.failed > 0)
+                        .then(|| last_failure(state.queue()))
+                        .transpose()?
+                        .flatten()
                 }
+                Err(err) => Some(i18n::render(&err, locale)),
+            };
+            let failed = notice.is_some();
+            state.set_sync_notice(notice.map(|err| {
+                Msg::new(|t| t.notice_sync_failed)
+                    .arg("error", err)
+                    .text(locale)
+            }))?;
+            if failed {
+                check_pinned_ca(&state)?;
             }
         }
     }
@@ -241,7 +258,7 @@ fn check_outcomes(app: &AppHandle, state: &AppState) -> Result<()> {
         return Ok(());
     }
     LAST_OUTCOMES_CHECK.store(now, Ordering::Relaxed);
-    let Some(config) = state.uploader_config()? else {
+    let Some(config) = state.background_config()? else {
         return Ok(());
     };
     let client = Client::from_config(&config)?;
@@ -512,6 +529,68 @@ mod tests {
             sign_in_to_send(2, Locale::PtBr),
             "Entre para enviar 2 gravações"
         );
+    }
+
+    /// Uploads nothing, successfully.
+    struct Accepts;
+
+    impl eclume_recorder::Uploader for Accepts {
+        fn upload(&self, recording: &QueuedRecording) -> Result<String> {
+            Ok(format!("srv-{}", recording.id))
+        }
+    }
+
+    #[test]
+    fn recordings_wait_for_the_keyring_and_go_up_when_it_is_back() {
+        use crate::state::tests::{opened_over, FakeKeyring};
+        use eclume_sync::KeyringProblem;
+
+        for problem in [KeyringProblem::Locked, KeyringProblem::Failed] {
+            let keyring = FakeKeyring::with("eclp_a");
+            let (state, dir) = opened_over("fila-espera", &keyring, true);
+            let path = dir.join("a.ogg");
+            std::fs::write(&path, b"ogg").unwrap();
+            {
+                let queue = lock(state.queue()).unwrap();
+                queue.begin("a", &dir.join("a.part"), 1).unwrap();
+                queue.finish("a", &path, 2, 1, 3).unwrap();
+            }
+
+            keyring.lock().problem = Some(problem);
+            for _ in 0..20 {
+                let config = config_to_send(&state, 1, Locale::En).unwrap();
+                assert!(config.is_none());
+                assert!(state.background_config().unwrap().is_none());
+            }
+            assert_eq!(keyring.lock().prompts, 0);
+            let waiting = lock(state.queue()).unwrap().get("a").unwrap().unwrap();
+            assert_eq!(waiting.status, Status::Pending);
+            assert_eq!(waiting.attempts, 0);
+
+            keyring.lock().problem = None;
+            let config = config_to_send(&state, 1, Locale::En).unwrap();
+            assert_eq!(config.unwrap().pat, "eclp_a");
+            sync_pending(state.queue(), &Accepts).unwrap();
+            let sent = lock(state.queue()).unwrap().get("a").unwrap().unwrap();
+            assert_eq!(sent.status, Status::Synced);
+            assert_eq!(state.view().unwrap().sync_notice, None);
+            drop(state);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn signed_out_is_not_an_unavailable_keyring() {
+        use crate::state::tests::{opened_over, FakeKeyring};
+
+        let (state, dir) = opened_over("fila-sem-conta", &FakeKeyring::default(), false);
+        assert!(config_to_send(&state, 2, Locale::En).unwrap().is_none());
+        assert_eq!(
+            state.view().unwrap().sync_notice.as_deref(),
+            Some("Sign in to send 2 recordings")
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

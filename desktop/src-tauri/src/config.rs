@@ -117,6 +117,9 @@ pub enum Connection {
     PersonalToken,
     /// Device credential for an account.
     Account,
+    /// The OS keyring cannot be read, so the app cannot tell whether there is a credential: nobody
+    /// signed out, and the queue waits.
+    KeyringUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

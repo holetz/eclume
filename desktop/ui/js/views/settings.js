@@ -510,6 +510,7 @@ export function mount(section, app) {
     caPath = config.ca_path ?? null;
     drawCa();
     drawAccount();
+    $("#server-connection", section).hidden = true;
   }
 
   function drawCa() {
@@ -520,20 +521,26 @@ export function mount(section, app) {
   function drawAccount() {
     const account = config.account;
     const personal = config.connection === "personal_token";
+    const noKeyring = config.connection === "keyring_unavailable";
     const server = serverLabel({ name: account?.server_name, url: config.web_url });
     $("#server-account", section).textContent = account
       ? account.email
       : personal
         ? t("settings.account.personal")
-        : t("settings.account.empty");
-    $("#server-account-sub", section).textContent = account
-      ? t("settings.account.connected", { server })
-      : personal
-        ? t("settings.account.replaceToken")
-        : t("settings.account.signInHint");
+        : noKeyring
+          ? t("settings.account.keyring")
+          : t("settings.account.empty");
+    $("#server-account-sub", section).textContent = noKeyring
+      ? t("settings.account.keyringHint")
+      : account
+        ? t("settings.account.connected", { server })
+        : personal
+          ? t("settings.account.replaceToken")
+          : t("settings.account.signInHint");
     $("#server-sign-in", section).hidden = config.connection === "account";
     $("#server-sign-out", section).hidden = config.connection === "first_run";
-    $("#server-connection", section).hidden = true;
+    // An earlier "Connected" is no longer so.
+    if (noKeyring) $("#server-connection", section).hidden = true;
   }
 
   /** Poll the synced folder state; repeat every 3 s while its tab is open. */
@@ -760,6 +767,7 @@ export function mount(section, app) {
       row.hidden = true;
       showNotice(String(failure));
     }
+    await app.refresh();
   });
   $("#server-sign-out", section).addEventListener("click", async () => {
     try {
@@ -784,8 +792,13 @@ export function mount(section, app) {
   });
 
   return {
-    refresh() {
+    refresh(state) {
       drawLocale();
+      // The keyring went away or came back while the window was here.
+      if (config && state.connection !== config.connection) {
+        Object.assign(config, { connection: state.connection, account: state.account });
+        drawAccount();
+      }
     },
     leave() {
       capturing = null;

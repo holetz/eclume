@@ -93,6 +93,7 @@ function tooShort(wav) {
 
 const MESSAGES = {
   not_signed_in: "Sign in to the eclume app to dictate.",
+  credential_unreadable: "The system keyring is locked or not answering, so eclume cannot read its credential.",
   no_server: "Choose a server in the eclume app to dictate.",
   ca_changed: "The eclume server's certificate changed: sign in to the eclume app again.",
   quota_exceeded: "The eclume account's transcription quota is used up.",

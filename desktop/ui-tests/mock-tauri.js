@@ -385,6 +385,19 @@
     pat(e) {
       for (const target of [e.status, e.settings]) Object.assign(target, { connection: "personal_token", account: null });
     },
+    /** The keyring cannot be read: the account stays, and uploads wait. */
+    keyring(e) {
+      const en = defaultLocale === "en";
+      e.keyringError = en ? "The system keyring is locked." : "O chaveiro do sistema está bloqueado.";
+      e.status.sync_notice = e.keyringError;
+      for (const target of [e.status, e.settings]) target.connection = "keyring_unavailable";
+    },
+    /** It is back: the next read of the credential works. */
+    keyringBack(e) {
+      e.keyringError = null;
+      e.status.sync_notice = null;
+      for (const target of [e.status, e.settings]) target.connection = "account";
+    },
     firstRun: noAccount,
     noServer(e) {
       noAccount(e);
@@ -715,7 +728,10 @@
       noAccount(e);
       return null;
     },
-    test_connection: (e) => e.connectionTest,
+    test_connection(e) {
+      if (e.keyringError) throw e.keyringError;
+      return e.connectionTest;
+    },
     account_language: () => "pt",
     open_signup: () => null,
     pick_ca_file: () => "/home/ana/caddy-root.pem",

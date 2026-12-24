@@ -1,6 +1,7 @@
 //! Supported desktop locales, preference resolution and native text catalog.
 
 use eclume_detect::{AppKey, Condition, GuardConfig, ANSWER_WITHIN};
+use eclume_sync::{KeyringError, KeyringProblem};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -267,6 +268,9 @@ pub struct Texts {
     pub err_sign_out_first: &'static str,
     pub err_choose_server: &'static str,
     pub err_sign_in_to_test: &'static str,
+    pub err_sign_out: &'static str,
+    pub err_keyring_locked: &'static str,
+    pub err_keyring_silent: &'static str,
     pub err_url_not_https: &'static str,
     pub err_server_changed: &'static str,
     pub err_confirm_fingerprint: &'static str,
@@ -472,6 +476,9 @@ pub const EN: Texts = Texts {
     err_sign_out_first: "Sign out before changing the server or the CA",
     err_choose_server: "Choose the server before signing in",
     err_sign_in_to_test: "Sign in to test the connection",
+    err_sign_out: "Could not sign out, so your account is still signed in: {cause}",
+    err_keyring_locked: "The system keyring is locked, so eclume cannot read your credential. To unlock it, use Test connection in Settings, Server. You do not need to sign in again.",
+    err_keyring_silent: "The system keyring is not answering, so eclume cannot read your credential. It keeps trying, and what is waiting goes up when the keyring is back. You do not need to sign in again.",
     err_url_not_https: "address without https: use https:// (http:// is only accepted on localhost)",
     err_server_changed: "The chosen server changed; check the fingerprint again",
     err_confirm_fingerprint: "Check the server fingerprint before signing in",
@@ -678,6 +685,9 @@ pub const PT_BR: Texts = Texts {
     err_sign_out_first: "Saia da conta antes de trocar o servidor ou a CA",
     err_choose_server: "Escolha o servidor antes de entrar",
     err_sign_in_to_test: "Entre para testar a conexão",
+    err_sign_out: "Não foi possível sair, e a sua conta continua conectada: {cause}",
+    err_keyring_locked: "O chaveiro do sistema está bloqueado, e o eclume não consegue ler a sua credencial. Para desbloqueá-lo, use Testar conexão em Configurações, Servidor. Não é preciso entrar de novo.",
+    err_keyring_silent: "O chaveiro do sistema não responde, e o eclume não consegue ler a sua credencial. O app continua tentando, e o que espera é enviado quando o chaveiro voltar. Não é preciso entrar de novo.",
     err_url_not_https: "endereço sem https: use https:// (http:// só vale em localhost)",
     err_server_changed: "O servidor escolhido mudou; confira a impressão digital de novo",
     err_confirm_fingerprint: "Confira a impressão digital do servidor antes de entrar",
@@ -950,6 +960,15 @@ pub fn render(err: &anyhow::Error, locale: Locale) -> String {
         .join(": ")
 }
 
+/// Why the credential cannot be read, and what happens next.
+pub fn keyring_text(problem: KeyringProblem, locale: Locale) -> &'static str {
+    let texts = locale.texts();
+    match problem {
+        KeyringProblem::Locked | KeyringProblem::LockedUnlisted => texts.err_keyring_locked,
+        KeyringProblem::NoService | KeyringProblem::Failed => texts.err_keyring_silent,
+    }
+}
+
 fn link_text(link: &(dyn std::error::Error + 'static), locale: Locale) -> String {
     let texts = locale.texts();
     if let Some(msg) = link.downcast_ref::<Msg>() {
@@ -957,6 +976,9 @@ fn link_text(link: &(dyn std::error::Error + 'static), locale: Locale) -> String
     }
     if link.is::<crate::state::Busy>() {
         return texts.busy_title.into();
+    }
+    if let Some(err) = link.downcast_ref::<KeyringError>() {
+        return keyring_text(err.problem, locale).into();
     }
     let plain = link.to_string();
     if plain == eclume_sync::pin::CA_CHANGED {
@@ -989,6 +1011,9 @@ mod catalog_tests {
             err_sign_out_first,
             err_choose_server,
             err_sign_in_to_test,
+            err_sign_out,
+            err_keyring_locked,
+            err_keyring_silent,
             err_url_not_https,
             err_server_changed,
             err_confirm_fingerprint,

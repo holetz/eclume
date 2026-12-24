@@ -72,6 +72,9 @@ test("an error answer gives its code and a message", () => {
   assert.equal(signedOut.ok, false)
   assert.equal(signedOut.code, "not_signed_in")
   assert.match(signedOut.message, /Sign in to the eclume app/)
+  // A keyring that cannot be read is not a missing sign-in.
+  const unreadable = dictation.parseAnswer('{"error":"credential_unreadable"}\n', { code: 1 })
+  assert.match(unreadable.message, /system keyring/)
 
   // An older server refuses a long clip by its size (the edge without a body to read a code from).
   for (const code of ["audio_too_long", "audio_too_large", "payload_too_large", "http_413"]) {

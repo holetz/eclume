@@ -1499,11 +1499,13 @@ dependencies = [
  "log",
  "mdns-sd",
  "rustls-native-certs",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "ureq",
  "url",
+ "zbus",
 ]
 
 [[package]]

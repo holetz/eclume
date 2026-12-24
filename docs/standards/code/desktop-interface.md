@@ -73,7 +73,8 @@ In the order of `index.html`:
   applies the theme, handles the window keys and queries `status`, `recordings` and `recent` every
   1 s (and on the `status-changed` event); a failure of `recent` keeps the last panel and does not
   stop the rest from drawing. Without a credential (`connection: first_run`), the window stays on
-  the first run, and the window keys do not apply.
+  the first run, and the window keys do not apply. `keyring_unavailable` is not one: the window
+  stays as it was, with the reason in the notice, and the Server tab follows the state while open.
 - **`views/*.js`** export `mount(section, app)`, which returns `{ enter?, leave?, refresh? }`:
 
 | View | DS frame | What it shows |
@@ -408,7 +409,7 @@ app's pinned transport.
   stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1.
   The codes: `not_signed_in`, `no_server`, `ca_changed` (a pinned call that never reached the
   server, and the served CA is another), `audio_too_large`, `empty_audio`, `config_unreadable`,
-  `credential_unreadable`, `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
+  `credential_unreadable` (the keyring is locked or not answering), `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
   `unreachable`, the server problem's own `code` (`rate_limited`, `quota_exceeded`,
   `audio_too_long`, `dictation_unavailable`, …), else `http_<status>`. It starts no logger.
 - **`--dictate-stdin --warm-up`.** The same mode with no clip: it never reads stdin, sends

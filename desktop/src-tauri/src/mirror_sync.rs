@@ -20,7 +20,7 @@ use eclume_mirror::{
 };
 use eclume_recorder::now_ms;
 use eclume_sync::api::{self, CollectionInfo, LibraryRecording};
-use eclume_sync::{Client, LibrarySummary, MissingScope, UploaderConfig};
+use eclume_sync::{keyring_problem, Client, LibrarySummary, MissingScope, UploaderConfig};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -464,12 +464,20 @@ fn tick(app: &AppHandle, sweep: bool) -> Result<()> {
         .dir
         .clone()
         .ok_or_else(|| anyhow!(Msg::new(|t| t.err_mirror_dir_unset)))?;
-    let Some(uploader) = state.uploader_config()? else {
-        state.update_mirror(|status| {
-            status.running = false;
-            status.last_error = Some(locale.texts().notice_mirror_sign_in.into());
-        })?;
-        return Ok(());
+    let uploader = match state.uploader_config() {
+        Ok(Some(uploader)) => uploader,
+        Err(err) if keyring_problem(&err).is_none() => return Err(err),
+        blocked => {
+            let reason = match blocked {
+                Err(err) => i18n::render(&err, locale),
+                Ok(_) => locale.texts().notice_mirror_sign_in.into(),
+            };
+            state.update_mirror(|status| {
+                status.running = false;
+                status.last_error = Some(reason);
+            })?;
+            return Ok(());
+        }
     };
     let running = state.mirror_running();
     crate::refresh_ui(app);

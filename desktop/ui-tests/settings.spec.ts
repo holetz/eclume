@@ -230,6 +230,42 @@ test("Server: account sign-out, address, extra CA dialog and connection test", a
   expect((await calls(page)).map((c) => c.command)).toContain('sign_out')
 })
 
+for (const [locale, text] of [
+  ['pt-BR', { hint: /não consegue ler a sua credencial no chaveiro do sistema/, error: 'O chaveiro do sistema está bloqueado.', connected: /^Conectado ao eclume/, upload: /^Conectado/ }],
+  ['en', { hint: /cannot read your credential from the system keyring/, error: 'The system keyring is locked.', connected: /^Connected to eclume/, upload: /^Connected/ }],
+] as const) {
+  test(`Server with the keyring unavailable: neither connected nor signed out (${locale})`, async ({ page, open }) => {
+    await page.addInitScript((value) => {
+      ;(window as unknown as { __MOCK_LOCALE: string }).__MOCK_LOCALE = value
+    }, locale)
+    await open('keyring')
+    // Not a first run: the account and the reason stay on the main window.
+    await expect(page.locator('[data-view="home"]')).toBeVisible()
+    await expect(page.locator('#account-name')).toHaveText('ana@exemplo.com.br')
+    await expect(page.locator('#notice-text')).toHaveText(text.error)
+
+    await page.locator('#account-action').click()
+    await expect(page.locator('#server-account')).toHaveText('ana@exemplo.com.br')
+    await expect(page.locator('#server-account-sub')).toHaveText(text.hint)
+    await page.locator('#server-test').click()
+    await expect(page.locator('#config-notice.alert-error')).toContainText(text.error)
+    await expect(page.locator('#server-connection')).toBeHidden()
+    await expect(page.locator('#server-account-sub')).toHaveText(text.hint)
+
+    // It is back: the open tab follows by itself, and the test says connected.
+    await page.evaluate(() => (window as unknown as { __mock: { scenario: (name: string) => void } }).__mock.scenario('keyringBack'))
+    await expect(page.locator('#server-account-sub')).toHaveText(text.connected)
+    await page.locator('#server-test').click()
+    await expect(page.locator('#server-connection')).toHaveText(text.upload)
+    await expect(page.locator('#server-connection')).toBeVisible()
+
+    // It goes away again: the earlier "connected" does not stay on the tab.
+    await page.evaluate(() => (window as unknown as { __mock: { scenario: (name: string) => void } }).__mock.scenario('keyring'))
+    await expect(page.locator('#server-account-sub')).toHaveText(text.hint)
+    await expect(page.locator('#server-connection')).toBeHidden()
+  })
+}
+
 test("Server with a legacy PAT: stays connected and offers email and password sign-in", async ({ open }) => {
   const page = await open('pat')
   await expect(page.locator('#account-name')).toHaveText('Conectado com um token pessoal')

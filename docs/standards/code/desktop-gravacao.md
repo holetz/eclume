@@ -546,9 +546,10 @@ Implemented by `holetz/eclume#13`; the detail is in
   the SQLite queue. Keyring, external process (`gsettings`), autostart registration, files outside
   the queue and network go in `#[tauri::command(async)]` (today `settings`, `save_settings`,
   `sign_out`, `storage_info`, `confirm_server`, `open_data_dir`, `open_log_dir`, plus the network
-  ones). Opening Settings does not query the keyring: the credential's origin is cached in the
-  state, updated on sign-in, sign-out and save. An `async` command never calls a Tauri API that
-  dispatches to the main thread (shortcuts, tray, window) with the state or the queue held.
+  ones). Opening Settings does not query the keyring: what the last read of the credential
+  said is cached in the state, updated by the loops and on sign-in, sign-out and save. An `async`
+  command never calls a Tauri API that dispatches to the main thread (shortcuts, tray, window) with
+  the state or the queue held.
 - When the recording stops on its own because the sources dropped or because the recording
   failed, the reaper (every second) closes the row and an OS notification goes out: "A gravação
   parou" with "<tempo>
