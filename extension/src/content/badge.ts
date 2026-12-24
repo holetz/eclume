@@ -53,14 +53,14 @@ export class PageBadge {
 
   show(doc: Document, badge: Badge | null): void {
     if (!badge) return this.host.remove()
-    const { state, reason, reading } = badge
+    const { state, reason, reading, over } = badge
     this.off = state === 'off'
     const text: Key =
       state === 'off' ? (reason === 'disconnected' ? 'badge_disconnected' : 'badge_off') : reading === 'reading' ? (state === 'on' ? 'badge_on' : 'badge_not_saved') : `badge_${reading.replace('-', '_') as 'captions_off' | 'no_captions' | 'no_names'}`
     this.mark.style.setProperty('background', COLORS[state], 'important')
     if (this.label.textContent !== this.t(text)) this.label.textContent = this.t(text)
     this.captions.style.setProperty('display', !this.off && reading === 'captions-off' ? 'inline-block' : 'none', 'important')
-    this.toggle.style.setProperty('display', reason === 'disconnected' ? 'none' : 'inline-block', 'important')
+    this.toggle.style.setProperty('display', reason === 'disconnected' || over ? 'none' : 'inline-block', 'important')
     this.toggle.textContent = this.t(this.off ? 'badge_turn_on' : 'badge_turn_off')
     if (this.host.parentNode !== doc.documentElement) doc.documentElement.append(this.host)
   }

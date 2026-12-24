@@ -17,12 +17,12 @@ const turns = (count: number, text = (i: number) => `Sentence ${i}.`): Turn[] =>
 /** A call read and ended, straight through the worker. */
 async function call(list: Turn[], title: string | null = 'Weekly'): Promise<void> {
   h.openTabs.set(5, undefined as never)
-  const reply = await h.service.page({ type: 'call/start', joined: null }, page())
+  const reply = await h.service.page({ type: 'call/start', joined: null, choice: null, since: null }, page())
   if (!('call' in reply)) throw new Error('not started')
   const rest = { epoch: 1, title, reading: 'reading' as const, captionsSeen: true }
   for (let i = 0; i < list.length; i += 500) await h.service.page({ type: 'call/report', call: reply.call, turns: list.slice(i, i + 500), ...rest }, page())
   h.now += Math.max(1_000, list.length * 10)
-  void h.service.page({ type: 'call/end', call: reply.call, at: h.now, turns: [], ...rest }, page())
+  void h.service.page({ type: 'call/end', call: reply.call, at: h.now, choice: null, turns: [], ...rest }, page())
   await rested()
 }
 /** Lets everything that can go on go on, when the worker may be stopped for good. */
@@ -82,7 +82,7 @@ describe('the worker is stopped', () => {
       stopped = false
       const list = turns(3)
       h.openTabs.set(5, undefined as never)
-      const reply = await h.service.page({ type: 'call/start', joined: null }, page())
+      const reply = await h.service.page({ type: 'call/start', joined: null, choice: null, since: null }, page())
       const spy = vi.spyOn(Database.prototype, 'run').mockImplementation(async function (this: Database, mode, work) {
         const result = await run.call(this, mode, work as never)
         if (count++ === at) {
@@ -91,7 +91,7 @@ describe('the worker is stopped', () => {
         }
         return result as never
       })
-      const end = { type: 'call/end' as const, call: 'call' in reply ? reply.call : '', at: h.now + 100, turns: list, epoch: 1, title: 'Weekly', reading: 'reading' as const, captionsSeen: true }
+      const end = { type: 'call/end' as const, call: 'call' in reply ? reply.call : '', at: h.now + 100, choice: null, turns: list, epoch: 1, title: 'Weekly', reading: 'reading' as const, captionsSeen: true }
       h.now += 1_000
       void h.service.page(end, page())
       await rested(() => count)

@@ -42,6 +42,21 @@ export type CallReply =
       turnCaptionsOn: boolean
     }
 
+/** What the person chose for a call, and when it was pressed. */
+export interface Choice {
+  off: boolean
+  at: number
+}
+
+export interface Start {
+  /** The moment the page script saw the call begin, or null when it was already going on. */
+  joined: number | null
+  /** Pressed on the page before the worker had the call. */
+  choice: Choice | null
+  /** When the first caption was said that the page read and could not hand over, or null. */
+  since: number | null
+}
+
 export interface Report {
   epoch: number
   turns: Turn[]
@@ -59,29 +74,29 @@ export async function callOf(tx: Tx, page: Pick<Page, 'documentId'>): Promise<Ca
 }
 
 /**
- * The page is in a call. `joined`: the moment the page script saw it begin. A call still open for the page
- * that began at another moment is another one, whose end never arrived. Without it, another copy of the
- * script takes over the same call.
+ * The page is in a call. A call still open for the page that began at another moment (`joined`) is another
+ * one, whose end never arrived. Without that moment, another copy of the script takes over the same call.
  */
-export async function startCall(tx: Tx, page: Page, gate: Gate, joined: number | null, now: number): Promise<CallReply> {
+export async function startCall(tx: Tx, page: Page, gate: Gate, { joined, choice, since }: Start, now: number): Promise<CallReply> {
   for (const other of await tx.all('calls')) {
     const another = other.documentId === page.documentId ? joined !== null && other.joined !== joined : other.tabId === page.tabId
     if (another) await closeCall(tx, other, other.seenAt)
   }
   const open = await callOf(tx, page)
-  if (open) return reply(tx, await settle(tx, wake(open, page, now), gate, now), gate, true)
+  if (open) return reply(tx, await settle(tx, choose(wake(open, page, now), choice, now), gate, now), gate, true)
   if (gate.key === null) return { state: 'none', reason: 'disconnected' }
   if (!gate.open) return { state: 'none', reason: 'site' }
-  const call: Call = {
+  const call: Call = choose({
     ...page,
     joined,
     id: crypto.randomUUID(),
     key: gate.key,
     title: null,
-    startedAt: now,
+    startedAt: Math.min(since ?? now, now),
     seenAt: now,
     aliveAt: now,
     off: false,
+    chosenAt: 0,
     capturing: true,
     pausedAt: 0,
     epoch: 1,
@@ -89,9 +104,14 @@ export async function startCall(tx: Tx, page: Page, gate: Gate, joined: number |
     captionsHandled: false,
     reading: 'reading',
     asleep: false,
-  }
-  tx.put('calls', call)
-  return reply(tx, call, gate, true)
+  }, choice, now)
+  return reply(tx, await settle(tx, call, gate, now), gate, true)
+}
+
+/** The last press wins, whatever the order the choices arrive in. A clock that was set back decides nothing. */
+function choose(call: Call, choice: Choice | null, now: number): Call {
+  if (!choice || (choice.at < call.chosenAt && call.chosenAt <= now)) return call
+  return { ...call, off: choice.off, chosenAt: choice.at }
 }
 
 /** The page spoke again: the same call, with the same choices, starts a new track from here. */
@@ -109,10 +129,15 @@ export async function settle(tx: Tx, call: Call, gate: Gate, now: number): Promi
     await toTracks(tx, call, now)
     next = { ...call, key: gate.key, title: null, startedAt: now, seenAt: now, capturing, pausedAt: now, epoch: call.epoch + 1, floorAt: now }
   } else if (capturing !== call.capturing) {
-    next = capturing ? { ...call, capturing, epoch: call.epoch + 1, floorAt: now, seenAt: now } : { ...call, capturing, pausedAt: now, seenAt: now }
+    next = capturing ? { ...call, capturing, epoch: call.epoch + 1, floorAt: now, seenAt: now } : { ...call, capturing, pausedAt: stoppedAt(call, now), seenAt: now }
   }
   tx.put('calls', next)
   return next
+}
+
+/** Reading stopped at the press, which the worker may learn about much later. */
+function stoppedAt(call: Call, now: number): number {
+  return call.off ? Math.min(Math.max(call.chosenAt, call.startedAt), now) : now
 }
 
 /** What the page read since its last message. An empty report is only a sign of life. */
@@ -138,21 +163,21 @@ export async function report(tx: Tx, id: string, page: Page, gate: Gate, sent: R
   return reply(tx, call, gate, false)
 }
 
-/** The page left the call at `at`, with what it read last. */
-export async function endCall(tx: Tx, id: string, page: Page, gate: Gate, sent: Report, at: number, now: number): Promise<void> {
+/** The page left the call at `at`, with what it read last and a choice it had not handed over. */
+export async function endCall(tx: Tx, id: string, page: Page, gate: Gate, sent: Report, at: number, choice: Choice | null, now: number): Promise<void> {
   const open = await callOf(tx, page)
   if (open?.id !== id) return
   // Left while it said nothing: what was read is already in its track, and there was nothing after it.
   if (open.asleep && sent.turns.length === 0) return tx.delete('calls', id)
+  // Turned on again and never read since: the call ends where reading stopped.
+  if (choice?.off) await turnCall(tx, open, choice, gate, now)
   await report(tx, id, page, gate, sent, now)
   const call = (await callOf(tx, page)) as Call
   await closeCall(tx, call, Math.min(Math.max(at, call.startedAt), now))
 }
 
-export async function turnCall(tx: Tx, call: Call, off: boolean, gate: Gate, now: number): Promise<void> {
-  const next = { ...call, off }
-  tx.put('calls', next)
-  await settle(tx, next, gate, now)
+export async function turnCall(tx: Tx, call: Call, choice: Choice, gate: Gate, now: number): Promise<void> {
+  await settle(tx, choose(call, choice, now), gate, now)
 }
 
 /**
@@ -188,7 +213,7 @@ async function toTracks(tx: Tx, call: Call, endedAt: number): Promise<void> {
       return void tx.put('outcomes', { id: crypto.randomUUID(), call: call.id, uuid: null, key: call.key, platform: call.platform, title: null, endedAt, result: 'nothing-read' })
     }
   }
-  for (const packed of pack({ startedAt: call.startedAt, endedAt: call.capturing ? endedAt : call.pausedAt }, turns)) {
+  for (const packed of pack({ startedAt: call.startedAt, endedAt: call.capturing ? endedAt : Math.min(call.pausedAt, endedAt) }, turns)) {
     const id = crypto.randomUUID()
     packed.parts.forEach((part, i) => tx.put('parts', { track: id, number: i + 1, turns: part }))
     tx.put('tracks', {

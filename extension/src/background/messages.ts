@@ -1,15 +1,15 @@
 import type { Turn } from '../core/model.ts'
-import type { Report } from '../core/calls.ts'
+import type { Choice, Report, Start } from '../core/calls.ts'
 import { clean } from '../core/text.ts'
 import { siteOf } from '../sites/registry.ts'
 import type { Site } from '../sites/adapter.ts'
 
 /** From the page script. The page itself has no way to send any of these. */
 export type PageMessage =
-  | { type: 'call/start'; joined: number | null }
+  | ({ type: 'call/start' } & Start)
   | ({ type: 'call/report'; call: string } & Report)
-  | ({ type: 'call/end'; call: string; at: number } & Report)
-  | { type: 'call/off'; off: boolean; joined: number | null }
+  | ({ type: 'call/end'; call: string; at: number; choice: Choice | null } & Report)
+  | ({ type: 'call/off' } & Start)
 
 /** From the popup and the settings page. */
 export type UiMessage =
@@ -57,19 +57,29 @@ function report(v: Fields): Report | null {
   return { epoch: v['epoch'], turns: list, title: v['title'] === null ? null : clean(v['title']) || null, reading, captionsSeen: v['captionsSeen'] }
 }
 
+function choice(value: unknown): Choice | null | undefined {
+  if (value === null) return null
+  const v = fields(value)
+  return v && bool(v['off']) && moment(v['at']) ? { off: v['off'], at: v['at'] } : undefined
+}
+
 export function pageMessage(value: unknown): PageMessage | null {
   const v = fields(value)
   switch (v?.['type']) {
     case 'call/start':
-      return v['joined'] === null || moment(v['joined']) ? { type: 'call/start', joined: v['joined'] } : null
-    case 'call/off':
-      return bool(v['off']) && (v['joined'] === null || moment(v['joined'])) ? { type: 'call/off', off: v['off'], joined: v['joined'] } : null
+    case 'call/off': {
+      const { type, joined, since } = v
+      const chosen = choice(v['choice'])
+      if (chosen === undefined || !(joined === null || moment(joined)) || !(since === null || moment(since))) return null
+      return { type, joined, choice: chosen, since }
+    }
     case 'call/report':
     case 'call/end': {
       const sent = report(v)
       if (!sent || !text(v['call'], 64)) return null
       if (v['type'] === 'call/report') return { type: 'call/report', call: v['call'], ...sent }
-      return moment(v['at']) ? { type: 'call/end', call: v['call'], at: v['at'], ...sent } : null
+      const chosen = choice(v['choice'])
+      return moment(v['at']) && chosen !== undefined ? { type: 'call/end', call: v['call'], at: v['at'], choice: chosen, ...sent } : null
     }
     default:
       return null

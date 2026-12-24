@@ -1,4 +1,4 @@
-import type { CallReply, OffReason, Report } from '../core/calls.ts'
+import type { CallReply, Choice, OffReason, Report, Start } from '../core/calls.ts'
 import type { Reading, Turn } from '../core/model.ts'
 import { TurnTracker } from '../core/turns.ts'
 import type { PageMessage } from '../background/messages.ts'
@@ -9,6 +9,8 @@ export interface Badge {
   state: 'on' | 'off' | 'problem'
   reason: OffReason | null
   reading: Reading
+  /** The call is over and only its end is missing: there is nothing to turn off any more. */
+  over?: true
 }
 
 export interface RecorderOptions {
@@ -56,8 +58,14 @@ export class Recorder {
   private reported = ''
   private leftAt: number | null = null
   private pending = new Map<number, Turn>()
-  /** A choice made on the page that the worker has not stored yet. */
-  private choice: boolean | null = null
+  /** The person's choice for the call on the page, until the worker has it. Only leaving the call drops it. */
+  private choice: Choice | null = null
+  /** The last choice known for the call on the page, made here or anywhere, in case the worker loses it. */
+  private known: Choice | null = null
+  /** Grows each time a call is left: an answer about an earlier one never touches the next. */
+  private visit = 0
+  /** What a call left before the worker answered its start still has to hand over. */
+  private late: { at: number; turns: Turn[]; choice: Choice | null } | null = null
   /** Calls that ended here and whose end the worker has not stored yet. No other call starts before them. */
   private ends: PageMessage[] = []
   private ending = false
@@ -126,11 +134,13 @@ export class Recorder {
 
   /** The person's choice for this call, from the button on the page. */
   async turn(off: boolean): Promise<void> {
-    if (!this.call) return
+    if (!this.inside) return
     // From this moment nothing is read, and reading starts again only when the worker says so.
-    this.call.on = false
-    this.call.reason = 'call'
-    this.choice = off
+    this.choice = this.known = { off, at: this.o.now() }
+    if (this.call) {
+      this.call.on = false
+      this.call.reason = 'call'
+    }
     this.badge()
     await this.flush()
     this.nudge()
@@ -168,9 +178,13 @@ export class Recorder {
   private async start(): Promise<void> {
     this.starting = true
     this.lastSent = this.o.now()
+    const { visit } = this
     try {
-      const reply = await this.o.send({ type: 'call/start', joined: this.joinedAt })
+      const start = this.beginning()
+      const reply = await this.o.send({ type: 'call/start', ...start })
       this.failed = false
+      // Left while the worker was answering: the call exists there and has to end.
+      if (visit !== this.visit) return this.endLate(reply)
       this.refused = reply.state === 'none' ? reply.reason : null
       if (reply.state === 'none' || reply.state === 'gone') {
         // What is on the page meanwhile is said while nothing is being read.
@@ -178,15 +192,20 @@ export class Recorder {
         this.pending.clear()
         return this.o.show(null)
       }
+      if (this.choice === start.choice) this.choice = null
       const now = this.o.now()
       // Read before the worker lost the call: it goes on in the new one, after what is already there.
-      const carried = [...this.pending.values()].map((turn, i) => ({ ...turn, seq: reply.nextSeq + i }))
+      const carried = carry([...this.pending.values()], reply.nextSeq)
       this.pending = new Map(carried.map((turn) => [turn.seq, turn]))
       const recent = reply.recent.length > 0 ? reply.recent : carried
       const tracker = new TurnTracker(reply.nextSeq + carried.length, reply.floorAt, recent, reply.gap)
       // Captions already on the page when reading starts in the middle of a call were not read by anyone.
       if (!this.joined && recent.length === 0) tracker.skip(this.o.adapter.captions(this.o.doc).entries, reply.floorAt)
-      this.call = { id: reply.call, epoch: reply.epoch, on: reply.state === 'on', reason: reply.reason, tracker }
+      // Nor what was said between the person turning the call off and on again, before the worker had it.
+      if (start.choice) tracker.skip(this.o.adapter.captions(this.o.doc).entries, now)
+      const chosen = this.choice !== null
+      this.call = { id: reply.call, epoch: reply.epoch, on: reply.state === 'on' && !chosen, reason: chosen ? 'call' : reply.reason, tracker }
+      if (!chosen) this.learn(reply.reason)
       this.readingSince = { names: now, captions: now }
       this.captionsSeen = false
       this.reported = this.summary()
@@ -194,13 +213,30 @@ export class Recorder {
       if (reply.turnCaptionsOn) void this.turnCaptionsOn()
     } catch {
       this.failed = true
-      if (this.inside) this.o.show({ state: 'problem', reason: null, reading: 'reading' })
+      this.badge()
     } finally {
       this.starting = false
+      this.late = null
     }
-    // Left while the worker was answering: the call exists there and has to end.
-    if (!this.inside && this.call) this.finish(this.call, this.o.now())
-    else if (this.call) this.tick()
+    if (this.call) this.tick()
+  }
+
+  private learn(reason: OffReason | null): void {
+    const off = reason === 'call'
+    if (off !== (this.known?.off ?? false)) this.known = off ? { off, at: this.o.now() } : null
+  }
+
+  private beginning(): Start {
+    const said = [...this.pending.values()].map((turn) => turn.startAt)
+    return { joined: this.joinedAt, choice: this.choice, since: said.length > 0 ? Math.min(...said) : null }
+  }
+
+  private endLate(reply: CallReply): void {
+    const { late } = this
+    if (!late || !('call' in reply)) return
+    const report = { epoch: reply.epoch, turns: carry(late.turns, reply.nextSeq), title: null, reading: 'reading' as const, captionsSeen: false }
+    this.ends.push({ type: 'call/end', call: reply.call, at: late.at, choice: late.choice, ...report })
+    void this.deliverEnds()
   }
 
   /** Sends what is new, one message at a time; what changes meanwhile goes in the next one. */
@@ -216,7 +252,7 @@ export class Recorder {
     try {
       const { choice } = this
       if (choice !== null) {
-        await this.o.send({ type: 'call/off', off: choice, joined: this.joinedAt })
+        await this.o.send({ type: 'call/off', ...this.beginning(), choice })
         if (this.call !== call) return
         if (this.choice === choice) this.choice = null
       }
@@ -226,7 +262,9 @@ export class Recorder {
       this.reported = summary
       if (this.call !== call) return
       if (reply.state === 'gone' || reply.state === 'none') {
-        // The worker no longer has it: the call on the page goes on as a new one, with what is pending.
+        // The worker no longer has it: the call on the page goes on as a new one, with what is pending and
+        // with what the person chose for it.
+        if (this.known?.off) this.choice ??= this.known
         this.call = null
         this.joined = false
         if (this.inside && !this.starting) void this.start()
@@ -241,14 +279,17 @@ export class Recorder {
       }
       // Turned off on the page while this was on its way: that choice goes in the next message.
       if (this.choice !== null) return
+      const paused = !call.on
       call.on = reply.state === 'on'
       call.reason = reply.reason
+      this.learn(reply.reason)
       call.epoch = reply.epoch
       if (call.on && !wasOn) {
         this.title = null
         this.settled = null
         this.readingSince = { names: now, captions: now }
-        call.tracker.skip(this.o.adapter.captions(this.o.doc).entries, reply.floorAt)
+        // Nothing was read since a press here, so all that is on the page was said before now.
+        call.tracker.skip(this.o.adapter.captions(this.o.doc).entries, paused ? this.o.now() : reply.floorAt)
       }
       this.badge()
       if (reply.turnCaptionsOn) void this.turnCaptionsOn()
@@ -279,19 +320,19 @@ export class Recorder {
     for (const turn of sent) if (this.pending.get(turn.seq) === turn) this.pending.delete(turn.seq)
   }
 
+  /** Whatever belongs to the call goes with it: the next one inherits nothing. */
   private leave(at: number): void {
-    const call = this.call
+    const { call, choice } = this
+    const turns = [...this.pending.values()]
+    // The last words and the end go in one message, so neither arrives without the other.
+    if (call) this.ends.push({ type: 'call/end', call: call.id, at, choice, ...this.report(call, turns) })
+    else if (this.starting) this.late ??= { at, turns, choice }
     this.inside = false
     this.observedOutside = true
-    if (call) this.finish(call, at)
-  }
-
-  /** The last words and the end go in one message, so neither arrives without the other. */
-  private finish(call: ActiveCall, at: number): void {
-    this.ends.push({ type: 'call/end', call: call.id, at, ...this.report(call, [...this.pending.values()]) })
-    this.choice = null
+    this.visit += 1
+    this.choice = this.known = null
     this.call = null
-    this.refused = null
+    if (call) this.refused = null
     this.pending = new Map()
     this.title = null
     this.settled = null
@@ -303,7 +344,7 @@ export class Recorder {
 
   /** Until the worker stores them, for as long as the page is there: they hold the last words of a call. */
   private async deliverEnds(): Promise<void> {
-    if (this.ending) return
+    if (this.ending || this.ends.length === 0) return
     this.ending = true
     this.endTriedAt = this.o.now()
     try {
@@ -311,19 +352,33 @@ export class Recorder {
         await this.o.send(this.ends[0])
         this.ends.shift()
       }
-      if (!this.call) this.o.show(null)
+      if (!this.call && !this.choice) this.o.show(null)
     } catch {
-      this.o.show({ state: 'problem', reason: null, reading: 'reading' })
+      this.waiting()
     } finally {
       this.ending = false
     }
   }
 
-  private badge(): void {
-    const call = this.call
-    if (!call) return
-    if (call.reason === 'site' && !call.on) return this.o.show(null)
-    const problem = this.failed || (call.on && this.reading !== 'reading')
-    this.o.show({ state: call.on ? (problem ? 'problem' : 'on') : 'off', reason: call.reason, reading: this.reading })
+  /** An end that is not stored yet, on the page of the next call or of none. */
+  private waiting(): void {
+    if (this.choice) return this.badge()
+    this.o.show({ state: 'problem', reason: null, reading: 'reading', ...(!this.inside && { over: true }) })
   }
+
+  private badge(): void {
+    const { call, choice, failed } = this
+    if (!this.inside || (!call && !choice && !failed)) return
+    if (call && !choice && !call.on && call.reason === 'site') return this.o.show(null)
+    // Turned on again and not stored: it says so, and can be turned off again meanwhile.
+    const off = choice ? choice.off || !failed : call !== null && !call.on
+    const reading = call?.on ? this.reading : 'reading'
+    const problem = failed || reading !== 'reading'
+    this.o.show({ state: off ? 'off' : problem ? 'problem' : 'on', reason: choice ? 'call' : (call?.reason ?? null), reading })
+  }
+}
+
+/** Turns the worker does not have yet, after the ones it has. */
+function carry(turns: Turn[], nextSeq: number): Turn[] {
+  return turns.map((turn, i) => ({ ...turn, seq: nextSeq + i }))
 }

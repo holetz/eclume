@@ -126,18 +126,18 @@ export class Service {
         const now = this.now()
         switch (message.type) {
           case 'call/start':
-            return startCall(tx, page, gate, message.joined, now)
+            return startCall(tx, page, gate, message, now)
           case 'call/report':
             return report(tx, message.call, page, gate, message, now)
           case 'call/off': {
             // Without a call here there would be nothing to hold the choice, and the page would be read.
-            if (!(await callOf(tx, page))) await startCall(tx, page, gate, message.joined, now)
             const call = await callOf(tx, page)
-            if (call) await turnCall(tx, call, message.off, gate, now)
+            if (!call) await startCall(tx, page, gate, message, now)
+            else if (message.choice) await turnCall(tx, call, message.choice, gate, now)
             return { state: 'gone' }
           }
           case 'call/end':
-            await endCall(tx, message.call, page, gate, message, message.at, now)
+            await endCall(tx, message.call, page, gate, message, message.at, message.choice, now)
             return { state: 'gone' }
         }
       }),
@@ -248,7 +248,7 @@ export class Service {
         const found = await this.serial(async () => {
           if (message.action === 'erase') return this.db.run('readwrite', (tx) => eraseCall(tx, message.call, this.now()))
           const call = await this.db.run('readonly', (tx) => tx.get('calls', message.call))
-          if (call) await this.withGate(call.site, (tx, gate) => turnCall(tx, call, message.action === 'off', gate, this.now()))
+          if (call) await this.withGate(call.site, (tx, gate) => turnCall(tx, call, { off: message.action === 'off', at: this.now() }, gate, this.now()))
           return true
         })
         await this.refresh()

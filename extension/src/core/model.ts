@@ -39,6 +39,8 @@ export interface Call {
   aliveAt: number
   /** The person turned this call off. */
   off: boolean
+  /** When the person chose it, or 0: a choice that arrives late does not undo a newer one. */
+  chosenAt: number
   /** Whether it is being read now; false also when the site, the permission or the connection went away. */
   capturing: boolean
   pausedAt: number

@@ -135,6 +135,16 @@ describe('the sign on the page', () => {
     expect(actions.captions).not.toHaveBeenCalled()
   })
 
+  test('offers nothing to turn off once the call is over and only its end is missing', () => {
+    const { badge, root } = make()
+    const toggle = () => [...root.querySelectorAll('button')].at(-1)?.style.getPropertyValue('display')
+    badge.show(document, { state: 'problem', reason: null, reading: 'reading' })
+    expect(toggle()).toBe('inline-block')
+    badge.show(document, { state: 'problem', reason: null, reading: 'reading', over: true })
+    expect(toggle()).toBe('none')
+    badge.show(document, null)
+  })
+
   test('says each state and comes back when the page removes it', () => {
     const { badge, root } = make()
     const says = (b: Parameters<PageBadge['show']>[1]) => {

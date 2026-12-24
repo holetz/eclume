@@ -27,12 +27,16 @@ const report = { type: 'call/report', call: 'c', epoch: 1, turns: [turn], title:
 test('the shape of a page message', () => {
   expect(pageMessage(report)).toEqual(report)
   expect(pageMessage({ ...report, extra: 1, turns: [{ ...turn, name: ' Alex\u0000 Example ', secret: 1 }] })).toEqual(report)
+  const start = { type: 'call/start', joined: 1, choice: { off: true, at: 2 }, since: null }
+  for (const message of [start, { ...start, joined: null, choice: null, since: 3 }, { ...start, type: 'call/off' }, { ...report, type: 'call/end', at: 4, choice: start.choice }]) expect(pageMessage(message)).toEqual(message)
   const wrong: unknown[] = [
+    { ...start, choice: { off: 'yes', at: 2 } }, { ...start, choice: { off: true } }, { ...start, choice: true }, { ...start, choice: undefined }, { ...start, since: 'x' }, { ...start, joined: true },
+    { ...report, type: 'call/end', at: 4 }, { ...report, type: 'call/end', choice: null },
     null, 'call/start', {}, { type: 'ui/state', tabId: 1 }, { type: 'call/start' },
     { ...report, turns: 'x' }, { ...report, turns: Array(100_001).fill(turn) }, { ...report, turns: [{ ...turn, seq: -1 }] },
     { ...report, turns: [{ ...turn, endAt: Infinity }] }, { ...report, turns: [{ ...turn, endAt: 0 }] }, { ...report, turns: [{ ...turn, name: '' }] },
     { ...report, reading: 'other' }, { ...report, epoch: '1' }, { ...report, call: 'x'.repeat(65) }, { ...report, title: 5 },
-    { ...report, type: 'call/end' }, { type: 'call/off', off: 'yes', joined: null }, { type: 'call/off', off: true }, { type: 'call/start', joined: true },
+    { ...report, type: 'call/end' },
   ]
   for (const message of wrong) expect(pageMessage(message)).toBeNull()
 })
