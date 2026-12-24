@@ -70,6 +70,9 @@ function connectForm(): HTMLElement {
         const reply = (await send({ type: 'ui/connect', address: parsed.origin, code: code.value, token: token.value })) as { ok?: true; error?: ConnectError | 'failed' }
         if (reply.error) return fail(reply.error, parsed.origin)
         for (const input of [address, code, token]) input.value = ''
+        // A disconnect that was not saved is about the connection just replaced.
+        problems.connection = null
+        drawStatus()
         const open = formRoot.querySelector('details.change')
         if (open instanceof HTMLDetailsElement) open.open = false
       })

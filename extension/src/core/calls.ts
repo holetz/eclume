@@ -178,6 +178,15 @@ export async function endCall(tx: Tx, id: string, page: Page, gate: Gate, sent: 
   await closeCall(tx, call, Math.min(Math.max(at, call.startedAt), now))
 }
 
+/** The page left a call it has no id for. With no call here nothing happens: none is ever made. */
+export async function leaveCall(tx: Tx, page: Page, gate: Gate, at: number, choice: Choice | null, now: number): Promise<void> {
+  const open = await callOf(tx, page)
+  if (!open) return
+  if (choice) await turnCall(tx, open, choice, gate, now)
+  const call = (await callOf(tx, page)) as Call
+  await closeCall(tx, call, Math.min(Math.max(at, call.startedAt), now))
+}
+
 export async function turnCall(tx: Tx, call: Call, choice: Choice, gate: Gate, now: number): Promise<void> {
   await settle(tx, choose(call, choice, now), gate, now)
 }

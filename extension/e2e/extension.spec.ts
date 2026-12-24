@@ -283,3 +283,17 @@ test('the package as built is granted nothing, and opens its settings when insta
     await extension.dispose()
   }
 })
+
+test('the settings page has its texts when the browser returns no translations', async ({ extension }) => {
+  const page = await extension.context.newPage()
+  // The cause, forced: right after the install the browser can answer every text with an empty string.
+  await page.addInitScript(() => {
+    chrome.i18n.getMessage = () => ''
+  })
+  await page.goto(await extension.url('settings.html'))
+  expect(await page.evaluate(() => chrome.i18n.getMessage('connect'))).toBe('')
+  await expect(page.getByRole('heading', { name: 'Server', exact: true })).toBeVisible()
+  await expect(page.getByLabel('Server address or pairing link')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
+  await expect(page.getByText('Not connected', { exact: false })).toBeVisible()
+})

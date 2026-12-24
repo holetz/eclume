@@ -10,6 +10,8 @@ export type PageMessage =
   | ({ type: 'call/report'; call: string } & Report)
   | ({ type: 'call/end'; call: string; at: number; choice: Choice | null } & Report)
   | ({ type: 'call/off' } & Start)
+  /** The page left a call whose start was never answered, so it has no id for it. */
+  | { type: 'call/left'; at: number; choice: Choice | null }
 
 /** From the popup and the settings page. */
 export type UiMessage =
@@ -72,6 +74,10 @@ export function pageMessage(value: unknown): PageMessage | null {
       const chosen = choice(v['choice'])
       if (chosen === undefined || !(joined === null || moment(joined)) || !(since === null || moment(since))) return null
       return { type, joined, choice: chosen, since }
+    }
+    case 'call/left': {
+      const chosen = choice(v['choice'])
+      return moment(v['at']) && chosen !== undefined ? { type: 'call/left', at: v['at'], choice: chosen } : null
     }
     case 'call/report':
     case 'call/end': {
