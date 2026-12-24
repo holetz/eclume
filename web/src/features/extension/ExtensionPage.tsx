@@ -94,6 +94,10 @@ export function ExtensionPage() {
         {t(fromApp ? 'extension.haveItFromApp' : 'extension.haveIt')}{' '}
         <a href={`#${fromApp ? INSTALL : CONNECT}`}>{t(fromApp ? 'extension.toInstall' : 'extension.toConnect')}</a>
       </p>
+      <p>
+        {fromApp && `${t('extension.restart')} `}
+        {t('extension.removedOrOff')}
+      </p>
 
       {fromApp ? connect : install}
       {fromApp ? install : connect}

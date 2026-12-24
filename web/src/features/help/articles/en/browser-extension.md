@@ -14,9 +14,12 @@ audio: record the call as you already do.
 ## Install and connect
 
 First see whether the browser already has it. On Linux the eclume desktop app installs it by itself in Microsoft
-Edge and Chromium: then do not download it, because two copies would read the same call. If it is not there yet,
-close the browser completely and open it again. In Chrome, and on Windows and macOS, open
-[Browser extension](/extensao), download the file and follow the steps to load it by hand.
+Edge and Chromium: then do not download it, because two copies would read the same call. If it has not shown up
+yet, close the browser completely and open it again. If you only turned it off in the browser, turn it on again
+there.
+
+Load it by hand in Chrome, on Windows and macOS, and in a browser where you removed it, since the app's copy does
+not come back there: open [Browser extension](/extensao), download the file and follow the steps.
 
 To connect it, open the extension settings (the eclume icon in the browser, then Settings), write the server
 address and a link code from [Browser extension](/extensao), then turn on Microsoft Teams or Google Meet.
