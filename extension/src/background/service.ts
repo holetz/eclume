@@ -166,11 +166,21 @@ export class Service {
 
   /** The worker started, a minute went by, a tab closed: whatever was left behind goes on from the disk. */
   async tick(): Promise<void> {
+    await this.reap()
+    await this.refresh()
+  }
+
+  private async reap(): Promise<void> {
     await this.serial(async () => {
       const tabs = await this.browser.tabs()
       await this.db.run('readwrite', (tx) => reap(tx, tabs, this.now()))
     })
-    await this.refresh()
+  }
+
+  /** No page is in a call, so replacing the extension now loses nothing: what waits to be sent is on the disk. */
+  async free(): Promise<boolean> {
+    await this.reap()
+    return (await this.db.run('readonly', (tx) => tx.all('calls'))).length === 0
   }
 
   /** Resolves when sending stops; the worker is kept awake by the caller meanwhile. */

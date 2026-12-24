@@ -44,5 +44,9 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   void service.applySites().then(tick).catch(report)
   if (reason === 'install') void chrome.runtime.openOptionsPage()
 })
+// Installed by the desktop app: with a worker running, the browser holds a new version back until its next start.
+chrome.runtime.onUpdateAvailable.addListener(() => {
+  service.free().then((free) => free && chrome.runtime.reload(), report)
+})
 chrome.permissions.onAdded.addListener(() => void service.applySites().catch(report))
 chrome.permissions.onRemoved.addListener(() => void service.applySites().catch(report))
