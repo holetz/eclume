@@ -52,6 +52,12 @@ v1) has its own line and each entry cites it.
   server, no longer takes production's password for its own database, checks the root in use after the CA
   switch and serves its smoke behind production's headers and body ceilings. It now also proves that the
   data came back, comparing the rows of every table with the dump (spec 797).
+- While Redis does not answer, these requests end within seconds instead of waiting for it, and say what was
+  really saved (spec 846). Cancelling a transcription cancels it, and deleting a recording or an account confirms
+  the deletion; the GPU may still finish that audio, and its result is discarded. A finished upload, a new
+  transcription and the admin's retry stay queued and go to the GPU a few minutes later, once Redis is back. An
+  Agent action that could not start says so at once and changes nothing: ask the Agent again. Finishing an upload,
+  signing in or deleting your account during the outage may give an error with nothing changed: try again.
 - While Redis does not answer, the library and the page of a recording open again within about 2 s when a
   recording is being transcribed, instead of never: the recordings appear without live progress until Redis
   is back (contract 2.42.1, spec 738).
