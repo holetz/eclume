@@ -4,7 +4,7 @@ title: GPU host runbook
 description: "How to prepare the server 192.168.15.199 (Ubuntu 26.04, GTX 1660 Super) to receive the eclume and lumea containers: fixed IP, NVIDIA driver, Docker, NVIDIA Container Toolkit, firewall and docker context."
 resource: deploy/**
 tags: [host, deploy, gpu, runbook]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41
@@ -283,7 +283,9 @@ the test services and the cargo pillars is about that second case.
 - Images: `eclume-gate:<Rust>` (`deploy/gate.Dockerfile`), on top of `eclume-desktop-build-windows:<Rust>`
   and `eclume-desktop-build:<Rust>` (the version in `desktop/rust-toolchain.toml`), which the gate builds
   if they are missing; those tagged `24.04` are from the era before pinning and can be deleted. The first build of the
-  gate image took ~20 minutes.
+  gate image took ~20 minutes. Its last layer is the quenching of `.quenching-version`, so a new pin rebuilds only
+  that one. The pillars run by the ID of the image their gate built: the tag has no pin, and the other gate may
+  take it.
 - Compose project `eclume-gate-<slot>` (Postgres, Redis, MinIO and the mock on `127.0.0.1:55633`,
   `56580`, `59201` and `4211`, plus the slot number), brought down with `down -v` at the end; it
   never touches the `eclume` project.

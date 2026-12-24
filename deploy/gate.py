@@ -66,7 +66,7 @@ DESCRIPTION_LIMIT = 140
 # Paths that require each pillar, besides `TRIGGERS_OF_ALL`: the same map as the filters of
 # `.github/workflows/ci.yml` (`deploy/test_gate.py` fails if the two diverge) plus the pillars only the
 # host runs. Without a CI job that ran, the gate has no proof of a pillar this map requires.
-_PYTHON = (
+_PRODUCT_PYTHON = (
     "engines/**",
     "server/**",
     "worker-gpu/**",
@@ -99,14 +99,16 @@ _MOBILE = (
     "web/src/lib/vocabulario.d.ts",
 )
 FILTERS: dict[str, tuple[str, ...]] = {
-    "python": _PYTHON,
-    "contracts": ("contracts/**",),
+    # Ruff, and the deploy tests, which read its scripts and compose files.
+    "python": (*_PRODUCT_PYTHON, "deploy/**"),
+    "contracts": ("contracts/**", "deploy/docker-compose.mock.yml"),
     "web": ("web/**", "contracts/**"),
-    "web-browser": ("web/**", "contracts/**"),
+    "web-browser": ("web/**", "contracts/**", "deploy/docker-compose.mock.yml"),
     "extension": ("extension/**",),
     "desktop": _DESKTOP,
     "mobile": _MOBILE,
-    "docs": ("docs/**", "**/*.md"),
+    # `deploy/**` because docs_check.py fails when a path the documentation cites is gone.
+    "docs": ("docs/**", "**/*.md", ".quenching-version", "deploy/**"),
     # The Windows-only code is the desktop's; the APK is the mobile's; the audit reads the dependencies.
     "windows": _DESKTOP,
     "audit": (
@@ -117,21 +119,79 @@ FILTERS: dict[str, tuple[str, ...]] = {
         "desktop/deny.toml",
         "mobile/**/Cargo.toml",
         "mobile/deny.toml",
+        "deploy/audit-exceptions.txt",
     ),
     "android": _MOBILE,
-    # The three tests with the real claude, which `python` skips: whatever requires it requires them.
-    "claude": _PYTHON,
+    # The three tests with the real claude, which `python` skips: what requires it requires them, except the
+    # files of deploy/ they do not use.
+    "claude": (*_PRODUCT_PYTHON, "deploy/expected-skips-claude.txt", "deploy/skips.py"),
     # The CUDA proof: worker-gpu, the engines and the transcript schema.
     "gpu-e2e": (
         "worker-gpu/**",
         "engines/**",
         "contracts/transcript.schema.json",
+        "deploy/docker-compose.gpu-test.yml",
+        "deploy/expected-skips-gpu-e2e.txt",
+        "deploy/gpu-e2e.sh",
+        "deploy/gpu-lib.sh",
+        "deploy/skips.py",
     ),
 }
-# When any of these changes, the gate runs every pillar: the gate itself and the deploy scripts, the
+# The files of deploy/ that require only the pillars of the map above, because no other one reads them. The
+# rest of deploy/ requires every pillar: what builds or proves all of them (gate*.*, ci_proof.py, pillars.sh,
+# context-lib.sh) and any file not named here. Name a new one only after looking for what reads it.
+DEPLOY_NAMED = (
+    ".env.example",
+    ".env.prod.example",
+    "README.md",
+    "audit-exceptions.txt",
+    "backup.sh",
+    "bootstrap-admin.sh",
+    "deploy.sh",
+    "deploy_lib.py",
+    "docker-compose.cpu.yml",
+    "docker-compose.dev.yml",
+    "docker-compose.e2e.yml",
+    "docker-compose.gpu-test.yml",
+    "docker-compose.mock.yml",
+    "docker-compose.prod.yml",
+    "docker-compose.staging.yml",
+    "docker-compose.test.yml",
+    "docs_check.py",
+    "e2e-real.sh",
+    "expected-skips-ci.txt",
+    "expected-skips-claude.txt",
+    "expected-skips-gate.txt",
+    "expected-skips-gpu-e2e.txt",
+    "gpu-e2e.sh",
+    "gpu-lib.sh",
+    "operator.env.example",
+    "pins.py",
+    "prove-restricted-ca.sh",
+    "prove-web-prod.sh",
+    "publish-desktop.sh",
+    "publish-mobile.sh",
+    "release-desktop.sh",
+    "release-mobile.sh",
+    "restore-backup.sh",
+    "server.Dockerfile",
+    "server.Dockerfile.dockerignore",
+    "skips.py",
+    "smoke_mcp.py",
+    "smoke_prod.py",
+    "staging.sh",
+    "test_*.py",
+    "version.py",
+    "watchdog.sh",
+    "web.Caddyfile",
+    "web.Dockerfile",
+    "web.Dockerfile.dockerignore",
+)
+# When any of these changes, the gate runs every pillar: the gate itself, whatever is new in deploy/, the
 # locks and the toolchain (a new tool version can break any pillar).
 TRIGGERS_OF_ALL = (
-    "deploy/**",
+    f"deploy/!({'|'.join(DEPLOY_NAMED)})",
+    "deploy/*/**/*",
     ".github/workflows/ci.yml",
     ".github/actions/**",
     "pyproject.toml",
@@ -175,11 +235,16 @@ def _duration(seconds: int) -> str:
     return f"{minutes}min{sec:02d}s" if minutes else f"{sec}s"
 
 
-def _glob_regex(glob: str) -> re.Pattern[str]:
-    """A CI filter glob (`**` crosses folders, `*` does not) as a regular expression."""
+def _glob_source(glob: str) -> str:
     out = []
     i = 0
     while i < len(glob):
+        if glob.startswith("!(", i):
+            if glob.find(")", i) != len(glob) - 1:
+                raise ValueError(f"!(…) only at the end of a glob: {glob}")
+            names = "|".join(_glob_source(name) for name in glob[i + 2 : -1].split("|"))
+            out.append(rf"(?!(?:{names})\Z)[^/]+")
+            break
         if glob.startswith("**/", i):
             out.append("(?:.*/)?")
             i += 3
@@ -192,7 +257,15 @@ def _glob_regex(glob: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(glob[i]))
             i += 1
-    return re.compile("".join(out) + r"\Z")
+    return "".join(out)
+
+
+def _glob_regex(glob: str) -> re.Pattern[str]:
+    """A CI filter glob as a regular expression.
+
+    `**` crosses folders and `*` does not; `!(a|b)`, only at the end, is any name that is none of those.
+    """
+    return re.compile(_glob_source(glob) + r"\Z")
 
 
 def matches(path: str, globs: tuple[str, ...]) -> bool:

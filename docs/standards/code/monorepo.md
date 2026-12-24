@@ -2,12 +2,12 @@
 type: standard
 title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates), the browser extension in extension/ (npm) — and these are the build, lint and test commands that CI, the host gate and the specs use.
-resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py
+resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py, .quenching-version
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-12-23
+timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md
 maintainer: holetz
 ---
 
@@ -391,15 +391,37 @@ in `.design/`, `.impeccable/` or `.claude/` does not trigger the workflow, and t
 (`dorny/paths-filter`) turns each job on only when its pillar, or something it depends on, was touched. The
 filters are the path map of the gate (`FILTERS` and `TRIGGERS_OF_ALL` in `deploy/gate.py`), and
 `deploy/test_gate.py` fails if they differ, because a job CI left out is one the gate would miss.
-A documentation-only change (`docs/`, any `.md`) turns on only `docs`; `python` and `web` also
+A documentation-only change (`docs/`, any `.md` outside `deploy/`) or a new quenching pin
+(`.quenching-version`) turns on only `docs`; `python` and `web` also
 run with `contracts/`, `python` with `design-system/**` and the three copies of `eclume.css`, `desktop` and
 `windows` with `web/src/styles/eclume.css` and the help articles, `mobile` and `android` with
 `desktop/crates/`. `python` covers each folder of the pytest `testpaths`
 with a `<prefixo>/**` glob, and `deploy/test_gate.py` fails, naming the folder, if one is left out of the
-filter. Changing `ci.yml`, `deploy/`, a lock or a toolchain, or
+filter. Changing `ci.yml`, what proves every pillar in `deploy/`, a lock or a toolchain, or
 triggering the workflow by hand, runs every job; so does the nightly, but only when `main` changed since the
 last green nightly. Each job has `timeout-minutes`, below the 45 minutes the gate waits. When creating a new
 dependency between pillars, add the path to the filter of the job that consumes it and to the map of the gate.
+
+**What a change in `deploy/` runs.** Every pillar, only when the file can change how every pillar is built or
+proved. Every file of `deploy/` requires `python`, which runs Ruff and the deploy tests over it, and `docs`, which
+fails when a path the documentation cites is gone; some require the other pillars that read them:
+
+| File of `deploy/` | Pillars |
+|---|---|
+| `pillars.sh`, `gate.py`, `gate.sh`, `context-lib.sh`, `gate-host.sh`, `gate.Dockerfile`, `ci_proof.py` | every one |
+| a file or a folder the map does not name | every one |
+| `docker-compose.mock.yml` | `python`, `docs`, `contracts`, `web-browser` |
+| `audit-exceptions.txt` | `python`, `docs`, `audit` |
+| `skips.py` | `python`, `docs`, `claude`, `gpu-e2e` |
+| `expected-skips-claude.txt` | `python`, `docs`, `claude` |
+| `gpu-e2e.sh`, `gpu-lib.sh`, `docker-compose.gpu-test.yml`, `expected-skips-gpu-e2e.txt` | `python`, `docs`, `gpu-e2e` |
+| the others, the README and the `test_*.py` included | `python`, `docs` |
+
+`DEPLOY_NAMED` in `deploy/gate.py` names the files that do not run everything, and the negated glob
+`!(a|b|…)` of the two maps takes any other name in the folder, so a new file runs every pillar until someone looks
+for what reads it and names it. A line `!file` in the filters would not do: `paths-filter` joins the lines with OR, and that one matches almost
+everything. `deploy/test_gate.py` compares the two maps over every file, and fails if a pillar's commands use a file
+of `deploy/` that does not require it, or if the map names a file that is gone.
 
 **How long it takes**, measured on 2026-12-23 in five manual runs of every job (the cache was a copy saved for the
 measure):
@@ -430,16 +452,17 @@ container does not have; they skip only under `ECLUME_SKIPS=gate` and run in CI)
 tests that only passed on retry and, in CI, one `::warning::` per test; it is a warning, not a failure.
 
 **The `claude` pillar (host only).** The 3 tests of `server/tests/test_agents_real.py`, a summary and the chat with
-the real `claude`, required by the same paths as `python`. `gate-host.sh` mounts the host's Claude credential
+the real `claude`, required by the same paths as `python`, except in `deploy/` (table above). `gate-host.sh` mounts the host's Claude credential
 (`~/.claude/.credentials.json`) read-only in `$HOME/.claude/` and the CLI binary read-only in
 `/usr/local/bin/claude`, only in that container: no other pillar sees the credential, and it goes into no
 environment variable nor log. The tests spend quota of the host's token and fail the gate if the service
 is down.
 
 **Documentation (`docs` pillar).** `cq knowledge validate` (the conformance of the OKF bundle, with the
-`cq` of the public repository `holetz/quenching` pinned by SHA — the one of tag 6.14.0 —, through `ARG
-QUENCHING_SHA` in `deploy/gate.Dockerfile` and through checkout in the `docs` job; `deploy/test_docs_check.py`
-checks that the two references are the same) and `deploy/docs_check.py`, which scans `docs/**/*.md`, the
+`cq` of the public repository `holetz/quenching` at the commit in `.quenching-version`: one line, the full SHA and
+the tag as a comment. The `docs` job checks it out, and `gate-host.sh` passes it to the build of the gate image;
+both refuse anything but a full SHA. To move the pin, change that file alone, which runs only `docs`) and
+`deploy/docs_check.py`, which scans `docs/**/*.md`, the
 root `.md` files and the pillars' `README.md`/`INSTALACAO.md`: a relative link (or absolute from the
 root) to a file that exists and, with `#`, to a heading that exists (GitHub slug); a backticked path
 that starts with a top-level folder exists (`:linha` ignored; wildcard, `<`, `{`, `$`, command and
@@ -533,8 +556,7 @@ class with the native methods in the dex, through the SDK's `apkanalyzer`).
 **The `gpu-e2e` pillar (host only, holetz/eclume#158).** It proves the CUDA path (WhisperX and diarization on the
 6 GB GTX 1660, `eclume:gpu` queue, MinIO), which no other pillar touches: staging runs the worker on
 CPU. Required by a change in `worker-gpu/**`, `engines/**`, `contracts/transcript.schema.json`,
-`deploy/docker-compose.gpu-test.yml`, `deploy/gpu-e2e.sh`, `deploy/pillars.sh` and `ci.yml` (and by
-any change in `deploy/`, which runs all of them). It needs the host's docker and GPU, so
+the files of `deploy/` that say so in the table above, and whatever runs every pillar. It needs the host's docker and GPU, so
 `gate-host.sh` runs it on the host, outside the other pillars' container: `deploy/gpu-e2e.sh` brings up the
 `eclume-gpu-test` compose (its own ports and volumes; the models of `/srv/eclume/models` are
 shared), runs the 2 tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU_E2E=1` in an

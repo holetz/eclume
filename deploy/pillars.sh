@@ -134,8 +134,8 @@ pillar_mobile() {
   run cargo check -p eclume-mobile-core --target aarch64-linux-android --locked
 }
 
-# The documentation: OKF bundle conformance (`cq`, from holetz/quenching at the ref pinned in
-# gate.Dockerfile and ci.yml) and links, anchors, backticked paths and glossary order.
+# The documentation: OKF bundle conformance (`cq`, from holetz/quenching at the commit of
+# .quenching-version, which the caller installs) and links, anchors, backticked paths and glossary order.
 pillar_docs() {
   run cq knowledge validate docs
   run python3 deploy/docs_check.py

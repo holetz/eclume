@@ -95,7 +95,22 @@ jobs:
             all: &all
               - ".github/workflows/ci.yml"
               - ".github/actions/**"
-              - "deploy/**"
+              # Every file of deploy/ but these, whose readers are in the filters below: a new one runs everything.
+              # The names are `DEPLOY_NAMED` of deploy/gate.py. A `!file` line would not subtract: the lines of a
+              # filter are joined with OR.
+              - "deploy/!(\
+                .env.example|.env.prod.example|README.md|audit-exceptions.txt|backup.sh|bootstrap-admin.sh|\
+                deploy.sh|deploy_lib.py|docker-compose.cpu.yml|docker-compose.dev.yml|\
+                docker-compose.e2e.yml|docker-compose.gpu-test.yml|docker-compose.mock.yml|\
+                docker-compose.prod.yml|docker-compose.staging.yml|docker-compose.test.yml|docs_check.py|\
+                e2e-real.sh|expected-skips-ci.txt|expected-skips-claude.txt|expected-skips-gate.txt|\
+                expected-skips-gpu-e2e.txt|gpu-e2e.sh|gpu-lib.sh|operator.env.example|pins.py|\
+                prove-restricted-ca.sh|prove-web-prod.sh|publish-desktop.sh|publish-mobile.sh|\
+                release-desktop.sh|release-mobile.sh|restore-backup.sh|server.Dockerfile|\
+                server.Dockerfile.dockerignore|skips.py|smoke_mcp.py|smoke_prod.py|staging.sh|test_*.py|\
+                version.py|watchdog.sh|web.Caddyfile|web.Dockerfile|web.Dockerfile.dockerignore\
+                )"
+              - "deploy/*/**/*"
               - "pyproject.toml"
               - "uv.lock"
               - ".python-version"
@@ -125,9 +140,12 @@ jobs:
               - "desktop/src-tauri/tauri.conf.json"
               - "mobile/**/Cargo.toml"
               - "mobile/src-tauri/tauri.conf.json"
+              # Ruff, and the deploy tests, which read its scripts and compose files.
+              - "deploy/**"
             contracts:
               - *all
               - "contracts/**"
+              - "deploy/docker-compose.mock.yml"
             web:
               - *all
               - "web/**"
@@ -136,6 +154,7 @@ jobs:
               - *all
               - "web/**"
               - "contracts/**"
+              - "deploy/docker-compose.mock.yml"
             extension:
               - *all
               - "extension/**"
@@ -155,10 +174,13 @@ jobs:
               - *all
               - "docs/**"
               - "**/*.md"
+              - ".quenching-version"
+              # docs_check.py fails when a path the documentation cites is gone.
+              - "deploy/**"
             # The Windows-only code is the desktop's, and the APK is the mobile's.
             windows: *desktop
             android: *mobile
-            # The dependencies; the locks and the exceptions are in `all`.
+            # The dependencies and the exceptions; the locks are in `all`.
             audit:
               - *all
               - "web/package.json"
@@ -168,6 +190,7 @@ jobs:
               - "desktop/deny.toml"
               - "mobile/**/Cargo.toml"
               - "mobile/deny.toml"
+              - "deploy/audit-exceptions.txt"
 
   python:
     needs: changes
@@ -339,8 +362,8 @@ jobs:
       # The pillar compiles the core for Android with the NDK pinned above (ECLUME_ANDROID_NDK).
       - run: bash deploy/pillars.sh mobile
 
-  # The documentation: the OKF bundle (`cq`, from the public holetz/quenching at the pinned ref, the
-  # same as deploy/gate.Dockerfile) and links, anchors, backticked paths and glossary order.
+  # The documentation: the OKF bundle (`cq`, from the public holetz/quenching at the commit of
+  # .quenching-version, as in the gate image) and links, anchors, backticked paths and glossary order.
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
@@ -348,10 +371,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # An empty `ref` would check out the default branch without a word.
+      - id: quenching
+        run: |
+          read -r sha _ < .quenching-version
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::.quenching-version does not start with a full commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: holetz/quenching
-          ref: e71b1d507c26e5a37165ad386c10b17109e03064 # 8.5.0
+          ref: ${{ steps.quenching.outputs.sha }}
           path: .quenching
       # Outside the eclume tree, so the check does not sweep quenching.
       - run: |

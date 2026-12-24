@@ -44,9 +44,9 @@ The gate that clears deploys and releases (status `eclume/gate` on the commit), 
 - `gate.sh`: on the workstation, sends the commit's `git archive` to the host and runs the gate
   (`--host`, `--pillars`, `--background`, `--status`, `--plan`); `gate-host.sh` is the host side, which takes the
   pillars GitHub CI proved and runs `claude` and `gpu-e2e`, and
-  `gate.Dockerfile` the pillars' `eclume-gate:<Rust version>` image.
-- `gate.py` (tests in `test_gate.py`): the decision on the status, the description, the proof record of
-  a tree and the pre-push hook's targets (`.githooks/pre-push`). `test_gate_host.py` runs `gate-host.sh`
+  `gate.Dockerfile` the pillars' `eclume-gate:<Rust version>` image, with the quenching of `.quenching-version`.
+- `gate.py` (tests in `test_gate.py`): the pillars a change requires (a new file here requires every one until
+  `DEPLOY_NAMED` names it), the decision on the status, the description, the proof record of a tree and the pre-push hook's targets (`.githooks/pre-push`). `test_gate_host.py` runs `gate-host.sh`
   for real, with `docker` and `gh` replaced.
 - `ci_proof.py` (tests in `test_ci_proof.py`): what a CI run proves of a commit, for the gate and for the push
   to `main`, which leaves out the jobs the pull request passed on the same tree.

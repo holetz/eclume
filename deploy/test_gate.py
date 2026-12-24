@@ -194,8 +194,14 @@ def test_only_what_needs_the_host_is_gate_only() -> None:
 
 
 def test_the_real_claude_is_required_whenever_python_is() -> None:
-    """Its tests left the `python` pillar of the gate: nothing that ran them there may pass without them."""
-    assert gate.FILTERS["claude"] == gate.FILTERS["python"]
+    """Its tests left the `python` pillar of the gate: nothing that ran them there may pass without them.
+
+    The one difference is deploy/, where the pillar uses two files besides the ones that run everything.
+    """
+    of_deploy = {"deploy/skips.py", "deploy/expected-skips-claude.txt"}
+    assert set(gate.FILTERS["claude"]) - of_deploy == set(gate.FILTERS["python"]) - {"deploy/**"}
+    assert of_deploy <= set(gate.FILTERS["claude"])
+    assert "deploy/**" in gate.FILTERS["python"]
 
 
 @pytest.mark.parametrize("name", sorted(set(gate.PILLARS) - set(gate.GATE_ONLY)))
@@ -325,6 +331,33 @@ def test_release_workflows_check_the_gate_before_publishing(name: str) -> None:
 # --- pillars by diff ------------------------------------------------------------------------------
 
 
+# The files of deploy/ that can change how every pillar is built or proved.
+EVERY_PROOF = tuple(
+    f"deploy/{name}"
+    for name in (
+        "ci_proof.py",
+        "context-lib.sh",
+        "gate-host.sh",
+        "gate.Dockerfile",
+        "gate.py",
+        "gate.sh",
+        "pillars.sh",
+    )
+)
+# Files deploy/ does not have, some of them close to a name it has.
+NOT_IN_THE_MAP = (
+    "deploy/new-script.sh",
+    "deploy/.env.new",
+    "deploy/conftest.py",
+    "deploy/README.mdx",
+    "deploy/xbackup.sh",
+    "deploy/backup.sh.new",
+    "deploy/test_new.sh",
+    "deploy/new-folder/README.md",
+    "deploy/new-folder/deeper/test_new.py",
+)
+
+
 def _ci_filters() -> dict[str, set[str]]:
     """The path filters of the `changes` job of `ci.yml`, with the YAML anchors resolved."""
     jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -366,6 +399,7 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
         (["extension/src/core/outbox.ts"], ["extension"]),
         (["docs/index.md"], ["docs"]),
         (["README.md"], ["docs"]),
+        ([".quenching-version"], ["docs"]),
         (["server/eclume_server/app.py"], ["python", "claude"]),
         (["contracts/openapi.yaml"], ["python", "contracts", "web", "web-browser", "claude"]),
         (["desktop/src-tauri/src/main.rs"], ["desktop", "windows"]),
@@ -373,6 +407,16 @@ def test_pytest_testpaths_are_in_the_python_filter() -> None:
         (["desktop/crates/core/src/lib.rs"], ["desktop", "mobile", "windows", "android"]),
         (["web/src/lib/vocabulario.js"], ["web", "web-browser", "desktop", "mobile", "windows", "android"]),
         (["desktop/deny.toml"], ["desktop", "audit", "windows"]),
+        (["deploy/README.md"], ["python", "docs"]),
+        (["deploy/backup.sh"], ["python", "docs"]),
+        (["deploy/docker-compose.prod.yml"], ["python", "docs"]),
+        (["deploy/test_gate.py"], ["python", "docs"]),
+        (["deploy/docker-compose.mock.yml"], ["python", "contracts", "web-browser", "docs"]),
+        (["deploy/audit-exceptions.txt"], ["python", "docs", "audit"]),
+        (["deploy/skips.py"], ["python", "docs", "claude", "gpu-e2e"]),
+        (["deploy/expected-skips-claude.txt"], ["python", "docs", "claude"]),
+        (["deploy/gpu-e2e.sh"], ["python", "docs", "gpu-e2e"]),
+        ([".quenching-version", "deploy/gpu-lib.sh"], ["python", "docs", "gpu-e2e"]),
         ([".design/tokens.json", ".claude/settings.json"], []),
         ([], []),
     ],
@@ -385,8 +429,8 @@ def test_required_pillars_by_the_path_map(files: list[str], expected: list[str])
 @pytest.mark.parametrize(
     "path",
     [
-        "deploy/staging.sh",
-        "deploy/gate-host.sh",
+        *EVERY_PROOF,
+        *NOT_IN_THE_MAP,
         ".github/workflows/ci.yml",
         "uv.lock",
         "pyproject.toml",
@@ -397,9 +441,55 @@ def test_required_pillars_by_the_path_map(files: list[str], expected: list[str])
     ],
 )
 def test_deploy_lock_and_toolchain_run_everything(path: str) -> None:
-    """A change in `deploy/`, a lock or the toolchain runs every pillar, with any other file."""
+    """What proves every pillar, a file of `deploy/` nobody mapped, a lock or the toolchain: every pillar."""
     assert gate.required_pillars([path]) == list(gate.PILLARS)
     assert gate.required_pillars(["docs/index.md", path]) == list(gate.PILLARS)
+
+
+def _selected_by_ci(path: str) -> list[str]:
+    """The pillars whose filter in `ci.yml` matches the path."""
+    from_ci = _ci_filters()
+    return [p for p in gate.PILLARS if p in from_ci and gate.matches(path, tuple(from_ci[p]))]
+
+
+def test_ci_and_the_gate_select_the_same_pillars_for_every_file_of_deploy() -> None:
+    """A pillar the gate requires and CI skips would leave the commit without a proof."""
+    files = [f"deploy/{f.name}" for f in (ROOT / "deploy").iterdir() if f.is_file()]
+    assert set(EVERY_PROOF) <= set(files)
+    for path in [*files, *NOT_IN_THE_MAP, ".quenching-version"]:
+        assert _selected_by_ci(path) == [p for p in gate.required_pillars([path]) if p not in gate.GATE_ONLY], path
+
+
+def test_the_names_of_the_deploy_map_exist() -> None:
+    """A name left behind would keep a new file of that name from running every pillar."""
+    assert not [name for name in gate.DEPLOY_NAMED if not list((ROOT / "deploy").glob(name))]
+    assert not [path for path in EVERY_PROOF if not (ROOT / path).is_file()]
+    # The one pattern: pytest collects these and nothing else reads them.
+    assert [name for name in gate.DEPLOY_NAMED if re.search(r"[^\w.-]", name)] == ["test_*.py"]
+
+
+def test_a_pillar_is_required_by_the_deploy_files_its_commands_name() -> None:
+    """The map follows the readers: a pillar that starts to use a file of `deploy/` has to be selected by it."""
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    script = (ROOT / "deploy/pillars.sh").read_text(encoding="utf-8")
+    gpu = "".join((ROOT / f"deploy/{name}").read_text(encoding="utf-8") for name in ("gpu-e2e.sh", "gpu-lib.sh"))
+    named = 0
+    for pillar in gate.PILLARS:
+        body = re.search(rf"^pillar_{pillar.replace('-', '_')}\(\) {{\n(.*?)^}}", script, re.MULTILINE | re.DOTALL)
+        assert body, pillar
+        text = body[1] + (commands(jobs[pillar]) if pillar in jobs else "") + (gpu if pillar == "gpu-e2e" else "")
+        for path in re.findall(r"deploy/[\w.-]*\w", text):
+            named += 1
+            assert pillar in gate.required_pillars([path]), f"{pillar} uses {path}"
+    assert named > len(gate.PILLARS)
+
+
+def test_a_negated_group_only_ends_a_glob() -> None:
+    """Anywhere else the two readers of the glob could disagree: better no answer than a wrong one."""
+    assert gate.matches("deploy/ab", ("deploy/!(a|b*)",))
+    assert not gate.matches("deploy/bc", ("deploy/!(a|b*)",))
+    with pytest.raises(ValueError, match="only at the end"):
+        gate.matches("deploy/x.py", ("deploy/!(a|b).py",))
 
 
 def test_unknown_diff_runs_everything() -> None:
