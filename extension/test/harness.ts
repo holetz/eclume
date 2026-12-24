@@ -55,6 +55,7 @@ export class Tab {
           if (this.h.workerFails) throw new Error('worker failed')
           const reply = await this.h.service.page(parsed, from)
           if (this.h.slow) await this.h.slow
+          if (this.h.answersLost) throw new Error('no answer')
           return JSON.parse(JSON.stringify(reply)) as CallReply
         } finally {
           this.h.busy -= 1
@@ -82,6 +83,8 @@ export class Harness {
   now = START
   busy = 0
   workerFails = false
+  /** The worker does what is asked, and its answer never gets to the page. */
+  answersLost = false
   /** While set, the worker's answers do not arrive. */
   slow: Promise<void> | null = null
   readonly server = new FakeServer()

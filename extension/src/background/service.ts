@@ -264,15 +264,22 @@ export class Service {
           if (call) await this.withGate(call.site, (tx, gate) => turnCall(tx, call, { off: message.action === 'off', at: this.now() }, gate, this.now()))
           return true
         })
-        await this.refresh()
-        await this.nudgeCalls()
+        await this.after(async () => {
+          await this.refresh()
+          await this.nudgeCalls()
+        })
         return found ? { ok: true } : { error: 'nothing-kept' }
       }
       case 'ui/track':
         await this.db.run('readwrite', (tx) => ({ retry: retryTrack, delete: deleteTrack, forget: forgetTrack })[message.action](tx, message.track))
-        await this.refresh()
+        await this.after(() => this.refresh())
         return { ok: true }
     }
+  }
+
+  /** What follows a choice already saved: its failure is not the choice's, which must not be said unsaved. */
+  private async after(work: () => Promise<void>): Promise<void> {
+    await work().catch((error: unknown) => console.error('eclume:', error))
   }
 
   private async state(tabId: number | null): Promise<State> {
@@ -319,22 +326,23 @@ export class Service {
     const address = parseAddress(input)
     if ('error' in address) return { error: address.error }
     if (!(await this.browser.allowed([`${address.origin}/*`]))) return { error: 'permission' }
-    const origin = () => this.db.run('readonly', async (tx) => (await tx.setting('connection'))?.origin)
-    const before = await origin()
-    let connected = false
+    const read = () => this.db.run('readonly', async (tx) => ({ origin: (await tx.setting('connection'))?.origin }))
+    let before: { origin: string | undefined } | undefined
+    let saved = false
     try {
-      const reply = await this.pair(address, code, token)
-      connected = 'ok' in reply
-      return reply
+      before = await read()
+      return await this.pair(address, code, token, () => (saved = true))
     } finally {
       // A failed attempt keeps no access, also when it failed on saving: not one address stays allowed without
-      // being used.
-      const used = connected ? address.origin : await origin().catch(() => before)
-      if (used !== address.origin && !siteOf(address.origin)) await this.browser.release(address.origin)
+      // being used. One that was saved, or may be the one saved before, keeps its own.
+      if (!saved && !siteOf(address.origin)) {
+        const now = await read().catch(() => before)
+        if (now && now.origin !== address.origin) await this.browser.release(address.origin)
+      }
     }
   }
 
-  private async pair(address: { origin: string; code: string | null }, code: string, token: string): Promise<{ ok: true } | { error: ConnectError }> {
+  private async pair(address: { origin: string; code: string | null }, code: string, token: string, saved: () => void): Promise<{ ok: true } | { error: ConnectError }> {
     const { origin } = address
     const ask = (path: string, method: 'GET' | 'POST', extra: { token?: string; body?: unknown } = {}) =>
       request(this.fetch, { origin, path, method, ...extra }, this.now())
@@ -373,11 +381,11 @@ export class Service {
       account: typeof user['email'] === 'string' ? user['email'] : '',
       token: secret,
       rejected: false,
-    })
+    }, saved)
     return { ok: true }
   }
 
-  private async setConnection(connection: Connection | null): Promise<void> {
+  private async setConnection(connection: Connection | null, saved?: () => void): Promise<void> {
     const old = await this.serial(() =>
       this.db.run('readwrite', async (tx) => {
         const before = await tx.setting('connection')
@@ -389,6 +397,7 @@ export class Service {
         return before
       }),
     )
+    saved?.()
     this.outbox.interrupt()
     if (old && old.origin !== connection?.origin) await this.browser.release(old.origin)
     await this.applySites()
