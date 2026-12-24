@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -26,8 +28,10 @@ from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
 from eclume_server.problems import ApiProblemError, not_found
+from eclume_server.queue import GPU_HEALTH_KEY, GPU_QUEUE, progress_key
+from eclume_server.queue_status import PACE_KEY
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
-from eclume_server_testing.api import override_quotas
+from eclume_server_testing.api import audio_bytes, override_quotas, upload_file
 from eclume_server_testing.fakes import transcribed
 from eclume_server_testing.harness import run
 
@@ -136,6 +140,132 @@ def test_the_admin_user_list_still_reports_the_usage_with_redis_up(
     items = admin.get("/api/v1/admin/users").json()["items"]
     mine = next(item for item in items if item["id"] == str(account.user_id))
     assert mine["usage"] == {"storage_bytes": 0, "open_uploads": 0, "gpu_minutes_24h": 0, "agent_requests_24h": 0}
+
+
+# --- the library while a recording is transcribed (holetz/eclume#738) --------------------------------
+
+
+class _SlowProxy:
+    """A TCP proxy to the real Redis that delays every reply by `delay` s; `replies` counts them."""
+
+    def __init__(self, port: int, delay: float) -> None:
+        self.target, self.delay, self.replies = port, delay, 0
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.open: list[socket.socket] = [self.sock]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        with suppress(OSError):
+            while True:
+                client, _ = self.sock.accept()
+                server = socket.create_connection(("127.0.0.1", self.target))
+                self.open += [client, server]
+                threading.Thread(target=self._pump, args=(client, server, 0.0), daemon=True).start()
+                threading.Thread(target=self._pump, args=(server, client, self.delay), daemon=True).start()
+
+    def _pump(self, source: socket.socket, sink: socket.socket, delay: float) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                if delay:
+                    time.sleep(delay)
+                    self.replies += 1
+                sink.sendall(data)
+
+    def close(self) -> None:
+        for sock in self.open:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)  # wakes the thread blocked on it
+            sock.close()
+
+
+@contextmanager
+def slow_redis(client: TestClient, delay: float) -> Iterator[_SlowProxy]:
+    """The session app talks to its own Redis through a proxy that delays every reply, until the block ends."""
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    real = ctx.queue.pool
+    options = real.connection_pool.connection_kwargs
+    proxy = _SlowProxy(options["port"], delay)
+    slow = ArqRedis(host="127.0.0.1", port=proxy.port, db=options["db"])
+    ctx.queue.pool = slow
+    try:
+        yield proxy
+    finally:
+        ctx.queue.pool = real
+        client.portal.call(slow.aclose)  # type: ignore[attr-defined]
+        proxy.close()
+
+
+@dataclass
+class _Library:
+    api: Api
+    running: str  # the recording the GPU worker reports progress for
+    queued: str
+
+
+@pytest.fixture
+def busy_library(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+) -> Iterator[_Library]:
+    """An account with one recording being transcribed (progress in Redis) and one waiting its turn."""
+    api = as_user(make_user())
+    running, queued = (upload_file(api, audio_bytes(2000, seed=f"738-{n}-{uuid4()}"))["id"] for n in range(2))
+    progress = {"revision": "1", "stage": "asr", "pct": "40"}
+
+    async def start(redis: ArqRedis) -> None:
+        await redis.hset(progress_key(running), mapping=progress)
+        await redis.hset(GPU_HEALTH_KEY, "updated_at", "2026-12-24T12:00:00+00:00")
+        await redis.delete(PACE_KEY)
+
+    _redis_run(services, start)
+    yield _Library(api, running, queued)
+    for recording in (running, queued):
+        assert api.delete(f"/api/v1/recordings/{recording}").status_code == 204
+    _redis_run(services, lambda redis: redis.delete(progress_key(running), GPU_HEALTH_KEY, PACE_KEY, GPU_QUEUE))
+
+
+def _jobs(library: _Library) -> dict[str, tuple[str, str, float, bool]]:
+    """`(recording status, job state, progress, has a queue wait)` of each recording of the list."""
+    response = library.api.get("/api/v1/recordings")
+    assert response.status_code == 200, response.text
+    return {
+        item["id"]: (item["status"], item["job"]["state"], item["job"]["progress"], item["job"]["queue"] is not None)
+        for item in response.json()["items"]
+    }
+
+
+def test_the_library_against_a_hung_redis_shows_the_recordings_without_live_progress(
+    client: TestClient, busy_library: _Library
+):
+    library = busy_library
+    live = {library.running: ("processing", "running", 0.4, False), library.queued: ("queued", "queued", 0.0, True)}
+    stored = {library.running: ("queued", "queued", 0.0, False), library.queued: ("queued", "queued", 0.0, False)}
+    assert _jobs(library) == live
+    with hung_redis(client):
+        # `_run_hung` ends the wait of a base that never answers, and proves that nobody else waits.
+        started = time.monotonic()
+        results = _run_hung(client, library.api, lambda: library.api.get("/api/v1/recordings"))
+        assert time.monotonic() - started < REDIS_BOUND_S + 3
+        assert [r.status_code for r in results] == [200] * CALLS
+        assert _jobs(library) == stored
+        one = library.api.get(f"/api/v1/recordings/{library.running}")
+        assert (one.status_code, one.json()["job"]["stage"]) == (200, None)
+    assert _jobs(library) == live, "the live progress comes back with Redis"
+
+
+def test_one_limit_covers_every_redis_read_of_the_library(
+    client: TestClient, busy_library: _Library, services: Services
+):
+    library = busy_library
+    # Dispatched and not started yet: its wait takes every read (progress, queue, pace read and written, estimates).
+    _redis_run(services, lambda redis: redis.delete(progress_key(library.running)))
+    with slow_redis(client, 0.7) as proxy:
+        started = time.monotonic()
+        jobs = _jobs(library)
+        took = time.monotonic() - started
+    assert set(jobs) == {library.running, library.queued}
+    assert proxy.replies > 1, "the reads did not go through the slow Redis"
+    assert took < REDIS_BOUND_S + 0.9, f"the waits add up: {took:.1f} s"
 
 
 # --- the take and the refund against a Redis that stops answering ---------------------------------
@@ -263,6 +393,17 @@ def _count(services: Services, query: str, **params: str) -> int:
     return int(run(services.sql(scalar)))
 
 
+def _slow_create(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
+    """`create_summary` of `module` takes 0.3 s before it inserts: requests in the same instant all count first."""
+    create = import_module(module).create_summary
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(0.3)
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(f"{module}.create_summary", slow)
+
+
 def _summaries(services: Services, account: _Account) -> int:
     return _count(services, "SELECT count(*) FROM summaries WHERE transcript_id = :t", t=account.transcript_id)
 
@@ -373,6 +514,38 @@ def test_one_summary_request_is_charged_once_and_saved_once(transcribed_account:
     assert response.status_code == 202, response.text
     assert _summaries(services, account) == before + 1
     assert _charged(account.api) == 1
+
+
+@pytest.mark.parametrize("via", ["http", "mcp", "mixed"])
+def test_concurrent_summary_requests_never_pass_the_open_limit_and_the_refused_are_not_charged(
+    client: TestClient,
+    transcribed_account: _Account,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    via: str,
+):
+    account = transcribed_account
+    # The automatic summary of the transcription, if it left one open, would count.
+    open_now = "SELECT count(*) FROM summaries WHERE owner_id = :o AND status IN ('queued', 'running')"
+    assert _count(services, open_now, o=str(account.user_id)) == 0
+    for module in ("eclume_server.routes.summaries", "eclume_server.operations"):
+        _slow_create(monkeypatch, module)
+
+    def by_http() -> bool:
+        response = account.api.post(f"/api/v1/transcripts/{account.transcript_id}/summaries", json={})
+        assert response.status_code in {202, 429}, response.text
+        return bool(response.status_code == 202)
+
+    def by_mcp() -> bool:
+        return _mcp(client, account)["isError"] is False
+
+    requests = {"http": [by_http] * 8, "mcp": [by_mcp] * 8, "mixed": [by_http, by_mcp] * 4}[via]
+    with ThreadPoolExecutor(8) as threads:
+        accepted = [future.result() for future in [threads.submit(request) for request in requests]]
+    assert _count(services, open_now, o=str(account.user_id)) == quotas.MAX_OPEN_SUMMARIES
+    assert accepted.count(True) == quotas.MAX_OPEN_SUMMARIES
+    assert _charged(account.api) == quotas.MAX_OPEN_SUMMARIES
+    assert _checked_out(client) == 0
 
 
 def test_a_summary_over_the_quota_is_refused_unsaved_and_not_charged(transcribed_account: _Account, services: Services):

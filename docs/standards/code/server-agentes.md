@@ -4,7 +4,7 @@ title: Agents — providers per purpose, agenda types, summaries, adjustment cha
 description: How the server talks to agents — four providers behind one interface (the server's claude -p with no tools, the Anthropic API, OpenAI-compatible and Ollama only with the GPU queue empty), encrypted API keys, platform providers with one purpose each (summaries, fields, chat, type detection, dictation rewrite), summaries versioned per transcript (generated from the agenda type's instructions in the summarize job, hand-edited with optimistic concurrency, adjusted by the chat) with typed errors and retries, map-reduce for long transcripts the adjustment chat (a JSON tool protocol over the transcript, in the summary_chat job) and the Agent (conversations stored under RLS, attachments with extracted text, generated files to download and an extensible tool registry, in the agent_turn job), the user's skills and the environment actions the agent proposes and the person confirms (agent_action job, through the same operations as the MCP); the matrix of what each provider requires and the optional claude CLI in the image.
 resource: server/src/eclume_server/agents/**, server/src/eclume_server/summaries.py, server/src/eclume_server/crypto.py, server/src/eclume_server/routes/summaries.py, server/src/eclume_server/routes/agent_providers.py, server/src/eclume_server/db/migrations/002_agentes.sql, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/011_plataforma_de_processamento.sql, server/src/eclume_server/db/migrations/014_gravacao_resumo.sql, server/src/eclume_server/summary_chat.py, server/src/eclume_server/routes/summary_chat.py, server/src/eclume_server/resume.py, server/src/eclume_server/privacy.py, server/src/eclume_server/routes/privacy.py, server/src/eclume_server/agent_sessions.py, server/src/eclume_server/agent_files.py, server/src/eclume_server/routes/agent.py, server/src/eclume_server/db/migrations/031_agente_conversas.sql, server/src/eclume_server/agent_skills.py, server/src/eclume_server/agent_actions.py, server/src/eclume_server/operations.py, server/src/eclume_server/routes/agent_skills.py, server/src/eclume_server/db/migrations/032_agente_habilidades_e_acoes.sql
 tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, claude, agente, arquivos, habilidades, acoes]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#9, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#34, holetz/eclume#96, holetz/eclume#129, holetz/eclume#99, holetz/eclume#98, holetz/eclume#116, holetz/eclume#142, holetz/eclume#145
@@ -198,8 +198,8 @@ each one into its owner's type, with the same id. The types, the admin's default
   does not answer refuses the request with 500 `internal_error`, never lets it through; the script may have run
   before the reply was lost, so the token is refunded (`REFUND_TIMEOUT_S`, 1 s) before the error leaves.
   `GET /me/usage` and the admin user pages read the database figures in the transaction and the request count
-  after it (`usage_stored`, `agent_requests_used_many`: one pipeline, one limit). The agent worker's
-  `regenerate_summary` keeps its charge in its own transaction, on its own pool.
+  after it (`usage_stored`, `agent_requests_used_many`: one pipeline, one limit). The Agent's bulk regeneration
+  (the `agent_action` job) follows the same three steps per recording, on the worker's own pool (holetz/eclume#738).
 - **A cancellation never leaves the quota wrong (holetz/eclume#719):** the request may be cancelled (the client
   gave up, an MCP `notifications/cancelled`, an anyio cancel scope) while the take is in flight, while the save
   runs or after it committed. `take_agent_request` and `refunding` refund through the cancellation
@@ -241,7 +241,12 @@ each one into its owner's type, with the same id. The types, the admin's default
   without the person having asked for anything.
 - **Summaries in progress:** an account has at most 3 `queued`/`running` summaries
   (`quotas.MAX_OPEN_SUMMARIES`, counting the automatic ones); the next request gets **429**
-  `rate_limited`, like the previews.
+  `rate_limited`, like the previews. Concurrent requests do not pass it (holetz/eclume#738): the transaction that
+  inserts the summary first takes the account's lock (`quotas.claim_open_summary`, `pg_advisory_xact_lock`) and
+  only then counts, so it sees every request that committed before it. The lock is taken before the transcript's
+  `lock_versions`, never after it, and nothing slow (Redis, files) is awaited under it. The check before the charge
+  (`check_open_summaries`) takes no lock: it only spares a busy account the charge, and a request refused by the
+  second one is refunded. The automatic summaries are counted and never refused, so they alone can pass the limit.
 
 ## Versions and editing
 
@@ -386,7 +391,7 @@ registry.
   to the agent if the credential has the scope: the session has both; a PAT, the write scopes it has
   (passed to the `agent_turn` job).
 - **Decision: reuse the MCP's operations, not `/mcp` over HTTP.** The writes live in
-  `operations.py` (`regenerate_summary`, `edit_tags`, `edit_collections`, `change_agenda_type`),
+  `operations.py` (`prepare_regeneration` and `create_regeneration`, `edit_tags`, `edit_collections`, `change_agenda_type`),
   called by the MCP (`request_summary`), by the API (`PATCH /recordings/{id}`, the type switch) and
   by the `agent_action` job, always inside the owner's `user_tx`. Calling `/mcp` would require storing a
   PAT for the agent and an HTTP loop inside the server itself, with no gain in rules.

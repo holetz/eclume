@@ -4,7 +4,7 @@ title: Transcription job contract (server ↔ GPU worker)
 description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
 resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
 tags: [api, jobs, arq, redis, worker, transcricao]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
@@ -506,6 +506,13 @@ fake worker that publishes a fixture `transcript.raw.json` from `contracts/fixtu
   estimate. Estimated start = now + the sum, for each job ahead, of `duration_ms × ritmo` (without a
   duration, the median processing time), minus, for the running one, the time elapsed since the
   progress hash's `started_at` (never negative). Processor offline: `null`.
+- **A Redis that does not answer never hides a recording (holetz/eclume#738).** Live progress and the queue wait
+  only add to what the database has, so `render` reads them under one limit for the whole response
+  (`queue.RedisBudget`, `quotas.REDIS_TIMEOUT_S`, 2 s): the budget is spent only by the Redis waits, never by the
+  database queries between them. On the first failure or when the limit ends, the rest is left out, a warning is
+  logged and the recordings are answered as the database has them: the job stays in its stored state
+  (`queued` even while the GPU worker runs it), with no stage, progress 0 and `queue` null. A quota counter does
+  the opposite and refuses ([server-agentes.md](../code/server-agentes.md)).
 - **Proof.** `server/tests/test_pipeline.py` runs the cycle with the fake GPU worker of
   `server/tests/eclume_server_testing/fakes.py` and the real CPU worker.
 
