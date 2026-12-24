@@ -52,6 +52,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   version the extension does not support, Settings, Integrations now says what you lose (spec 853).
 - A microphone that comes back while the computer is stalled keeps your track in step: the time it was
   away becomes silence, where before it could be skipped (spec 847).
+- The marker of audio lost while the computer is stalled stays where the silence is, also when the microphone
+  changed during the stall; before, it could land where the audio was already back (spec 857).
 
 ## [0.12.0] - 2026-12-23
 
