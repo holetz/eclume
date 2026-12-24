@@ -53,6 +53,15 @@ and `transcription_failed` (the GPU became free for the account) and the CPU wor
 loses nothing: the recording waits, held, until the window opens. The GPU worker does not read the
 database and does not know about dispatch.
 
+**A dispatch that Redis does not take (holetz/eclume#846).** `next_for` waits for the enqueue for at most
+`quotas.REDIS_TIMEOUT_S` (2 s; the database work is outside the limit) and keeps `dispatched_at` when it
+fails, because an enqueue that timed out may have landed. A job that landed is left alone and one that did
+not is put back once by the reaper ([Dead job](#dead-job)), when it was dispatched more than 120 s ago and
+stayed gone from arq for another 120 s; the `_job_id` keeps a second copy out. A request (`complete`,
+retranscribe, the admin retry) dispatches with `dispatch_after_commit`, which logs the failure and answers
+the recording `queued`: the job is committed, and an error would invite a repeat. The workers let the error
+go up, so `dispatch_waiting` stops there instead of marking every account's job with none in the queue.
+
 **Serialization (holetz/eclume#94).** No job or result is deserialized with unrestricted
 `pickle`: `eclume_engines.fila` has `serializar` (JSON, `default=str`, which never fails) and
 `desserializar` (JSON; bytes with pickle's protocol marker go through an `Unpickler` whose
@@ -74,9 +83,13 @@ running in the thread and frees the `max_jobs=1` slot with the GPU still busy.
   one transaction, locking the recording before reading the job: job `cancelled` with
   `finished_at` and `error_code` `cancelled` (recoverable), recording `failed` and the step in
   progress — preprocessing, if the revision's progress is at `download` or `preprocess`; otherwise,
-  transcription — `skipped` with the reason `cancelled`. Retranscribing is the way back.
+  transcription — `skipped` with the reason `cancelled`. Retranscribing is the way back. The progress is
+  read before, for at most `quotas.REDIS_TIMEOUT_S` (2 s): without it the job is cancelled all the same,
+  in the transcription step (holetz/eclume#846).
 - **The key.** After the commit, the server writes `eclume:cancel:{recording_id}:{revision}` (TTL 7
-  days). If writing fails, it only costs GPU: the result arrives obsolete and is discarded.
+  days), those of a deleted account in one round trip, for at most 2 s. If Redis fails or does not answer,
+  the cancellation or the deletion still answers its success, since the database already changed. It only
+  costs GPU: the result arrives obsolete and is discarded.
 - **The worker.** Checks the key when it picks up the job (before the download) and every ~5 s
   while it runs, setting a `threading.Event`; the progress callback, in the engine's thread, raises
   the interruption at the next ASR or diarization batch, and there is a check between download,
