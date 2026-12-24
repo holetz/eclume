@@ -8,13 +8,16 @@ use eclume_audio_capture::AudioSource;
 
 use crate::wav;
 
-/// The longest clip: five minutes, 9.6 MB as WAV. The server takes a little more (305 s, 10 MiB), for
-/// the read that follows a release at the last moment.
+/// The longest clip: five minutes, 9.6 MB as WAV. The server takes a little more (305 s, 10 MiB).
 pub const MAX_CLIP: Duration = Duration::from_secs(300);
 /// A clip shorter than this holds no speech worth sending.
 pub const MIN_CLIP_MS: u64 = 300;
 
 const POLL: Duration = Duration::from_millis(50);
+/// The most reads that follow the one after the stop, while the source says more is queued. A device
+/// change queues a few (the silence owed, the old device, the new one); a source that never stops
+/// saying so must not hold the clip.
+const DRAIN_READS: usize = 8;
 
 /// The quietest level the meter tells from silence, in dBFS.
 const FLOOR_DB: f32 = -60.0;
@@ -128,6 +131,7 @@ pub fn record(
 ) -> Clip {
     let limit = (max.as_secs_f64() * f64::from(wav::RATE)) as usize;
     let mut samples: Vec<f32> = Vec::new();
+    let mut drained = 0;
     let ended = loop {
         if control.cancel.load(Ordering::SeqCst) {
             break Ended::Cancelled;
@@ -147,13 +151,21 @@ pub fn record(
                 });
             }
         }
-        // One more read after the stop signal drains what the device already delivered.
-        if stopping {
-            break Ended::Released;
-        }
         if samples.len() >= limit {
             samples.truncate(limit);
-            break Ended::MaxDuration;
+            break if stopping {
+                Ended::Released
+            } else {
+                Ended::MaxDuration
+            };
+        }
+        // One more read after the stop signal drains what the device already delivered, and more
+        // while the source keeps what follows apart: a device that changed or came back.
+        if stopping {
+            if drained == DRAIN_READS || !source.has_queued() {
+                break Ended::Released;
+            }
+            drained += 1;
         }
     };
     Clip { samples, ended }
@@ -254,48 +266,100 @@ mod tests {
         assert!(!clip.is_usable());
     }
 
+    /// Stops at its first read and says more is queued while it has `reads`, or for ever with
+    /// `endless`.
+    struct Queued {
+        reads: VecDeque<(u32, Vec<f32>)>,
+        rate: u32,
+        control: Control,
+        endless: bool,
+        read_count: usize,
+    }
+
+    fn queued(control: &Control, reads: Vec<(u32, Vec<f32>)>) -> Queued {
+        Queued {
+            reads: reads.into(),
+            rate: 16_000,
+            control: control.clone(),
+            endless: false,
+            read_count: 0,
+        }
+    }
+
+    impl AudioSource for Queued {
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+
+        fn read(&mut self, _timeout: Duration) -> Option<Vec<f32>> {
+            self.control.stop();
+            self.read_count += 1;
+            let Some((rate, chunk)) = self.reads.pop_front() else {
+                return self.endless.then(Vec::new);
+            };
+            self.rate = rate;
+            Some(chunk)
+        }
+
+        fn has_queued(&self) -> bool {
+            self.endless || !self.reads.is_empty()
+        }
+    }
+
     #[test]
     fn a_release_reads_what_is_queued_up_to_the_new_device() {
         // The old device, the silence owed and the new device, each at its own rate (spec 851).
-        struct Switched {
-            reads: VecDeque<(u32, Vec<f32>)>,
-            rate: u32,
-            control: Control,
-        }
-
-        impl AudioSource for Switched {
-            fn sample_rate(&self) -> u32 {
-                self.rate
-            }
-
-            fn read(&mut self, _timeout: Duration) -> Option<Vec<f32>> {
-                self.control.stop();
-                let (rate, chunk) = self.reads.pop_front()?;
-                self.rate = rate;
-                Some(chunk)
-            }
-
-            fn has_queued(&self) -> bool {
-                !self.reads.is_empty()
-            }
-        }
-
         let control = Control::default();
-        let mut source = Switched {
-            reads: [
+        let mut source = queued(
+            &control,
+            vec![
                 (16_000, vec![]),
                 (16_000, vec![0.5; 1600]),
                 (16_000, vec![0.0; 800]),
                 (48_000, vec![0.25; 4800]),
-            ]
-            .into(),
-            rate: 16_000,
-            control: control.clone(),
-        };
+            ],
+        );
         let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
         assert_eq!(clip.ended, Ended::Released);
         assert_eq!(clip.duration_ms(), 250);
         assert!((clip.samples[3999] - 0.25).abs() < 0.01, "the new device");
+    }
+
+    #[test]
+    fn a_source_that_always_has_something_queued_does_not_hold_the_clip() {
+        let control = Control::default();
+        let mut source = queued(&control, vec![]);
+        source.endless = true;
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {});
+        assert_eq!(clip.ended, Ended::Released);
+        // The read that asked for the stop, the one after it, and the drain.
+        assert_eq!(source.read_count, 2 + DRAIN_READS);
+    }
+
+    #[test]
+    fn the_drain_after_a_release_stops_at_the_cap() {
+        let control = Control::default();
+        let mut source = queued(&control, vec![(16_000, vec![0.1; 16_000]); 5]);
+        let clip = record(&mut source, &control, Duration::from_secs(2), &mut |_| {});
+        assert_eq!(clip.ended, Ended::Released);
+        assert_eq!(clip.duration_ms(), 2000);
+    }
+
+    #[test]
+    fn a_cancel_during_the_drain_discards_the_clip() {
+        let control = Control::default();
+        let canceller = control.clone();
+        let mut source = queued(&control, vec![(16_000, vec![0.1; 16_000]); 5]);
+        let mut reads = 0;
+        let clip = record(&mut source, &control, MAX_CLIP, &mut |_| {
+            reads += 1;
+            if reads == 3 {
+                canceller.cancel();
+            }
+        });
+        assert_eq!(clip.ended, Ended::Cancelled);
+        assert!(!clip.is_usable());
+        assert_eq!(source.read_count, 3);
     }
 
     #[test]
