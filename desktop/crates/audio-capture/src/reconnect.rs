@@ -297,4 +297,50 @@ mod tests {
         assert_eq!(source.state(), SourceState::Live);
         assert_eq!(writers.lock().unwrap().len(), 2);
     }
+
+    /// Audio the old ring still holds when the new device arrives (a recording thread that stalled
+    /// after the switch was asked), gap included, is read first and at its own rate (spec 843).
+    #[test]
+    fn switch_reads_the_old_ring_to_its_end_before_the_new_one() {
+        let writers = Arc::new(Mutex::new(VecDeque::new()));
+        let out = Arc::clone(&writers);
+        // The second open waits for the test, so the unread audio is in place before it returns.
+        let (gate, wait) = mpsc::channel::<()>();
+        let mut rates: VecDeque<u32> = [16_000, 48_000].into();
+        let opener: Opener = Box::new(move || {
+            let rate = rates
+                .pop_front()
+                .ok_or_else(|| anyhow::anyhow!("sem dispositivo"))?;
+            if rate == 48_000 {
+                wait.recv()?;
+            }
+            let (writer, source) = ring::channel(1 << 12, rate);
+            out.lock().unwrap().push_back(writer);
+            Ok(source)
+        });
+        let switch = Arc::new(AtomicBool::new(false));
+        let mut source = Reconnecting::open(opener)
+            .unwrap()
+            .with_switch(Arc::clone(&switch));
+        switch.store(true, Ordering::Release);
+        assert_eq!(source.read(Duration::ZERO), Some(Vec::new()));
+
+        // Ring buffer of 4096: 5000 samples leave a gap of 904 still open.
+        writers.lock().unwrap()[0].push_interleaved(5_000, 1, |_| 0.5);
+        gate.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        writers.lock().unwrap()[1].push_interleaved(80, 1, |_| 0.25);
+
+        let old = source.read(Duration::ZERO).unwrap();
+        assert_eq!(source.sample_rate(), 16_000);
+        assert_eq!(old.len(), 5_000);
+        assert!(old[..4_096].iter().all(|s| *s == 0.5));
+        assert!(old[4_096..].iter().all(|s| *s == 0.0));
+        assert_eq!(source.dropped_samples(), 904);
+
+        assert_eq!(source.read(Duration::ZERO), Some(vec![0.25; 80]));
+        assert_eq!(source.sample_rate(), 48_000);
+        assert_eq!(source.state(), SourceState::Live);
+        assert_eq!(source.dropped_samples(), 904);
+    }
 }
