@@ -32,3 +32,11 @@ test('a call left by a browser that closed holds nothing back', async () => {
   h.restartWorker()
   expect(await h.service.free()).toBe(true)
 })
+
+test('a page of the extension that is open is not closed under the person', async () => {
+  const h = await Harness.ready()
+  h.visible = true
+  expect(await h.service.free()).toBe(false)
+  h.visible = false
+  expect(await h.service.free()).toBe(true)
+})

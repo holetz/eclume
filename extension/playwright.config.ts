@@ -11,5 +11,8 @@ export default defineConfig<{ siteId: string }>({
   forbidOnly: Boolean(process.env['CI']),
   retries: process.env['CI'] ? 1 : 0,
   reporter: [['list']],
-  projects: SITES.map(({ id }) => ({ name: id, use: { siteId: id } })),
+  projects: [
+    { name: 'external', testMatch: 'external.spec.ts' },
+    ...SITES.map(({ id }) => ({ name: id, testIgnore: 'external.spec.ts', use: { siteId: id } })),
+  ],
 })

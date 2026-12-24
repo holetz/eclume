@@ -21,6 +21,8 @@ export interface Browser {
   /** Wakes the worker every minute while there is something to do. */
   wake(on: boolean): Promise<void>
   show(icons: Icons): Promise<void>
+  /** A page of the extension is open: replacing the extension closes it, and the browser with it when it is the only tab. */
+  visible(): Promise<boolean>
   system(): Promise<'windows' | 'macos' | 'linux'>
   /** Name of the device at the server, in the browser's language. */
   deviceName(): string
@@ -177,9 +179,10 @@ export class Service {
     })
   }
 
-  /** No page is in a call, so replacing the extension now loses nothing: what waits to be sent is on the disk. */
+  /** Replacing the extension now loses nothing and closes nothing: what waits to be sent is on the disk. */
   async free(): Promise<boolean> {
     await this.reap()
+    if (await this.browser.visible()) return false
     return (await this.db.run('readonly', (tx) => tx.all('calls'))).length === 0
   }
 

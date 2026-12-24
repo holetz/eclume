@@ -75,6 +75,8 @@ export const browser: Browser = {
     }
   },
 
+  visible: async () => (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.TAB, chrome.runtime.ContextType.POPUP] })).length > 0,
+
   async system() {
     const { os } = await chrome.runtime.getPlatformInfo()
     return os === 'win' ? 'windows' : os === 'mac' ? 'macos' : 'linux'
