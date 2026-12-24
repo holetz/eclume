@@ -374,16 +374,14 @@ describe('deleted', () => {
   test('at the very moment the server confirms the end: gone there too', async () => {
     await inCall()
     let id = ''
-    h.server.fault = (hit) => {
-      if (hit.step === 'part') void h.state().then(({ tracks }) => (id = tracks[0]?.id ?? ''))
-      // Stored before the answer arrives: this request is held until the choice is on the disk.
-      return null
-    }
     const real = h.server.fetch([ORIGIN])
     h.server.fetch = () => async (url, init) => {
       const answer = await real(url, init)
-      if (url.endsWith('/complete')) await h.service.ui({ type: 'ui/track', track: id, action: 'delete' })
-      else await new Promise((resolve) => setTimeout(resolve, 20))
+      // This answer is held until the choice is on the disk.
+      if (url.endsWith('/complete')) {
+        id = (await h.state()).tracks[0]?.id ?? ''
+        await h.service.ui({ type: 'ui/track', track: id, action: 'delete' })
+      }
       return answer
     }
     await h.leave(tab)

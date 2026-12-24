@@ -24,6 +24,8 @@ async function call(list: Turn[], title: string | null = 'Weekly'): Promise<void
   h.now += Math.max(1_000, list.length * 10)
   void h.service.page({ type: 'call/end', call: reply.call, at: h.now, choice: null, turns: [], ...rest }, page())
   await rested()
+  // A slow machine can pause between requests for longer than that. A held request never ends: not waited for.
+  await Promise.race([h.service.idle(), new Promise((resolve) => setTimeout(resolve, 5_000))])
 }
 /** Lets everything that can go on go on, when the worker may be stopped for good. */
 async function rested(activity = () => h.server.hits.length): Promise<void> {
