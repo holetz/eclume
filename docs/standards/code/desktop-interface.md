@@ -2,7 +2,7 @@
 type: standard
 title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the state and commands of the browser extension it installs, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
-resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/scripts/gnome-shell/**, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
+resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
 timestamp: 2026-12-24
 audience: both
@@ -292,15 +292,12 @@ only loads it after one log-out and in. The AppImage does not carry it.
 - **A GNOME version is declared only after the extension ran on it.** The Shell refuses to load an
   extension whose `shell-version` does not name it (`state` 4), and that check stays on: it is what
   keeps untested code out of a person's session. Before adding a number, read the
-  [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-50.html) of that version, add its
-  Fedora release to `desktop/scripts/gnome-shell/prove.sh` and run
-  `bash desktop/scripts/gnome-shell/prove.sh <version>`. It loads the real extension in a headless
-  Shell, in a container of its own, and uses it: the key grab through Mutter's RemoteDesktop keyboard
-  (desktop, overview and open menu), `Paste` into a GTK 3 window, the two windows' placement and the
-  focus, a changed key, off and on. It does not cover a real keyboard, a GPU, several monitors,
-  scaling or the lock screen. A test in `desktop/ui-tests/gnome-extension.spec.ts` fails when
-  `metadata.json` and the script name different versions. GNOME has a new version in March and in
-  September; nothing warns about it yet, and a release does not wait for it.
+  [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-50.html) of that version, then load
+  the real extension in a Shell of it, headless and in a container, never in a person's session, and use
+  it: the key grab, `Paste`, the placement of the two windows, the focus, a changed key, off and on.
+  Loading without an error is not enough: a function the Shell removed fails only when it is called.
+  GNOME has a new version in March and in September; nothing warns about it yet, and a release does not
+  wait for it.
 
 ### The OpenCode plugin
 

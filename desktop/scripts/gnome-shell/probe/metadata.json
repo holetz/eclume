@@ -1,6 +1,0 @@
-{
-  "uuid": "probe@eclume.test",
-  "name": "eclume test probe",
-  "description": "Reads the Shell's state for desktop/scripts/gnome-shell/drive.py. Test container only, never installed.",
-  "shell-version": ["46", "47", "48", "49", "50", "51", "52"]
-}
