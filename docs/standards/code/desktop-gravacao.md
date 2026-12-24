@@ -46,10 +46,12 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
 - Every source implements `AudioSource`: `sample_rate()` and `read(timeout)`, which returns mono
   `f32` samples at the native rate — `Some(vec![])` when the timeout expires with no samples,
   `None` when the source has ended. The rate can change mid-recording and is re-read on every
-  read. Three methods with defaults complete the trait: `state()` (`SourceState::Live` or
-  `Reconnecting { since }`), `dropped_samples()` (drops due to a full ring) and `label()` (the name
-  in the log); the `impl` for `Box<T>` forwards them. **A source that wraps a ring forwards
-  `dropped_samples()`**: with the default, its losses are invisible.
+  read. Four methods with defaults complete the trait: `has_queued()` (another read, right now,
+  gives what follows the last one), `state()` (`SourceState::Live` or `Reconnecting { since }`),
+  `dropped_samples()` (drops due to a full ring) and `label()` (the name in the log); the `impl` for
+  `Box<T>` forwards them. **A source that wraps another forwards `has_queued()` and
+  `dropped_samples()`**: with the defaults, what the inner source holds apart is not read in the
+  same turn, and its losses are invisible.
 - **The microphone reconnects.** `MicSource` is a `Reconnecting` (`audio-capture/src/reconnect.rs`)
   over the `cpal` opener: when the ring closes (stream error, device unplugged, Bluetooth profile
   switching), the source releases the old ring on a separate thread and reopens, also on a
@@ -70,8 +72,8 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
   ring as soon as it opens (what the old device delivers afterwards is neither kept nor lost), and
   the source reads the old ring to its end, gap included, at its own rate, before it reads the new
   one and releases the old. `has_queued()` is `true` in between, and the recording loop reads again
-  in the same turn, so the track does not lag behind the other in the mix; a source that wraps a
-  `Reconnecting` forwards it.
+  in the same turn, so the track does not lag behind the other in the mix (what a wrapper forwards
+  is in the `AudioSource` rule above).
 - The recording loop copies each track's state and the drops into the `Progress`
   (`source_states()`, `dropped_samples()`) on every turn; what happens when the loop itself stalls is
   in [Stalls and lost audio](#stalls-and-lost-audio).
