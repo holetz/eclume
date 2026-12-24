@@ -504,10 +504,18 @@ pub fn sign_out(app: AppHandle, state: State<'_, AppState>) -> CommandResult<()>
     to_js(locale_of(&state), result)
 }
 
-/// "Test connection".
+/// "Test connection". When it works, what waited for the keyring goes up now.
 #[tauri::command(async)]
-pub fn test_connection(state: State<'_, AppState>) -> CommandResult<ConnectionTest> {
-    to_js(locale_of(&state), state.test_connection(&RealNet))
+pub fn test_connection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<ConnectionTest> {
+    let result = state.test_connection(&RealNet);
+    if result.is_ok() {
+        crate::sync::nudge(&app);
+    }
+    crate::refresh_ui(&app);
+    to_js(locale_of(&state), result)
 }
 
 /// "Choose…" for the extra CA: native dialog with a PEM filter; `null` when the user cancels.

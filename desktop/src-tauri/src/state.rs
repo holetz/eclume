@@ -20,8 +20,12 @@ use eclume_recorder::{
     Kind, Marker, MeetingEvent, NewImport, Queue, QueueCounts, QueuedRecording, RecordedAtSource,
     METER_BARS,
 };
+use eclume_sync::pat::Unlock;
 use eclume_sync::transport::TrustMode;
-use eclume_sync::{Client, PatSource, PatStore, QueueWait, RetryPolicy, UploaderConfig};
+use eclume_sync::{
+    keyring_problem, Client, KeyringProblem, PatSource, PatStore, QueueWait, RetryPolicy,
+    UploaderConfig,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::account::{self, Login, Net, PreparedServer, SignedIn};
@@ -537,16 +541,58 @@ struct Inner {
     source_test: Option<SourceTest>,
     /// Update to notify on this open (sent once).
     update_to_notify: Option<PendingUpdate>,
-    /// Where the credential (PAT or device) is stored, if any; read on open and updated on
-    /// sign-in, sign-out, and save, so the 1 s poll and Settings avoid the keyring.
-    token_source: Option<PatSource>,
+    /// What the last read of the credential (PAT or device) said, on open, by the loops, and on
+    /// sign-in, sign-out and save, so the 1 s poll and Settings avoid the keyring.
+    credential: Credential,
+    /// How many times the person changed the credential: a read that was already under way then
+    /// says nothing about the new one.
+    credential_changes: u64,
     /// Server selected on first run, waiting for the person to sign in.
     prepared: Option<PreparedServer>,
     /// Server CA no longer matches the pinned one: sync stops and the window returns to first run.
     ca_changed: bool,
 }
 
+/// The credential, as of its last read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Credential {
+    Stored(PatSource),
+    Missing,
+    /// The keyring could not be read, which says nothing about the credential.
+    Unavailable(KeyringProblem),
+}
+
+impl Credential {
+    /// What a read says after `previous`. A session with no keyring service, where nothing says
+    /// that somebody signed in, is a first run: the credential will live in the file.
+    fn after(
+        read: &Result<Option<(String, PatSource)>>,
+        previous: Self,
+        account: &Option<Account>,
+    ) -> Self {
+        match read {
+            Ok(Some((_, source))) => Self::Stored(*source),
+            Ok(None) => Self::Missing,
+            Err(err) => match keyring_problem(err) {
+                Some(KeyringProblem::NoService)
+                    if previous == Self::Missing && account.is_none() =>
+                {
+                    Self::Missing
+                }
+                Some(problem) => Self::Unavailable(problem),
+                None => previous,
+            },
+        }
+    }
+}
+
 impl Inner {
+    /// The person signed in or out, or saved another credential.
+    fn change_credential(&mut self, credential: Credential) {
+        self.credential = credential;
+        self.credential_changes += 1;
+    }
+
     /// Id, start, and kind of the current recording, including while it stops.
     fn current(&self) -> Option<(&str, i64, Kind)> {
         match (&self.active, &self.stopping) {
@@ -735,7 +781,12 @@ impl AppState {
         config: Config,
         pat: PatStore,
     ) -> Self {
-        let token_source = pat.load().ok().flatten().map(|(_, source)| source);
+        // The only read besides the ones a person asks for that may open the keyring's prompt.
+        let read = pat.load_asking();
+        let credential = Credential::after(&read, Credential::Missing, &config.account);
+        if let (Credential::Unavailable(_), Err(err)) = (credential, &read) {
+            log::warn!("credential not read: {err:#}");
+        }
         Self {
             queue: Arc::new(Mutex::new(queue)),
             recorder,
@@ -763,7 +814,8 @@ impl AppState {
                 importing: None,
                 source_test: None,
                 update_to_notify: None,
-                token_source,
+                credential,
+                credential_changes: 0,
                 prepared: None,
                 ca_changed: false,
             }),
@@ -845,7 +897,7 @@ impl AppState {
                 .config
                 .effective_web_url(std::env::var(config::WEB_URL_ENV).ok()),
             notice: inner.notice.clone(),
-            sync_notice: inner.sync_notice.clone(),
+            sync_notice: sync_notice(&inner, locale),
             queue_waits: inner.queue_waits.clone(),
             updated: inner.config.update_notice(CURRENT_VERSION).cloned(),
             connection: connection(&inner),
@@ -1454,12 +1506,51 @@ impl AppState {
         Ok(changed)
     }
 
-    /// What the uploader needs; `None` without a configured PAT.
+    /// Reads the credential and keeps what the read said, for the window. A locked keyring is
+    /// only unlocked for a person who is waiting ([`Unlock::Ask`]).
+    fn read_credential(&self, unlock: Unlock) -> Result<Option<String>> {
+        let changes = self.inner()?.credential_changes;
+        let read = self.pat.load_for(unlock);
+        let mut inner = self.inner()?;
+        let credential = Credential::after(&read, inner.credential, &inner.config.account);
+        if inner.credential_changes == changes && inner.credential != credential {
+            match (credential, &read) {
+                (Credential::Unavailable(_), Err(err)) => {
+                    log::warn!("credential not read: {err:#}");
+                }
+                (Credential::Stored(_), _) => log::info!("credential read again"),
+                _ => {}
+            }
+            inner.credential = credential;
+        }
+        match read {
+            Err(err) if credential == Credential::Missing && keyring_problem(&err).is_some() => {
+                Ok(None)
+            }
+            read => Ok(read?.map(|(pat, _)| pat)),
+        }
+    }
+
+    /// What the uploader needs; `None` without a configured PAT. A keyring that cannot be read is
+    /// an error ([`keyring_problem`]), and a locked one opens no prompt.
     pub fn uploader_config(&self) -> Result<Option<UploaderConfig>> {
+        self.uploader_config_for(Unlock::Never)
+    }
+
+    /// [`Self::uploader_config`] for a loop that can wait: `None` also while the keyring cannot
+    /// be read, which the window already says.
+    pub fn background_config(&self) -> Result<Option<UploaderConfig>> {
+        match self.uploader_config() {
+            Err(err) if keyring_problem(&err).is_some() => Ok(None),
+            config => config,
+        }
+    }
+
+    fn uploader_config_for(&self, unlock: Unlock) -> Result<Option<UploaderConfig>> {
         if self.inner()?.ca_changed {
             return Ok(None);
         }
-        let Some((pat, _)) = self.pat.load()? else {
+        let Some(pat) = self.read_credential(unlock)? else {
             return Ok(None);
         };
         let inner = self.inner()?;
@@ -1781,7 +1872,10 @@ impl AppState {
 
     pub fn settings(&self) -> Result<SettingsView> {
         let inner = self.inner()?;
-        let pat_source = inner.token_source;
+        let pat_source = match inner.credential {
+            Credential::Stored(source) => Some(source),
+            Credential::Missing | Credential::Unavailable(_) => None,
+        };
         let config = &inner.config;
         Ok(SettingsView {
             web_url: config.web_url.clone(),
@@ -1958,18 +2052,18 @@ impl AppState {
         }
 
         let saved = if input.clear_pat {
-            self.pat.clear()?;
+            self.forget_credential()?;
             next.account = None;
-            Some(None)
+            Some(Credential::Missing)
         } else if let Some(pat) = non_empty(input.pat) {
-            Some(Some(self.save_secret(&pat)?))
+            Some(Credential::Stored(self.save_secret(&pat)?))
         } else {
             None
         };
         next.save(&self.config_path)?;
         let mut inner = self.inner()?;
-        if let Some(source) = saved {
-            inner.token_source = source;
+        if let Some(credential) = saved {
+            inner.change_credential(credential);
         }
         let action = inner.auto.on_config_change(&next.detection);
         inner.config = next;
@@ -1985,6 +2079,14 @@ impl AppState {
             inner.notice = Some(locale.texts().notice_keyring_unavailable.into());
         }
         Ok(source)
+    }
+
+    /// Deletes the credential. When the keyring that holds it refuses, the person stays signed in:
+    /// otherwise the account would be back with the keyring.
+    fn forget_credential(&self) -> Result<()> {
+        self.pat
+            .clear()
+            .map_err(|err| err.context(Msg::new(|t| t.err_sign_out)))
     }
 
     /// Pins the selected server CA and stores it for the person to sign in.
@@ -2037,7 +2139,7 @@ impl AppState {
         next.save(&self.config_path)?;
         let mut inner = self.inner()?;
         inner.config = next;
-        inner.token_source = Some(source);
+        inner.change_credential(Credential::Stored(source));
         inner.prepared = None;
         inner.ca_changed = false;
         inner.sync_notice = None;
@@ -2046,14 +2148,14 @@ impl AppState {
 
     /// "Sign out": deletes this computer's credential and returns to first run; the queue stays.
     pub fn sign_out(&self) -> Result<()> {
-        self.pat.clear()?;
+        self.forget_credential()?;
         let mut next = self.inner()?.config.clone();
         next.account = None;
         next.account_locale = None;
         next.save(&self.config_path)?;
         let mut inner = self.inner()?;
         inner.config = next;
-        inner.token_source = None;
+        inner.change_credential(Credential::Missing);
         Ok(())
     }
 
@@ -2080,10 +2182,11 @@ impl AppState {
         Ok(())
     }
 
-    /// "Test connection": `GET /api/v1/me` with the stored credential.
+    /// "Test connection": `GET /api/v1/me` with the stored credential. The person is waiting, so
+    /// this is also where a locked keyring asks for its password.
     pub fn test_connection(&self, net: &dyn Net) -> Result<ConnectionTest> {
         let account = self.inner()?.config.account.clone();
-        let Some(config) = self.uploader_config()? else {
+        let Some(config) = self.uploader_config_for(Unlock::Ask)? else {
             bail!(Msg::new(|t| t.err_sign_in_to_test));
         };
         let retry = RetryPolicy {
@@ -2118,10 +2221,21 @@ fn resolved_locale(config: &Config) -> Locale {
 
 /// First run appears without a credential and when the pinned CA changed.
 fn connection(inner: &Inner) -> Connection {
-    if inner.ca_changed {
-        Connection::FirstRun
-    } else {
-        inner.config.connection(inner.token_source.is_some())
+    match inner.credential {
+        _ if inner.ca_changed => Connection::FirstRun,
+        Credential::Unavailable(_) => Connection::KeyringUnavailable,
+        Credential::Stored(_) => inner.config.connection(true),
+        Credential::Missing => inner.config.connection(false),
+    }
+}
+
+/// What blocks sync: the keyring while it cannot be read, else what the last pass left.
+fn sync_notice(inner: &Inner, locale: Locale) -> Option<String> {
+    match inner.credential {
+        Credential::Unavailable(problem) if !inner.ca_changed => {
+            Some(i18n::keyring_text(problem, locale).into())
+        }
+        _ => inner.sync_notice.clone(),
     }
 }
 
@@ -2131,8 +2245,8 @@ pub(crate) mod tests {
 
     use eclume_recorder::source::{ScriptedSource, SineSource};
     use eclume_recorder::Status;
-    use eclume_sync::pat::{KeyringResult, SecretBackend, Unlock};
-    use eclume_sync::{KeyringError, KeyringProblem};
+    use eclume_sync::pat::{KeyringResult, SecretBackend};
+    use eclume_sync::KeyringError;
 
     use super::*;
     use crate::capture::SourceChoice;
@@ -4010,7 +4124,7 @@ pub(crate) mod tests {
 
             keyring.lock().problem = Some(problem);
             let err = state.uploader_config().unwrap_err();
-            assert_eq!(eclume_sync::keyring_problem(&err), Some(problem));
+            assert_eq!(keyring_problem(&err), Some(problem));
             assert_eq!(connection_of(&state), "keyring_unavailable");
             let view = state.view().unwrap();
             assert_eq!(view.account.unwrap().email, "ana@exemplo.com.br");
