@@ -86,8 +86,9 @@ pillar_web_browser() {
   run npm --prefix web run test:e2e -- "${E2E_WORKERS[@]}"
 }
 
-# The browser extension: its suites, the package and the built package in a clean Chromium, over synthetic
-# pages and a mock server the suite starts. An extension needs the full Chromium, not the headless shell.
+# The browser extension: its suites, the packages and each built package in a clean Chromium and a real
+# Firefox, over synthetic pages and a mock server the suite starts. An extension needs the full Chromium, not
+# the headless shell; the Firefox suite downloads its own pinned Mozilla build.
 pillar_extension() {
   run npm --prefix extension ci
   run npm --prefix extension run lint
@@ -95,6 +96,7 @@ pillar_extension() {
   run npm --prefix extension run build
   run npm --prefix extension exec -- playwright install --no-shell chromium
   run npm --prefix extension run test:e2e -- "${E2E_WORKERS[@]}"
+  run npm --prefix extension run test:firefox -- "${E2E_WORKERS[@]}"
 }
 
 pillar_desktop() {

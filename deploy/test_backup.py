@@ -119,7 +119,8 @@ elif cmd == "exec":
             if a != "-c":
                 continue
             sql = args[i + 1].strip()
-            if any(x in sql for x in failures):
+            after = os.environ.get("FAKE_SQL_FAIL_AFTER_CREATE")
+            if any(x in sql for x in failures) or (after and after in sql and "eclume_restore_test" in dbs):
                 print(f"ERROR: simulated: {sql}", file=sys.stderr)
                 sys.exit(1)
             if os.environ.get("FAKE_HANG_AT") and os.environ["FAKE_HANG_AT"] in sql:
@@ -168,6 +169,9 @@ elif cmd == "run":
     image, rest = args[i], args[i + 1:]
     if image == "minio-img":
         if "mirror" in rest and os.environ.get("FAKE_MIRROR_FAIL"):
+            sys.exit(1)
+        if "rb" in rest and os.environ.get("FAKE_RB_FAIL"):
+            print("mc: <ERROR> connection refused", file=sys.stderr)
             sys.exit(1)
         if "mirror" in rest and "/b/.espelho" in rest:
             (mounts["/b"] / ".espelho" / "rec").mkdir(parents=True, exist_ok=True)
@@ -425,6 +429,42 @@ def test_restore_test_reads_the_snapshot_and_deletes_the_copy_in_clear(host: Hos
     assert not list((host.data / "backups").glob(".restore.*"))
 
 
+@pytest.mark.parametrize(
+    ("env", "left"),
+    [
+        ({"FAKE_RB_FAIL": "1"}, "bucket eclume-restore-test"),
+        ({"FAKE_SQL_FAIL_AFTER_CREATE": "drop database"}, "database eclume_restore_test"),
+    ],
+)
+def test_restore_test_reports_what_its_cleanup_left_behind(host: Host, env: dict[str, str], left: str) -> None:
+    r = host.run("restore-backup.sh", "--test", **env)
+
+    assert r.returncode == 1, r.stderr + r.stdout
+    assert "ALERT: could not" in r.stderr
+    assert left in r.stderr
+    assert any("rb" in c for c in host.calls())
+    assert not list((host.data / "backups").glob(".restore.*"))
+
+
+def role_replays(host: Host) -> list[list[str]]:
+    """`psql` calls fed by stdin: only the roles of the snapshot go in that way."""
+    return [c for c in host.calls() if c[:2] == ["exec", "-i"] and "psql" in c and "-c" not in c and "-q" in c]
+
+
+def test_restore_test_leaves_the_roles_of_production_alone(host: Host) -> None:
+    r = host.run("restore-backup.sh", "--test")
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert not role_replays(host)
+
+
+def test_restore_apply_replays_the_roles(host: Host) -> None:
+    r = host.run("restore-backup.sh", "--apply", "latest", "--confirm")
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert len(role_replays(host)) == 1
+
+
 def sql_calls(host: Host) -> list[str]:
     return [" ".join(c) for c in host.calls() if c[:2] == ["exec", "-i"] and "psql" in c]
 
@@ -576,6 +616,19 @@ def test_restore_failing_docker_stop_restarts_and_removes_the_temporary_one(host
     assert "docker stop failed" in r.stderr
     assert restarted(host)
     assert databases(host) == {"eclume"}
+
+
+@pytest.mark.parametrize(
+    ("args", "destination"),
+    [(("--test",), "dst/eclume-restore-test"), (("--apply", "latest", "--confirm"), "dst/eclume")],
+)
+def test_restore_mirrors_into_minio_with_two_workers(host: Host, args: tuple[str, ...], destination: str) -> None:
+    r = host.run("restore-backup.sh", *args)
+
+    assert r.returncode == 0, r.stderr + r.stdout
+    (mirror,) = [c for c in host.calls() if "mirror" in c]
+    assert mirror[-1] == destination
+    assert mirror[mirror.index("--max-workers") + 1] == "2"
 
 
 def test_restore_apply_with_a_failing_mirror_restarts_the_services(host: Host) -> None:
