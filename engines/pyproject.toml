@@ -20,6 +20,9 @@ whisperx = [
 ]
 cpu = [
   "faster-whisper>=1.2,<2",
+  # faster-whisper 1.2.1 passes `metadata_errors` to `av.open`, removed in av 19: lift the ceiling
+  # when a faster-whisper release stops doing it. Below 18.1.1, av double frees custom channel layouts.
+  "av>=18.1.1,<19",
 ]
 
 [build-system]

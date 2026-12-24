@@ -55,6 +55,9 @@ v1) has its own line and each entry cites it.
   is back (spec 738).
 - The limit of 3 summaries in progress per account now holds for requests sent at the same moment, from the
   web, the MCP or the Agent; the refused ones are not charged (spec 738).
+- The CPU engine (without a GPU) transcribes again: with the `av` that was locked, it failed to open every
+  audio. The new `av` also carries the fix for a memory corruption when decoding custom channel layouts
+  (spec 789).
 
 ### Removed
 
@@ -86,6 +89,9 @@ v1) has its own line and each entry cites it.
   server refuses more than 2. Apps from before it keep dictating as before, with their own shorter
   limits: the desktop app gives up at 110 s and its OpenCode plugin at 70 s, until they are updated
   (spec 774).
+- `av` goes from 19.0.0, yanked from PyPI, to 18.1.1, in the GPU worker image as well: rebuild it to get
+  the fix. An environment without a GPU runs `uv sync` again. No migration or new variable; the contract
+  does not change (spec 789).
 
 ## [0.3.0] - 2026-12-16
 
