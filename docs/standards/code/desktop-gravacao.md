@@ -61,6 +61,12 @@ testable with synthetic audio; the real capture lives in `eclume-audio-capture`
   default", the OS default; with a name, that one when it reappears) and requests the switch
   after two consecutive readings, the criterion of the Windows system audio's
   `EndpointFollower`. The `None` of `read` still means a real end.
+- **A switch loses nothing the old ring held.** The thread that opens the new device cuts the old
+  ring as soon as it opens (what the old device delivers afterwards is neither kept nor lost), and
+  the source reads the old ring to its end, gap included, at its own rate, before it reads the new
+  one and releases the old. `has_queued()` is `true` in between, and the recording loop reads again
+  in the same turn, so the track does not lag behind the other in the mix; a source that wraps a
+  `Reconnecting` forwards it.
 - The recording loop copies each track's state and the drops into the `Progress`
   (`source_states()`, `dropped_samples()`) on every turn; what happens when the loop itself stalls is
   in [Stalls and lost audio](#stalls-and-lost-audio).

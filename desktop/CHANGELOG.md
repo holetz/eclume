@@ -28,6 +28,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   enough, and nobody was told. If a longer stall still loses some, the app says how much, the recording
   gets a marker at that point, and silence takes its place, so your voice and the meeting's audio stay in
   step (spec 821).
+- Changing the microphone while the computer is stalled no longer loses the audio recorded up to the
+  change (spec 843).
 
 ## [0.12.0] - 2026-12-23
 
