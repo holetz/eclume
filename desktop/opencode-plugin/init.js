@@ -68,7 +68,10 @@ module.exports = plugin.defineWindow((ctx) => {
     if (disposed || dictation.retryKind(code) === "never") return
     forget()
     kept.keep(wav, { code }, Date.now())
-    expiry = delay(dictation.KEEP_SECONDS, forget)
+    expiry = delay(dictation.KEEP_SECONDS, () => {
+      expiry = null // this one is running: there is nothing left to cancel
+      forget()
+    })
     refresh()
   }
 
