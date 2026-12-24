@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Database } from '../../src/core/db.ts'
 import type { Turn } from '../../src/core/model.ts'
 import { FakeServer, type Hit } from '../server.ts'
-import { Harness, ORIGIN } from '../harness.ts'
+import { Harness, ORIGIN, OTHER } from '../harness.ts'
 
 let h: Harness
 beforeEach(async () => {
@@ -17,7 +17,7 @@ const turns = (count: number, text = (i: number) => `Sentence ${i}.`): Turn[] =>
 /** A call read and ended, straight through the worker. */
 async function call(list: Turn[], title: string | null = 'Weekly'): Promise<void> {
   h.openTabs.set(5, undefined as never)
-  const reply = await h.service.page({ type: 'call/start', turns: [] }, page())
+  const reply = await h.service.page({ type: 'call/start', joined: null }, page())
   if (!('call' in reply)) throw new Error('not started')
   const rest = { epoch: 1, title, reading: 'reading' as const, captionsSeen: true }
   for (let i = 0; i < list.length; i += 500) await h.service.page({ type: 'call/report', call: reply.call, turns: list.slice(i, i + 500), ...rest }, page())
@@ -82,7 +82,7 @@ describe('the worker is stopped', () => {
       stopped = false
       const list = turns(3)
       h.openTabs.set(5, undefined as never)
-      const reply = await h.service.page({ type: 'call/start', turns: [] }, page())
+      const reply = await h.service.page({ type: 'call/start', joined: null }, page())
       const spy = vi.spyOn(Database.prototype, 'run').mockImplementation(async function (this: Database, mode, work) {
         const result = await run.call(this, mode, work as never)
         if (count++ === at) {
@@ -310,7 +310,7 @@ describe('the server refuses', () => {
     expect(said()).toHaveLength(1_500)
   })
 
-  test('409 track_closed: stopped and shown; trying again sends it as a new one', async () => {
+  test('409 track_closed: stopped and shown; trying again puts it in the place of what is there', async () => {
     once('part', { status: 409, body: { code: 'track_closed' } })
     await call(turns(3))
     h.server.fault = null
@@ -318,11 +318,11 @@ describe('the server refuses', () => {
     expect(said()).toEqual([])
     const [track] = await tracks()
     expect(track).toMatchObject({ problem: 'closed', stopped: true })
-    const before = [...h.server.tracks.keys()]
     await h.ui({ type: 'ui/track', track: track?.id, action: 'retry' })
     await h.tick(0)
     expect(said()).toHaveLength(3)
-    expect(h.server.tracks.size).toBe(before.length + 1)
+    expect([...h.server.tracks.values()]).toEqual(h.server.closed)
+    expect(h.server.closed).toHaveLength(1)
   })
 
   test('409 track_limit: shown, the others go on, and it is tried again hours later', async () => {
@@ -343,6 +343,13 @@ describe('the server refuses', () => {
     await h.tick(0)
     expect(said()).toHaveLength(1_500)
     expect(h.server.closed[0]?.parts.size).toBeGreaterThan(5)
+  })
+
+  test('413 of a proxy, which says nothing else: also in smaller parts', async () => {
+    h.server.fault = (hit) => (hit.step === 'part' && JSON.stringify(hit.body).length > 100_000 ? { status: 413 } : null)
+    await call(turns(1_500, () => 'x'.repeat(150)))
+    expect(said()).toHaveLength(1_500)
+    expect(h.server.closed).toHaveLength(1)
   })
 
   test('413 however small: stopped and shown, never dropped', async () => {
@@ -484,5 +491,18 @@ describe('connecting', () => {
     await connect({ token: 'eclp_first' })
     expect(await connect({ token: 'eclp_unknown' })).toEqual({ error: 'token' })
     expect((await h.state()).connection).toMatchObject({ rejected: false })
+    expect(h.granted.has(`${ORIGIN}/*`)).toBe(true)
+  })
+
+  test('a failed attempt keeps no permission for its address', async () => {
+    expect(await h.connect('eclp_unknown', OTHER)).toEqual({ error: 'unreachable' })
+    expect(h.granted.has(`${OTHER}/*`)).toBe(false)
+    expect(await h.connect('eclp_unknown')).toEqual({ error: 'token' })
+    expect(h.granted.has(`${ORIGIN}/*`)).toBe(false)
+    // The address of a site typed by mistake: what the person allowed for the site stays.
+    await h.allowSite()
+    const address = new URL(h.site.origins[0] as string).origin
+    expect(await h.connect('eclp_unknown', address)).toEqual({ error: 'unreachable' })
+    expect(h.granted.has(`${address}/*`)).toBe(true)
   })
 })

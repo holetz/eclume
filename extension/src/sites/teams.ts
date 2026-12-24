@@ -52,6 +52,8 @@ function pressed(button: HTMLElement): boolean {
 const adapter: Adapter = {
   inCall: (doc) => find(doc, MARKS.hangUp) !== null && find(doc, MARKS.lobby) === null,
 
+  outside: (doc) => find(doc, MARKS.lobby) !== null,
+
   title(doc) {
     // The tab's title is the meeting's only while the call fills the page. With the call minimized it
     // names a chat or another section, and the calling toolbar is gone.

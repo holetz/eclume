@@ -6,10 +6,10 @@ import type { Site } from '../sites/adapter.ts'
 
 /** From the page script. The page itself has no way to send any of these. */
 export type PageMessage =
-  | { type: 'call/start'; turns: Turn[] }
+  | { type: 'call/start'; joined: number | null }
   | ({ type: 'call/report'; call: string } & Report)
   | ({ type: 'call/end'; call: string; at: number } & Report)
-  | { type: 'call/off'; off: boolean }
+  | { type: 'call/off'; off: boolean; joined: number | null }
 
 /** From the popup and the settings page. */
 export type UiMessage =
@@ -18,10 +18,10 @@ export type UiMessage =
   | { type: 'ui/disconnect' }
   | { type: 'ui/site'; site: string; enabled?: boolean; captions?: boolean }
   | { type: 'ui/call'; call: string; action: 'on' | 'off' | 'erase' }
-  | { type: 'ui/track'; track: string; action: 'retry' | 'delete' }
+  | { type: 'ui/track'; track: string; action: 'retry' | 'delete' | 'forget' }
 
-export const MAX_TURNS = 500
-// A day of speech in one caption still fits: a report is never refused for what was said.
+// A day of speech still fits, in one report or in one caption: none is refused for what was said.
+export const MAX_TURNS = 100_000
 const MAX_TEXT = 1_000_000
 const READINGS = ['reading', 'captions-off', 'no-captions', 'no-names'] as const
 
@@ -60,12 +60,10 @@ function report(v: Fields): Report | null {
 export function pageMessage(value: unknown): PageMessage | null {
   const v = fields(value)
   switch (v?.['type']) {
-    case 'call/start': {
-      const list = turns(v['turns'])
-      return list && { type: 'call/start', turns: list }
-    }
+    case 'call/start':
+      return v['joined'] === null || moment(v['joined']) ? { type: 'call/start', joined: v['joined'] } : null
     case 'call/off':
-      return bool(v['off']) ? { type: 'call/off', off: v['off'] } : null
+      return bool(v['off']) && (v['joined'] === null || moment(v['joined'])) ? { type: 'call/off', off: v['off'], joined: v['joined'] } : null
     case 'call/report':
     case 'call/end': {
       const sent = report(v)
@@ -94,7 +92,7 @@ export function uiMessage(value: unknown): UiMessage | null {
       return text(v['call'], 64) && action ? { type: 'ui/call', call: v['call'], action } : null
     }
     case 'ui/track': {
-      const action = (['retry', 'delete'] as const).find((a) => a === v['action'])
+      const action = (['retry', 'delete', 'forget'] as const).find((a) => a === v['action'])
       return text(v['track'], 64) && action ? { type: 'ui/track', track: v['track'], action } : null
     }
     default:

@@ -175,6 +175,16 @@ export function siteBehaviour(site: Site): void {
       expect(h.sent()).toEqual([])
     })
 
+    test('one person without a name, among others with one, is said too', async () => {
+      tab.page.join('Weekly', { captions: true })
+      tab.page.say('Alex Example', 'I have a name.')
+      tab.page.say('', 'Who said this?')
+      await h.wait(12_000)
+      expect(tab.badge).toMatchObject({ state: 'problem', reading: 'no-names' })
+      await h.leave(tab)
+      expect(h.sent()).toEqual(['Alex Example: I have a name.'])
+    })
+
     test('captions are turned on when allowed, once, and never after the person turned them off', async () => {
       await h.allowSite({ captions: true })
       tab.page.join('Weekly')

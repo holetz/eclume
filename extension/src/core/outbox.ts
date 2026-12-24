@@ -100,7 +100,8 @@ export class Outbox {
       if (track.deleting) {
         const answer = await send('DELETE', base)
         if (signal.aborted) return 'stop'
-        if (answer.kind === 'ok' || (answer.kind === 'error' && answer.status === 404)) {
+        // Only the server's own words count: the page of an access portal also answers 200, and a proxy 404.
+        if ((answer.kind === 'ok' && answer.status === 204) || (answer.kind === 'error' && answer.status === 404 && answer.code !== '')) {
           await this.o.db.run('readwrite', async (tx) => remove(tx, id))
           return 'next'
         }
@@ -144,6 +145,8 @@ export class Outbox {
     if (answer.kind === 'network' || answer.kind === 'redirect') return this.hold(track.key, 'network', wait)
     if (answer.kind === 'ok') return this.hold(track.key, 'busy', wait)
     const { status, code, retryAfterMs } = answer
+    // Without a code it is not the server that refuses, but something on the way. Only a size limit is real there.
+    if (code === '' && status !== 413) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
     if (status === 401 || status === 403) {
       await this.o.db.run('readwrite', async (tx) => {
         const current = await tx.setting('connection')
@@ -151,7 +154,7 @@ export class Outbox {
       })
       return this.hold(track.key, 'rejected', 0)
     }
-    if (status === 429 || status >= 500 || status === 408) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
+    if (status === 429 || status >= 500 || status === 408 || track.deleting) return this.hold(track.key, 'busy', Math.max(wait, retryAfterMs ?? 0))
     if (status === 413) return this.shrink(track)
     // The server no longer has the track, or not all of it: it is sent from the start, after a wait.
     if (status === 404 || code === 'parts_missing') return this.set(track, { opened: false, confirmed: 0, attempts: track.attempts + 1, nextAt: this.o.now() + wait, problem: 'busy' })
@@ -161,14 +164,14 @@ export class Outbox {
   }
 
   /** This track waits or stops; the others go on. */
-  private async set(track: Track, change: Partial<Track>): Promise<'next'> {
-    await this.o.db.run('readwrite', async (tx) => {
+  private async set(track: Track, change: Partial<Track>): Promise<Next> {
+    return this.o.db.run('readwrite', async (tx) => {
       const now = await tx.get('tracks', track.id)
-      // A track being deleted has nothing to show: it goes even when the server refuses.
-      if (now?.deleting && change.stopped) remove(tx, track.id)
-      else if (now) tx.put('tracks', { ...now, ...change })
+      // Deleted while this answer was on its way: what matters now is the deletion.
+      if (now?.deleting) return 'again'
+      if (now) tx.put('tracks', { ...now, ...change })
+      return 'next'
     })
-    return 'next'
   }
 
   /** The server cannot take anything now: every track for it waits. */
@@ -188,6 +191,7 @@ export class Outbox {
     return this.o.db.run('readwrite', async (tx) => {
       const now = await tx.get('tracks', track.id)
       if (!now) return 'next'
+      if (now.deleting) return 'again'
       const partBytes = Math.floor(now.partBytes / 2)
       const turns = (await tx.of('parts', now.id)).flatMap((part) => part.turns)
       const parts = track.opened && turns.length > 0 && partBytes >= MIN_PART_BYTES ? repack(turns, partBytes) : null
@@ -209,7 +213,7 @@ function remove(tx: Tx, id: string): void {
 }
 
 async function finish(tx: Tx, track: Track): Promise<void> {
-  tx.put('outcomes', { id: track.id, uuid: track.uuid, key: track.key, title: track.title, endedAt: track.endedAt, result: track.turns > 0 ? 'sent' : 'sent-without-captions' })
+  tx.put('outcomes', { id: track.id, call: track.call, uuid: track.uuid, key: track.key, platform: track.platform, title: track.title, endedAt: track.endedAt, result: track.turns > 0 ? 'sent' : 'sent-without-captions' })
   const old = (await tx.all('outcomes')).sort((a, b) => b.endedAt - a.endedAt).slice(OUTCOMES)
   for (const outcome of old) tx.delete('outcomes', outcome.id)
 }
@@ -219,27 +223,35 @@ export async function retryTrack(tx: Tx, id: string): Promise<void> {
   const track = await tx.get('tracks', id)
   if (!track) return
   const fresh = track.problem === 'closed' ? { uuid: crypto.randomUUID(), opened: false, confirmed: 0 } : {}
+  // What the server holds under the old id is the same call: it goes, or it would be there twice.
+  if (track.problem === 'closed') tx.put('tracks', { ...track, ...DELETION, id: crypto.randomUUID() })
   const size = track.problem === 'too_large' ? { partBytes: PART_BYTES } : {}
   tx.put('tracks', { ...track, ...fresh, ...size, stopped: false, attempts: 0, nextAt: 0, problem: null })
 }
+
+const DELETION = { deleting: true, stopped: false, attempts: 0, nextAt: 0, problem: null } as const
 
 /** The last request was confirmed while the person was pressing delete: the choice still counts. */
 async function justSent(tx: Tx, id: string): Promise<Track | null> {
   const sent = await tx.get('outcomes', id)
   if (!sent?.uuid) return null
   tx.delete('outcomes', id)
-  return {
-    id, uuid: sent.uuid, key: sent.key, platform: 'teams', title: sent.title, startedAt: sent.endedAt, endedAt: sent.endedAt, parts: 0, turns: 0,
-    started: true, opened: true, confirmed: 0, partBytes: PART_BYTES, attempts: 0, nextAt: 0, problem: null, stopped: false, deleting: true,
-  }
+  return { ...sent, uuid: sent.uuid, startedAt: sent.endedAt, parts: 0, turns: 0, started: true, opened: true, confirmed: 0, partBytes: PART_BYTES, ...DELETION }
 }
 
-/** The person deleted a track: gone here now, and at the server when something of it was sent there. */
+/**
+ * The person deleted a track: gone here now, and at the server when something of it may be there, also when
+ * that is not the connected one.
+ */
 export async function deleteTrack(tx: Tx, id: string): Promise<void> {
   const track = (await tx.get('tracks', id)) ?? (await justSent(tx, id))
   if (!track) return
-  const connection = await tx.setting('connection')
-  if (!track.started || connection?.key !== track.key) return remove(tx, id)
   tx.deleteOf('parts', id)
-  tx.put('tracks', { ...track, deleting: true, stopped: false, attempts: 0, nextAt: 0, problem: null })
+  tx.put('tracks', { ...track, ...DELETION })
+  if (!track.started) remove(tx, id)
+}
+
+/** The person gives up on the deletion at the server. */
+export async function forgetTrack(tx: Tx, id: string): Promise<void> {
+  if ((await tx.get('tracks', id))?.deleting) remove(tx, id)
 }

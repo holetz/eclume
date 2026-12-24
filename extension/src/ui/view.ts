@@ -20,9 +20,9 @@ export function button(text: string, press: () => unknown, className = ''): HTML
 
 /** What was asked to be deleted is deleted at the second press: it cannot be undone. */
 const asked = new Set<string>()
-function deleteButton(id: string, text: string, press: () => unknown, redraw: () => void): HTMLButtonElement {
+function deleteButton(id: string, text: string, press: () => unknown, redraw: () => void, confirm: 'confirm_delete' | 'confirm_forget' = 'confirm_delete'): HTMLButtonElement {
   const sure = asked.has(id)
-  return button(sure ? t('confirm_delete') : text, () => {
+  return button(sure ? t(confirm) : text, () => {
     if (sure) {
       asked.delete(id)
       return press()
@@ -49,9 +49,9 @@ export function callSection(state: State, send: Send, redraw: () => void): HTMLE
       call.turns > 0 && deleteButton(call.id, t('erase'), () => act('erase'), redraw)))
 }
 
-function trackStatus(track: TrackView): string {
-  if (track.deleting) return t('track_deleting')
-  if (track.other !== null) return t('track_other', track.other)
+function trackStatus(track: TrackView, origin: string | undefined): string {
+  if (track.deleting) return track.other === null ? t('track_deleting') : t('track_deleting_other', track.other)
+  if (track.other !== null) return t(track.other === origin ? 'track_other_account' : 'track_other', track.other)
   return track.problem ? named('problem', track.problem) : t('track_waiting')
 }
 
@@ -59,12 +59,15 @@ const when = (at: number) => new Intl.DateTimeFormat(chrome.i18n.getUILanguage()
 
 export function trackSection(state: State, send: Send, redraw: () => void): HTMLElement | null {
   if (state.tracks.length === 0) return null
-  const act = (track: string, action: 'retry' | 'delete') => send({ type: 'ui/track', track, action })
+  const act = (track: string, action: 'retry' | 'delete' | 'forget') => send({ type: 'ui/track', track, action })
   return el('section', {}, el('h2', {}, t('tracks')), el('ul', {}, ...state.tracks.map((track) =>
     el('li', {},
       el('p', { className: 'title' }, track.title ?? t('untitled')),
       el('p', { className: 'muted' }, when(track.startedAt)),
-      el('p', { className: track.problem || track.other !== null ? 'problem' : 'muted' }, trackStatus(track)),
+      el('p', { className: track.problem || track.other !== null ? 'problem' : 'muted' }, trackStatus(track, state.connection?.origin)),
+      // The server may never answer again: the person can stop waiting for it.
+      track.deleting && (track.other !== null || track.problem !== null) && el('div', { className: 'row' },
+        deleteButton(track.id, t('forget'), () => act(track.id, 'forget'), redraw, 'confirm_forget')),
       !track.deleting && el('div', { className: 'row' },
         track.other === null && track.problem !== null && button(t('retry'), () => act(track.id, 'retry')),
         deleteButton(track.id, t('delete'), () => act(track.id, 'delete'), redraw))))))

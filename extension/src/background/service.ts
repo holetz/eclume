@@ -3,8 +3,8 @@ import { parseAddress } from '../core/address.ts'
 import { type CallReply, type Gate, type Page, callOf, endCall, eraseCall, reap, report, settle, startCall, turnCall } from '../core/calls.ts'
 import type { Database, Tx } from '../core/db.ts'
 import type { Call, Connection, Outcome, Problem, Reading, SiteSettings } from '../core/model.ts'
-import { Outbox, deleteTrack, retryTrack } from '../core/outbox.ts'
-import { SITES } from '../sites/registry.ts'
+import { Outbox, deleteTrack, forgetTrack, retryTrack } from '../core/outbox.ts'
+import { SITES, siteOf } from '../sites/registry.ts'
 import type { Site } from '../sites/adapter.ts'
 import type { From, PageMessage, UiMessage } from './messages.ts'
 
@@ -35,6 +35,9 @@ export interface Icons {
 export type ConnectError =
   | 'address' | 'insecure' | 'permission' | 'unreachable' | 'redirect' | 'not-eclume' | 'old-server'
   | 'code' | 'token' | 'scope' | 'too-many' | 'answer-lost' | 'missing'
+
+/** What the popup and the settings page say when something asked there was not done. */
+export type UiError = ConnectError | 'nothing-kept' | 'failed'
 
 export interface CallView {
   id: string
@@ -123,10 +126,12 @@ export class Service {
         const now = this.now()
         switch (message.type) {
           case 'call/start':
-            return startCall(tx, page, gate, message.turns, now)
+            return startCall(tx, page, gate, message.joined, now)
           case 'call/report':
             return report(tx, message.call, page, gate, message, now)
           case 'call/off': {
+            // Without a call here there would be nothing to hold the choice, and the page would be read.
+            if (!(await callOf(tx, page))) await startCall(tx, page, gate, message.joined, now)
             const call = await callOf(tx, page)
             if (call) await turnCall(tx, call, message.off, gate, now)
             return { state: 'gone' }
@@ -210,14 +215,15 @@ export class Service {
     const tabs = new Map<number, Icon>()
     for (const call of calls) {
       const reading: Icon = !call.capturing ? 'off' : call.reading === 'reading' ? 'on' : 'problem'
-      tabs.set(call.tabId, all === 'problem' ? 'problem' : reading)
+      // Whether this call is being read matters more here than a call that waits; the popup shows both.
+      if (!call.asleep || call.off) tabs.set(call.tabId, reading)
     }
     await this.browser.show({ all, tabs })
-    await this.browser.wake(calls.length > 0 || tracks.some((t) => !t.stopped))
+    await this.browser.wake(calls.some((call) => !call.asleep) || tracks.some((t) => !t.stopped))
   }
 
   /** A message of the popup or the settings page. */
-  async ui(message: UiMessage): Promise<State | { error: ConnectError } | { ok: true }> {
+  async ui(message: UiMessage): Promise<State | { error: UiError } | { ok: true }> {
     switch (message.type) {
       case 'ui/state':
         return this.state(message.tabId)
@@ -239,20 +245,18 @@ export class Service {
         return { ok: true }
       }
       case 'ui/call': {
-        await this.serial(async () => {
+        const found = await this.serial(async () => {
+          if (message.action === 'erase') return this.db.run('readwrite', (tx) => eraseCall(tx, message.call, this.now()))
           const call = await this.db.run('readonly', (tx) => tx.get('calls', message.call))
-          if (!call) return
-          await this.withGate(call.site, async (tx, gate) => {
-            if (message.action === 'erase') eraseCall(tx, call, this.now())
-            else await turnCall(tx, call, message.action === 'off', gate, this.now())
-          })
+          if (call) await this.withGate(call.site, (tx, gate) => turnCall(tx, call, message.action === 'off', gate, this.now()))
+          return true
         })
         await this.refresh()
         await this.nudgeCalls()
-        return { ok: true }
+        return found ? { ok: true } : { error: 'nothing-kept' }
       }
       case 'ui/track':
-        await this.db.run('readwrite', (tx) => (message.action === 'retry' ? retryTrack : deleteTrack)(tx, message.track))
+        await this.db.run('readwrite', (tx) => ({ retry: retryTrack, delete: deleteTrack, forget: forgetTrack })[message.action](tx, message.track))
         await this.refresh()
         return { ok: true }
     }
@@ -260,7 +264,7 @@ export class Service {
 
   private async state(tabId: number | null): Promise<State> {
     const data = await this.db.run('readonly', async (tx) => {
-      const call = (await tx.all('calls')).find((c) => c.tabId === tabId)
+      const call = (await tx.all('calls')).find((c) => c.tabId === tabId && (!c.asleep || c.off))
       return {
         connection: await tx.setting('connection'),
         sites: (await tx.setting('sites')) ?? {},
@@ -301,8 +305,16 @@ export class Service {
   private async connect(input: string, code: string, token: string): Promise<{ ok: true } | { error: ConnectError }> {
     const address = parseAddress(input)
     if ('error' in address) return { error: address.error }
+    if (!(await this.browser.allowed([`${address.origin}/*`]))) return { error: 'permission' }
+    const reply = await this.pair(address, code, token)
+    // A failed attempt keeps no access: not one address stays allowed without being used.
+    const used = await this.db.run('readonly', (tx) => tx.setting('connection'))
+    if ('error' in reply && used?.origin !== address.origin && !siteOf(address.origin)) await this.browser.release(address.origin)
+    return reply
+  }
+
+  private async pair(address: { origin: string; code: string | null }, code: string, token: string): Promise<{ ok: true } | { error: ConnectError }> {
     const { origin } = address
-    if (!(await this.browser.allowed([`${origin}/*`]))) return { error: 'permission' }
     const ask = (path: string, method: 'GET' | 'POST', extra: { token?: string; body?: unknown } = {}) =>
       request(this.fetch, { origin, path, method, ...extra }, this.now())
 

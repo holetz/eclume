@@ -1,9 +1,6 @@
 // What the core works with. No site and no browser API here: a site adapter fills `CaptionEntry`, the
 // background worker stores the rest.
 
-/** The `platform` values of the contract. A new site needs its value there first. */
-export type Platform = 'teams' | 'meet'
-
 /** One caption on the page. `node` is the element that holds it: the same element is the same caption. */
 export interface CaptionEntry {
   node: object
@@ -27,11 +24,13 @@ export type Reading = 'reading' | 'captions-off' | 'no-captions' | 'no-names'
 export interface Call {
   id: string
   site: string
-  platform: Platform
+  platform: string
   /** The connection the call was read for: server and account. */
   key: string
   tabId: number
   documentId: string
+  /** When the page saw it begin, or null when reading started in the middle of it. */
+  joined: number | null
   title: string | null
   startedAt: number
   /** Last moment of the call that was read. */
@@ -50,6 +49,11 @@ export interface Call {
   /** Captions were turned on once, or seen on: they are never turned on again in this call. */
   captionsHandled: boolean
   reading: Reading
+  /**
+   * The page said nothing for a long time, as when the computer sleeps. What was read already went to its
+   * track; what a person chose for this call waits here for the page.
+   */
+  asleep: boolean
 }
 
 export type Problem = 'network' | 'busy' | 'rejected' | 'track_limit' | 'too_large' | 'refused' | 'closed' | 'permission'
@@ -58,10 +62,12 @@ export type Problem = 'network' | 'busy' | 'rejected' | 'track_limit' | 'too_lar
 export interface Track {
   /** Local id. */
   id: string
+  /** The call it was read from: one call can become several tracks. */
+  call: string
   /** Id at the server: a new one is used when the server holds other content under the old one. */
   uuid: string
   key: string
-  platform: Platform
+  platform: string
   title: string | null
   startedAt: number
   endedAt: number
@@ -113,6 +119,8 @@ export interface SiteSettings {
 
 export interface Outcome {
   id: string
+  call: string
+  platform: string
   /** Id at the server, or null when nothing was sent. */
   uuid: string | null
   key: string

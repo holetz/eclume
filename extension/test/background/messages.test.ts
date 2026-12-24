@@ -29,10 +29,10 @@ test('the shape of a page message', () => {
   expect(pageMessage({ ...report, extra: 1, turns: [{ ...turn, name: ' Alex\u0000 Example ', secret: 1 }] })).toEqual(report)
   const wrong: unknown[] = [
     null, 'call/start', {}, { type: 'ui/state', tabId: 1 }, { type: 'call/start' },
-    { ...report, turns: 'x' }, { ...report, turns: Array(501).fill(turn) }, { ...report, turns: [{ ...turn, seq: -1 }] },
+    { ...report, turns: 'x' }, { ...report, turns: Array(100_001).fill(turn) }, { ...report, turns: [{ ...turn, seq: -1 }] },
     { ...report, turns: [{ ...turn, endAt: Infinity }] }, { ...report, turns: [{ ...turn, endAt: 0 }] }, { ...report, turns: [{ ...turn, name: '' }] },
     { ...report, reading: 'other' }, { ...report, epoch: '1' }, { ...report, call: 'x'.repeat(65) }, { ...report, title: 5 },
-    { ...report, type: 'call/end' }, { type: 'call/off', off: 'yes' },
+    { ...report, type: 'call/end' }, { type: 'call/off', off: 'yes', joined: null }, { type: 'call/off', off: true }, { type: 'call/start', joined: true },
   ]
   for (const message of wrong) expect(pageMessage(message)).toBeNull()
 })

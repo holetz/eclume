@@ -1,4 +1,7 @@
-import type { CaptionEntry, Platform } from '../core/model.ts'
+import type { CaptionEntry } from '../core/model.ts'
+
+/** The `platform` values of the contract. A new site needs its value there first. */
+export type Platform = 'teams' | 'meet'
 
 /** The captions as the page shows them now. */
 export interface Captions {
@@ -15,6 +18,11 @@ export interface Captions {
 export interface Adapter {
   /** The person is in the call: not on the join screen, not in the lobby, not after leaving. */
   inCall(doc: Document): boolean
+  /**
+   * The page shows for certain that the person is outside a call, as on the join screen: whatever call there
+   * was is over. Without it a call ends only after its controls are gone for a while.
+   */
+  outside(doc: Document): boolean
   /** The meeting's title, or null while the page does not show it for certain. */
   title(doc: Document): string | null
   captions(doc: Document): Captions

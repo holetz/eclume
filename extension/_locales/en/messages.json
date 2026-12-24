@@ -39,7 +39,7 @@
     "message": "No captions read yet in this call"
   },
   "badge_no_names": {
-    "message": "The captions show no names: eclume cannot read who speaks"
+    "message": "Some captions have no name. What those people say is not kept"
   },
   "badge_not_saved": {
     "message": "eclume could not save the last captions and is trying again"
@@ -244,7 +244,7 @@
     "message": "The server did not accept the content of this call."
   },
   "problem_closed": {
-    "message": "The server already holds this call with other content. Trying again sends it as a new one."
+    "message": "The server already holds this call with other content. Trying again replaces it."
   },
   "problem_permission": {
     "message": "The browser no longer allows eclume to reach the server. Connect again."
@@ -266,5 +266,30 @@
   },
   "outcome_nothing_read": {
     "message": "Nothing was read from this call, so nothing was sent"
+  },
+  "track_other_account": {
+    "message": "Read for another account of this server ($VALUE$). It is only sent to that account: connect with it again, or delete the call.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "track_deleting_other": {
+    "message": "Will be deleted from $VALUE$ when you connect to it again with the same account.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "forget": {
+    "message": "Stop trying to delete"
+  },
+  "confirm_forget": {
+    "message": "The server keeps its copy. Press again to confirm"
+  },
+  "error_nothing_kept": {
+    "message": "Nothing of this call is kept here any more. If it was sent, delete it on the server."
   }
 }

@@ -1,12 +1,15 @@
-import type { State } from '../background/service.ts'
-import { t } from './text.ts'
+import type { State, UiError } from '../background/service.ts'
+import { named, t } from './text.ts'
 import { type Send, button, callSection, connectionLine, el, outcomeSection, redrawer, trackSection } from './view.ts'
 
 const root = document.getElementById('app') as HTMLElement
 let state: State | null = null
+/** Why the last thing asked here was not done. */
+let problem: UiError | null = null
 
 const send: Send = async (message) => {
-  await chrome.runtime.sendMessage(message)
+  const reply = (await chrome.runtime.sendMessage(message).catch(() => ({ error: 'failed' }))) as { error?: UiError } | undefined
+  problem = reply?.error ?? null
   await load()
 }
 const settings = () => chrome.runtime.openOptionsPage()
@@ -16,6 +19,7 @@ const draw = redrawer(root, () => {
   const { sites } = state
   return [
     connectionLine(state),
+    problem !== null && el('p', { className: 'problem' }, named('error', problem)),
     state.connection && callSection(state, send, () => draw()),
     state.connection && el('section', {}, el('h2', {}, t('sites')), ...sites.map((site) => {
       const box = el('input', { type: 'checkbox', checked: site.enabled && site.allowed })

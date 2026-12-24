@@ -39,7 +39,7 @@
     "message": "Nenhuma legenda lida ainda nesta reunião"
   },
   "badge_no_names": {
-    "message": "As legendas não mostram nomes: o eclume não consegue ler quem fala"
+    "message": "Algumas legendas não têm nome. O que essas pessoas dizem não é guardado"
   },
   "badge_not_saved": {
     "message": "O eclume não conseguiu guardar as últimas legendas e está tentando de novo"
@@ -244,7 +244,7 @@
     "message": "O servidor não aceitou o conteúdo desta reunião."
   },
   "problem_closed": {
-    "message": "O servidor já tem esta reunião com outro conteúdo. Tentar de novo envia como uma nova."
+    "message": "O servidor já tem esta reunião com outro conteúdo. Tentar de novo substitui o que está lá."
   },
   "problem_permission": {
     "message": "O navegador não permite mais que o eclume acesse o servidor. Conecte de novo."
@@ -266,5 +266,30 @@
   },
   "outcome_nothing_read": {
     "message": "Nada foi lido desta reunião, então nada foi enviado"
+  },
+  "track_other_account": {
+    "message": "Lida para outra conta deste servidor ($VALUE$). Só é enviada para essa conta: conecte de novo com ela ou apague a reunião.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "track_deleting_other": {
+    "message": "Será apagada de $VALUE$ quando você conectar de novo com a mesma conta.",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "forget": {
+    "message": "Parar de tentar apagar"
+  },
+  "confirm_forget": {
+    "message": "O servidor fica com a cópia dele. Pressione de novo para confirmar"
+  },
+  "error_nothing_kept": {
+    "message": "Nada desta reunião está mais guardado aqui. Se ela foi enviada, apague no servidor."
   }
 }

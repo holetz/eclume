@@ -43,6 +43,7 @@ describe('texts', () => {
     const names = (type: string) => [...(new RegExp(`type ${type} =([^\\n]*(?:\\n  \\|[^\\n]*)*)`).exec(source)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]?.replaceAll('-', '_'))
     expect(names('ConnectError').length).toBeGreaterThan(10)
     for (const name of names('ConnectError')) expect(catalog, name).toHaveProperty(`error_${name}`)
+    for (const name of names('UiError')) expect(catalog, name).toHaveProperty(`error_${name}`)
     for (const name of names('Problem')) expect(catalog, name).toHaveProperty(`problem_${name}`)
     for (const name of ['sent', 'sent_without_captions', 'nothing_read']) expect(catalog).toHaveProperty(`outcome_${name}`)
   })
@@ -75,10 +76,31 @@ describe('what a person sees', () => {
     expect(section?.textContent).not.toContain(t('retry'))
   })
 
+  test('a call of another account at the same server says so, and not to connect to the server it is connected to', () => {
+    const here = state().connection?.origin ?? ''
+    const text = trackSection(state({ tracks: [track({ other: here })] }), async () => undefined, () => undefined)?.textContent
+    expect(text).toContain(t('track_other_account', here))
+    expect(text).not.toContain(t('track_other', here))
+  })
+
+  test.each([{ other: 'https://old.example.com' }, { problem: 'busy' as const }, { problem: 'network' as const }])('a deletion that waits on the server can be given up: %j', (over) => {
+    const send = vi.fn(async () => undefined)
+    const draw = () => trackSection(state({ tracks: [track({ deleting: true, ...over })] }), send, () => undefined)
+    if (over.other) expect(draw()?.textContent).toContain(t('track_deleting_other', over.other))
+    press(draw(), t('forget'))
+    expect(send).not.toHaveBeenCalled()
+    press(draw(), t('confirm_forget'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'ui/track', track: 't', action: 'forget' })
+  })
+
+  test('a deletion on its way has nothing to press', () => {
+    expect(trackSection(state({ tracks: [track({ deleting: true })] }), async () => undefined, () => undefined)?.querySelectorAll('button')).toHaveLength(0)
+  })
+
   test('a title is text, never markup', () => {
     const title = '<img src=x onerror=alert(1)>'
     const call = { id: 'c', site: 'teams', title, turns: 1, capturing: true, off: false, reading: 'reading' as const }
-    const full = state({ call, tracks: [track({ title })], outcomes: [{ id: 'o', uuid: null, key: '', title, endedAt: 0, result: 'sent' }] })
+    const full = state({ call, tracks: [track({ title })], outcomes: [{ id: 'o', call: 'c', uuid: null, key: '', platform: 'teams', title, endedAt: 0, result: 'sent' }] })
     const nodes = [callSection(full, async () => undefined, () => undefined), trackSection(full, async () => undefined, () => undefined), outcomeSection(full)]
     for (const node of nodes) {
       expect(node?.querySelector('img')).toBeNull()
