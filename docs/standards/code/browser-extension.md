@@ -31,7 +31,13 @@ else. It records no audio. How to install and use it is in
 
 The page script decides nothing. Each message to the worker is answered with what is wanted now (on, off,
 turn captions on), so a choice made anywhere takes effect at the next message, and the worker asks for one
-at once.
+at once. A choice made on the page while a message is on its way goes as soon as that one is answered. A call
+left while its start was never answered is reported as left (`call/left`), which ends what the worker has for
+the page and never makes a call.
+
+Every text goes through `t()` of `src/ui/text.ts`. The browser can answer every text with an empty string right
+after the install, for as long as the page lives, so `t()` then reads the catalogs of `_locales/` built into the
+file. A new language goes into its `CATALOGS` too.
 
 ## A person's choice wins
 
@@ -50,6 +56,10 @@ page of every site: the first in the project `all`, each other one in a project 
   a tab keeps it, and discarding a tab ends its page. So `chrome.tabs.onReplaced` is not listened to.
 - A choice ends with its call. The page script tells one call from the next by the moment it saw it begin, and an
   adapter that sees the join screen (`outside`) ends the call at once.
+- A call joined within 5 s of one that was turned off, with no screen between them, **stays off**: the two look like
+  one call whose controls were drawn again. The title could tell them apart, but it is not looked at while a call is
+  off, and a call renamed in that moment would be read against the person's choice. The sign says off and one press
+  turns it on.
 - A choice made on the page that could not be stored is sent again before anything else, and nothing is read
   meanwhile. While the worker has no call yet, or lost it, the choice goes **inside** the message that starts the
   call, so there is no moment at which the call is on. The page script keeps it through every failed try and every
@@ -61,7 +71,10 @@ page of every site: the first in the project `all`, each other one in a project 
   off ends at the press and not at the moment the worker learned about it.
 - The interface shows what is stored. A choice for a site that was not saved is said beside it, with a button to try
   again (`chooseSite` in `src/ui/view.ts`). Any other press that was not saved has an error line until the next one,
-  and so does an interface that cannot read what is stored.
+  and so does an interface that cannot read what is stored. A deletion that was written is never said to have failed
+  because what follows it did; a connection made takes away the error of an earlier disconnect.
+- A caption with words and no name keeps the sign on "names cannot be read" for 10 s after it leaves the page: its
+  words are not kept, however fast it went.
 - Captions are turned on only if the person allowed it for the site, at most once per call, and never after
   they were seen on. The person who turned them off is not contradicted.
 - A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
@@ -187,7 +200,8 @@ Text alone does not always tell what the page did. The limits:
 
 **No host is granted on install.** The settings page asks for one exact set of origins at a person's click: the
 server on connecting, the site on turning it on. The permission of a server no longer used is given back, and so is
-the one of an attempt to connect that failed, on saving too, unless that address was already in use.
+the one of an attempt to connect that failed, on saving too, unless that address was already in use. An address
+that was saved, or that may be the one in use because the store cannot be read, keeps its permission.
 There is no `storage` permission, because `chrome.storage` is open to page scripts of the extension by default and
 IndexedDB is not reachable by them. `extension/test/package.test.ts` compares the manifest with this list: a new permission
 goes in with its reason here.
