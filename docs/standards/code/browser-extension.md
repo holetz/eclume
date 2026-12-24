@@ -133,8 +133,8 @@ The limits of this promise:
 `extension/test/sites/sites.test.ts` then runs the behaviour suite (`extension/test/sites/behaviour.ts`) over the site, with
 the real page script, worker and sender, and `playwright.config.ts` runs the whole browser suite once per site: growing and corrected captions, people alternating, a list drawn again,
 a title that changes, two calls without a reload, captions or names absent. What only that page has goes in a
-test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state (the one exception is under [Google Meet](#google-meet)) and returns
-`null` for a title it is not sure of. Real meeting content never enters the repository, not even as a fixture.
+test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no state and returns `null` for a title it is not
+sure of. Real meeting content never enters the repository, not even as a fixture.
 
 The markers of Teams came from public projects that read the same page, not from a recorded call.
 
@@ -158,9 +158,23 @@ A meeting with no title shows its code where the title goes, so the code is its 
 name of `[data-self-name]` there; without it the name is empty, so the words are not kept and the sign says names
 cannot be read. "You" is never sent as a name.
 
-**The one state an adapter keeps.** Meet has one block per speaker and empties it when it grows long, and the core
-would read the short new text as a correction of the long one. The adapter remembers in memory, per block element,
-what left it, and hands the core the whole text.
+**A block that rolls.** Meet has one block per speaker, drops its oldest words and empties it when it grows long.
+The adapter marks its captions `rolls`, and the core (`src/core/turns.ts`) then keeps in the turn what the page no
+longer shows: it finds where the new text goes on from in the turn, and where it cannot, a text 100 characters shorter
+follows the turn and any other replaces what was last shown. The turn is what the worker stores, so this holds for a
+new page script, which gets the stored turn back.
+
+Text alone does not always tell what the page did. The limits:
+
+- A block that starts over less than 100 characters shorter, with most of the same words, is read as a correction and
+  replaces what was there. Meet empties a block when it is long, so this needs a short one.
+- A block that starts over with words the turn had just ended with is read as that block going on: they appear once,
+  and up to 24 characters that followed them are replaced.
+- A block that drops its first words while words near the new start, or more than 24 characters at its end, are
+  recognized anew cannot be placed: the dropped words are lost if fewer than 100 characters went, and repeated if more.
+- After a new page script, a text that cannot be placed follows the stored turn, so words can appear twice.
+- After a call is turned off and on again, or what was read is deleted, the block then on the screen stays out until
+  Meet starts another: what the same person goes on saying in it is not read.
 
 ## Permissions
 

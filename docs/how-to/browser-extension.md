@@ -104,11 +104,13 @@ In a meeting of your own, with someone who knows about the test:
 
 1. Record with eclume as usual and join from the browser at `https://meet.google.com`. The join screen shows no sign.
 2. In the call the sign appears and the icon says **ON**. The popup shows the meeting's title, or its code.
-3. Turn captions on. Speak, and have the other person speak for more than two minutes without a pause. The popup's
-   count goes up. **Your own words must appear under your name, not "You"**: if the sign says names cannot be read
-   when only you speak, note it.
+3. Turn captions on. Speak, and have the other person speak for more than two minutes without a pause. The popup
+   counts captions, and a long talk by one person is one caption, so the number may not move while they speak.
+   **Your own words must appear under your name, not "You"**: if the sign says names cannot be read when only you
+   speak, note it.
 4. Press **Turn off for this call**, say something, and turn it on again. What was said meanwhile must not count.
-   What the same person goes on saying may stay out until Meet starts a new caption for someone.
+   What the same person goes on saying stays out until Meet starts a new caption for someone. The same happens after
+   **Delete what was read**: the caption on the screen at that moment is not read further.
 5. Leave the call. Within a minute the popup lists it under **Last calls** as **Sent**.
 6. In eclume, open the recording after it is transcribed: the title and the names are right, and nothing that was
    said once is missing or repeated.

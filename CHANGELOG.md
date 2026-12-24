@@ -23,7 +23,7 @@ v1) has its own line and each entry cites it.
   for permission for your server and for each site, shows on the page and on the icon when it is reading, and
   can be turned off per site and per call (spec 806).
 - The browser extension also reads Google Meet calls: the title or meeting code, the limits and who speaks, turned
-  on by itself in the settings. Not yet proven on a live call (spec 807).
+  on separately in the settings, as Teams is. Not yet proven on a live call (spec 807).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.
