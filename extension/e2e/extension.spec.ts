@@ -13,7 +13,8 @@ test('a call is read, kept until it ends and sent whole', async ({ extension, se
   await call.join('Project weekly')
   await expect(call.badge).toBeVisible()
   await call.say('Alex Example', 'Let us')
-  await call.page.waitForTimeout(1_000)
+  // A turn starts as long before it appears as its words take to say: the next one must appear later than that.
+  await call.page.waitForTimeout(2_000)
   await call.grow('Let us start with the schedule.')
   await call.say('Sam Sample', 'The first item is done.')
   await expect.poll(() => extension.icon(call)).toBe('ON')
