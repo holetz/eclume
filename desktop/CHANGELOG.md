@@ -10,6 +10,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Added
 
+- Settings has an Integrations tab, also in the help menu: the browser extension, OpenCode dictation and the
+  GNOME Shell extension, each with its real state and next step, to turn on or off. What you turn off stays off
+  after an update (spec 819).
 - "Check for updates" in the help menu and in Settings, General: eclume says what it found (up to
   date, a new version with its notes, downloading, waiting for a recording to end, or why it
   failed) and installs at a click (spec 817).

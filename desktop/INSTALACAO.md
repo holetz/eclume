@@ -92,6 +92,10 @@ No GNOME 46 ou mais novo em Wayland, o sistema não avisa o app quando você sol
 
 O Wayland só carrega uma extensão nova depois de **sair da sessão e entrar de novo** (uma vez, após instalar, e de novo após uma atualização que mude a extensão: até lá continua rodando a versão anterior). O app tenta ativá-la sozinho; se não ficar ativa, rode `gnome-extensions enable dictation@eclume.holetz.github.io`. As combinações mudam em Configurações · Ditado e a extensão acompanha sem nova sessão. Sem a extensão, o mesmo atalho liga e desliga a gravação e o texto fica na área de transferência.
 
+## Integrações
+
+Em Configurações · Integrações (ou pelo menu de ajuda) o eclume mostra o que instalou em outros programas: a extensão do navegador, o ditado no OpenCode e, no GNOME em Wayland, a extensão do GNOME Shell. Cada linha diz o estado e o próximo passo, e o botão liga ou desliga. O que você desliga continua desligado depois de uma atualização. Desligar a extensão do navegador apaga, na próxima vez que o navegador abrir, as chamadas que ela ainda não enviou: o eclume pergunta antes.
+
 ## Atualizações
 
 O app confere a cada 6 horas (e 30 segundos depois de abrir) se há versão nova no servidor
