@@ -559,7 +559,7 @@ def speaker_json(row: Row) -> dict[str, Any]:
         "auto_score": None if person is None or row.get("auto_score") is None else round(float(row["auto_score"]), 4),
         "from_meeting": person is not None
         and row.get("auto_score") is not None
-        and row.get("name_source") == "meeting",
+        and row.get("meeting_name") is not None,
         "talk_ms": row["talk_ms"],
     }
 

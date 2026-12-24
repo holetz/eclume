@@ -257,8 +257,8 @@ speakers = Table(
     _uuid("person_id"),
     Column("talk_ms", BigInteger),
     Column("auto_score", Float),
-    # 049_meeting_names: the person or label came from a meeting track.
-    Column("name_source", Text),
+    # 049_meeting_names: the caption name the person or label came from.
+    Column("meeting_name", Text),
 )
 
 segments = Table(

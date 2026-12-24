@@ -116,8 +116,9 @@ async def accept_name(  # noqa: PLR0913, PLR0917
     suggested = opened.names.get((speaker_id, name_key(name)))
     if suggested is None:
         speaker = opened.speakers.get(speaker_id)
-        ours = speaker is not None and speaker["name_source"] == "meeting" and speaker["person_id"] == person_id
-        if ours and (person_id is not None or name_key(speaker["label"]) == name_key(name)):
+        ours = speaker is not None and speaker["meeting_name"] is not None and speaker["person_id"] == person_id
+        same = ours and name_key(speaker["meeting_name"]) == name_key(name)
+        if same and (person_id is not None or name_key(speaker["label"]) == name_key(name)):
             return None
         raise _gone()
     people = {person["id"]: person["name"] for person in await people_named(conn, owner_id, suggested)}
@@ -133,7 +134,7 @@ async def accept_name(  # noqa: PLR0913, PLR0917
     await conn.execute(
         update(t.speakers)
         .where(sp.transcript_id == opened.transcript_id, sp.speaker_id == speaker_id)
-        .values(person_id=person_id, label=label, auto_score=None, name_source="meeting")
+        .values(person_id=person_id, label=label, auto_score=None, meeting_name=suggested)
     )
     return Accepted(opened.transcript_id, person_id)
 

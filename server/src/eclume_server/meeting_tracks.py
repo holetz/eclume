@@ -490,7 +490,7 @@ async def _apply_names(conn: AsyncConnection, recording: Row, track: Row, transc
             await conn.execute(
                 update(t.speakers)
                 .where(sp.transcript_id == transcript_id, sp.speaker_id == row["speaker_id"])
-                .values(person_id=person["id"], label=person["name"], auto_score=winner.share, name_source="meeting")
+                .values(person_id=person["id"], label=person["name"], auto_score=winner.share, meeting_name=winner.name)
             )
             changed = True
         report.append(

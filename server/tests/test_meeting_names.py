@@ -164,19 +164,21 @@ def test_accept_is_gone_once_the_person_named_the_speaker(
     assert _speakers(api, recording) == before
 
 
-@pytest.mark.parametrize("how", ["linked", "accepted"])
+@pytest.mark.parametrize("how", ["linked", "accepted", "person renamed"])
 def test_unlinking_a_meeting_name_keeps_it_out(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, how: str
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    person = _person(api, "Alex Example") if how == "linked" else None
+    person = None if how == "accepted" else _person(api, "Alex Example")
     _send(api, turns)
     if how == "accepted":
         person = _person(api, "Alex Example")
         assert _decide(api, recording, "accept", "S1", "Alex Example", person_id=person).status_code == 200
     speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
-    assert _speakers(api, recording)[0]["from_meeting"] is (how == "linked")
+    assert _speakers(api, recording)[0]["from_meeting"] is (how != "accepted")
+    if how == "person renamed":  # the name refused is the meeting's, not the one the person has now
+        assert api.patch(f"/api/v1/people/{person}", json={"name": "Alexandra Other"}).status_code == 200
     if how == "linked":  # confirming it first changes nothing about where it came from
         assert api.patch(speaker, json={"person_id": person}).json()["from_meeting"] is False
     assert api.patch(speaker, json={"person_id": None}).status_code == 200
