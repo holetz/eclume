@@ -677,6 +677,10 @@ ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --apply 2026-09-25 -
   `roles.sql`, so the role passwords become the snapshot's.
   This mirror and `--test`'s copy 2 objects at a time (`mc mirror --max-workers 2`): with `mc`'s own
   number of workers the production MinIO ran out of its memory limit and was killed (spec 799).
+  The script with this limit has not been run against a real storage. The evidence is an earlier
+  reproduction with `mc mirror` on a throwaway MinIO of the production image and limits (the default was
+  killed, 2 workers passed twice, 601 files identical by sha256) and tests with a fake `docker`;
+  `--apply` onto a bucket that already holds objects was in neither.
 - **`--database <dump> --confirm`** returns only the database to a `pre-deploy/` dump (holetz/eclume#92).
 - **Prior validation (`--database` and `--apply`).** The script runs `pg_restore --list` and restores the
   dump into a temporary database with the services still up. A truncated or corrupt dump refuses the
