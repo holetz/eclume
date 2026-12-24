@@ -5,15 +5,19 @@ Contract in docs/standards/api/jobs-transcricao.md.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import TYPE_CHECKING, Any
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from arq.constants import in_progress_key_prefix
+from redis.exceptions import RedisError
 
 from eclume_engines.fila import desserializar
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
     from uuid import UUID
 
 GPU_QUEUE = "eclume:gpu"
@@ -192,6 +196,29 @@ def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:
     except ValueError:
         pct = 0.0
     return _STAGES.get(raw.get("stage", "")), max(0.0, min(pct, 100.0)) / 100
+
+
+class LiveDataUnavailable(Exception):  # noqa: N818 — a signal: the answer goes on without the live data
+    """Redis did not answer a read that only adds live data (progress, queue wait) to what the database has."""
+
+
+class RedisBudget:
+    """One time limit shared by the Redis waits of a response; the database time between them does not count."""
+
+    def __init__(self, limit_s: float) -> None:
+        """Start with the whole limit."""
+        self._left = limit_s
+
+    async def wait[T](self, reply: Awaitable[T]) -> T:
+        """Await a Redis reply within what is left of the limit; `LiveDataUnavailable` if it fails or does not come."""
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(self._left):
+                return await reply
+        except (RedisError, OSError, TimeoutError) as exc:
+            raise LiveDataUnavailable from exc
+        finally:
+            self._left = max(0.0, self._left - (time.monotonic() - started))
 
 
 class Queue:
