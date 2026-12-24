@@ -26,7 +26,9 @@ v1) has its own line and each entry cites it.
 - Browser extension for Chrome and Edge, loaded by hand: on Teams web calls it reads the title, the limits and
   who speaks from the captions, and sends them to your server as a meeting track when the call ends. It asks
   for permission for your server and for each site, shows on the page and on the icon when it is reading, and
-  can be turned off per site and per call. Google Meet is not read yet (spec 806).
+  can be turned off per site and per call (spec 806).
+- The browser extension also reads Google Meet calls: the title or meeting code, the limits and who speaks, turned
+  on separately in the settings, as Teams is. Not yet proven on a live call (spec 807).
 - **Migration** `048_meeting_tracks`, not destructive: adds the tables `meeting_tracks` and
   `meeting_track_parts`, with row-level security, and the column `recordings.speakers_edited`. No
   variable.

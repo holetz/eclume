@@ -53,7 +53,7 @@ const connect: Catalog<typeof en> = {
   },
   extension: {
     title: 'Extensão do navegador',
-    lead: 'Numa chamada na web, a extensão lê o título e quem diz o quê nas legendas e envia a este servidor depois da chamada. Isso dá nomes à gravação do mesmo período. Ela não grava áudio.',
+    lead: 'Numa chamada do Microsoft Teams ou do Google Meet no navegador, a extensão lê o título e quem diz o quê nas legendas e envia a este servidor depois da chamada. Isso dá nomes à gravação do mesmo período. Ela não grava áudio.',
     install: 'Instale no Chrome ou no Edge',
     download: 'Baixar a extensão',
     unzip: 'Descompacte o arquivo numa pasta que você vai manter',
@@ -65,7 +65,7 @@ const connect: Catalog<typeof en> = {
     connect: 'Ligue à sua conta',
     connectText: 'Na configuração da extensão, escreva este endereço do servidor e um código de vínculo e aperte Conectar.',
     generate: 'Gerar código de vínculo',
-    after: 'Depois ligue, na mesma configuração, o site de chamadas que você usa. O navegador pergunta antes de a extensão poder lê-lo.',
+    after: 'Depois ligue, na mesma configuração, o Microsoft Teams ou o Google Meet. O navegador pergunta antes de a extensão poder ler cada um.',
     help: 'O que ela lê, o que envia e como parar',
     devices: 'Computadores e navegadores vinculados',
     empty: 'Nenhum computador ou navegador vinculado.',

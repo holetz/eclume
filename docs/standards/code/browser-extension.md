@@ -3,8 +3,8 @@ type: standard
 title: The browser extension that reads meeting pages
 description: How the Chrome and Edge extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, and the package at a stable path.
 resource: extension/src/**, extension/test/**, extension/e2e/**, extension/scripts/build.ts, extension/_locales/**, extension/package.json
-tags: [code, extension, chrome, edge, teams, meeting-track, security]
-timestamp: 2026-12-23
+tags: [code, extension, chrome, edge, teams, meet, meeting-track, security]
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: quenching:specs/806.md
@@ -37,7 +37,8 @@ at once.
 
 `src/core/calls.ts` holds the rules. The suites `person.test.ts`, `matrix.test.ts`, `crossing.test.ts` and `choice.test.ts` of
 `extension/test/background/` have a test for each choice before a call, in it, with the tab closed, with the worker
-restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call.
+restarted, while sending, and crossed with a sleep, an answer on its way or the end of the call. They run over the
+page of every site: the first in the project `all`, each other one in a project of its own (`vitest.config.ts`).
 
 - Site off, call off, permission withdrawn or disconnected: reading stops at once. What was read before stays
   and is sent when the call ends, unless the person deletes it. A track ends at the moment it was turned off.
@@ -136,6 +137,44 @@ test of its own, like `extension/test/sites/teams.test.ts`. An adapter keeps no 
 sure of. Real meeting content never enters the repository, not even as a fixture.
 
 The markers of Teams came from public projects that read the same page, not from a recorded call.
+
+## Google Meet
+
+`src/sites/meet.ts`. **No marker was proven on a call of ours**: they come from public projects that read the same
+page, and the live call of the how-to is what proves them.
+
+| What | Markers, most trusted first | Where from |
+|---|---|---|
+| in the call | a button with the icon ligature `call_end` (any language); `jsname="CQylAd"`; the label "Leave call" or "Sair da chamada" | vivek-nexus/transcriptonic, abdielotzoy/escriba, a public Meet user script |
+| outside for certain | no leave button, and `jsname="Qx7uuf"` or a button "Join now", "Ask to join", "Rejoin", "Return to home screen" or the Portuguese ones | public meeting-bot projects |
+| title | `[data-meeting-title]`, `.u6vdEc`, the tab name `Meet - <title or code>` | transcriptonic, meeting bots |
+| captions box | the region labelled "Captions" or "Legendas"; a focusable region that holds a caption name; or the captions button pressed | transcriptonic and several caption scrapers |
+| name and text | `.NWpY1d` and `.ygicle`; without them, a block with a picture, its first span and its last text block | several caption scrapers |
+| turning captions on | the button with the `closed_caption_off` icon or its label, behind the `translate_cc` menu if needed; never one that is pressed or says turn off | escriba, transcriptonic |
+
+A meeting with no title shows its code where the title goes, so the code is its title.
+
+**The person's own captions** carry "You" in Meet's language (en, pt-BR, es and fr are known). The adapter puts the
+name of `[data-self-name]` there; without it the name is empty, so the words are not kept and the sign says names
+cannot be read. "You" is never sent as a name.
+
+**A block that rolls.** Meet has one block per speaker, drops its oldest words and empties it when it grows long.
+The adapter marks its captions `rolls`, and the core (`src/core/turns.ts`) then keeps in the turn what the page no
+longer shows: it finds where the new text goes on from in the turn, and where it cannot, a text 100 characters shorter
+follows the turn and any other replaces what was last shown. The turn is what the worker stores, so this holds for a
+new page script, which gets the stored turn back.
+
+Text alone does not always tell what the page did. The limits:
+
+- A block that starts over less than 100 characters shorter, with most of the same words, is read as a correction and
+  replaces what was there. Meet empties a block when it is long, so this needs a short one.
+- A block that starts over with words the turn had just ended with is read as that block going on: they appear once,
+  and up to 24 characters that followed them are replaced.
+- A block that drops its first words while words near the new start, or more than 24 characters at its end, are
+  recognized anew cannot be placed: the dropped words are lost if fewer than 100 characters went, and repeated if more.
+- After a new page script, a text that cannot be placed follows the stored turn, so words can appear twice.
+- After a call is turned off and on again, or what was read is deleted, the block then on the screen stays out until
+  Meet starts another: what the same person goes on saying in it is not read.
 
 ## Permissions
 

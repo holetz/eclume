@@ -6,5 +6,5 @@ this production, which has its own runbook in [project/](../project/index.md). E
 
 * [auto-hospedar.md](auto-hospedar.md) — bring up eclume on your own server, with or without a GPU: requirements, `.env.prod`, deploy through a Docker context, first admin, summary provider, local network, internet and signup
 * [integrar-com-a-api.md](integrar-com-a-api.md) — a program using the v1 API on behalf of an account: the server's CA, token and scopes, Bearer, cursor, synchronization by `since` with `id` + `revision`, `problem+json` errors, retry limit and MCP
-* [browser-extension.md](browser-extension.md) — build the browser extension, load it in Chrome and Edge, connect it to your server and prove it in a real Teams call
+* [browser-extension.md](browser-extension.md) — build the browser extension, load it in Chrome and Edge, connect it to your server and prove it in a real Teams or Google Meet call
 * [desenvolver-sem-gpu.md](desenvolver-sem-gpu.md) — from clone to a transcribed and summarized recording on a Linux or Windows machine with no GPU and no build host

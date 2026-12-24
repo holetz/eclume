@@ -6,6 +6,8 @@ export interface CaptionEntry {
   node: object
   name: string
   text: string
+  /** The page may drop the oldest words of a caption it goes on growing, or empty it and go on. */
+  rolls?: boolean
 }
 
 /** Who said what, in epoch milliseconds. `seq` is chosen by the page script and never reused in a call. */
