@@ -8,8 +8,8 @@
 //!
 //! A keyring that cannot be read is an error ([`KeyringError`]), never "no credential", unless
 //! nothing says there is one. What the app knows about its entry there ([`Entry`]) is in the
-//! `pat-keyring` file, with no secret in it: a credential the keyring did not delete is not used
-//! again, and leaves when the keyring answers.
+//! `pat-keyring` file, with no secret in it: after a sign-out, what is in the keyring is not used
+//! again, and leaves when the keyring lets it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -101,6 +101,10 @@ pub trait SecretBackend: Send + Sync {
     fn get(&self, unlock: Unlock) -> KeyringResult<Option<String>>;
     fn set(&self, secret: &str) -> KeyringResult<()>;
     fn delete(&self, unlock: Unlock) -> KeyringResult<()>;
+    /// Whether it may ever hold a secret.
+    fn stores(&self) -> bool {
+        true
+    }
 }
 
 /// The OS keyring.
@@ -191,28 +195,28 @@ impl SecretBackend for NoKeyring {
     fn delete(&self, _unlock: Unlock) -> KeyringResult<()> {
         Ok(())
     }
+
+    fn stores(&self) -> bool {
+        false
+    }
 }
 
 /// What the app knows about its entry in the keyring, for when the keyring cannot be asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
-    /// Nothing noted, as after an update from a version that kept no note.
+    /// No note, as after an update from a version that kept none: what is there is used.
     Unknown,
     /// The credential in use was there.
     Stored,
-    /// What is there was replaced or signed out while the keyring refused to delete it: never
-    /// used, and deleted when the keyring answers.
+    /// What is there was replaced or signed out: never used, and deleted when the keyring lets it.
+    /// Lasts until the next credential stored there, because a keyring may say it has nothing to
+    /// delete and list the entry later.
     LeftOver,
-    /// There was none.
-    Empty,
 }
 
 impl Entry {
-    const NOTED: [(Self, &'static str); 3] = [
-        (Self::Stored, "stored"),
-        (Self::LeftOver, "left-over"),
-        (Self::Empty, "empty"),
-    ];
+    const NOTED: [(Self, &'static str); 2] =
+        [(Self::Stored, "stored"), (Self::LeftOver, "left-over")];
 }
 
 /// Reads, writes and deletes the PAT.
@@ -280,7 +284,7 @@ impl PatStore {
     }
 
     /// [`Self::load_for`] for the running app, the one process that keeps the note about the
-    /// keyring entry: first deletes a left-over one, if the keyring answers without a prompt.
+    /// keyring entry: first deletes a left-over one, if the keyring lets it without a prompt.
     pub fn refresh(&self, unlock: Unlock, signed_in: bool) -> Result<Option<(String, PatSource)>> {
         if let Err(err) = self.delete_left_over() {
             log::warn!("{err:#}");
@@ -333,9 +337,10 @@ impl PatStore {
         let Some(_change) = self.change_now() else {
             return Ok(());
         };
-        if self.entry()? == Entry::LeftOver && self.keyring.delete(Unlock::Never).is_ok() {
-            self.note(Entry::Empty)?;
-            log::info!("the credential left over in the OS keyring was deleted");
+        if self.entry()? == Entry::LeftOver {
+            if let Err(err) = self.keyring.delete(Unlock::Never) {
+                log::debug!("{err}; the entry is still left over");
+            }
         }
         Ok(())
     }
@@ -343,10 +348,10 @@ impl PatStore {
     /// Notes what a read said, never over a left-over entry.
     fn note_read(&self, source: Option<PatSource>) -> Result<()> {
         let next = |entry| match (source, entry) {
-            (Some(PatSource::Keyring), Entry::Unknown | Entry::Empty) => Some(Entry::Stored),
+            (Some(PatSource::Keyring), Entry::Unknown) => Some(Entry::Stored),
             // An earlier version kept no note of what it left in the keyring.
             (Some(PatSource::File), Entry::Unknown) => Some(Entry::LeftOver),
-            (None, Entry::Stored) => Some(Entry::Empty),
+            (None, Entry::Stored) => Some(Entry::Unknown),
             _ => None,
         };
         if next(self.entry()?).is_none() {
@@ -376,24 +381,16 @@ impl PatStore {
 
     /// Writes the note whole or not at all.
     fn note(&self, entry: Entry) -> Result<()> {
-        let Some((_, name)) = Entry::NOTED.iter().find(|(noted, _)| *noted == entry) else {
-            return Ok(());
-        };
-        if self.entry()? == entry {
+        if !self.keyring.stores() || self.entry()? == entry {
             return Ok(());
         }
         let file = self.entry_file();
+        let Some((_, name)) = Entry::NOTED.iter().find(|(noted, _)| *noted == entry) else {
+            return remove(&file);
+        };
         let new = file.with_extension("new");
         write_private(&new, name)?;
         std::fs::rename(&new, &file).with_context(|| format!("falha ao gravar {}", file.display()))
-    }
-
-    /// The entry was deleted, or was not there. Without a note there is nothing to correct.
-    fn note_empty(&self) -> Result<()> {
-        match self.entry()? {
-            Entry::Unknown => Ok(()),
-            _ => self.note(Entry::Empty),
-        }
     }
 
     fn read_file(&self) -> Result<Option<String>> {
@@ -415,7 +412,7 @@ impl PatStore {
         match self.keyring.set(pat) {
             Ok(()) => {
                 self.note(Entry::Stored)?;
-                self.remove_file()?;
+                remove(&self.file)?;
                 Ok(PatSource::Keyring)
             }
             Err(err) => {
@@ -430,33 +427,54 @@ impl PatStore {
         }
     }
 
-    /// Forgets the stored PAT (keyring and file). What the keyring refuses to delete is left over:
-    /// it is not used again, and [`Self::refresh`] deletes it when the keyring answers.
+    /// Forgets the stored PAT (keyring and file), for a person who is waiting.
     pub fn clear(&self) -> Result<()> {
-        let _change = self.change();
-        self.leave(Unlock::Ask)?;
-        self.remove_file()
+        self.clear_for(Unlock::Ask)
     }
 
-    /// Deletes the entry of the keyring, or notes that it is left over.
+    /// Forgets the stored PAT. What the keyring does not delete is left over: it is not used
+    /// again, and [`Self::refresh`] deletes it when the keyring lets it.
+    pub fn clear_for(&self, unlock: Unlock) -> Result<()> {
+        let _change = self.change();
+        self.leave(unlock)?;
+        remove(&self.file)
+    }
+
+    /// Nobody is signed in, by a sign-out: an entry an earlier version kept no note of is left
+    /// over.
+    pub fn signed_out_before(&self) -> Result<()> {
+        let _change = self.change();
+        match self.entry()? {
+            Entry::Unknown => self.note(Entry::LeftOver),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stops using the entry of the keyring, and deletes it if the keyring lets it. The note comes
+    /// first, so the app closing in between brings nothing back; without it, only the deletion is
+    /// left to trust.
     fn leave(&self, unlock: Unlock) -> Result<()> {
+        let noted = self.note(Entry::LeftOver);
         match self.keyring.delete(unlock) {
-            Ok(()) => self.note_empty(),
+            Ok(()) => {
+                if let Err(err) = noted {
+                    log::warn!("{err:#}");
+                }
+                Ok(())
+            }
             Err(err) => {
                 log::warn!("{err}; the entry will be deleted when the keyring answers");
-                self.note(Entry::LeftOver)
+                noted
             }
         }
     }
+}
 
-    fn remove_file(&self) -> Result<()> {
-        match std::fs::remove_file(&self.file) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => {
-                Err(err).with_context(|| format!("falha ao apagar {}", self.file.display()))
-            }
-        }
+fn remove(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("falha ao apagar {}", file.display())),
     }
 }
 

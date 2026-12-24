@@ -717,12 +717,18 @@ impl AppState {
         });
         if ca_trimmed {
             log::warn!("{}", eclume_sync::pin::CA_TRIMMED);
-            if let Err(err) = pat.clear() {
+            if let Err(err) = pat.clear_for(Unlock::Never) {
                 log::warn!("failed to delete credential: {err:#}");
             }
             config.account = None;
             if let Err(err) = config.save(&config_path) {
                 log::warn!("failed to save config without account: {err:#}");
+            }
+        }
+        // A sign-in pins the CA and a sign-out keeps it: without an account, the person signed out.
+        if config.account.is_none() && account::is_pinned(config_dir, config.ca_path.as_deref()) {
+            if let Err(err) = pat.signed_out_before() {
+                log::warn!("failed to note the sign-out: {err:#}");
             }
         }
         let state = Self::new(
@@ -2072,7 +2078,7 @@ impl AppState {
     fn forget_credential(&self) -> Result<()> {
         self.pat
             .clear()
-            .map_err(|err| err.context(Msg::new(|t| t.err_sign_out)))
+            .map_err(|err| anyhow::Error::new(Msg::new(|t| t.err_sign_out).cause("cause", err)))
     }
 
     /// Pins the selected server CA and stores it for the person to sign in.
