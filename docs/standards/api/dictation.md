@@ -21,7 +21,7 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 
 - Neither the audio nor the text, raw or rewritten, is stored or logged. Only the templates are.
 - A client may keep its own undelivered clip **in memory only** so the person can retry without
-  speaking again (the desktop app: 10 minutes, never on disk). A retry is a new request; the server
+  speaking again (the desktop app and the OpenCode plugin: 10 minutes, never on disk). A retry is a new request; the server
   keeps nothing of the first one and cannot tell it from any other.
 - Transport is request/reply over **Redis pub/sub** (`eclume_engines/rpc.py`): a published message
   lives only in memory. A key, a list or an arq job is forbidden for audio or text, because the
