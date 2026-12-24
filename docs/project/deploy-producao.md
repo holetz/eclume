@@ -667,11 +667,16 @@ ssh holetz@192.168.15.199 /srv/eclume/bin/restore-backup.sh --apply 2026-09-25 -
 - **`[--repository local|offsite] --test [<snap>]`** restores the snapshot (default `latest`; also the
   restic id or the date YYYY-MM-DD) into a temporary folder, the dump into a database `eclume_restore_test` and the
   bucket into an `eclume-restore-test`. Then it compares the counts (users, recordings,
-  transcriptions, summaries and objects) with production and deletes everything.
+  transcriptions, summaries and objects) with production and deletes everything. A database or bucket it
+  cannot delete is named in an `ALERT` line and the run fails: remove it by hand. It does not replay
+  `roles.sql`, which would set the passwords of the snapshot on the production cluster.
 - **`[--repository local|offsite] --apply <snap> --confirm`** validates the dump and restores it into a temporary
   database (`eclume_restore_novo`) before stopping anything; only then does it stop server and workers
   and swap the `eclume` database for the temporary one. Then it mirrors the snapshot's bucket back, without deleting objects
-  that are not in the backup, and brings the services up.
+  that are not in the backup, and brings the services up. Before the dump is validated it replays
+  `roles.sql`, so the role passwords become the snapshot's.
+  This mirror and `--test`'s copy 2 objects at a time (`mc mirror --max-workers 2`): with `mc`'s own
+  number of workers the production MinIO ran out of its memory limit and was killed (spec 799).
 - **`--database <dump> --confirm`** returns only the database to a `pre-deploy/` dump (holetz/eclume#92).
 - **Prior validation (`--database` and `--apply`).** The script runs `pg_restore --list` and restores the
   dump into a temporary database with the services still up. A truncated or corrupt dump refuses the
