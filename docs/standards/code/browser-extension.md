@@ -142,10 +142,10 @@ tab, where the browser says which it is.
 
 ## The package
 
-`npm --prefix extension run build` writes, at paths that do not change:
+`npm --prefix extension run build` writes, inside `extension/` and at paths that do not change:
 
-- `extension/dist/eclume-extension/` — the folder to load by hand;
-- `extension/dist/eclume-extension.zip` — the same files, the same bytes for the same source.
+- `dist/eclume-extension/` — the folder to load by hand;
+- `dist/eclume-extension.zip` — the same files, the same bytes for the same source.
 
 The manifest has a fixed public `key`, so the id is always `heljcedokljpmmcfhjelipidkehldlci` and a newer package
 loaded from another folder keeps the connection and the calls not sent. The version is the one of

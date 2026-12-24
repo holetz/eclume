@@ -26,7 +26,7 @@ npm --prefix extension ci
 npm --prefix extension run build
 ```
 
-It lands in `extension/dist/`: the folder `eclume-extension/`, and `eclume-extension.zip` with the same files, to
+It lands in the `dist/` folder of `extension/`: the folder `eclume-extension/`, and `eclume-extension.zip` with the same files, to
 take to another computer. There, unzip it into a folder you will keep: the browser reads it from there.
 
 ## 2. Load it
