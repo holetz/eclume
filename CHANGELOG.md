@@ -58,6 +58,8 @@ v1) has its own line and each entry cites it.
 
 ### Security
 
+- Vite 8.3.8 in the web build toolchain, past CVE-2026-140097 (a development server exposed to the
+  network could run code on the machine). The served files are not affected (spec 800).
 - pypdf 7.4.2 closes CVE-2026-150312: a small crafted PDF attached to the Agent could take hundreds of
   MB of the server's memory. A PDF that crosses one of pypdf's limits is now refused as unreadable, and
   the text extracted from some PDFs, mostly those made with TeX, has more accurate spacing (spec 783).
