@@ -272,9 +272,11 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   minutes exhausted, with `resumes_at`) — and `processor` (`online`, `offline_since`).
   `estimated_start_at` is a forecast from the real duration of the latest transcriptions, `null`
   with no history or with the processor down, and every client labels it as an estimate. Outside
-  `queued`, `queue` is `null`; it is also `null` in `queued` while the server cannot read the queue (Redis does
-  not answer), and clients then show a plain wait. Only counts and times: nothing of another account. `reason` is an
-  open enum.
+  `queued`, `queue` is `null`. Since 2.42.1 it is also `null` in `queued` while the server cannot read
+  the queue (Redis does not answer): the reason is unknown and the job may already be running, so the
+  web shows a plain wait and the apps no sentence. Patch: only descriptions change in the contract,
+  whose schema already admitted `null`. Only counts and times: nothing of another account. `reason`
+  is an open enum.
 - **Body ceiling** (2.14.0): **413** `payload_too_large` on any operation with a body, with
   `limit` (bytes), refused by `Content-Length` before reading or counted as it arrives when the
   header is missing. Ceilings: 64 KiB on the public credential routes (`/auth/*`, `/admin/auth/*`,

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.0
+  version: 2.42.1
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -31,7 +31,8 @@ info:
       deprecated.
     - **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it waits
       (processor queue, the account's own turn or minutes window), the position, a forecast
-      labelled as an estimate and whether the processor is up.
+      labelled as an estimate and whether the processor is up. Since 2.42.1 it is `null` while the
+      server cannot read its queue.
     - **Dictation** (since 2.32.0): `/dictation/*` turns a short clip into text synchronously and
       rewrites it with the user's templates; nothing becomes a recording and neither the audio nor
       the text is stored. Since 2.40.0, `/dictation/warm-up` loads the model while the person speaks.
@@ -7478,7 +7479,9 @@ components:
           format: date-time
         queue:
           description: |
-            Why the job waits, while `state` is `queued`; `null` in any other state.
+            Why the job waits, while `state` is `queued`; `null` in any other state. Since 2.42.1,
+            also `null` in `queued` while the server cannot read its queue: the reason is then
+            unknown, and the job may already be running.
             Absent on servers older than 2.16.0 (holetz/eclume#117).
           oneOf:
             - $ref: "#/components/schemas/JobQueue"
