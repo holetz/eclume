@@ -44,17 +44,23 @@ restarted, while sending, and crossed with a sleep, an answer on its way or the 
 - What was said while it was off is never read, even if it is still on the page when it is turned on again.
 - Off for a call lasts for that call, through a new worker, a new page script and the site turned off and on.
   A page silent for 5 minutes, as in a sleep, has what was read sent, but its row in `calls` stays, with the
-  choices, until the page leaves the call or the tab closes. **Only the end of a call deletes its row.**
+  choices, until the page leaves the call or the tab closes. **Only the end of a call deletes its row**, and the
+  end is the page leaving it, another page in its tab, or its tab gone. A live page never changes its tab id: moving
+  a tab keeps it, and discarding a tab ends its page. So `chrome.tabs.onReplaced` is not listened to.
 - A choice ends with its call. The page script tells one call from the next by the moment it saw it begin, and an
   adapter that sees the join screen (`outside`) ends the call at once.
 - A choice made on the page that could not be stored is sent again before anything else, and nothing is read
   meanwhile. While the worker has no call yet, or lost it, the choice goes **inside** the message that starts the
   call, so there is no moment at which the call is on. The page script keeps it through every failed try and every
   answer, and only leaving the call drops it. The call before never answers for the next one.
+- When the worker lost the row of a live call, the page starts it again with the last choice known, **"on"
+  included**, whoever made it. If reading was ever interrupted in the call, what is on the page at that moment is
+  left out, because part of it may have been said while it was off, or deleted. What was read and not stored still goes.
 - Each choice carries the moment it was pressed. The last press wins, also when it arrives first, and a track turned
   off ends at the press and not at the moment the worker learned about it.
 - The interface shows what is stored. A choice for a site that was not saved is said beside it, with a button to try
-  again (`chooseSite` in `src/ui/view.ts`).
+  again (`chooseSite` in `src/ui/view.ts`). Any other press that was not saved has an error line until the next one,
+  and so does an interface that cannot read what is stored.
 - Captions are turned on only if the person allowed it for the site, at most once per call, and never after
   they were seen on. The person who turned them off is not contradicted.
 - A track belongs to one server and one account (the origin and the `id` of `GET /me`). It is sent only while
@@ -72,7 +78,8 @@ An answer counts only when it is the API's: a success names the track, and a ref
 access portal or of a proxy is a reason to wait. The one exception is a 413, which a proxy gives for a real limit.
 
 While the worker cannot store what the page reads, the page script keeps it all in memory and says so. The end of a
-call waits the same way, and the next call starts only after it.
+call waits the same way, and the next call starts only after it. This needs the worker to still have the call: see the
+limits below.
 
 Turns are stored as they are read and **sent only after the call ends**: until then a person can delete them
 and nothing has left the browser. Everything is in the extension's IndexedDB, and the worker may be stopped
@@ -103,9 +110,15 @@ A track that is not sent is listed in the popup and in the settings with its rea
 deleted. It is never dropped. A call with a title and no captions is sent with `parts: 0`, and the popup says no
 captions were read; with no title either, nothing is sent and the popup says so.
 
-The limits of this promise: the last caption may be lost when the tab closes a moment after it appears and the
-browser had stopped the worker, and what is only in the memory of the page goes with the tab or with an update of the
-extension.
+The limits of this promise:
+
+- The last caption may be lost when the tab closes a moment after it appears and the browser had stopped the worker.
+- What is only in the memory of the page goes with the tab or with an update of the extension.
+- **When the worker lost the row of a live call, the last words not stored yet can be lost at its end.** An end whose
+  call the worker does not know is dropped and never makes the call again: the same unknown id comes from an end
+  already stored whose answer was lost, and from a call the person deleted, and there it would bring deleted words
+  back. Losing them is the safe side. Nothing in the extension deletes the row of a live call; the browser clearing
+  part of its data does, and it takes what was stored of the call too.
 
 ## A new site
 
@@ -134,7 +147,8 @@ The markers of Teams came from public projects that read the same page, not from
 | `optional_host_permissions` `https://*/*`, `http://localhost/*`, `http://127.0.0.1/*` | the ceiling of what may be asked: the address of a self-hosted server is unknown to the package |
 
 **No host is granted on install.** The settings page asks for one exact set of origins at a person's click: the
-server on connecting, the site on turning it on. The permission of a server no longer used is given back, and so is the one of an attempt to connect that failed.
+server on connecting, the site on turning it on. The permission of a server no longer used is given back, and so is
+the one of an attempt to connect that failed, on saving too, unless that address was already in use.
 There is no `storage` permission, because `chrome.storage` is open to page scripts of the extension by default and
 IndexedDB is not reachable by them. `extension/test/package.test.ts` compares the manifest with this list: a new permission
 goes in with its reason here.

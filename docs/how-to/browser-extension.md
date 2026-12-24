@@ -71,6 +71,7 @@ computers**.
   **Delete what was read** in the popup removes it.
 - A person whose captions show no name is said by the sign, and what that person says is not kept.
 - If you close the tab a moment after someone speaks, the last caption may be missing. Leave the call first.
+- If you clear the browser's data during a call, what was read of it is gone, and its last words may be too.
 - The call is sent when it ends. If the server is away it stays under **Calls not sent yet** and goes by itself later.
 - A call you delete stays as **Being deleted** until the server confirms it. If that server is gone for good, press
   **Stop trying to delete**.
