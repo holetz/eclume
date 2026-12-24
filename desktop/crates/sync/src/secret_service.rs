@@ -229,14 +229,17 @@ fn error_of(err: Error) -> KeyringError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Duration;
 
     use super::*;
 
     const ITEM: &str = "/item/1";
 
     /// A Secret Service on paper. A session is good only for the daemon that opened it, as in
-    /// gnome-keyring: the search does not need one, the secrets do.
+    /// gnome-keyring: the search does not need one, the secrets do. With `confirms`, an entry is
+    /// locked for each connection until the person approves it there, as in KeePassXC.
     #[derive(Default)]
     struct Daemon {
         stopped: bool,
@@ -245,6 +248,12 @@ mod tests {
         /// Lists nothing while locked, as KeePassXC does.
         hides_locked: bool,
         refuses_password: bool,
+        confirms: bool,
+        connections: u32,
+        approved: Vec<u32>,
+        confirms_deletion: bool,
+        /// Tells that a prompt is open, and waits for the person.
+        person: Option<(Sender<()>, Receiver<()>)>,
         /// How many of the next accesses to a secret fail.
         failures: u32,
         secret: Option<String>,
@@ -257,6 +266,13 @@ mod tests {
     struct FakeSession {
         daemon: Fake,
         generation: u32,
+        connection: u32,
+    }
+
+    impl Daemon {
+        fn locked_for(&self, connection: u32) -> bool {
+            self.locked || (self.confirms && !self.approved.contains(&connection))
+        }
     }
 
     impl Fake {
@@ -271,7 +287,9 @@ mod tests {
         }
 
         fn restart(&self) {
-            self.daemon().generation += 1;
+            let mut daemon = self.daemon();
+            daemon.generation += 1;
+            daemon.approved.clear();
         }
     }
 
@@ -279,15 +297,17 @@ mod tests {
         type Session = FakeSession;
 
         fn connect(&self) -> KeyringResult<FakeSession> {
-            let daemon = self.daemon();
+            let mut daemon = self.daemon();
             if daemon.stopped {
                 return Err(KeyringError::new(
                     KeyringProblem::NoService,
                     "ServiceUnknown",
                 ));
             }
+            daemon.connections += 1;
             Ok(FakeSession {
                 generation: daemon.generation,
+                connection: daemon.connections,
                 daemon: self.clone(),
             })
         }
@@ -303,17 +323,29 @@ mod tests {
                 daemon.failures -= 1;
                 return Err(KeyringError::new(KeyringProblem::Failed, "NoReply"));
             }
-            assert!(!daemon.locked, "a secret was asked of a locked keyring");
+            assert!(
+                !daemon.locked_for(self.connection),
+                "a secret was asked of a locked keyring"
+            );
             Ok(daemon)
         }
 
         fn prompt(&self) -> KeyringResult<()> {
+            let person = {
+                let mut daemon = self.daemon.daemon();
+                daemon.prompts += 1;
+                daemon.person.take()
+            };
+            if let Some((opened, answered)) = person {
+                opened.send(()).unwrap();
+                answered.recv().unwrap();
+            }
             let mut daemon = self.daemon.daemon();
-            daemon.prompts += 1;
             if daemon.refuses_password {
                 return Err(locked("prompt dismissed"));
             }
             daemon.locked = false;
+            daemon.approved.push(self.connection);
             Ok(())
         }
     }
@@ -323,7 +355,7 @@ mod tests {
             let daemon = self.daemon.daemon();
             let mut found = Matches::default();
             if daemon.secret.is_some() {
-                if !daemon.locked {
+                if !daemon.locked_for(self.connection) {
                     found.unlocked.push(ITEM.into());
                 } else if !daemon.hides_locked {
                     found.locked.push(ITEM.into());
@@ -369,6 +401,9 @@ mod tests {
 
         fn remove(&self, item: &str) -> KeyringResult<()> {
             assert_eq!(item, ITEM);
+            if self.secrets()?.confirms_deletion {
+                self.prompt()?;
+            }
             self.secrets()?.secret = None;
             Ok(())
         }
@@ -437,6 +472,82 @@ mod tests {
             assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
             assert_eq!(fake.daemon().prompts, 1);
         }
+    }
+
+    #[test]
+    fn an_approval_lasts_until_the_service_restarts() {
+        let fake = Fake::with("eclp_a");
+        fake.daemon().confirms = true;
+        let vault = Vault::new(fake.clone());
+        assert_eq!(problem(vault.get(Unlock::Never)), KeyringProblem::Locked);
+        assert_eq!(vault.get(Unlock::Ask).unwrap().as_deref(), Some("eclp_a"));
+        for _ in 0..50 {
+            assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
+        }
+        vault.set("eclp_b").unwrap();
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_b"));
+        assert_eq!(fake.daemon().prompts, 1);
+
+        // Another daemon knows neither the approval nor the session: one prompt again.
+        fake.restart();
+        assert_eq!(problem(vault.get(Unlock::Never)), KeyringProblem::Locked);
+        assert_eq!(fake.daemon().prompts, 1);
+        assert_eq!(vault.get(Unlock::Ask).unwrap().as_deref(), Some("eclp_b"));
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_b"));
+        assert_eq!(fake.daemon().prompts, 2);
+    }
+
+    #[test]
+    fn a_dismissed_prompt_leaves_an_approval_as_it_was() {
+        let fake = Fake::with("eclp_a");
+        fake.daemon().confirms = true;
+        fake.daemon().confirms_deletion = true;
+        let vault = Vault::new(fake.clone());
+        vault.get(Unlock::Ask).unwrap();
+        fake.daemon().refuses_password = true;
+        assert_eq!(problem(vault.delete(Unlock::Ask)), KeyringProblem::Locked);
+        assert_eq!(fake.daemon().prompts, 2);
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
+    }
+
+    #[test]
+    fn a_quiet_deletion_the_service_wants_confirmed_opens_no_prompt() {
+        let fake = Fake::with("eclp_a");
+        fake.daemon().confirms_deletion = true;
+        let vault = Vault::new(fake.clone());
+        for _ in 0..3 {
+            assert_eq!(problem(vault.delete(Unlock::Never)), KeyringProblem::Locked);
+        }
+        assert_eq!(fake.daemon().prompts, 0);
+        vault.delete(Unlock::Ask).unwrap();
+        assert_eq!(fake.daemon().prompts, 1);
+        assert_eq!(fake.daemon().secret, None);
+    }
+
+    #[test]
+    fn a_person_at_a_prompt_stops_no_quiet_read() {
+        let fake = Fake::with("eclp_a");
+        fake.daemon().confirms = true;
+        let vault = Arc::new(Vault::new(fake.clone()));
+        assert_eq!(problem(vault.get(Unlock::Never)), KeyringProblem::Locked);
+        let (opened, prompt) = channel();
+        let (person, answered) = channel();
+        fake.daemon().person = Some((opened, answered));
+        let asking = {
+            let vault = Arc::clone(&vault);
+            std::thread::spawn(move || vault.get(Unlock::Ask))
+        };
+        prompt.recv().unwrap();
+
+        let (done, quiet) = channel();
+        let reading = Arc::clone(&vault);
+        std::thread::spawn(move || done.send(problem(reading.get(Unlock::Never))));
+        let read = quiet.recv_timeout(Duration::from_secs(10));
+        person.send(()).unwrap();
+        assert_eq!(read, Ok(KeyringProblem::Locked));
+        assert_eq!(asking.join().unwrap().unwrap().as_deref(), Some("eclp_a"));
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
+        assert_eq!(fake.daemon().prompts, 1);
     }
 
     #[test]

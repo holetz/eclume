@@ -519,6 +519,8 @@ mod tests {
         problem: Arc<Mutex<Option<KeyringProblem>>>,
         /// Answers that it holds nothing, as KeePassXC does with its database closed.
         closed: Arc<Mutex<bool>>,
+        /// How many times it was asked to delete.
+        deletions: Arc<Mutex<u32>>,
     }
 
     impl FakeKeyring {
@@ -557,6 +559,7 @@ mod tests {
             Ok(())
         }
         fn delete(&self, _unlock: Unlock) -> KeyringResult<()> {
+            *self.deletions.lock().unwrap() += 1;
             let mut secret = self.answer()?;
             if !*self.closed.lock().unwrap() {
                 *secret = None;
@@ -698,6 +701,75 @@ mod tests {
             assert_eq!(open().refresh(Unlock::Never, true).unwrap(), stored);
             assert_eq!(open().refresh(Unlock::Never, true).unwrap(), stored);
             std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_left_over_entry_is_not_deleted_again_at_every_read() {
+        for problem in [None, Some(KeyringProblem::Locked)] {
+            let dir = dir("sobra-espaco");
+            let keyring = FakeKeyring::default();
+            let store = PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+            store.save("eclp_a").unwrap();
+            keyring.set_problem(problem);
+            store.clear().unwrap();
+            for _ in 0..1000 {
+                assert_eq!(store.refresh(Unlock::Never, false).unwrap(), None);
+            }
+            let deletions = *keyring.deletions.lock().unwrap();
+            assert!((2..=12).contains(&deletions), "{deletions}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Spoils the note in each way it cannot be read.
+    fn spoil(note: &Path, way: usize) {
+        let _ = std::fs::remove_file(note);
+        match way {
+            0 => std::fs::write(note, [0xff, 0xfe]).unwrap(),
+            1 => std::fs::write(note, "left-ov").unwrap(),
+            2 => std::fs::create_dir_all(note.join("x")).unwrap(),
+            _ => {
+                std::fs::write(note, "left-over").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(note, std::fs::Permissions::from_mode(0o000)).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_read_blocks_no_sign_in_and_revives_nobody() {
+        for way in 0..4 {
+            for problem in [None, Some(KeyringProblem::Failed)] {
+                let dir = dir("nota-ruim");
+                let keyring = FakeKeyring::default();
+                let open =
+                    || PatStore::with_backend(dir.join(PAT_FILE), Box::new(keyring.clone()), None);
+                let store = open();
+                store.save("eclp_a").unwrap();
+                keyring.set_problem(Some(KeyringProblem::Failed));
+                store.clear().unwrap();
+                spoil(&dir.join(ENTRY_FILE), way);
+                // What it said is not known, so what the keyring still has is not used.
+                keyring.set_problem(None);
+                assert_eq!(store.load().unwrap(), None, "{way}");
+                assert_eq!(open().refresh(Unlock::Ask, false).unwrap(), None);
+
+                keyring.set_problem(problem);
+                let source = store.save("eclp_b").unwrap();
+                let stored = Some(("eclp_b".to_string(), source));
+                keyring.set_problem(None);
+                for _ in 0..3 {
+                    assert_eq!(store.refresh(Unlock::Never, true).unwrap(), stored, "{way}");
+                    assert_eq!(open().refresh(Unlock::Never, true).unwrap(), stored);
+                }
+                store.clear().unwrap();
+                assert_eq!(open().refresh(Unlock::Never, false).unwrap(), None);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
         }
     }
 
