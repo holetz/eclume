@@ -17,7 +17,7 @@ from eclume_server.auth import require_admin
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.dispatch import next_for
+from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, not_found
 from eclume_server.recordings import lock_recording, start_next_revision
@@ -49,7 +49,7 @@ async def retry_job(job_id: UUID, ctx: Ctx) -> dict[str, Any]:
                 )
             )
         ).one()
-    await next_for(ctx.engine, ctx.queue.pool, row["owner_id"])
+    await dispatch_after_commit(ctx.engine, ctx.queue.pool, row["owner_id"])
     return {
         "job_id": str(new_job.id),
         "recording_id": str(recording_id),

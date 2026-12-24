@@ -10,15 +10,17 @@ arq's FIFO queue, the round-robin between accounts comes for free. Callers: the 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, select, update
 
+from eclume_server import quotas
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.queue import GPU_QUEUE, transcribe_job_id
-from eclume_server.quotas import within_gpu_minutes
 from eclume_server.recordings import transcribe_payload
 
 if TYPE_CHECKING:
@@ -46,8 +48,9 @@ async def _lock(conn: AsyncConnection, owner_id: UUID) -> None:
 async def next_for(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID) -> UUID | None:
     """Dispatch the account's oldest held job, if it is its turn; return the dispatched recording.
 
-    Enqueueing comes after the commit: if it is lost, the dispatched job is left without arq and the
-    reaper puts it back in the queue once (`stalled.py`).
+    Enqueueing comes after the commit, for at most `REDIS_TIMEOUT_S`: if it is lost, the error goes up, the
+    dispatched job is left without arq and the reaper puts it back in the queue once (`stalled.py`). The mark
+    stays because an enqueue that timed out may have landed; the `_job_id` keeps the reaper from doubling it.
     """
     jobs = t.transcription_jobs
     async with system_tx(engine) as conn:
@@ -70,20 +73,33 @@ async def next_for(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID) -> UUID
             .mappings()
             .first()
         )
-        if waiting is None or not await within_gpu_minutes(conn, owner_id):
+        if waiting is None or not await quotas.within_gpu_minutes(conn, owner_id):
             return None
         await conn.execute(update(jobs).where(jobs.c.id == waiting["id"]).values(dispatched_at=func.now()))
         payload = await transcribe_payload(conn, waiting["options"] or {}, owner_id)
     recording_id = waiting["recording_id"]
-    await redis.enqueue_job(
-        "transcribe",
-        str(recording_id),
-        waiting["audio_key"],
-        payload,
-        _job_id=transcribe_job_id(recording_id, waiting["revision"]),
-        _queue_name=GPU_QUEUE,
-    )
+    async with asyncio.timeout(quotas.REDIS_TIMEOUT_S):  # only Redis: the database work above is outside it
+        await redis.enqueue_job(
+            "transcribe",
+            str(recording_id),
+            waiting["audio_key"],
+            payload,
+            _job_id=transcribe_job_id(recording_id, waiting["revision"]),
+            _queue_name=GPU_QUEUE,
+        )
     return recording_id
+
+
+async def dispatch_after_commit(engine: AsyncEngine, redis: ArqRedis, owner_id: UUID) -> None:
+    """`next_for` for a request whose job is already committed: a dispatch that fails never fails the request.
+
+    The job stays `queued` and goes on by itself: the reaper requeues one that was dispatched, and the
+    `dispatch_waiting` cron takes one that is still held.
+    """
+    try:
+        await next_for(engine, redis, owner_id)
+    except (RedisError, OSError, TimeoutError):
+        log.warning("the dispatch of a committed job did not go out; the crons put it back", exc_info=True)
 
 
 async def next_for_recording(engine: AsyncEngine, redis: ArqRedis, recording_id: UUID | str) -> UUID | None:
@@ -112,13 +128,16 @@ async def held_counts(conn: AsyncConnection) -> dict[str, int]:
         busy = (
             await conn.execute(select(jobs.id).where(*_jobs_open(owner_id), jobs.dispatched_at.is_not(None)))
         ).first()
-        waiting_window = busy is None and not await within_gpu_minutes(conn, owner_id)
+        waiting_window = busy is None and not await quotas.within_gpu_minutes(conn, owner_id)
         held["gpu_minutes" if waiting_window else "account_turn"] += count
     return held
 
 
 async def dispatch_waiting(engine: AsyncEngine, redis: ArqRedis) -> list[UUID]:
-    """Safety net: try the dispatch of every account with a held job; return what it dispatched."""
+    """Safety net: try the dispatch of every account with a held job; return what it dispatched.
+
+    It stops at the first enqueue that fails: going on would mark every account's job with none in the queue.
+    """
     jobs = t.transcription_jobs.c
     async with system_tx(engine) as conn:
         owners = (

@@ -8,6 +8,7 @@ for the test.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import socket
 import threading
 import time
@@ -27,12 +28,14 @@ from eclume_server import quotas
 from eclume_server.auth import Principal
 from eclume_server.db import session
 from eclume_server.dictation import rewrite
+from eclume_server.dispatch import dispatch_waiting
 from eclume_server.problems import ApiProblemError, not_found
-from eclume_server.queue import GPU_HEALTH_KEY, GPU_QUEUE, cancel_key, progress_key
+from eclume_server.queue import GPU_HEALTH_KEY, GPU_QUEUE, cancel_key, progress_key, transcribe_job_id
 from eclume_server.queue_status import PACE_KEY
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
-from eclume_server_testing.api import PASSWORD, audio_bytes, override_quotas, upload_file
-from eclume_server_testing.fakes import transcribed
+from eclume_server.stalled import reap
+from eclume_server_testing.api import PASSWORD, audio_bytes, override_quotas, put_parts, upload_file
+from eclume_server_testing.fakes import run_cpu, run_gpu, transcribed
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
@@ -291,6 +294,44 @@ def _ends(client: TestClient, request: Callable[[], Any], waits: int = 1) -> Any
         threads.shutdown(wait=False)
 
 
+class _Troubled:
+    """The real Redis, except for the named commands: they hang, fail, or run and lose their reply."""
+
+    def __init__(self, real: ArqRedis, trouble: str, *commands: str) -> None:
+        self.real, self.trouble, self.commands = real, trouble, commands
+        self.asked = 0  # how many times a troubled command was called
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        command = getattr(self.real, name)
+        if name not in self.commands:
+            return command
+
+        async def troubled(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            self.asked += 1
+            if self.trouble == "fails":
+                raise ConnectionError("Redis went away")
+            if self.trouble == "lost-reply":
+                await command(*args, **kwargs)
+            await asyncio.sleep(12)  # past every bound here
+
+        return troubled
+
+
+@contextmanager
+def troubled_redis(client: TestClient, trouble: str, *commands: str) -> Iterator[_Troubled]:
+    """The session app talks to a Redis with `trouble` in `commands`, until the block ends."""
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+    real = ctx.queue.pool
+    ctx.queue.pool = troubled = _Troubled(real, trouble, *commands)
+    try:
+        yield troubled
+    finally:
+        ctx.queue.pool = real
+
+
+TROUBLES = ["hangs", "fails", "lost-reply"]
+
+
 def _job_states(services: Services, recording_id: str) -> list[tuple[int, str]]:
     query = "SELECT revision, state FROM transcription_jobs WHERE recording_id = :r ORDER BY revision"
 
@@ -380,6 +421,155 @@ def test_the_attempt_counter_that_does_not_answer_refuses_the_account_deletion(
         response = _ends(client, lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD}))
     assert _is_counter_error(response), response.text
     assert _count(services, "SELECT count(*) FROM users WHERE id = :u", u=str(account.user_id)) == 1
+
+
+def _failed_recording(api: Api, services: Services) -> dict[str, Any]:
+    recording = upload_file(api, audio_bytes(1000, seed="846-failed"))
+    run_gpu(services.settings, fail=True)
+    run_cpu(services.settings)
+    body = api.get(f"/api/v1/recordings/{recording['id']}").json()
+    assert body["job"]["state"] == "failed", body
+    return body
+
+
+def _reap_after(services: Services, minutes: int) -> None:
+    async def go(redis: ArqRedis) -> None:
+        engine = session.make_engine(services.settings.database_url)
+        try:
+            await reap(engine, redis, services.settings, now=datetime.now(UTC) + timedelta(minutes=minutes))
+        finally:
+            await engine.dispose()
+
+    _redis_run(services, go)
+
+
+def _queued(services: Services, recording_id: str) -> list[str]:
+    async def read(redis: ArqRedis) -> list[str]:
+        return [job_id.decode() for job_id in await redis.zrange(GPU_QUEUE, 0, -1)]
+
+    return [job_id for job_id in _redis_run(services, read) if recording_id in job_id]
+
+
+@pytest.mark.parametrize("trouble", TROUBLES)
+@pytest.mark.parametrize("path", ["upload", "retranscribe", "retry"])
+def test_a_dispatch_that_does_not_reach_the_queue_answers_queued_and_the_reaper_puts_it_back_once(  # noqa: PLR0913, PLR0917
+    client: TestClient,
+    admin: Api,
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    path: str,
+    trouble: str,
+):
+    api = as_user(make_user())
+    if path == "upload":
+        recording_id, revision = None, 1
+
+        def request() -> Any:  # noqa: ANN401
+            return upload_file(api, audio_bytes(1000, seed="846-upload"))
+    else:
+        failed = _failed_recording(api, services)
+        recording_id, revision = failed["id"], 2
+        url = {
+            "retranscribe": f"/api/v1/recordings/{recording_id}/retranscribe",
+            "retry": f"/api/v1/admin/jobs/{failed['job']['id']}/retry",
+        }[path]
+        caller = admin if path == "retry" else api
+
+        def request() -> Any:  # noqa: ANN401
+            response = caller.post(url)
+            assert response.status_code == 202, response.text
+            return response.json()
+
+    with troubled_redis(client, trouble, "enqueue_job") as redis:
+        body = _ends(client, request)
+    assert redis.asked == 1
+    recording_id = recording_id or body["id"]
+    assert body["state" if path == "retry" else "status"] == "queued"
+    assert _job_states(services, recording_id)[-1] == (revision, "queued")
+    job_id = transcribe_job_id(recording_id, revision)
+    assert _queued(services, recording_id) == ([job_id] if trouble == "lost-reply" else [])
+    # Asking again starts no second transcription.
+    if path != "upload":
+        assert caller.post(url).status_code == 409
+    # The first sweep suspects, the second acts, the others must not act again.
+    for minutes in (10, 23, 36, 49):
+        _reap_after(services, minutes)
+    assert _queued(services, recording_id) == [job_id]
+    assert _job_states(services, recording_id)[-1] == (revision, "queued")
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert api.get(f"/api/v1/recordings/{recording_id}").json()["status"] == "transcribed"
+
+
+def test_a_sweep_of_held_jobs_stops_at_the_first_dispatch_that_redis_does_not_answer(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    """Going on would mark every account's job as dispatched with none on the queue; the reaper returns each only once."""
+    apis = [as_user(make_user()) for _ in range(2)]
+    recordings = [upload_file(api, audio_bytes(1000, seed="846-held"))["id"] for api in apis]
+    ids = "', '".join(recordings)
+
+    async def hold(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(
+            text(f"UPDATE transcription_jobs SET dispatched_at = NULL WHERE recording_id IN ('{ids}')")  # noqa: S608
+        )
+
+    run(services.sql(hold))
+    ctx = client.app.state.ctx  # type: ignore[attr-defined]
+
+    async def sweep(redis: Any) -> str:  # noqa: ANN401
+        try:
+            await asyncio.wait_for(dispatch_waiting(ctx.engine, redis), timeout=8)
+        except (TimeoutError, ConnectionError) as exc:
+            return type(exc).__name__
+        return "finished"
+
+    troubled = _Troubled(ctx.queue.pool, "hangs", "enqueue_job")
+    started = time.monotonic()
+    assert client.portal.call(sweep, troubled) == "TimeoutError"  # type: ignore[attr-defined]
+    assert time.monotonic() - started < REDIS_BOUND_S + 3
+    assert troubled.asked == 1
+    held = f"SELECT count(*) FROM transcription_jobs WHERE dispatched_at IS NULL AND recording_id IN ('{ids}')"  # noqa: S608
+    assert _count(services, held) >= 1
+    for api, recording in zip(apis, recordings, strict=True):
+        assert api.delete(f"/api/v1/recordings/{recording}").status_code == 204
+
+
+def _open_upload(api: Api, seed: str) -> tuple[str, dict[str, Any]]:
+    """An upload with every part sent: the path of its `complete` and the body."""
+    data = audio_bytes(1000, seed=seed)
+    fields = {"filename": "a.opus", "content_type": "audio/ogg; codecs=opus", "size_bytes": len(data)}
+    created = api.post("/api/v1/uploads", json=fields | {"sha256": hashlib.sha256(data).hexdigest()})
+    assert created.status_code == 201, created.text
+    upload = created.json()
+    return f"/api/v1/uploads/{upload['id']}/complete", {"parts": put_parts(api, upload, data)}
+
+
+def test_a_complete_against_a_hung_redis_is_refused_and_completes_afterwards(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    account = make_user()
+    api = as_user(account)
+    url, body = _open_upload(api, "846-lock")
+    with hung_redis(client):
+        response = _ends(client, lambda: api.post(url, json=body))
+    assert _is_counter_error(response), response.text
+    assert _count(services, "SELECT count(*) FROM recordings WHERE owner_id = :u", u=str(account.user_id)) == 0
+    assert api.post(url, json=body).status_code == 201
+
+
+@pytest.mark.parametrize("trouble", ["hangs", "fails"])
+def test_a_complete_answers_its_recording_when_the_lock_cannot_be_released(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account], trouble: str
+):
+    api = as_user(make_user())
+    url, body = _open_upload(api, f"846-release-{trouble}")
+    with troubled_redis(client, trouble, "get"):
+        response = _ends(client, lambda: api.post(url, json=body))
+    assert response.status_code == 201, response.text
+    again = api.post(url, json=body)  # with the lock still held
+    assert (again.status_code, again.json()["id"]) == (201, response.json()["id"])
 
 
 # --- the take and the refund against a Redis that stops answering ---------------------------------
@@ -1506,7 +1696,7 @@ def test_a_delivered_reply_keeps_its_files_when_its_commit_lands_and_the_reply_i
 def test_files_left_by_a_failure_before_the_commit_are_queued_by_the_reconciliation_once_and_only_when_unowned(
     services: Services, transcribed_account: _Account, monkeypatch: pytest.MonkeyPatch
 ):
-    from datetime import datetime  # noqa: PLC0415
+    from datetime import UTC, datetime  # noqa: PLC0415
 
     from eclume_server import agent_sessions  # noqa: PLC0415
     from eclume_server.db.session import make_engine  # noqa: PLC0415
