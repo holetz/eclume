@@ -24,6 +24,10 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   the app cannot read in full is now reported and tried again, never written empty (spec 803).
 - The Dictate button in OpenCode shows a microphone instead of a folder. After the update, OpenCode asks
   you to approve the plugin again (spec 816).
+- A recording no longer loses audio when the computer stalls for up to a minute; before, 3 seconds were
+  enough, and nobody was told. If a longer stall still loses some, the app says how much, the recording
+  gets a marker at that point, and silence takes its place, so your voice and the meeting's audio stay in
+  step (spec 821).
 
 ## [0.12.0] - 2026-12-23
 

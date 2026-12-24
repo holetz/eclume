@@ -21,5 +21,5 @@ pub use queue::{
     now_ms, Kind, Marker, NewImport, Queue, QueueCounts, QueuedRecording, RecordedAtSource, Source,
     Status,
 };
-pub use session::{ActiveRecording, RecorderConfig};
+pub use session::{ActiveRecording, AudioLoss, RecorderConfig};
 pub use vad::{SilenceDetector, METER_BARS};

@@ -3,9 +3,13 @@
 //! Idea adapted from fastrepl/anarlog@bfb8d9e4ff7fcc8c9aeab2f52cc020d16b195e43:
 //! crates/audio-actual/src/rt_ring.rs
 //! (MIT; see VENDOR.md), rewritten without async wakers: the consumer reads with a timeout.
+//!
+//! A full ring drops samples. The writer counts them and where the gap opened; the reader puts
+//! silence of the same length there, so the track keeps its length and its place beside the others.
+//! Contract: docs/standards/code/desktop-gravacao.md §Sources.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -13,42 +17,66 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 
 use crate::AudioSource;
 
-/// Default capacity: ~2.7 s at 48 kHz, allowing the recorder to lag without losing samples.
-pub const DEFAULT_CAPACITY: usize = 1 << 17;
+/// How long the consumer may stall without losing audio. The longest stall measured was 13.5 s, on
+/// a machine starved of CPU, memory and disk (holetz/eclume spec 821).
+pub const HOLD_SECONDS: usize = 60;
+/// Lowest rate the capacity is computed for: some backends only learn the rate after opening.
+const MIN_CAPACITY_RATE: u32 = 48_000;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Ring capacity, in samples, holding [`HOLD_SECONDS`] of a source at `sample_rate`.
+pub fn capacity_for(sample_rate: u32) -> usize {
+    sample_rate.max(MIN_CAPACITY_RATE) as usize * HOLD_SECONDS
+}
 
 struct Shared {
     alive: AtomicBool,
     sample_rate: AtomicU32,
-    dropped: AtomicUsize,
+    /// Samples dropped since startup.
+    dropped: AtomicU64,
+    /// Where the last gap opened: how many samples had entered the ring before it.
+    gap_at: AtomicU64,
 }
 
 /// Creates a connected ring: [`RingWriter`] goes to the callback, [`RingSource`] to the recorder.
 pub fn channel(capacity: usize, sample_rate: u32) -> (RingWriter, RingSource) {
-    let (producer, consumer) = HeapRb::<f32>::new(capacity).split();
+    let mut ring = HeapRb::<f32>::new(capacity);
+    // Touches every page now, so the callback never waits for the first use of one.
+    ring.push_iter(std::iter::repeat(0.0));
+    ring.clear();
+    let (producer, consumer) = ring.split();
     let shared = Arc::new(Shared {
         alive: AtomicBool::new(true),
         sample_rate: AtomicU32::new(sample_rate),
-        dropped: AtomicUsize::new(0),
+        dropped: AtomicU64::new(0),
+        gap_at: AtomicU64::new(0),
     });
     (
         RingWriter {
             producer,
             shared: Arc::clone(&shared),
+            written: 0,
+            in_gap: false,
         },
         RingSource {
             consumer,
             shared,
+            taken: 0,
+            silenced: 0,
             stop: None,
         },
     )
 }
 
-/// Producer side. Does not allocate: safe to use in the real-time callback.
+/// Producer side. Does not allocate, lock or log: safe to use in the real-time callback.
 pub struct RingWriter {
     producer: HeapProd<f32>,
     shared: Arc<Shared>,
+    /// Samples that entered the ring.
+    written: u64,
+    /// The last sample was dropped.
+    in_gap: bool,
 }
 
 impl RingWriter {
@@ -63,20 +91,29 @@ impl RingWriter {
         if channels == 0 {
             return;
         }
-        let mut dropped = 0usize;
         for frame in 0..frames {
             let base = frame * channels;
             let mut sum = 0.0f32;
             for channel in 0..channels {
                 sum += sample(base + channel);
             }
-            if self.producer.try_push(sum / channels as f32).is_err() {
-                dropped += 1;
-            }
+            self.push(sum / channels as f32);
         }
-        if dropped > 0 {
-            self.shared.dropped.fetch_add(dropped, Ordering::Relaxed);
+    }
+
+    /// Counts a dropped sample at once, before any later one enters the ring: whoever reads the
+    /// sample after a gap already sees the gap.
+    fn push(&mut self, sample: f32) {
+        if self.producer.try_push(sample).is_ok() {
+            self.written += 1;
+            self.in_gap = false;
+            return;
         }
+        if !self.in_gap {
+            self.in_gap = true;
+            self.shared.gap_at.store(self.written, Ordering::Relaxed);
+        }
+        self.shared.dropped.fetch_add(1, Ordering::Release);
     }
 
     /// Pushes interleaved little-endian `f32` bytes.
@@ -122,6 +159,10 @@ impl RingCloser {
 pub struct RingSource {
     consumer: HeapCons<f32>,
     shared: Arc<Shared>,
+    /// Samples that left the ring.
+    taken: u64,
+    /// Dropped samples already returned as silence.
+    silenced: u64,
     stop: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -130,6 +171,20 @@ impl RingSource {
     pub fn on_stop(mut self, stop: impl FnOnce() + Send + 'static) -> Self {
         self.stop = Some(Box::new(stop));
         self
+    }
+
+    /// Puts the silence of a gap in `out`, whose first sample is the ring's `first`-th. A gap past
+    /// `out` waits for the read that reaches it.
+    fn fill_gap(&mut self, out: &mut Vec<f32>, first: u64) {
+        let dropped = self.shared.dropped.load(Ordering::Acquire);
+        let gap_at = self.shared.gap_at.load(Ordering::Relaxed);
+        if dropped == self.silenced || gap_at > self.taken {
+            return;
+        }
+        let missing = usize::try_from(dropped - self.silenced).unwrap_or(0);
+        let at = usize::try_from(gap_at.saturating_sub(first)).unwrap_or(0);
+        out.splice(at..at, std::iter::repeat_n(0.0, missing));
+        self.silenced = dropped;
     }
 }
 
@@ -140,17 +195,19 @@ impl AudioSource for RingSource {
 
     /// Samples dropped because the ring buffer was full since startup.
     fn dropped_samples(&self) -> u64 {
-        self.shared.dropped.load(Ordering::Relaxed) as u64
+        self.shared.dropped.load(Ordering::Relaxed)
     }
 
     fn read(&mut self, timeout: Duration) -> Option<Vec<f32>> {
         let deadline = Instant::now() + timeout;
         loop {
-            let available = self.consumer.occupied_len();
-            if available > 0 {
-                let mut out = vec![0.0f32; available];
-                let popped = self.consumer.pop_slice(&mut out);
-                out.truncate(popped);
+            let mut out = vec![0.0f32; self.consumer.occupied_len()];
+            let popped = self.consumer.pop_slice(&mut out);
+            out.truncate(popped);
+            let first = self.taken;
+            self.taken += popped as u64;
+            self.fill_gap(&mut out, first);
+            if !out.is_empty() {
                 return Some(out);
             }
             if !self.shared.alive.load(Ordering::Acquire) {
@@ -211,6 +268,63 @@ mod tests {
         assert_eq!(source.dropped_samples(), 2);
         writer.set_sample_rate(48_000);
         assert_eq!(source.sample_rate(), 48_000);
+    }
+
+    #[test]
+    fn default_ring_holds_a_minute_at_any_usual_rate() {
+        for rate in [16_000, 44_100, 48_000] {
+            let (mut writer, mut source) = channel(capacity_for(rate), rate);
+            let minute = rate as usize * HOLD_SECONDS;
+            writer.push_interleaved(minute, 1, |_| 0.1);
+            assert_eq!(source.dropped_samples(), 0, "{rate} Hz");
+            assert_eq!(source.read(Duration::ZERO).unwrap().len(), minute);
+        }
+    }
+
+    /// Two tracks with the same ring in samples hold different times: each gap has its own place
+    /// and length, and the audio after it must land at its true position in both.
+    #[test]
+    fn gap_becomes_silence_and_later_audio_keeps_its_position() {
+        const RING: usize = 30_000;
+        for rate in [44_100u32, 48_000] {
+            let (mut writer, mut source) = channel(RING, rate);
+            // Each sample carries its own position, from 1.
+            let mut produced = 0usize;
+            let mut deliver = |samples: usize| {
+                writer.push_interleaved(samples, 1, |i| (produced + i + 1) as f32);
+                produced += samples;
+            };
+            let mut track = Vec::new();
+            for _ in 0..2 {
+                // Two seconds without a read, then the reads come back.
+                deliver(2 * rate as usize);
+                track.extend(source.read(Duration::ZERO).unwrap());
+                deliver(rate as usize / 100);
+                track.extend(source.read(Duration::ZERO).unwrap());
+            }
+            assert_eq!(track.len(), 2 * (2 * rate as usize + rate as usize / 100));
+            let silent = track.iter().filter(|sample| **sample == 0.0).count();
+            assert_eq!(silent as u64, source.dropped_samples());
+            assert_eq!(silent, 2 * (2 * rate as usize - RING));
+            for (at, sample) in track.iter().enumerate() {
+                assert!(
+                    *sample == 0.0 || *sample == (at + 1) as f32,
+                    "{sample} at {at}, {rate} Hz"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gap_left_open_by_a_closed_source_is_not_lost() {
+        let (mut writer, mut source) = channel(4, 16_000);
+        writer.push_interleaved(6, 1, |_| 0.5);
+        writer.close();
+        assert_eq!(
+            source.read(Duration::ZERO),
+            Some(vec![0.5, 0.5, 0.5, 0.5, 0.0, 0.0])
+        );
+        assert_eq!(source.read(Duration::ZERO), None);
     }
 
     #[test]
