@@ -32,6 +32,7 @@ import unicodedata
 from datetime import datetime
 
 from quenching.common.config import load_config, namespace
+from quenching.common.git import real_git_path
 from quenching.common.links import _ignore_warning, _is_link, _materialise, _store_names
 from quenching.common.paths import native_path
 
@@ -73,12 +74,12 @@ def primary_checkout(repo: str) -> str:
     """The primary checkout of `repo` (the parent of git's common `.git`); `repo` itself when git
     cannot answer or the common directory is not named `.git`."""
     try:
-        done = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute",
-                               "--git-common-dir"], capture_output=True, text=True,
+        done = subprocess.run(["git", "-C", repo, "rev-parse", "--git-common-dir"], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError):
         return repo
-    common = os.path.normpath(done.stdout.strip()) if done.returncode == 0 else ""
+    said = done.stdout.strip() if done.returncode == 0 else ""
+    common = real_git_path(repo, said) if said else ""
     if not common or os.path.basename(common) != ".git":
         return repo
     return os.path.dirname(common)

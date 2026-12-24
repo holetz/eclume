@@ -4,13 +4,21 @@ computed over them.
 Moved verbatim out of the pre-refactor specs script."""
 from __future__ import annotations
 
+import hashlib
 import re
 
+from quenching.common.leak import normalize_paths
 from quenching.specs.parse.text import (BULLET_RE, FENCE_RE, HEADING_RE, PLACEHOLDER_RE,
-                                        STANDARD_PATH_RE, SUBHEADING_RE, has_real_content, split_lines,
-                                        strip_comments)
+                                        STANDARD_PATH_RE, SUBHEADING_RE, body_after_frontmatter,
+                                        has_real_content, split_lines,
+                                        section_text, strip_comments)
 from quenching.specs.schema import canonical_headings, load_schema, phase_spec
 
+
+# The line the MCP surface leaves where a long document dropped a section (`mcp/shorten.py`). A
+# write holding it would store the notice in place of the text.
+OMITTED_NOTICE = "(omitted: {chars} chars, see `{where}`)"
+OMITTED_LINE = re.compile(r"(?m)^\(omitted: \d+ chars, see `(?:rest|unreadable)`\)[ \t\r]*$")
 
 def parse_sections(text: str, compute_filled: bool = True) -> dict[str, dict]:
     """Every level-2 section of a spec file, keyed by its heading text.
@@ -118,6 +126,57 @@ def section_state(sections: dict, heading: str) -> str:
     return "filled" if sections[heading]["filled"] else "empty"
 
 
+def section_version(sections: dict, heading: str, root: str) -> str:
+    """What one section said when it was read, as a token a later write can compare; `absent`
+    is a version too. Paths are normalized as the store normalizes them, so what the store
+    itself rewrites is never taken for somebody's edit."""
+    if heading not in sections:
+        return "absent"
+    body = section_text(heading, normalize_paths(sections[heading]["body"], root))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def filled_bodies(sections: dict) -> dict[str, str]:
+    """The stored body of each filled section of a parsed document."""
+    return {h: s["body"] for h, s in sections.items() if s["filled"]}
+
+
+def approval_version(spec_id: object, title: object, bodies: dict[str, str], root: str) -> dict:
+    """What an approval covers: the spec, the title and the version of each filled section.
+    `## Discoveries` collects notes, not what a person approves. `bodies` are the STORED ones
+    (`filled_bodies`, or what `section` answers), never a text trimmed to be shown: the reader
+    and the write both come here, so one text has one version."""
+    filled = {h: {"body": body} for h, body in bodies.items()}
+    return {"spec": str(spec_id), "title": str(title or ""),
+            "sections": {h: section_version(filled, h, root)
+                         for h in canonical_headings() if h in filled and h != "Discoveries"}}
+
+
+def approval_changes(read: dict, now: dict) -> list[str]:
+    """What differs between two `approval_version`s: `spec`, `title` and section headings."""
+    changed = [k for k in ("spec", "title") if read.get(k) != now[k]]
+    held = read.get("sections") or {}
+    return changed + [h for h in canonical_headings() if held.get(h) != now["sections"].get(h)]
+
+
+def is_approval_version(value: object) -> bool:
+    """Whether `value` has the shape `approval_version` answers."""
+    return (isinstance(value, dict) and isinstance(value.get("spec"), str) and isinstance(value.get("title"), str)
+            and isinstance(value.get("sections"), dict)
+            and all(isinstance(v, str) for v in value["sections"].values()))
+
+
+def versions_answer(args, info: dict, new_text: str, heading: str, root: str) -> dict:
+    """The versions a write left and reached, and the text it stored, for the portal alone: it is
+    the one caller that sets `expect`, so the command line's answer is unchanged."""
+    if not hasattr(args, "expect"):
+        return {}
+    after = parse_sections(body_after_frontmatter(new_text))
+    return {"section": heading, "previous": section_version(info["sections"], heading, root),
+            "version": section_version(after, heading, root),
+            "body": after.get(heading, {}).get("body", "")}
+
+
 def stray_headings(sections: dict, schema: dict | None = None) -> list[str]:
     canon = set(canonical_headings(schema))
     # Old provider documents may still carry `Overview`. Keep them readable while
@@ -205,6 +264,11 @@ def ready_gate(schema: dict | None = None) -> dict:
 
 def ready_report(info: dict, schema: dict | None = None) -> dict:
     """The ready gate applied to one spec. A FLOOR, not a verdict: nothing refuses on it
-    any more — `execute` reports it and asks for the `approved` stamp inline."""
+    any more — `execute` reports it and asks for the `approved` stamp inline.
+
+    A declared epic is not built, so the gate does not apply to it: `applies: False`, never ok."""
+    if str((info.get("frontmatter") or {}).get("level") or "").strip() == "epic":
+        return {"phase": "ready", "missing": [], "malformed": [], "warn": [], "ok": False,
+                "applies": False}
     g = ready_gate(schema)
     return _gate_over(info["sections"], "ready", g["sections"], g["warnWhenEmpty"])

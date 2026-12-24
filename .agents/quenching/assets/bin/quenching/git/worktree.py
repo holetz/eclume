@@ -14,18 +14,21 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-from quenching.common.git import _git, _git_run
+from quenching.common.git import _git, _git_run, status_lines
 from quenching.common.config import load_config, namespace
 from quenching.common.output import FINDINGS, emit, refuse
 from quenching.common.paths import native_path
+from quenching.common.remote import without_credentials
 from quenching.common.workarea import declared as declared_area
 from quenching.git.audit import SAFE, _branch_ok, _commit, _run, _strip_remote
 from quenching.git.ignored import declared_regenerable, ignored_entries, undeclared
-from quenching.common.links import (_ignore_warning, _is_link, _link_path, _make_link,  # noqa: F401
+from quenching.common.links import (_ignore_warning, _is_link, _link_path, _linked_part, _make_link,  # noqa: F401
                                  _materialise, _remove_link, _store_names)
 from quenching.git.push import remote_probe
 from quenching.git.pull import _Quiet, _spec_vs_head
-from quenching.specs.commands.fields import cmd_record
+from quenching.common.worktree_list import worktree_list
+from quenching.specs.backends.base import stamp_refusal
+from quenching.specs.commands.fields import _release_work_refusal, cmd_record
 from quenching.specs.config import find_repo_root
 
 def _repo_root(cwd: str) -> str:
@@ -84,6 +87,16 @@ def _link(repo: str) -> tuple[list[dict] | None, dict | None]:
             return None, {"code": "git-worktree-no-common-dir", "path": relative,
                           "message": "git could not resolve the repository's common directory"}
         store, legacy = names
+        # A link a branch committed above a shared path would carry the writes below wherever it
+        # points. The user's own links, and the ones made above for an earlier path, are kept.
+        way = _linked_part(repo, os.path.dirname(relative)) if os.path.dirname(relative) else None
+        if way and way not in [item["path"] for item in results] \
+                and _git_run(repo, "ls-files", "--error-unmatch", "--",
+                             f":(literal){way}")[0] == 0:
+            return None, {"code": "git-worktree-link-through-link", "path": relative,
+                          "link": way,
+                          "message": f"'{way}' is a committed symlink on the way to "
+                                     f"'{relative}'; nothing is created through it"}
         try:
             migrated = _migrate_store(store, legacy)
         except FileExistsError:
@@ -138,6 +151,16 @@ def _stamp_branch(spec: str, base: str, work: str) -> dict:
     if code != 0:
         return {"ok": False, "message": quiet.seen.get("message", f"record exited {code}")}
     return {"ok": True, "value": quiet.seen.get("value")}
+
+
+def _record_refusal(cwd: str, work: str) -> dict | None:
+    """What stamping `branch` for `work` would refuse once the worktree existed, asked before it
+    is cut: a flow that cannot be read, or `work` naming the release branch."""
+    refusal = _release_work_refusal(find_repo_root(cwd), work)
+    if refusal is None:
+        return None
+    return {**refusal, "message": f"{refusal['message']}; the `branch` record would be refused, "
+                                  "so no worktree was taken"}
 
 
 def _setup(path: str) -> dict | None:
@@ -276,8 +299,8 @@ def _adopt(args) -> int:
         return refuse({"code": "git-worktree-not-repository",
                         "message": "the current directory is not inside a git repository"},
                        args.json)
-    from quenching.git.slots import _default_base, _worktrees, is_outside_pool, is_slot_path
-    trees = _worktrees(repo)
+    from quenching.git.slots import _default_base, is_outside_pool, is_slot_path
+    trees = worktree_list(repo)
     primary = trees[0]["path"] if trees else repo
     worktree = native_path(repo)
     if os.path.realpath(worktree) == os.path.realpath(primary):
@@ -298,7 +321,7 @@ def _adopt(args) -> int:
     if refusal:
         return refuse(refusal, args.json)
     regenerable = _project_regenerable(worktree, primary, config)
-    gitdir = native_path(_git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip())
+    gitdir = native_path(_git(worktree, "rev-parse", "--absolute-git-dir").strip())
     setup, already = (_adopt_setup(worktree, gitdir, config, args.no_setup)
                       if gitdir else (None, False))
     payload = {
@@ -326,6 +349,8 @@ def _add(args) -> int:
     Every git call is built here with `audit.SAFE`; the start point is resolved to a commit
     before `worktree add`, so the new branch has no upstream and a push without a destination
     never targets the base. Only a remote that does not exist falls back to the local base."""
+    if args.spec and (locked := stamp_refusal("the `branch` record", "--spec")):
+        return refuse(locked, args.json)
     cwd = os.getcwd()
     missing = [f"--{k}" for k in ("path", "branch", "base") if not getattr(args, k)]
     if missing:
@@ -338,7 +363,7 @@ def _add(args) -> int:
     for label, value in (("branch", args.branch), ("base", args.base), ("remote", args.remote)):
         if not value or value.startswith("-") or not _branch_ok(cwd, value):
             return refuse({"code": "git-worktree-ref-invalid",
-                           "message": f"{label} is not a usable name: {value}"}, args.json)
+                           "message": f"{label} is not a usable name: {without_credentials(value)}"}, args.json)
     args.base = _strip_remote(args.base, args.remote)
     if args.spec:
         bad = _spec_vs_head(args.spec, args.branch, by_name=False)
@@ -351,7 +376,7 @@ def _add(args) -> int:
     has_remote = remote_probe(cwd, args.remote)
     if has_remote is None:
         return refuse({"code": "git-worktree-remote-unreadable",
-                       "message": f"git could not read the remote: {args.remote}"}, args.json)
+                       "message": f"git could not read the remote: {without_credentials(args.remote)}"}, args.json)
     if has_remote:
         code, _out, err = _git_run(cwd, *SAFE, "fetch", "--no-recurse-submodules", "--",
                                    args.remote, f"refs/heads/{args.base}")
@@ -367,6 +392,8 @@ def _add(args) -> int:
     if sha is None:
         return refuse({"code": "git-worktree-ref-invalid",
                        "message": f"the base does not resolve to a commit: {start_ref}"}, args.json)
+    if args.spec and (unstampable := _record_refusal(cwd, args.branch)):
+        return refuse(unstampable, args.json)
     code, _out, err = _git_run(cwd, *SAFE, "worktree", "add", "--no-track", "-b", args.branch,
                                "--", path, sha)
     if code != 0:
@@ -405,18 +432,7 @@ def _add(args) -> int:
 
 def _registered_worktrees(cwd: str) -> list[tuple[str, str | None]]:
     """(path, branch) of every worktree git registers, the primary checkout first."""
-    code, out, _err = _git_run(cwd, *SAFE, "worktree", "list", "--porcelain")
-    found: list[tuple[str, str | None]] = []
-    path = branch = None
-    for line in (out.splitlines() if code == 0 else []) + [""]:
-        if line.startswith("worktree "):
-            path = native_path(line[len("worktree "):])
-        elif line.startswith("branch "):
-            branch = line[len("branch "):].removeprefix("refs/heads/")
-        elif not line and path is not None:
-            found.append((path, branch))
-            path = branch = None
-    return found
+    return [(tree["path"], tree["branch"]) for tree in worktree_list(cwd)]
 
 
 def _retire(args) -> int:
@@ -440,7 +456,7 @@ def _retire(args) -> int:
     for label, value in (("branch", args.branch), ("base", args.base), ("remote", args.remote)):
         if not value or value.startswith("-") or not _branch_ok(cwd, value):
             return refuse({"code": "git-worktree-ref-invalid",
-                           "message": f"{label} is not a usable name: {value}"}, args.json)
+                           "message": f"{label} is not a usable name: {without_credentials(value)}"}, args.json)
     args.base = _strip_remote(args.base, args.remote)
     if args.branch == args.base:
         return refuse({"code": "git-worktree-retire-base",
@@ -464,7 +480,7 @@ def _retire(args) -> int:
     has_remote = remote_probe(cwd, args.remote)
     if has_remote is None:
         return refuse({"code": "git-worktree-remote-unreadable",
-                       "message": f"git could not read the remote: {args.remote}"}, args.json)
+                       "message": f"git could not read the remote: {without_credentials(args.remote)}"}, args.json)
     if has_remote:
         code, _out, err = _git_run(cwd, *SAFE, "fetch", "--no-recurse-submodules", "--",
                                    args.remote, f"refs/heads/{args.base}")
@@ -497,11 +513,12 @@ def _retire(args) -> int:
                        f"would delete: {', '.join(ignored)}; pass --discard-ignored to remove anyway")
         emit(args.json, payload, f"worktree {path} kept: {payload['message']}")
         return FINDINGS
-    code, out, _err = _git_run(path, *SAFE, "status", "--porcelain", "--untracked-files=all")
+    code, out, _err = _git_run(path, *SAFE, "status", "--porcelain", "-z", "--untracked-files=all",
+                               raw=True)
     if code != 0:
         return refuse({"code": "git-worktree-retire-status-failed",
                        "message": f"git status failed in {path}; nothing was removed"}, args.json)
-    dirty = [line[3:] for line in out.splitlines()]
+    dirty = [line[3:] for line in status_lines(out)]
     if dirty:
         payload.update(dirty=dirty, message=f"the worktree has changes that removal would refuse: "
                        f"{', '.join(dirty)}")
@@ -524,7 +541,7 @@ def _retire(args) -> int:
 
 
 def cmd_worktree(args) -> int:
-    if args.action in ("acquire", "release", "slots", "workspace"):
+    if args.action in ("acquire", "release", "slots", "workspace", "migrate"):
         from quenching.git import slots
         return getattr(slots, args.action)(args)
     if args.action == "add":

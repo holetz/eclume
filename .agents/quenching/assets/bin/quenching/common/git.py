@@ -4,7 +4,14 @@ and one that reads git's own message and exit code.
 Moved verbatim out of the pre-refactor specs script."""
 from __future__ import annotations
 
+import threading
+import contextlib
+import functools
 import os
+import signal
+import time
+
+from quenching.common.remote import without_credentials
 
 COMMAND_TIMEOUT_S = 60
 TIMEOUT_ENV = "QUENCHING_GIT_TIMEOUT_S"
@@ -19,6 +26,106 @@ def git_timeout_s() -> float:
     except ValueError:
         return COMMAND_TIMEOUT_S
     return value if value > 0 and value != float("inf") else COMMAND_TIMEOUT_S
+
+
+_DEADLINE = threading.local()
+
+
+@contextlib.contextmanager
+def deadline(seconds: float):
+    """One time limit for everything this thread does inside: a network command waits no longer
+    than what is left of it (`time_left`). A limit already running that ends sooner stands."""
+    held = getattr(_DEADLINE, "at", None)
+    at = time.monotonic() + seconds
+    _DEADLINE.at = at if held is None else min(at, held)
+    try:
+        yield
+    finally:
+        _DEADLINE.at = held
+
+
+def time_left() -> float | None:
+    """Seconds left of this thread's `deadline`, never below zero; None with none running."""
+    at = getattr(_DEADLINE, "at", None)
+    return None if at is None else max(0.0, at - time.monotonic())
+
+
+def _children(pid: int) -> list[int]:
+    """The processes whose parent is `pid`, from `/proc`, else from `ps`; [] when neither says."""
+    import subprocess
+    pairs = []
+    try:
+        if os.path.isdir("/proc/self"):
+            for name in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    with open(f"/proc/{name}/stat", "rb") as handle:
+                        # The command name is in parentheses and may hold spaces.
+                        pairs.append((int(name), int(handle.read().rpartition(b")")[2].split()[1])))
+                except (OSError, ValueError, IndexError):
+                    continue
+        else:
+            listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, timeout=10)
+            pairs = [tuple(map(int, line.split())) for line in listed.stdout.splitlines()]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return [child for child, parent in pairs if parent == pid]
+
+
+def _kill_tree(process) -> None:
+    """Kill `process` and every process it started that still descends from it. One that detached
+    itself (an ssh ControlMaster, a credential daemon) no longer does, and is left alone; no
+    process group is made, so the terminal's Ctrl-C and ssh's prompt keep working."""
+    import subprocess
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           capture_output=True, timeout=10)
+        process.kill()
+        return
+    found = [process.pid]
+    with contextlib.suppress(OSError):
+        os.kill(process.pid, signal.SIGSTOP)     # stopped first, so none forks during the walk
+    for pid in found:
+        for child in _children(pid):
+            with contextlib.suppress(OSError):
+                os.kill(child, signal.SIGSTOP)
+                found.append(child)
+    for pid in found:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def run_network(argv: list[str], *, timeout: float, input: bytes | None = None,
+                cwd: str | None = None, env: dict | None = None):
+    """`subprocess.run(capture_output=True)` for a git command that reaches a remote: a timeout or
+    an interrupt also ends what git started (ssh, a remote helper, a hook), and nothing waits on a
+    pipe a detached process still holds."""
+    import subprocess
+    process = subprocess.Popen(argv, stdin=None if input is None else subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env)
+    try:
+        out, err = process.communicate(input, timeout=timeout)
+    except BaseException:
+        _kill_tree(process)
+        try:
+            process.communicate(timeout=1)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if os.name != "nt":                  # closing under Windows' reader threads blocks
+                for pipe in (process.stdin, process.stdout, process.stderr):
+                    if pipe:
+                        with contextlib.suppress(OSError):
+                            pipe.close()
+            with contextlib.suppress(subprocess.SubprocessError):
+                process.wait(timeout=1)
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
+def network_command(argv: tuple) -> bool:
+    """Whether this git command reaches a remote."""
+    return not _NETWORK.isdisjoint(argv)
 
 
 def timeout_message(argv: list[str] | tuple[str, ...], seconds: float) -> str:
@@ -134,15 +241,58 @@ def _text(data: bytes | str | None) -> str:
     return data.replace("\r\n", "\n").replace("\r", "\n")
 
 
+_UNATTENDED = threading.local()
+_NETWORK = frozenset({"fetch", "push", "ls-remote"})
+
+
+@contextlib.contextmanager
+def unattended():
+    """git run by this thread inside here may ask nobody for anything: no terminal prompt, no askpass
+    window, no interactive credential manager, ssh in batch mode. A credential helper or an ssh agent
+    that answers alone keeps working. For a background thread, which has no person behind it."""
+    held = getattr(_UNATTENDED, "on", False)
+    _UNATTENDED.on = True
+    try:
+        yield
+    finally:
+        _UNATTENDED.on = held
+
+
+def unattended_env(base: list[str], argv: tuple, env: dict | None, cwd: str | None = None) -> dict | None:
+    """The environment of the git command `argv` run as `base`: `env` as it came, unless this thread is
+    `unattended` and the command reaches a remote."""
+    import subprocess
+    if not getattr(_UNATTENDED, "on", False) or _NETWORK.isdisjoint(argv):
+        return env
+    env = dict(os.environ if env is None else env)
+    ssh = env.get("GIT_SSH_COMMAND")
+    if not ssh:
+        try:
+            found = subprocess.run([*base, "config", "--get", "core.sshCommand"], capture_output=True,
+                                   timeout=git_timeout_s(), cwd=cwd, env=env)
+            ssh = _text(found.stdout).strip()
+        except (OSError, subprocess.SubprocessError):
+            ssh = ""
+    program = ssh or (f'"{env["GIT_SSH"]}"' if env.get("GIT_SSH") else "ssh")
+    batch = "-batch" if "plink" in program.lower() else "-o BatchMode=yes"
+    env.pop("SSH_ASKPASS", None)
+    # An empty GIT_ASKPASS outranks `core.askPass` and `SSH_ASKPASS`. `LC_ALL` keeps git's own words
+    # readable to whoever names the cause of a failure.
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS_REQUIRE="never",
+               GCM_INTERACTIVE="never", GIT_SSH_COMMAND=f"{program} {batch}", LC_ALL="C")
+    return env
+
+
 def _git_run(cwd: str, *argv: str, stdin: str | None = None,
-             env: dict[str, str] | None = None) -> tuple[int, str, str]:
+             env: dict[str, str] | None = None, raw: bool = False) -> tuple[int, str, str]:
     """Exit code, stdout AND stderr of one git command — the two halves `_git` throws away.
 
     A SIBLING of `_git`, never a change to it: every existing caller reads `""` as "this repo
     has no git facts", which is a real state and never an error. Creating a worktree needs the
     opposite reading — the difference between "the branch is not there" and "git could not
     answer" is what decides whether a branch gets created — and it needs git's own message to
-    quote back in a refusal.
+    quote back in a refusal. That message names the remote's URL, so it comes back without the
+    credential the URL may carry.
 
     A cwd that does not exist is `127` and no subprocess, where `_git` falls back to `"."`.
     That fallback is harmless when the answer is only ever read as a fact; here it would run
@@ -150,16 +300,68 @@ def _git_run(cwd: str, *argv: str, stdin: str | None = None,
 
     `stdin` crosses the pipe as UTF-8 bytes: a text-mode pipe writes `\\n` as `os.linesep`, so on
     Windows `git mktree` would name the entry `lease.json\\r`. The output keeps the text-mode
-    contract (UTF-8, `errors="replace"`, `\\r\\n` and `\\r` read as `\\n`)."""
+    contract (UTF-8, `errors="replace"`, `\\r\\n` and `\\r` read as `\\n`), except the stdout of a
+    `raw` read: every byte of a `-z` path survives, an invalid one as a surrogate for `path_text`."""
     import subprocess
     if not os.path.isdir(cwd):
         return 127, "", f"not a directory: {cwd}"
     seconds = git_timeout_s()
     try:
-        out = subprocess.run(["git", *argv], capture_output=True, timeout=seconds, cwd=cwd,
-                             input=None if stdin is None else stdin.encode("utf-8"), env=env)
-        return out.returncode, _text(out.stdout), _text(out.stderr)
+        run = run_network if network_command(argv) else functools.partial(subprocess.run,
+                                                                          capture_output=True)
+        out = run(["git", *argv], timeout=seconds, cwd=cwd,
+                  input=None if stdin is None else stdin.encode("utf-8"),
+                  env=unattended_env(["git"], argv, env, cwd))
+        text = out.stdout.decode("utf-8", "surrogateescape") if raw else _text(out.stdout)
+        return out.returncode, text, without_credentials(_text(out.stderr))
     except subprocess.TimeoutExpired:
         return 124, "", timeout_message(argv, seconds)
     except (OSError, ValueError, subprocess.SubprocessError) as e:   # noqa: BLE001
-        return 127, "", str(e)
+        return 127, "", without_credentials(str(e))
+
+
+_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
+
+
+def quote_path(path: str) -> str:
+    """`path` in git's own quoted form (`"caf\\351.md"`): one line of ASCII, nothing lost."""
+    return '"' + "".join(
+        "\\" + _ESCAPES[b] if b in _ESCAPES else chr(b) if 32 <= b < 127 else f"\\{b:03o}"
+        for b in path.encode("utf-8", "surrogateescape")) + '"'
+
+
+SAFE = ("--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-c", "log.showSignature=false")
+
+
+def real_git_path(cwd: str, said: str) -> str:
+    """The real absolute path of one line `git rev-parse` printed in `cwd`, where a relative path
+    starts. `--path-format=absolute` is not used for it: a git older than 2.31 does not refuse the
+    option, it prints it back as a first line and exits 0."""
+    return os.path.realpath(os.path.join(cwd, said))
+
+
+def path_text(path: str) -> str:
+    """How a payload writes a path of a `raw` read: as it is on disk, or quoted when it is not
+    UTF-8. A name that itself looks quoted is quoted too, so two files never share one text."""
+    looks_quoted = len(path) > 1 and path[0] == path[-1] == '"' and "\\" in path
+    if looks_quoted or any("\udc80" <= c <= "\udcff" for c in path):
+        return quote_path(path)
+    return path
+
+
+def status_records(out: str) -> list[tuple[str, str, str | None]]:
+    """`(XY, path, origin)` of each entry of a `raw` `status --porcelain -z`; `origin` only on a
+    rename or a copy, whose old path is the next NUL field."""
+    fields = iter(out.split("\0"))
+    return [(f[:2], f[3:], next(fields, "") if set(f[:2]) & {"R", "C"} else None)
+            for f in fields if f]
+
+
+def status_lines(out: str) -> list[str]:
+    """The same entries as porcelain lines (`XY path`, `R  old -> new`), each path by `path_text`.
+    A side of a rename that carries the arrow itself is quoted, so the line splits one way only."""
+    def side(path: str) -> str:
+        return quote_path(path) if " -> " in path else path_text(path)
+    return [f"{xy} {path_text(path)}" if old is None else f"{xy} {side(old)} -> {side(path)}"
+            for xy, path, old in status_records(out)]

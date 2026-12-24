@@ -23,6 +23,7 @@ import sys
 from quenching.common.io import write_text
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, display_locator
+from quenching.specs.okrs import ARTIFACT
 
 STDIN = "-"
 
@@ -50,6 +51,8 @@ def _spec(args) -> str | int | None:
 def _body(args, out: Emitter) -> tuple[str | None, int]:
     """The text to store, read from `--from <path>` or from stdin, decoded strictly.
 
+    An empty stdin is a missing source, never a request to blank the artifact.
+
     A body that is not UTF-8 is refused HERE, before the backend hashes anything: `_texts`
     would fail later with a traceback, and a traceback is never the answer to a bad input."""
     source = getattr(args, "from_path", None)
@@ -64,6 +67,11 @@ def _body(args, out: Emitter) -> tuple[str | None, int]:
     else:
         raw = getattr(sys.stdin, "buffer", None)
         raw = raw.read() if raw is not None else sys.stdin.read().encode("utf-8")
+        if not raw:
+            return None, out.emit_err(args.json, {
+                "code": "sp-artifact-empty", "exit": 2,
+                "message": "stdin is empty, so nothing was written; pipe the text in or pass "
+                           "`--from <path>` (an empty file there is stored as it is)"})
     try:
         return raw.decode("utf-8"), 0
     except UnicodeDecodeError as exc:
@@ -92,6 +100,13 @@ def cmd_artifact(args, root: str, out: Emitter) -> int:
     if backend is None:
         return code
     spec = _spec(args)
+    # `okr-link` alone writes it: a generic write would skip its evidence, its texts and its role.
+    if verb in ("write", "rm") and args.name == ARTIFACT:
+        return out.emit_err(args.json, {
+            "ok": False, "code": "sp-artifact-reserved", "exit": 2, "name": ARTIFACT,
+            "message": f"`{ARTIFACT}` holds the spec's contributions to key results and is "
+                       "written only by `cq specs okr-link` (MCP `okr_link`), which also retires "
+                       "one with `--remove`; nothing was written"})
     if verb == "list":
         listed = _listed(root, backend, spec)
         human = (f"no standalone artifact" if spec is None else f"no artifact for spec {spec}") \

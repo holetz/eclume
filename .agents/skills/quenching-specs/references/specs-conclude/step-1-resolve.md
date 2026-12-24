@@ -13,14 +13,17 @@ never on prose. The layout and the gates live in
 
 - **The outcome is stated, never inferred.** `done` and `abandoned` are opposite claims about the
   same file, and nothing — not task progress, not staleness, not a sweep — may decide which was
-  meant. If the human has not said, ask — under `autonomous`, refuse instead.
+  meant. If the human has not said, ask — under `autonomous`, refuse instead. The one exception is
+  the human's own standing decision (2026-12-18, spec 2493): outside `autonomous`, the
+  `spec-orchestrator` passes `--outcome done` when every task is checked, and that stated outcome is
+  taken as said.
 - **Concluding as `done` refuses to lie.** Open `- [ ]` boxes with `--outcome done` is exit 2 with
   the list. `--force` exists for the case where the human knows why — the work was descoped, or
   proven elsewhere — and says so.
 
 **Resuming.** Each stage has one durable signal; a stage whose signal is already set is **reported
 and skipped**, not repeated (the signal is in each step). Here: *already merged* — the work ref is in
-`origin/<base>`, or a `merge` record exists, or the `pr` record's PR is merged → the hand-off is
+`origin/<base>`, or a `merge` record exists that `reconcile` did not refuse, or the `pr` record's PR is merged → the hand-off is
 done, run only step 8; *archived* — the spec is in `archive/` with `outcome:` stamped → report it
 closed, nothing is left to run. `merge` and `pr` are read only to answer those rows, and for
 `abandoned` from the base checkout.
@@ -49,10 +52,10 @@ return `STATE: blocked` with `NOTE: needs-human:` carrying the decision sheet.
 ```text
 specs_read(verb="status", spec=<id>)
 ```
-**First close what is already merged:** `specs_write(verb="reconcile", write=true)` archives every
-spec of the front whose work is merged and whose `## Outcome` is written, this one included. A row
+**First close what is already merged:** `specs_write(verb="reconcile", write=true)` archives each
+merged spec of the front that passes `promote`'s gate, this one included. A row
 for this spec with `action: archived` → report it closed and run only step 8's worktree release; a
-`needs-human` row is carried to the report. Then read task progress, the `## Outcome` state, and the
+`needs-human` row is carried to the report (an open block waits for the person's `cq specs discover <id> 'unblocked: <answer>'`). Then read task progress, the `## Outcome` state, and the <!-- cli: the person types it -->
 records — `branch`, `reviewed`, `merge`, `pr`, `outcome` — from that payload. Then, for the `## Discoveries` lines themselves, the one body this
 step needs: `specs_read(verb="section", spec=<id>, headings="Discoveries")`. Then read git: the
 current branch, whether the work branch exists, and whether it is already merged. Announce the

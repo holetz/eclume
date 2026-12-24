@@ -3,25 +3,34 @@
 `backend.create_spec`."""
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sys
 
 from quenching.common.dates import today
+from quenching.common.output import shell_line
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.fields import record_field_value_error
 from quenching.specs.commands.granular import refuse_mojibake
-from quenching.specs.commands.output import Emitter, display_locator
+from quenching.specs.commands.output import Emitter, display_locator, refuse_omitted
 from quenching.specs.commands.push import card_failures, card_warnings
 from quenching.specs.commands.scope import check_value
-from quenching.specs.config import (azure_workitemtype_retirement, load_config,
+from quenching.specs.config import (azure_workitemtype_retirement, default_type_key, load_config,
                                     resolve_subject, resolve_type_key)
+from quenching.specs.notehint import hint_line, note_hint
+from quenching.specs.okrhint import okr_hint, okr_line
+from quenching.specs.parse.epics import DECLARED_LEVELS
 from quenching.specs.parse import derive_info
 from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, mojibake_words, split_section_stream,
+                                        stream_heading_names,
                                         upsert_section)
 from quenching.specs.parse.fields import (scalar_break, set_frontmatter_record,
                                           yaml_title_scalar)
 from quenching.specs.parse.sections import section_state
+from quenching.specs.parse.tasks import (malformed_tasks_error, parse_tasks,
+                                         verify_pipe_write_error)
+from quenching.specs.parse.text import section_text
 from quenching.specs.schema import (DEFAULT_VERIFICATION, canonical_headings, capture_form,
                                     load_schema, section_guidance)
 
@@ -70,6 +79,8 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     type_key, terr = resolve_type_key(cfg, args.type)
     if terr:
         return out.emit_err(args.json, terr)
+    if args.type is None:
+        type_key = default_type_key(cfg)
     if cfg["backend"] == "azure-boards":
         retirement = azure_workitemtype_retirement(cfg, type_key)
         if retirement and retirement["severity"] == "error":
@@ -111,6 +122,14 @@ def cmd_new(args, root: str, out: Emitter) -> int:
             return 2
         complexity_record = {"complexity": args.complexity}
 
+    level = (getattr(args, "level", None) or "").strip()
+    if level and level not in DECLARED_LEVELS:
+        message = f"'{level}' is not a declarable level — only `epic` is; nothing was written"
+        out.emit(args.json, {"ok": False, "code": "sp-bad-level", "given": level,
+                             "levels": list(DECLARED_LEVELS), "message": message},
+                 f"refused: {message}")
+        return 2
+
     # The stdin stream — read once, decomposed and checked before the document exists at all.
     content = sys.stdin.read() if not sys.stdin.isatty() else ""
     blocks: list[tuple[str | None, str]] = []
@@ -129,14 +148,25 @@ def cmd_new(args, root: str, out: Emitter) -> int:
             return 2
         unresolved = [i for i, (h, _) in enumerate(blocks, 1) if h is None]
         if unresolved:
+            canon = canonical_headings(schema)
+            names = stream_heading_names(content)
+            stray = [names[i - 1] for i in unresolved if i - 1 < len(names)]
+            suggest = {}
+            for n in stray:
+                near = difflib.get_close_matches(n, canon, n=1, cutoff=0.4)
+                suggest[n] = near[0] if near else None
+            detail = "; ".join(
+                f"`{n}` is not canonical" + (f"; the closest is `{suggest[n]}`" if suggest[n] else "")
+                for n in stray)
+            msg = ("the stream carries a `## ` heading that is not one of the thirteen "
+                   f"canonical ones, at block(s) {', '.join(str(i) for i in unresolved)}"
+                   + (f": {detail}" if detail else ""))
             out.emit(args.json,
                      {"ok": False, "code": "sp-stray-heading", "source": "stream",
-                      "unresolvedBlocks": unresolved, "canonical": canonical_headings(schema),
-                      "message": "the stream carries a `## ` heading that is not one of the "
-                                 "thirteen canonical ones, at block(s) "
-                                 f"{', '.join(str(i) for i in unresolved)}"},
-                     f"error: non-canonical `## ` heading at stream block(s) "
-                     f"{', '.join(str(i) for i in unresolved)}")
+                      "unresolvedBlocks": unresolved, "heading": stray[0] if stray else None,
+                      "stray": stray, "suggest": suggest, "canonical": canon,
+                      "message": msg},
+                     f"error: {msg}")
             return 2
         carried = [h for h, _ in blocks]
         if len(set(carried)) != len(carried):
@@ -177,6 +207,9 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     if type_key:
         close = body.index("\n---\n")
         body = body[:close] + f"\nworkItemType: {type_key}" + body[close:]
+    if level:
+        close = body.index("\n---\n")
+        body = body[:close] + f"\nlevel: {level}" + body[close:]
     for key, value in scope_keys:
         close = body.index("\n---\n")
         body = body[:close] + f"\n{key}: {value}" + body[close:]
@@ -187,16 +220,19 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         # section's write invalidates the next one's line offsets.
         cur = derive_info({"phase": "plans"}, body)
         for heading, section_body in blocks:
-            block = (f"## {heading}\n\n{section_body.strip()}\n"
+            block = (f"## {heading}\n\n{section_text(heading, section_body)}\n"
                      if section_body.strip() else section_guidance(heading))
             body, _ = upsert_section(cur, heading, block)
             cur = derive_info({"phase": "plans"}, body)
     # The parent, by contrast, has no canonical-document counterpart to carry it in — it is
     # `azure-boards`-only, applied through the SAME `self.parent_id` the backend already
-    # reaffirms on every write (§2.4); a resolved subject here simply overrides the
-    # `defaultSubject` `open_azure_backend` applied when the backend was opened.
-    if subject and subject.get("parent") and hasattr(backend, "parent_id"):
-        backend.parent_id = subject["parent"]
+    # reaffirms on every write (§2.4). It is set around the create alone, below: a server keeps
+    # the backend between commands, and the next write to another spec must not inherit it.
+    parent = subject.get("parent") if subject and hasattr(backend, "parent_id") else None
+    if malformed := malformed_tasks_error({"text": body}, "nothing was written"):
+        return out.emit_err(args.json, malformed)
+    if masked := verify_pipe_write_error([], parse_tasks(body), "nothing was written"):
+        return out.emit_err(args.json, masked)
     card_args = {}
     if getattr(args, "card", None) is not None:
         if not hasattr(backend, "read_card"):
@@ -210,12 +246,28 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         item = backend.read_card(args.card)
         cur = derive_info({"phase": "plans"}, body)
         if item["body"].strip() and section_state(cur["sections"], "Problem") != "filled":
-            body, _ = upsert_section(cur, "Problem", f"## Problem\n\n{item['body'].strip()}\n")
+            body, _ = upsert_section(
+                cur, "Problem", f"## Problem\n\n{section_text('Problem', item['body'])}\n")
+        if malformed := malformed_tasks_error({"text": body}, "nothing was written"):
+            malformed["message"] += ("; or send your own `## Problem` on stdin, which replaces "
+                                     "the text of the adopted item")
+            return out.emit_err(args.json, malformed)
         card_args = {"card": args.card}
+    if code := refuse_omitted(args, out, body):
+        return code
     if backend.name == "git":
-        # A capture is a local pending write; the push belongs to the sync point, not to it.
-        card_args["push"] = False
-    path = backend.create_spec("plans", body, **card_args)
+        # Only the id is reserved on the remote, so it is not handed out twice; the text stays
+        # pending for the sync point.
+        card_args["push"] = "alone"
+        backend.provisional = None
+    if parent:
+        held, backend.parent_id = backend.parent_id, parent
+    synced = getattr(backend, "last_sync", None)
+    try:
+        path = backend.create_spec("plans", body, **card_args)
+    finally:
+        if parent:
+            backend.parent_id = held
     # The provider-native id is the locator's trailing number (issue or work-item URL); a
     # caller chaining `validate --spec <id>` must not have to parse the URL to get it.
     id_match = re.search(r"(\d+)(?:\.md)?/?(?:[?#].*)?$", path or "")
@@ -223,19 +275,39 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     id_note = f"  id: {spec_id}" if spec_id is not None else ""
     # The hint follows the document that was actually written: a `## Problem` that arrived on
     # stdin (or by `--card`) is already there, so only a bare capture is told to write one.
-    wrote = section_state(derive_info({"phase": "plans"}, body)["sections"], "Problem") == "filled"
+    sections = derive_info({"phase": "plans"}, body)["sections"]
+    wrote = section_state(sections, "Problem") == "filled"
     target = f"--spec {spec_id}" if spec_id is not None else "--spec <id>"
     next_step = (f"cq specs validate {target}" if wrote
                  else "write ## Problem, then continue with the provider-native spec ID")
-    # The sync that wrote the spec may have carried other pending specs whose card could not
-    # follow: the spec exists either way, so that is a warning beside it, never a failure.
-    failures = card_failures(backend)
+    # A creation that synced may have carried other pending specs whose card could not follow: the
+    # spec exists either way, so that is a warning beside it, never a failure. A server keeps the
+    # backend between commands, so an earlier command's sync is told apart and left out.
+    failures = card_failures(backend, synced)
+    unsent = getattr(backend, "provisional", None)
+    provisional = (f"spec {spec_id} is saved on this machine; its number is still to be "
+                   "confirmed — another machine may take it until `cq specs push`. If that push "
+                   "is refused because "
+                   f"spec {spec_id} changed on the remote, save your text with the `git cat-file` "
+                   "command the refusal lists, run "
+                   f"`{shell_line(['cq', 'specs', 'push', '--drop', str(spec_id)])}` and capture "
+                   f"it again. Why the number is not reserved yet: {unsent}") \
+        if unsent else None
+    hint = note_hint(backend, cfg, root, spec_id, {}, text=f"{title}\n{content}"
+                     + (f"\n{item['body']}" if card_args.get("card") is not None else "")) \
+        if spec_id is not None else {}
+    okr = okr_hint(args, backend, root, {"id": spec_id}) \
+        if spec_id is not None and section_state(sections, "Outcome") == "filled" else {}
     out.emit(args.json,
              {"ok": True, "id": spec_id, "title": title, "verification": policy,
               "workItemType": type_key,
               "phase": "plans", "stage": "captured",
               "path": display_locator(path, root),
-              **({"cardFailures": failures} if failures else {})},
+              **({"cardFailures": failures} if failures else {}),
+              **({"idProvisional": True, "warning": provisional} if provisional else {}),
+              **hint, **okr},
              f"created '{title}'  (verification: {policy}){id_note}\n"
-             f"next: {next_step}" + card_warnings(failures))
+             f"next: {next_step}" + (f"\nwarning: {provisional}" if provisional else "")
+             + card_warnings(failures) + hint_line(hint)
+             + okr_line(okr))
     return 0

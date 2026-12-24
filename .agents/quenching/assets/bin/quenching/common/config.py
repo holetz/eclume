@@ -10,9 +10,11 @@ import json
 import os
 from typing import Protocol
 
-from quenching.common.git import _git, remember_remote_url
-from quenching.common.remote import remote_host as _remote_host
-from quenching.common.io import read_text, write_text
+from quenching.common.git import _git, remember_remote_url, remembered_remote_url
+from quenching.common.remote import (alias_provider, azure_undetected, declared_provider, host_provider,
+                                     remote_host as _remote_host)
+from quenching.common.output import shell_line
+from quenching.common.io import duplicate_keys_message, loads_noting_duplicates, read_text, write_text
 from quenching.common.paths import native_path
 
 
@@ -80,6 +82,18 @@ def config_path(repo_root: str) -> str:
     return legacy if os.path.isfile(legacy) else os.path.join(repo_root, CONFIG_FILE)
 
 
+def config_name(path: str | None) -> str:
+    """The name a message gives the configuration file at `path`: the legacy one when it is that file.
+    A provider other than `file` may answer with no path; the home is the name then."""
+    legacy = (posix_path(path) or "").endswith(posix_path(CLAUDE_CONFIG_FILE))
+    return CLAUDE_CONFIG_FILE if legacy else CONFIG_FILE
+
+
+def config_name_for(root: str) -> str:
+    """`config_name` of the file the repository holding `root` is read from."""
+    return config_name(config_path(find_repo_root(root)))
+
+
 def shadowed_config_path(repo_root: str) -> str | None:
     """The home nobody reads, when the legacy file still exists beside it."""
     home = os.path.join(repo_root, CONFIG_FILE)
@@ -92,7 +106,8 @@ class ConfigProvider(Protocol):
     """Where the repository layer of the configuration comes from.
 
     `read` returns `(document, info)`: the parsed repository envelope, or `None` when there is
-    none or it could not be parsed, and `{name, path, present, unparseable}` describing the read.
+    none or it could not be parsed, and `{name, path, present, unparseable}` describing the read,
+    plus `duplicateKeys` where the provider can tell a key was declared twice.
     A provider only changes the origin of the document; the merge with the user layer, the legacy
     refusal and the meaning of every namespace stay in `load_config` and in each front.
     """
@@ -115,7 +130,7 @@ class FileProvider:
         if not info["present"]:
             return None, info
         try:
-            obj = json.loads(read_text(path) or "")
+            obj, info["duplicateKeys"] = loads_noting_duplicates(read_text(path) or "")
         except json.JSONDecodeError as exc:
             info["unparseable"] = str(exc)
             return None, info
@@ -153,8 +168,15 @@ def active_provider() -> tuple[ConfigProvider | None, dict | None]:
         "registered": sorted(_PROVIDERS),
         "message": f"{PROVIDER_ENV}={name} names no configuration provider; "
                    f"registered: {', '.join(sorted(_PROVIDERS))}",
-        "remedy": f"unset {PROVIDER_ENV} to read {CONFIG_FILE}, or name a registered provider",
+        "remedy": f"unset {PROVIDER_ENV} to read {CONFIG_FILE} (or {CLAUDE_CONFIG_FILE}, which wins "
+                  "while it exists), or name a registered provider",
     }
+
+
+def personal_layers(root: str) -> list[dict]:
+    """The namespaces the user and the local layers declare, raw: one person's on one machine."""
+    return [_load_user_layer()["namespaces"],
+            _load_local_layer(find_repo_root(root))["namespaces"]]
 
 
 def repository_document(root: str) -> tuple[dict | None, dict, dict | None]:
@@ -217,12 +239,52 @@ def detect_provider(root: str) -> tuple[str | None, str | None]:
         return None, None
     remember_remote_url(repo, "origin", remote)
     host = _remote_host(remote)
-    if host == "github.com" or host.endswith(".github.com"):
-        return "github", host
-    if (host == "dev.azure.com" or host.endswith(".dev.azure.com")
-            or host == "visualstudio.com" or host.endswith(".visualstudio.com")):
-        return "azure-boards", host
-    return None, host
+    return host_provider(host), host
+
+
+def origin_remote(root: str) -> str:
+    """The `origin` URL of the repository holding `root`, or an empty string."""
+    repo = find_repo_root(root)
+    return (remembered_remote_url(repo, "origin")
+            or _git(repo, "remote", "get-url", "origin").strip())
+
+
+def declared_backend(root: str) -> object:
+    """The root `backend` as the repository declares it, or None."""
+    return (repository_document(root)[0] or {}).get("backend")
+
+
+def declared_alias_provider(root: str) -> str | None:
+    """The provider `backend` declares for an `origin` whose host is an SSH alias, or None."""
+    return declared_provider(origin_remote(root), declared_backend(root))
+
+
+def alias_remedy(root: str, backend: object = None) -> str:
+    """The key that resolves an unrecognized SSH host of `origin`; empty when it is not one."""
+    shape = alias_provider(origin_remote(root))
+    if shape is None:
+        return ""
+    name = config_name_for(root)
+    if backend != "git":
+        return f'if the host of origin is an SSH alias, declare `"backend": "{shape}"` in {name}'
+    if shape == "github":
+        return ("if the host of origin is an SSH alias, declare "
+                f'`"specs": {{"card": {{"provider": "github"}}}}` in {name}')
+    return "if the host of origin is an SSH alias, use `ssh.dev.azure.com` as its host"
+
+
+def azure_detect(root: str) -> list[str]:
+    """`--detect=true`, or the organization read from an `origin` whose host `az` does not
+    recognize, where it would answer from the machine's default organization."""
+    found = azure_undetected(origin_remote(root))
+    return ["--detect=false", f"--organization={found[0]}"] if found else ["--detect=true"]
+
+
+def azure_repository(root: str) -> list[str]:
+    """`azure_detect` for the verbs that also take a project and a repository."""
+    found = azure_undetected(origin_remote(root))
+    return azure_detect(root) + ([f"--project={found[1]}", f"--repository={found[2]}"]
+                                 if found else [])
 
 
 class GitFlowRefusal(Exception):
@@ -232,6 +294,27 @@ class GitFlowRefusal(Exception):
     def __init__(self, err: dict) -> None:
         super().__init__(err["message"])
         self.err = err
+
+
+def _declaring_file(cfg: dict) -> str:
+    """The file that declares `shared.git`: the repository's, else the user layer's."""
+    path = cfg.get("path") or CONFIG_FILE
+    user = cfg.get("userConfig") or {}
+    if "git" not in (user.get("keys") or {}).get("shared", ()):
+        return path
+    try:
+        own = "git" in json.loads(read_text(path) or "")["shared"]
+    except (ValueError, KeyError, TypeError):
+        own = False
+    return path if own else user["path"]
+
+
+def _invalid_value(cfg: dict, key: str, expected: str, value) -> GitFlowRefusal:
+    key, path = f"shared.git.{key}", _declaring_file(cfg)
+    return GitFlowRefusal({
+        "code": "git-config-value-invalid", "exit": 2, "key": key, "expected": expected,
+        "config": path, "message": f"{path}: `{key}` must be {expected}, not {json.dumps(value)}",
+        "remedy": f"fix `{key}` in {path}, or remove it for the default"})
 
 
 def declared_flow(cfg: dict) -> tuple[str | None, str | None]:
@@ -248,6 +331,82 @@ def declared_flow(cfg: dict) -> tuple[str | None, str | None]:
     return pick("integrationBranch"), pick("releaseBranch")
 
 
+PROMOTIONS = ("merge", "selective")
+
+
+def _git_block(cfg: dict) -> dict:
+    shared = cfg.get("shared") if isinstance(cfg, dict) else None
+    block = shared.get("git") if isinstance(shared, dict) else None
+    return block if isinstance(block, dict) else {}
+
+
+def declared_promotion(cfg: dict) -> str:
+    """`shared.git.promotion`, `merge` when absent, null or blank; any other value outside
+    `PROMOTIONS` raises `GitFlowRefusal` (`git-config-value-invalid`)."""
+    value = _git_block(cfg).get("promotion")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "merge"
+    if not isinstance(value, str) or value.strip() not in PROMOTIONS:
+        raise _invalid_value(cfg, "promotion", "the text `merge` or `selective`", value)
+    return value.strip()
+
+
+def check_flow_branches(cfg: dict) -> None:
+    """Raise `GitFlowRefusal` (`git-config-value-invalid`) on a `shared.git.integrationBranch` or
+    `releaseBranch` that is not text; `declared_flow` would read it as undeclared."""
+    for key in ("integrationBranch", "releaseBranch"):
+        value = _git_block(cfg).get(key)
+        if value is not None and not isinstance(value, str):
+            raise _invalid_value(cfg, key, "a branch name (text)", value)
+
+
+def declared_generated(cfg: dict) -> tuple[list[str], str | None]:
+    """`(shared.git.generated globs, shared.git.regenerate command or None)`."""
+    block = _git_block(cfg)
+    globs = block.get("generated")
+    globs = [g.strip() for g in globs if isinstance(g, str) and g.strip()] \
+        if isinstance(globs, list) else []
+    command = block.get("regenerate")
+    return globs, (command.strip() if isinstance(command, str) and command.strip() else None)
+
+
+def declared_hotfix_preflight(cfg: dict) -> tuple[list[dict], list[str]]:
+    """`shared.git.hotfix.preflight` as `([{paths, run}], malformed)`: an entry that cannot judge
+    is named in `malformed`, never dropped in silence."""
+    key = "shared.git.hotfix"
+    block = _git_block(cfg).get("hotfix")
+    if block is None:
+        return [], []
+    listed = block.get("preflight", []) if isinstance(block, dict) else None
+    if not isinstance(listed, list):
+        return [], [f"{key} is not an object with a `preflight` list"]
+    entries, malformed = [], []
+    for index, item in enumerate(listed):
+        paths = item.get("paths") if isinstance(item, dict) else None
+        run = item.get("run") if isinstance(item, dict) else None
+        if (isinstance(paths, list) and paths and all(isinstance(g, str) and g.strip() for g in paths)
+                and isinstance(run, str) and run.strip()):
+            entries.append({"paths": [g.strip() for g in paths], "run": run.strip()})
+        else:
+            malformed.append(f"{key}.preflight[{index}] needs `paths` (globs) and `run` (a command)")
+    return entries, malformed
+
+
+def resolve_promotion(cfg: dict, flow: dict) -> str:
+    """The promotion mode under the resolved `flow`; `selective` under trunk raises
+    `GitFlowRefusal` (`git-promotion-needs-integration`)."""
+    promotion = declared_promotion(cfg)
+    if promotion == "selective" and flow.get("flow") != "integration":
+        raise GitFlowRefusal({
+            "code": "git-promotion-needs-integration", "exit": 2,
+            "base": flow.get("base"), "releaseBranch": flow.get("releaseBranch"),
+            "message": "shared.git.promotion is `selective`, which needs the integration flow; "
+                       "shared.git.integrationBranch is not declared",
+            "remedy": "declare shared.git.integrationBranch, or drop shared.git.promotion "
+                      "(the trunk flow has nothing to promote)"})
+    return promotion
+
+
 def _branch_chain(origin_head: str | None, init_default: str | None) -> str:
     return origin_head or init_default or "main"
 
@@ -261,8 +420,10 @@ def resolve_flow(cfg: dict, origin_head: str | None, init_default: str | None,
     Integration: the base is the declared integration branch and the primary is `releaseBranch`,
     else the same chain. A primary equal to the integration branch, or an integration branch
     `origin` does not carry (`integration_exists is False`), raises `GitFlowRefusal`;
-    `None` means the caller could not tell and refuses nothing.
+    `None` means the caller could not tell and refuses nothing. A branch key that is not text
+    raises it too.
     """
+    check_flow_branches(cfg)
     integration, release = declared_flow(cfg)
     primary = release or _branch_chain(origin_head, init_default)
     if not integration:
@@ -279,9 +440,11 @@ def resolve_flow(cfg: dict, origin_head: str | None, init_default: str | None,
             "code": "git-flow-branch-missing", "exit": 2, "base": integration,
             "releaseBranch": primary,
             "message": f"shared.git.integrationBranch is `{integration}`, which origin does not carry",
-            "remedy": f"create it from the primary (`git push origin "
-                      f"origin/{primary}:refs/heads/{integration}`) or `git fetch origin` "
-                      f"when it already exists"})
+            "remedy": "create it from the primary (`"
+                      + shell_line(["git", "push", "origin",
+                                    f"origin/{primary}:refs/heads/{integration}"])
+                      + "`) or `git fetch origin` "
+                      "when it already exists"})
     return {"flow": "integration", "base": integration, "releaseBranch": primary}
 
 
@@ -312,9 +475,9 @@ def _migration_refusal(path: str, obj: dict, legacy_keys: list[str]) -> dict | N
         "shape": shape,
         "keys": legacy_keys,
         "destinations": destinations,
-        "message": f"{CONFIG_FILE} uses {shape} legacy configuration: {moved}; "
+        "message": f"{config_name(path)} uses {shape} legacy configuration: {moved}; "
                    "the front refuses to read unscoped declarations",
-        "remedy": f"move every listed key into its destination namespace in {CONFIG_FILE}; "
+        "remedy": f"move every listed key into its destination namespace in {config_name(path)}; "
                   "do not mix flat and namespaced declarations",
     }
 
@@ -339,7 +502,7 @@ def _load_user_layer() -> dict:
     if not out["present"]:
         return out
     try:
-        obj = json.loads(read_text(path) or "")
+        obj, out["duplicateKeys"] = loads_noting_duplicates(read_text(path) or "")
     except json.JSONDecodeError as exc:
         out["unparseable"] = str(exc)
         return out
@@ -367,7 +530,7 @@ def _load_local_layer(repo_root: str) -> dict:
     if not out["present"]:
         return out
     try:
-        obj = json.loads(read_text(path) or "")
+        obj, out["duplicateKeys"] = loads_noting_duplicates(read_text(path) or "")
     except json.JSONDecodeError as exc:
         out["unparseable"] = str(exc)
         return out
@@ -376,6 +539,19 @@ def _load_local_layer(repo_root: str) -> dict:
         return out
     out["namespaces"] = {k: v for k, v in obj.items() if k in NAMESPACES and isinstance(v, dict)}
     out["ignoredKeys"] = sorted(k for k in obj if k not in out["namespaces"])
+    return out
+
+
+def layer_warnings(repo_root: str) -> list[str]:
+    """One warning for each of the user and local layer files that cannot be read or declares a
+    key twice."""
+    out = []
+    for layer in (_load_user_layer(), _load_local_layer(repo_root)):
+        if layer["unparseable"]:
+            out.append(f"{layer['path']} cannot be read, so nothing in it applies: "
+                       f"{layer['unparseable']}")
+        elif layer.get("duplicateKeys"):
+            out.append(duplicate_keys_message(layer["path"], layer["duplicateKeys"]))
     return out
 
 
@@ -479,6 +655,10 @@ def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
         return out
 
     out["data"] = obj
+    if out["unknownProvider"]:
+        out["provider"] = declared_provider(origin_remote(root), obj.get("backend"))
+        if out["provider"]:
+            out["unknownProvider"] = None
     for name in NAMESPACES:
         value = obj.get(name)
         if isinstance(value, dict):
@@ -595,12 +775,13 @@ def prepare_minimal_config(root: str) -> tuple[dict | None, dict]:
     repo = os.path.abspath(find_repo_root(root))
     path = config_path(repo)
     if os.path.isfile(path):
+        name = config_name(path)
         return None, {
             "code": "cq-config-present",
             "exit": 2,
             "config": path,
-            "message": f"{CONFIG_FILE} already exists; setup will not overwrite it",
-            "remedy": f"use the existing {CONFIG_FILE}, or edit it explicitly before rerunning doctor",
+            "message": f"{name} already exists; setup will not overwrite it",
+            "remedy": f"use the existing {name}, or edit it explicitly before rerunning doctor",
         }
     backend, host = detect_provider(repo)
     if not backend:
@@ -610,7 +791,8 @@ def prepare_minimal_config(root: str) -> tuple[dict | None, dict]:
             "config": path,
             "provider": host,
             "message": "first-use setup could not detect a GitHub or Azure DevOps provider",
-            "remedy": "configure an origin remote for GitHub or Azure DevOps, then rerun `cq doctor --setup`",
+            "remedy": alias_remedy(repo) or "configure an origin remote for GitHub or Azure DevOps, "
+                                            "then run the same command again",
         }
     profile = detect_profile(repo, backend)
     document = {

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from quenching.common.output import FINDINGS, OK, refuse
 from quenching.session.model import bare_agent
-from quenching.session.transcript import resolve_project_dir, resolve_transcript
+from quenching.session.transcript import own_sessions, resolve_project_dirs, resolve_transcript
 
 UNKNOWN = "unknown"
 
@@ -28,9 +28,12 @@ def subagents_dir(arg: str | None) -> tuple[Path | None, str]:
             sub = p / "subagents"
             return (sub if sub.is_dir() else p), "explicit directory"
     if not arg:
-        project, _ = resolve_project_dir(Path.cwd().resolve())
-        if project is not None:
-            live = sorted(f.stem for f in project.glob("*.jsonl") if (f.with_suffix("") / "subagents").is_dir())
+        cwd = Path.cwd().resolve()
+        dirs, _ = resolve_project_dirs(cwd)
+        if dirs:
+            found = {f.stem: f for f in own_sessions(
+                dirs, cwd, lambda f: (f.with_suffix("") / "subagents").is_dir())}
+            live = sorted(found)
             if len(live) > 1:
                 return None, ("several sessions have subagents here, pass the session id of the one to "
                               "cost: " + ", ".join(live))
@@ -39,7 +42,7 @@ def subagents_dir(arg: str | None) -> tuple[Path | None, str]:
                 if current is not None and current.stem != live[0]:
                     return None, (f"the most recent session {current.stem} has no subagents yet; "
                                   f"pass the session id to cost another one: {live[0]}")
-                return project / live[0] / "subagents", "the only session with subagents in the project dir"
+                return found[live[0]].with_suffix("") / "subagents", "the only session with subagents in the project dir"
     path, how = resolve_transcript(arg, Path.cwd().resolve())
     if path is None:
         return None, how
@@ -167,7 +170,8 @@ def _n(usage: dict, key: str) -> int:
 
 
 def aggregate(directory: Path, descendants_of: str | None = None, nested: bool = False,
-              since: datetime | None = None, latest: bool = False) -> dict:
+              since: datetime | None = None, latest: bool = False,
+              root: str | None = None) -> dict:
     anomalies: list = []
     groups: dict = {}
     if latest:
@@ -203,9 +207,10 @@ def aggregate(directory: Path, descendants_of: str | None = None, nested: bool =
                                            "cacheRead": 0, "cacheWrite": 0, "output": 0})
         for k in ("requests", "input", "cacheRead", "cacheWrite", "output"):
             m[k] += g[k]
-    agents = agent_peaks(transcripts)
+    from quenching.session.commands.context import effective_budgets  # context imports this module
+    agents = agent_peaks(transcripts, effective_budgets(root or Path.cwd()))
     return {"groups": rows, "byModel": sorted(models.values(), key=lambda m: m["model"]),
-            "agents": agents, "overBudget": [a["agentId"] for a in agents if a["exceeded"]],
+            "agents": agents, **over_budget(agents),
             "anomalies": anomalies}
 
 
@@ -220,21 +225,53 @@ def price_rows(out: dict) -> None:
                       "basis": "list price estimate; cache writes at the 5-minute rate"}
 
 
-def agent_peaks(transcripts: list) -> list:
+def agent_peaks(transcripts: list, budgets: dict) -> list:
     """Each agent's recorded context peak against its role budget, whole transcript.
 
-    `exceeded` is None where no reliable peak or no role budget exists: unmeasured, never within."""
-    from quenching.session.commands.context import measure_context  # context imports this module
+    `exceeded` is None where no role budget exists or neither verdict is proven: unmeasured, never
+    within. Without full `usage.iterations` coverage a message's own `usage` still bounds its windows
+    from above (it can sum several iterations), so it proves within and never over; `peakSource`
+    names a verdict reached that way, and is absent where the iterations measured the peak."""
+    from quenching.session.commands.context import ROLES, measure_context  # context imports this module
     rows = []
     for tr in transcripts:
         try:
-            m = measure_context(tr)
+            m = measure_context(tr, budgets)
         except (OSError, UnicodeError):
-            m = {"agentType": _agent_type(tr), "role": "unknown", "peakContext": None,
-                 "budget": None, "exceeded": None}
-        rows.append({"agentId": _agent_id(tr), "agentType": m["agentType"], "role": m["role"],
-                     "peakContext": m["peakContext"], "budget": m["budget"], "exceeded": m["exceeded"]})
+            agent_type = _agent_type(tr)
+            role = ROLES.get(bare_agent(agent_type), "unknown")
+            m = {"agentType": agent_type, "role": role, "peakContext": None,
+                 "budget": budgets.get(role), "exceeded": None}
+        row = {"agentId": _agent_id(tr), "agentType": m["agentType"], "role": m["role"],
+               "peakContext": m["peakContext"], "budget": m["budget"], "exceeded": m["exceeded"]}
+        if row["exceeded"] is None and row["budget"] is not None:
+            _bound(row, m)
+        rows.append(row)
     return rows
+
+
+def _bound(row: dict, m: dict) -> None:
+    """The verdict that partial iteration coverage still proves, written into `row`."""
+    observed, upper = m.get("observedIterationPeak"), m.get("peakUpperBound")
+    if observed is not None and observed > row["budget"]:
+        row.update(peakContext=observed, exceeded=True, peakSource="observed-iteration")
+    elif (upper is not None and upper <= row["budget"] and not m["anomalies"]
+          and m["measuredTurns"] == m["turns"]):
+        row.update(peakContext=upper, exceeded=False, peakSource="usage-upper-bound")
+
+
+def over_budget(agents: list) -> dict:
+    """`overBudget`, never an empty list where nothing was compared; the count of those left out."""
+    budgeted = [a for a in agents if a["budget"] is not None]
+    compared = [a for a in budgeted if a["exceeded"] is not None]
+    if not compared:
+        reason = (f"no peak was compared: {len(budgeted)} budgeted agent(s) without a measured one"
+                  if budgeted else "no agent in scope has a role budget to compare with")
+        return {"overBudget": None, "overBudgetReason": reason}
+    out: dict = {"overBudget": [a["agentId"] for a in compared if a["exceeded"]]}
+    if len(compared) < len(budgeted):
+        out["overBudgetUnmeasured"] = len(budgeted) - len(compared)
+    return out
 
 
 def _since(args):
@@ -256,6 +293,8 @@ def _print(out: dict, args, how: str) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
     else:
         print(f"subagents: {out['subagents']}  ({how})")
+        if "measured" in out:
+            print(out["measured"]["note"])
         print(f"{'agentType':<22}{'model':<26}{'req':>6}{'input':>9}{'cacheRead':>12}"
               f"{'cacheWrite':>12}{'output':>9}{'maxWindow':>11}")
         for g in out["groups"]:
@@ -265,6 +304,14 @@ def _print(out: dict, args, how: str) -> int:
         for m in out["byModel"]:
             print(f"  {m['model']}: req={'-' if m['requests'] is None else m['requests']} input={m['input']}"
                   f" cacheRead={m['cacheRead']} cacheWrite={m['cacheWrite']} output={m['output']}")
+        if out["overBudget"] is None:
+            print(f"over budget: not measured — {out['overBudgetReason']}")
+        elif "overBudgetUnmeasured" in out:
+            print(f"over budget: {', '.join(out['overBudget']) or 'none measured'}; "
+                  f"{out['overBudgetUnmeasured']} budgeted agent(s) not measured")
+        bounded = sum(a.get("peakSource") == "usage-upper-bound" for a in out["agents"] or [])
+        if bounded:
+            print(f"{bounded} peak(s) taken from message usage (an upper bound, within budget)")
         for a in out["anomalies"]:
             print(f"  ! {a['file']} line {a['line']}: {a['message']}")
     return FINDINGS if out["anomalies"] else OK
@@ -274,10 +321,12 @@ def _cost_opencode(args) -> int:
     """The tree of an OpenCode session, from its database (opened read-only)."""
     from quenching.session import opencode_cost  # these import commands.cache, which imports this module
     from quenching.session.opencode_transcript import OpenCodeError
-    if getattr(args, "self_marker", None):
+    marker = getattr(args, "self_marker", None)
+    if marker and not args.transcript:
         return refuse({"code": "se-opencode-self", "message":
-                       "--self selects a Claude Code subagent transcript by its latest call; on OpenCode pass "
-                       "--descendants-of with the orchestrator's session id"}, args.json)
+                       "on OpenCode --self finds no session by itself: pass the caller's own session id as "
+                       "transcript=<session id> ($OPENCODE_SESSION_ID in its shell); the answer then measures "
+                       "that session's descendants"}, args.json)
     since, bad = _since(args)
     if bad:
         return refuse(bad, args.json)
@@ -286,7 +335,11 @@ def _cost_opencode(args) -> int:
                                                             getattr(args, "opencode_db", None))
     except OpenCodeError as error:
         return refuse({"code": error.code, "message": error.message}, args.json)
-    out = opencode_cost.aggregate(sessions, root, getattr(args, "descendants_of", None),
+    # A subagent is a session of its own, so the id already names the caller and the marker selects nothing.
+    descendants_of = root if marker else getattr(args, "descendants_of", None)
+    measured = (f"measured the descendants of session {root}, not the session itself; the --self marker "
+                "was not used") if marker else None
+    out = opencode_cost.aggregate(sessions, root, descendants_of,
                                   getattr(args, "nested", False),
                                   int(since.timestamp() * 1000) if since else None,
                                   getattr(args, "latest_orchestrator", False))
@@ -297,9 +350,14 @@ def _cost_opencode(args) -> int:
         return refuse({"code": "se-no-transcript", "message":
                        f"--descendants-of: session {out['unknownScope']} is not in the tree of {root}"}, args.json)
     if not out["groups"]:
-        return refuse({"code": "se-no-requests", "message": f"no session with tokens under {root} in {path}"},
+        message = f"no session with tokens under {root} in {path}"
+        return refuse({"code": "se-no-requests", "message": f"{message}: {measured}" if marker else message},
                       args.json)
     out.update(ok=True, subagents=f"{path}#{root}", resolvedBy=how)
+    if marker:
+        out["measured"] = {"scope": "descendants", "session": root, "selfMarker": "ignored", "note":
+                           f"{measured}; context peaks are not measured on OpenCode, so overBudget "
+                           "is null"}
     if getattr(args, "usd", False):
         price_rows(out)
     return _print(out, args, how)
@@ -323,7 +381,7 @@ def _copilot_asked(args) -> bool:
         return args.transcript in known
     if not copilot.wants_copilot(None, None):
         return False
-    return any(copilot.in_scope(row, Path.cwd().resolve()) for row in known.values())
+    return any(copilot.is_default(row, Path.cwd().resolve()) for row in known.values())
 
 
 def _copilot_rows(rows: list, agents: dict) -> tuple[list, list]:
@@ -437,11 +495,11 @@ def _cost_copilot(args) -> int:
     if not rows:
         return refuse({"code": "se-no-requests", "message": f"no Copilot request with usage under {session}"},
                       args.json)
-    budgets = effective_budgets(Path.cwd())
+    budgets = effective_budgets(getattr(args, "root", None) or Path.cwd())
     groups, models = _copilot_rows(rows, agents)
     measured = _copilot_agents(rows, agents, budgets)
     out = {"groups": groups, "byModel": models, "agents": measured,
-           "overBudget": [a["agentId"] for a in measured if a["exceeded"]],
+           **over_budget(measured),
            "anomalies": [*facts.pop("anomalies", []), *anomalies],
            "session": {"id": session, "client": facts.get("client"), "producer": facts.get("producer"),
                        "cwd": facts.get("cwd"), "gitRoot": facts.get("gitRoot")}}
@@ -471,15 +529,15 @@ def cmd_cost(args) -> int:
     descendants_of = getattr(args, "descendants_of", None)
     marker = getattr(args, "self_marker", None)
     if marker:
-        from quenching.session.commands.context import find_self  # context imports this module
+        from quenching.session.commands.context import find_self, refuse_self  # context imports this module
         found, code = find_self(Path(str(directory.parent) + ".jsonl"), marker, "cost", subagents_only=True)
         if found is None:
-            return refuse({"code": code, "message":
-                           f"no single subagent transcript under {directory} carries `session cost --self {marker}`"},
-                          args.json)
+            options = ([f"--since={args.since}"] if since else []) + (["--usd"] if getattr(args, "usd", False) else [])
+            return refuse_self(args, code, f"no single subagent transcript under {directory} carries the marker "
+                               f"`{marker}` in a `session cost` call", "cost", args.transcript, *options)
         descendants_of = _agent_id(found)
     out = aggregate(directory, descendants_of, getattr(args, "nested", False), since,
-                    getattr(args, "latest_orchestrator", False))
+                    getattr(args, "latest_orchestrator", False), getattr(args, "root", None))
     if out.get("noOrchestrator"):
         return refuse({"code": "se-no-orchestrator",
                        "message": f"--latest-orchestrator: no orchestrator agent under {directory}"}, args.json)

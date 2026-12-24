@@ -9,9 +9,11 @@ candidates included.
 developed, and the ids are named in the report.
 
 The change is finished; the way it was made is evidence too. **Read the session first, once:**
-`components_read(verb="session_digest", cap=5)` counts the corrections, the repeated
+`components_read(verb="session_digest", transcript=<session id>, cap=5)` counts the corrections, the repeated
 reads and shells and the anomalies from the transcript, so the judgment below does not rest on
-memory. A non-zero exit (no transcript on this host) is neither retried nor reported: go on and
+memory. `<session id>` is `$OPENCODE_SESSION_ID`, else `$CLAUDE_CODE_SESSION_ID`, read from the shell: the MCP
+server does not inherit it, and a call without it may answer with another conversation. Neither set
+→ skip the read and say so in the report. A non-zero exit (no transcript on this host) is neither retried nor reported: go on and
 judge from the conversation, with no further read and no fallback. This step judges the run itself — the
 skills, flow references, agents, standards, harness and deploy surface that carried it — and turns
 each real defect into a spec of its own, captured with the problem and the evidence it needs, for
@@ -79,6 +81,14 @@ spec for the same defect.
 
 For `abandoned`, the sweep is about how the flow carried a spec nobody built; most abandonments
 teach nothing, and that is the correct result.
+
+## Tell the PO
+
+`done` and `abandoned`, once. `status` carries `notes` →
+`components_read(verb="read", path=".agents/quenching/references/specs-develop/notes.md", sections=["§Replies bind the work"])`.
+Something left out or newly possible that no spec holds and the person can act on →
+`components_read(verb="read", path=".agents/quenching/references/specs-develop/notes.md", sections=["§Writing a note"])`, then
+`specs_external(verb="push")`. Neither → read nothing.
 
 ## Closing the step
 
