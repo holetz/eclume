@@ -64,7 +64,8 @@ pub(super) fn list_output_devices() -> Result<OutputDevices> {
 
 pub(super) fn open(target: Option<&str>) -> Result<(RingSource, bool)> {
     let target = target.map(str::to_string);
-    let (writer, source) = ring::channel(ring::DEFAULT_CAPACITY, DEFAULT_SAMPLE_RATE);
+    let (writer, source) =
+        ring::channel(ring::capacity_for(DEFAULT_SAMPLE_RATE), DEFAULT_SAMPLE_RATE);
     let closer = writer.closer();
     let running = Arc::new(AtomicBool::new(true));
     let (init_tx, init_rx) = std::sync::mpsc::channel();

@@ -64,9 +64,15 @@ pub trait AudioSource: Send {
         SourceState::Live
     }
 
-    /// Samples dropped (ring buffer full) since startup.
+    /// Samples dropped (ring buffer full) since startup, at [`AudioSource::sample_rate`]. They were
+    /// delivered as silence. A source wrapping a ring must forward it.
     fn dropped_samples(&self) -> u64 {
         0
+    }
+
+    /// The source's name in the log.
+    fn label(&self) -> &'static str {
+        "source"
     }
 }
 
@@ -85,6 +91,10 @@ impl<T: AudioSource + ?Sized> AudioSource for Box<T> {
 
     fn dropped_samples(&self) -> u64 {
         (**self).dropped_samples()
+    }
+
+    fn label(&self) -> &'static str {
+        (**self).label()
     }
 }
 
