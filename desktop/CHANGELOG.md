@@ -22,6 +22,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   recording's data, and none of what was said. The files already in the folder are repaired on the first
   sync after the update, with nothing for you to do; in a large library it may take a while. A transcript
   the app cannot read in full is now reported and tried again, never written empty (spec 803).
+- The Dictate button in OpenCode shows a microphone instead of a folder. After the update, OpenCode asks
+  you to approve the plugin again (spec 816).
 
 ## [0.12.0] - 2026-12-23
 

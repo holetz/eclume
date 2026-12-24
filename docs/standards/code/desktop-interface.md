@@ -303,8 +303,16 @@ app's pinned transport.
   "process"]`), `init.js` (the window half), `lib/dictation.js` (the pure logic: the binary's
   arguments, handing it the clip, reading its answer, the 300 s ceiling and the toggle/cancel state
   machine, proved by
-  `node --test desktop/opencode-plugin/tests/` in the `desktop` pillar) and `config.js`, which
-  exports `{ binary }`: the development copy names `eclume-desktop` on `PATH`.
+  `node --test desktop/opencode-plugin/tests/` in the `desktop` pillar), `icons/microphone.svg` and
+  `config.js`, which exports `{ binary }`: the development copy names `eclume-desktop` on `PATH`.
+  Every file but `config.js` and `tests/` is embedded by `FILES`; the same tests fail on one that is
+  missing from it.
+- **Icons.** A plugin's own `icons/<name>.svg` goes by its file name and wins over the host's;
+  a name OpenCode has no icon for draws a default one (a folder), with no error. The host has no
+  `microphone`, so the plugin ships it: Lucide `mic`, stroke in `currentColor`, square caps, ISC
+  notice in `plugin.toml`. The host sanitizes the SVG and falls back to the default icon on one it
+  refuses, so it holds plain `path` shapes only. A test fails on a named icon that is neither the
+  plugin's own nor in `tests/host-icons.js`, the host's names as of OpenCode 2.6.6.
 - **Installation.** At startup, beside `gnome_extension::enable_in_background()`, the app runs
   `opencode_plugin::install_in_background()` (`desktop/src-tauri/src/opencode_plugin.rs`): with an
   OpenCode config folder (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, on every
@@ -319,8 +327,8 @@ app's pinned transport.
 - **Interaction.** The command "eclume: Dictate into the prompt" (palette, and the keybind
   `mod+shift+e`, rebindable in OpenCode's Settings › Shortcuts and active while the prompt has
   focus) toggles: press to record, press again to transcribe. The composer pill is one clickable
-  capsule with no popover (spec 768, after qonto/opencode-dictation): `Dictate` with a microphone
-  icon starts; `Dictating 0:03 · Ctrl+Shift+E to stop` (the effective keybind from
+  capsule with no popover (spec 768, after qonto/opencode-dictation): `Dictate` with the plugin's own
+  `microphone` icon starts; `Dictating 0:03 · Ctrl+Shift+E to stop` (the effective keybind from
   `Commands.Keybind`, else "click to stop") stops, its icon `waveform` in `success` tone while the
   capture's `Level` passed 0.01 in the last second, else `dash` in `warning` tone titled "No sound
   from the mic"; `Transcribing…` with a `pencil-line` icon cancels, and reads `Loading the model…`
