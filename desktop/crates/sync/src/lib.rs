@@ -9,12 +9,14 @@ pub mod outcome;
 pub mod pat;
 pub mod pin;
 pub mod protocol;
+#[cfg(all(feature = "os-keyring", target_os = "linux"))]
+mod secret_service;
 pub mod transport;
 pub mod uploader;
 
 pub use devices::{device_name, parse_pair_url, platform, Devices, PairUrl};
 pub use outcome::{outcome_of, Ended, Outcome, Watermark};
-pub use pat::{PatSource, PatStore};
+pub use pat::{keyring_problem, KeyringError, KeyringProblem, PatSource, PatStore};
 pub use protocol::{
     Client, LibrarySummary, MissingScope, ProcessorStatus, QueueWait, RetryPolicy, Uploaded,
     PAT_PREFIX,

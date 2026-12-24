@@ -2129,24 +2129,31 @@ fn connection(inner: &Inner) -> Connection {
 mod tests {
     use std::time::Duration;
 
-    use anyhow::bail;
     use eclume_recorder::source::{ScriptedSource, SineSource};
     use eclume_recorder::Status;
+    use eclume_sync::pat::{KeyringResult, SecretBackend, Unlock};
+    use eclume_sync::{KeyringError, KeyringProblem};
 
     use super::*;
     use crate::capture::SourceChoice;
 
-    /// Keyring unavailable: PAT goes to a file, as in a session without Secret Service.
+    /// No keyring service: PAT goes to a file, as in a session without Secret Service.
     struct NoKeyring;
 
-    impl eclume_sync::pat::SecretBackend for NoKeyring {
-        fn get(&self) -> Result<Option<String>> {
-            bail!("sem chaveiro")
+    impl NoKeyring {
+        fn error() -> KeyringError {
+            KeyringError::new(KeyringProblem::NoService, "sem chaveiro")
         }
-        fn set(&self, _: &str) -> Result<()> {
-            bail!("sem chaveiro")
+    }
+
+    impl SecretBackend for NoKeyring {
+        fn get(&self, _: Unlock) -> KeyringResult<Option<String>> {
+            Err(Self::error())
         }
-        fn delete(&self) -> Result<()> {
+        fn set(&self, _: &str) -> KeyringResult<()> {
+            Err(Self::error())
+        }
+        fn delete(&self) -> KeyringResult<()> {
             Ok(())
         }
     }
