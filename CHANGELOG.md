@@ -52,7 +52,7 @@ v1) has its own line and each entry cites it.
   data came back, comparing the rows of every table with the dump (spec 797).
 - While Redis does not answer, the library and the page of a recording open again within about 2 s when a
   recording is being transcribed, instead of never: the recordings appear without live progress until Redis
-  is back (spec 738).
+  is back (contract 2.42.1, spec 738).
 - The limit of 3 summaries in progress per account now holds for requests sent at the same moment, from the
   web, the MCP or the Agent; the refused ones are not charged (spec 738).
 - The CPU engine (without a GPU) transcribes again: with the `av` that was locked, it failed to open every
