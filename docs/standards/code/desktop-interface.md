@@ -2,7 +2,7 @@
 type: standard
 title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the state and commands of the browser extension it installs, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
-resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
+resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/scripts/gnome-shell/**, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
 timestamp: 2026-12-24
 audience: both
@@ -236,7 +236,7 @@ In the order of `index.html`:
 
 On GNOME 46 or newer in Wayland an app hears no key release, cannot type into another window and
 cannot place its own, so `desktop/gnome-extension/` (uuid `dictation@eclume.holetz.github.io`,
-`shell-version` 46 to 48, no network) does it inside the Shell. The `.deb` installs it under
+`shell-version` 46 to 50, no network) does it inside the Shell. The `.deb` installs it under
 `/usr/share/gnome-shell/extensions/`; the app runs `gnome-extensions enable` at start, and Wayland
 only loads it after one log-out and in. The AppImage does not carry it.
 
@@ -254,7 +254,7 @@ only loads it after one log-out and in. The AppImage does not carry it.
   `--dictate-stop`; `Esc` during the hold runs `--dictate-cancel`; the window key runs
   `--dictate-window` (spawned without a shell). Release is not reported to a binding, so while one
   is held the extension takes a modal grab and listens for the key coming up, polls the modifier
-  mask every 50 ms as the second witness, and a 105 s watchdog ends any hold: the grab never
+  mask every 50 ms as the second witness, and a 305 s watchdog ends any hold: the grab never
   outlives a dictation. The decisions are a pure state machine (`lib/hold.js`), proved in
   `desktop/ui-tests/gnome-extension.spec.ts`. A tap shorter than 400 ms becomes a toggle in the
   app, as for any hold.
@@ -290,6 +290,19 @@ only loads it after one log-out and in. The AppImage does not carry it.
   log-in; a package that changes the extension takes effect only after a log-out and in, and
   until then the old code runs (the dead shortcut of spec 462 was the 0.9.0 extension still
   loaded under 0.9.1). The extension's `metadata.json` `version` goes up with every change to it.
+- **A GNOME version is declared only after the extension ran on it.** The Shell refuses to load an
+  extension whose `shell-version` does not name it (`state` 4), and that check stays on: it is what
+  keeps untested code out of a person's session. Before adding a number, read the
+  [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-50.html) of that version, add its
+  Fedora release to `desktop/scripts/gnome-shell/prove.sh` and run
+  `bash desktop/scripts/gnome-shell/prove.sh <version>`. It loads the real extension in a headless
+  Shell, in a container of its own, and uses it: the key grab through Mutter's RemoteDesktop keyboard
+  (desktop, overview and open menu), `Paste` into a GTK 3 window, the two windows' placement and the
+  focus, a changed key, off and on. Loading without an error is not enough: a function the Shell
+  removed fails only when it is called. It does not cover a real keyboard, a GPU, several monitors,
+  scaling or the lock screen. A test in `desktop/ui-tests/gnome-extension.spec.ts` fails when
+  `metadata.json` and the script name different versions. GNOME has a new version in March and in
+  September; nothing warns about it yet, and a release does not wait for it.
 
 ### The OpenCode plugin
 
@@ -413,7 +426,7 @@ action that fits.
   title, description, states and notes from `integrations.*` in the catalogs, by id: adding one is that entry and its
   strings.
 - **Commands.** `integrations` returns `[{ id, action, confirm, lines }]`; `set_integration` `{ id, enabled }` saves
-  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao`. A line is
+  the preference, applies it at once and returns the same; `open_extension_page` opens `<web_url>/extensao?origem=app` ([the page](browser-extension.md#the-package)). A line is
   `{ id, name, state, note, reason, version, page, connect, folder }`.
 - **States.** `not_found`, `installed`, `not_installed`, `restart`, `approval`, `disabled_in_browser`,
   `disabled_in_gnome`, `off`, `failed`, `unavailable`, `manual`, `by_hand`, `duplicated` and `removed`. A state is what
@@ -440,7 +453,8 @@ action that fits.
 
 In `gnome`, `approval` is a session that began before the files arrived (log out and in), `restart` one still
 running an earlier interface `Version`, and a GNOME the extension does not declare (`OUT_OF_DATE`) is `unavailable`
-whatever the preference. After a change the dictation shortcuts are registered again.
+whatever the preference. The Shell reads `metadata.json` at log-in only, so after an update that adds the running
+version it still answers `OUT_OF_DATE`: the app compares the files with `ShellVersion`, and then it is `approval`. After a change the dictation shortcuts are registered again.
 
 ## Window on Linux
 

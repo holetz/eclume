@@ -13,8 +13,16 @@ grave a chamada como você já faz.
 
 ## Instale e ligue
 
-Abra [Extensão do navegador](/extensao), baixe o arquivo e siga os passos. Para ligar, escreva o endereço do
-servidor e um código de vínculo na configuração da extensão e ligue o Microsoft Teams ou o Google Meet.
+Antes veja se o navegador já tem a extensão. No Linux o app eclume de computador a instala sozinho no Microsoft
+Edge e no Chromium: nesse caso não baixe, porque duas cópias leriam a mesma chamada. Se ela ainda não apareceu,
+feche o navegador por completo e abra de novo. Se apenas a desligou no navegador, ligue de novo ali.
+
+Carregue à mão no Chrome, no Windows e no macOS, e no navegador em que você a removeu, porque ali a cópia do app
+não volta: abra [Extensão do navegador](/extensao), baixe o arquivo e siga os passos.
+
+Para ligar, abra a configuração da extensão (o ícone do eclume no navegador, depois Configurações), escreva o
+endereço do servidor e um código de vínculo de [Extensão do navegador](/extensao) e ligue o Microsoft Teams ou
+o Google Meet.
 
 ## O que aparece na gravação
 

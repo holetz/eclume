@@ -45,6 +45,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   step (spec 821).
 - Changing the microphone while the computer is stalled no longer loses the audio recorded up to the
   change (spec 843).
+- Hold-to-talk dictation works on GNOME 49 and 50: the extension was not loaded there, so the text was not
+  pasted and the indicator was out of place. After the update, log out of your session and back in. On a GNOME
+  version the extension does not support, Settings, Integrations now says what you lose (spec 853).
 - A microphone that comes back while the computer is stalled keeps your track in step: the time it was
   away becomes silence, where before it could be skipped (spec 847).
 

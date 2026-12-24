@@ -53,4 +53,32 @@ describe('the browser extension page', () => {
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(within(screen.getByRole('main')).getByRole('button', { name: 'Gerar código de vínculo' })).toBeEnabled()
   })
+
+  /** The headings of the two parts, in page order. */
+  const parts = () =>
+    screen.getAllByRole('heading', { name: /carregue no Chrome|Instale no Chrome|Ligue à sua conta/ }).map((h) => h.textContent)
+
+  it('opened by the desktop app, the first step is to connect, not to install', async () => {
+    api()
+    renderApp('/extensao?origem=app')
+    await screen.findByRole('link', { name: 'Baixar a extensão' })
+
+    expect(parts()).toEqual(['Ligue à sua conta', 'Só se o navegador ainda não tem: carregue no Chrome ou no Edge'])
+    const skip = screen.getByRole('link', { name: 'Ainda não tenho: ver como carregar' })
+    expect(skip).toHaveAttribute('href', '#extensao-instalar')
+    expect(screen.getByText(/a cópia do app não volta: carregue à mão/)).toHaveTextContent(/feche o navegador/)
+  })
+
+  it('opened on the web, or by an app that sends no hint, asks before the steps', async () => {
+    api()
+    renderApp('/extensao?origem=outra')
+    const skip = await screen.findByRole('link', { name: 'Já tenho: ir para a ligação' })
+
+    expect(skip).toHaveAttribute('href', '#extensao-ligar')
+    expect(screen.getByText(/a cópia do app não volta: carregue à mão/)).not.toHaveTextContent(/feche o navegador/)
+    expect(parts()).toEqual(['Instale no Chrome ou no Edge', 'Ligue à sua conta'])
+    expect(skip.compareDocumentPosition(screen.getByRole('link', { name: 'Baixar a extensão' }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+  })
 })

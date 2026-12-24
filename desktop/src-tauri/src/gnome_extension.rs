@@ -24,6 +24,8 @@ const INTERFACE_VERSION: u32 = 3;
 pub const UUID: &str = "dictation@eclume.holetz.github.io";
 const DESTINATION: &str = "io.github.holetz.eclume.Shell";
 const OBJECT_PATH: &str = "/io/github/holetz/eclume/Shell";
+/// The Shell's own service for extensions: its name and its interface.
+const SHELL_EXTENSIONS: &str = "org.gnome.Shell.Extensions";
 /// A reply that takes longer than this is a Shell that is not answering.
 const CALL_TIMEOUT_SECONDS: &str = "2";
 /// How long a program of GNOME may run before it is killed.
@@ -183,6 +185,9 @@ enum Shell {
     Silent,
     /// It does not know it: the files came after the session began.
     NotListed,
+    /// It refuses the files it read at log-in, and those here now name this GNOME: an update came
+    /// after the session began.
+    Outdated,
     /// Its `ExtensionState` and the error it has.
     Listed { state: u32, error: String },
 }
@@ -217,40 +222,80 @@ fn parse_info(reply: &str) -> Shell {
     }
 }
 
-fn shell() -> Shell {
-    let args = [
+/// Calls a method of the Shell's own extension service.
+fn shell_call(method: &str, arguments: &[&str]) -> Result<String> {
+    let call = [
         "call",
         "--session",
         "--timeout",
         CALL_TIMEOUT_SECONDS,
         "--dest",
-        "org.gnome.Shell.Extensions",
+        SHELL_EXTENSIONS,
         "--object-path",
         "/org/gnome/Shell/Extensions",
         "--method",
-        "org.gnome.Shell.Extensions.GetExtensionInfo",
-        UUID,
-    ]
-    .map(str::to_string)
-    .to_vec();
-    gdbus(args).map_or(Shell::Silent, |reply| parse_info(&reply))
+        method,
+    ];
+    gdbus(
+        call.iter()
+            .chain(arguments)
+            .map(|argument| argument.to_string())
+            .collect(),
+    )
 }
 
-/// Whether the extension's files are where the Shell looks for them.
-fn has_files() -> bool {
+fn shell() -> Shell {
+    let method = format!("{SHELL_EXTENSIONS}.GetExtensionInfo");
+    let shell = shell_call(&method, &[UUID]).map_or(Shell::Silent, |reply| parse_info(&reply));
+    match shell {
+        Shell::Listed {
+            state: OUT_OF_DATE, ..
+        } if files_name_this_gnome() => Shell::Outdated,
+        shell => shell,
+    }
+}
+
+/// Whether the files on the disk name the GNOME that is running, whatever the Shell read at log-in.
+fn files_name_this_gnome() -> bool {
+    let running = shell_call(
+        "org.freedesktop.DBus.Properties.Get",
+        &[SHELL_EXTENSIONS, "ShellVersion"],
+    );
+    let metadata = metadata_file().and_then(|file| std::fs::read_to_string(file).ok());
+    match (running, metadata) {
+        (Ok(running), Some(metadata)) => names_gnome(&metadata, &running),
+        _ => false,
+    }
+}
+
+/// `shell-version` lists major versions, and `gdbus` prints the running one as `(<'50.1'>,)`.
+fn names_gnome(metadata: &str, running: &str) -> bool {
+    let version = running.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let major = version.split('.').next().unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(metadata)
+        .ok()
+        .and_then(|metadata| {
+            let versions = metadata.get("shell-version")?.as_array()?;
+            Some(versions.iter().any(|named| named.as_str() == Some(major)))
+        })
+        .unwrap_or(false)
+}
+
+/// The extension's `metadata.json` the Shell takes: the person's own copy wins over the package's.
+fn metadata_file() -> Option<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    [Some(PathBuf::from("/usr/share")), data]
+    [data, Some(PathBuf::from("/usr/share"))]
         .into_iter()
         .flatten()
-        .any(|base| {
+        .map(|base| {
             base.join("gnome-shell/extensions")
                 .join(UUID)
                 .join("metadata.json")
-                .is_file()
         })
+        .find(|file| file.is_file())
 }
 
 /// What the window says of the extension, from what the Shell answers and not from the preference
@@ -308,7 +353,7 @@ fn state_of(
     }
     match shell {
         Shell::Silent => failed("gnome_silent", error, Action::TurnOff),
-        Shell::NotListed => Report::single(
+        Shell::NotListed | Shell::Outdated => Report::single(
             line(LineState::Approval).note("gnome_log_out"),
             Some(Action::TurnOff),
         ),
@@ -345,7 +390,7 @@ fn switch(enabled: bool) {
     let result = run("gnome-extensions", &[verb.to_string(), UUID.to_string()]);
     *last_error = result
         .err()
-        .filter(|_| shell() != Shell::NotListed)
+        .filter(|_| !matches!(shell(), Shell::NotListed | Shell::Outdated))
         .map(|err| format!("{err:#}"));
     if let Some(err) = last_error.as_deref() {
         log::warn!("could not {verb} the GNOME extension: {err}");
@@ -376,7 +421,7 @@ pub fn report(app: &AppHandle) -> Result<Option<Report>> {
         .clone();
     Ok(Some(state_of(
         enabled,
-        has_files(),
+        metadata_file().is_some(),
         &shell(),
         version(),
         error,
@@ -530,6 +575,26 @@ mod tests {
             assert_eq!(report.lines[0].state, LineState::Unavailable);
             assert_eq!(report.lines[0].note, Some("gnome_version"));
         }
+    }
+
+    #[test]
+    fn an_update_that_names_this_gnome_asks_for_a_new_session() {
+        assert_eq!(
+            of(true, Shell::Outdated, None),
+            (LineState::Approval, Some(Action::TurnOff))
+        );
+        assert_eq!(
+            of(false, Shell::Outdated, None),
+            (LineState::Off, Some(Action::TurnOn))
+        );
+        let metadata = r#"{"shell-version": ["49", "50"]}"#;
+        assert!(names_gnome(metadata, "(<'50.1'>,)\n"));
+        assert!(names_gnome(metadata, "(<'49'>,)"));
+        assert!(!names_gnome(metadata, "(<'51.beta'>,)"));
+        assert!(!names_gnome(metadata, "(<'5'>,)"));
+        assert!(!names_gnome(metadata, ""));
+        assert!(!names_gnome("not json", "(<'50.1'>,)"));
+        assert!(!names_gnome("{}", "(<'50.1'>,)"));
     }
 
     #[test]

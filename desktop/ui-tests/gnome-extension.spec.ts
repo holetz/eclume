@@ -1,5 +1,6 @@
 // The GNOME Shell extension's pure modules (desktop/gnome-extension/lib), proved in Node: the code
-// that needs the Shell itself (extension.js) only runs on the workstation.
+// that needs the Shell itself (extension.js) runs in desktop/scripts/gnome-shell/prove.sh.
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 // @ts-expect-error the extension is plain ESM JavaScript with no declarations
 import { parseCombo, toAccelerator } from '../gnome-extension/lib/accel.js'
@@ -11,6 +12,14 @@ import { HoldTracker, WATCHDOG_MS } from '../gnome-extension/lib/hold.js'
 import { FocusMemory, INDICATOR_GAP, INDICATOR_TITLE, indicatorPosition, isIndicatorTitle } from '../gnome-extension/lib/indicator.js'
 // @ts-expect-error see above
 import { pasteEvents } from '../gnome-extension/lib/paste.js'
+
+test('the extension declares only the GNOME versions the proof can load it in', () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const declared: string[] = JSON.parse(read('../gnome-extension/metadata.json'))['shell-version']
+  const releases = read('../scripts/gnome-shell/prove.sh').match(/^declare -A FEDORA=\((.*)\)$/m)?.[1] ?? ''
+  const proved = [...releases.matchAll(/\[(\d+)\]=/g)].map(([, version]) => version)
+  expect(declared).toEqual(proved)
+})
 
 test('combinations become Shell accelerators', () => {
   expect(toAccelerator('Ctrl+Alt+1')).toBe('<Control><Alt>1')
