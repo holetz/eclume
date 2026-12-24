@@ -371,6 +371,17 @@ def test_a_deletion_answers_once_committed_whatever_redis_does_with_the_cancel_r
     assert left == (2 if who == "recording" else 0)
 
 
+def test_the_attempt_counter_that_does_not_answer_refuses_the_account_deletion(
+    client: TestClient, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    account = make_user()
+    api = as_user(account)
+    with hung_redis(client):
+        response = _ends(client, lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD}))
+    assert _is_counter_error(response), response.text
+    assert _count(services, "SELECT count(*) FROM users WHERE id = :u", u=str(account.user_id)) == 1
+
+
 # --- the take and the refund against a Redis that stops answering ---------------------------------
 
 
