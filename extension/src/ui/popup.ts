@@ -1,6 +1,6 @@
 import type { State, UiError } from '../background/service.ts'
 import { named, t } from './text.ts'
-import { type Send, button, callSection, connectionLine, el, outcomeSection, redrawer, trackSection } from './view.ts'
+import { type Send, button, callSection, chooseSite, connectionLine, el, outcomeSection, redrawer, siteBox, trackSection, unsavedLine } from './view.ts'
 
 const root = document.getElementById('app') as HTMLElement
 let state: State | null = null
@@ -11,6 +11,8 @@ const send: Send = async (message) => {
   const reply = (await chrome.runtime.sendMessage(message).catch(() => ({ error: 'failed' }))) as { error?: UiError } | undefined
   problem = reply?.error ?? null
   await load()
+  draw()
+  return reply
 }
 const settings = () => chrome.runtime.openOptionsPage()
 
@@ -21,11 +23,11 @@ const draw = redrawer(root, () => {
     connectionLine(state),
     problem !== null && el('p', { className: 'problem' }, named('error', problem)),
     state.connection && callSection(state, send, () => draw()),
-    state.connection && el('section', {}, el('h2', {}, t('sites')), ...sites.map((site) => {
-      const box = el('input', { type: 'checkbox', checked: site.enabled && site.allowed })
+    state.connection && el('section', {}, el('h2', {}, t('sites')), ...sites.flatMap((site) => {
       // Asking the browser for a site closes this popup in some systems, so it is done in the settings page.
-      box.addEventListener('change', () => void (box.checked && !site.allowed ? settings() : send({ type: 'ui/site', site: site.id, enabled: box.checked })))
-      return el('label', {}, box, t('site_on', site.name))
+      const box = siteBox(`site-${site.id}`, site.enabled && site.allowed, (wanted) =>
+        void (wanted && !site.allowed ? settings() : chooseSite(send, () => draw(), site.id, 'enabled', wanted)))
+      return [el('label', {}, box, t('site_on', site.name)), unsavedLine(send, () => draw(), site.id, 'enabled', site.enabled)]
     })),
     trackSection(state, send, () => draw()),
     outcomeSection(state),
@@ -35,7 +37,7 @@ const draw = redrawer(root, () => {
 
 async function load(): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: tab?.id ?? null })) as State | { error: string }
+  const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: tab?.id ?? null }).catch(() => ({ error: 'failed' }))) as State | { error: string }
   if ('error' in reply) return
   state = reply
   draw()

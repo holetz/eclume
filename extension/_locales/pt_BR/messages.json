@@ -249,6 +249,12 @@
   "problem_permission": {
     "message": "O navegador não permite mais que o eclume acesse o servidor. Conecte de novo."
   },
+  "unsaved_on": {
+    "message": "Não foi guardado: você ligou, mas continua desligado."
+  },
+  "unsaved_off": {
+    "message": "Não foi guardado: você desligou, mas continua ligado."
+  },
   "retry": {
     "message": "Tentar de novo"
   },

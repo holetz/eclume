@@ -1,7 +1,7 @@
 import { parseAddress } from '../core/address.ts'
 import type { ConnectError, State } from '../background/service.ts'
 import { named, t } from './text.ts'
-import { type Send, button, connectionLine, el, outcomeSection, redrawer, trackSection } from './view.ts'
+import { type Send, button, chooseSite, connectionLine, el, outcomeSection, redrawer, siteBox, trackSection, unsavedLine } from './view.ts'
 
 const status = document.getElementById('status') as HTMLElement
 const formRoot = document.getElementById('connect') as HTMLElement
@@ -10,7 +10,7 @@ let state: State | null = null
 const refused = new Set<string>()
 
 const send: Send = async (message) => {
-  const reply: unknown = await chrome.runtime.sendMessage(message)
+  const reply: unknown = await chrome.runtime.sendMessage(message).catch(() => ({ error: 'failed' }))
   await load()
   return reply
 }
@@ -73,26 +73,23 @@ const drawLists = redrawer(lists, () => {
   if (!state) return []
   return [
     state.connection && el('section', {}, el('h2', {}, t('sites')), ...state.sites.flatMap((site) => {
-      const on = el('input', { type: 'checkbox', id: `site-${site.id}`, checked: site.enabled && site.allowed })
+      const choose = (what: 'enabled' | 'captions', wanted: boolean) => chooseSite(send, () => drawLists(), site.id, what, wanted)
       const turnOn = async () => {
         const yes = await ask(site.origins)
         if (yes) refused.delete(site.id)
         else refused.add(site.id)
-        if (yes) await send({ type: 'ui/site', site: site.id, enabled: true })
+        if (yes) await choose('enabled', true)
         else await load()
       }
-      on.addEventListener('change', () => {
-        if (!on.checked) return void send({ type: 'ui/site', site: site.id, enabled: false })
-        on.checked = false
-        void turnOn()
-      })
-      const captions = el('input', { type: 'checkbox', id: `captions-${site.id}`, checked: site.captions })
-      captions.addEventListener('change', () => void send({ type: 'ui/site', site: site.id, captions: captions.checked }))
+      const on = siteBox(`site-${site.id}`, site.enabled && site.allowed, (wanted) => void (wanted ? turnOn() : choose('enabled', false)))
+      const captions = siteBox(`captions-${site.id}`, site.captions, (wanted) => void choose('captions', wanted))
       return [
         el('label', {}, on, t('site_on', site.name)),
+        unsavedLine(send, () => drawLists(), site.id, 'enabled', site.enabled),
         refused.has(site.id) && !site.allowed && el('p', { className: 'problem' }, t('site_refused', site.name)),
         site.enabled && !site.allowed && el('p', { className: 'problem' }, t('site_blocked'), ' ', button(t('allow'), turnOn)),
         site.enabled && site.allowed && el('label', { className: 'sub' }, captions, t('site_captions')),
+        site.enabled && site.allowed && unsavedLine(send, () => drawLists(), site.id, 'captions', site.captions),
         site.enabled && site.allowed && el('p', { className: 'muted sub' }, t('site_captions_hint')),
       ]
     })),
@@ -103,7 +100,7 @@ const drawLists = redrawer(lists, () => {
 
 let connected: boolean | null = null
 async function load(): Promise<void> {
-  const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: null })) as State | { error: string }
+  const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: null }).catch(() => ({ error: 'failed' }))) as State | { error: string }
   if ('error' in reply) return
   state = reply
   drawStatus()

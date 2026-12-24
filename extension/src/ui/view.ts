@@ -18,6 +18,45 @@ export function button(text: string, press: () => unknown, className = ''): HTML
   return node
 }
 
+type SiteChoice = 'enabled' | 'captions'
+/** What a person chose for a site and the worker has not saved. It stays until it is saved or chosen again. */
+const unsaved = new Map<string, { wanted: boolean; failed: boolean }>()
+
+export async function chooseSite(send: Send, redraw: () => void, site: string, what: SiteChoice, wanted: boolean): Promise<void> {
+  const key = `${site} ${what}`
+  const choice = { wanted, failed: false }
+  unsaved.set(key, choice)
+  const reply = (await send({ type: 'ui/site', site, [what]: wanted })) as { error?: unknown } | undefined
+  if (unsaved.get(key) !== choice) return
+  if (reply?.error) choice.failed = true
+  else unsaved.delete(key)
+  redraw()
+}
+
+/** A box that always shows what is stored: a press changes it only once the worker has saved it. */
+export function siteBox(id: string, stored: boolean, press: (wanted: boolean) => void): HTMLInputElement {
+  const box = el('input', { type: 'checkbox', id, checked: stored })
+  box.addEventListener('change', () => {
+    const wanted = box.checked
+    box.checked = stored
+    press(wanted)
+  })
+  return box
+}
+
+/** Says, beside what is stored, the choice that is not saved. */
+export function unsavedLine(send: Send, redraw: () => void, site: string, what: SiteChoice, stored: boolean): HTMLElement | null {
+  const key = `${site} ${what}`
+  const choice = unsaved.get(key)
+  if (!choice?.failed) return null
+  if (choice.wanted === stored) {
+    unsaved.delete(key)
+    return null
+  }
+  return el('p', { className: 'problem' }, t(choice.wanted ? 'unsaved_on' : 'unsaved_off'), ' ',
+    button(t('retry'), () => chooseSite(send, redraw, site, what, choice.wanted)))
+}
+
 /** What was asked to be deleted is deleted at the second press: it cannot be undone. */
 const asked = new Set<string>()
 function deleteButton(id: string, text: string, press: () => unknown, redraw: () => void, confirm: 'confirm_delete' | 'confirm_forget' = 'confirm_delete'): HTMLButtonElement {

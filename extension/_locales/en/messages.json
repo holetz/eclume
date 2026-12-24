@@ -249,6 +249,12 @@
   "problem_permission": {
     "message": "The browser no longer allows eclume to reach the server. Connect again."
   },
+  "unsaved_on": {
+    "message": "Not saved: you turned this on, and it is still off."
+  },
+  "unsaved_off": {
+    "message": "Not saved: you turned this off, and it is still on."
+  },
   "retry": {
     "message": "Try again"
   },
