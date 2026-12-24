@@ -6,6 +6,7 @@ deadlock shows as the server error of the request that Postgres ends.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from eclume_server_testing.tracks import (
     send_track,
     speakers_of,
     transcribed_call,
+    turn_of,
 )
 
 if TYPE_CHECKING:
@@ -104,3 +106,25 @@ def test_a_neighbour_named_by_another_recording_goes_on(
     run_gpu(services.settings)
     run_cpu(services.settings)
     _assert_named_and_released(api, services, waiting, url, revision)
+
+
+def test_an_upload_that_failed_its_hash_check_receives_no_track(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    before = send_track(api, [turn_of(end=59_000)])
+    broken = _upload(api, sha256=hashlib.sha256(b"something else").hexdigest())
+    assert broken["job"]["error"]["code"] == "hash_mismatch"
+    assert api.get(before).json()["recording_id"] is None
+    after = send_track(api, [turn_of(end=59_000)])
+    assert api.get(after).json()["recording_id"] is None
+    # Nor does it make the match of the good one ambiguous.
+    good = _upload(api, 1, seed="again")
+    assert [api.get(url).json()["recording_id"] for url in (before, after)] == [good["id"]] * 2
+    # Transcribed all the same, on the person's word, it is a recording like any other.
+    api.delete(f"/api/v1/recordings/{good['id']}")
+    url = send_track(api, [turn_of(end=59_000)])
+    assert api.post(f"/api/v1/recordings/{broken['id']}/retranscribe").status_code == 202
+    run_gpu(services.settings)
+    run_cpu(services.settings)
+    assert api.get(url).json()["recording_id"] == broken["id"]

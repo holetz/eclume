@@ -33,7 +33,7 @@ from eclume_server.name_refusals import is_refused
 from eclume_server.pagination import iso
 from eclume_server.people import normalized
 from eclume_server.pipeline import current_revision, mark_recording_changed
-from eclume_server.problems import conflict, invalid_field, not_found
+from eclume_server.problems import HASH_MISMATCH, conflict, invalid_field, not_found
 from eclume_server.speaker_naming import release_if_named
 
 if TYPE_CHECKING:
@@ -300,14 +300,21 @@ async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
 
 
 async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | None:
-    """The recording of the track's call; a date that is the upload time says nothing about the call."""
+    """The recording of the track's call.
+
+    A date that is the upload time says nothing about the call, and an upload that failed its hash check is not
+    the audio of one: the client sends it again.
+    """
     r = t.recordings.c
+    jobs = t.transcription_jobs.c
+    error = select(jobs.error_code).where(jobs.recording_id == r.id).order_by(jobs.revision.desc()).limit(1)
     tolerance = timedelta(milliseconds=TOLERANCE_MS)
     longest = timedelta(milliseconds=2 * MAX_CALL_MS)
     query = select(r.id, r.recorded_at, r.duration_ms).where(
         r.owner_id == owner_id,
         r.recorded_at_source != "upload",
         r.duration_ms.is_not(None),
+        error.scalar_subquery().is_distinct_from(HASH_MISMATCH),
         r.recorded_at <= track["ended_at"] + tolerance,
         r.recorded_at >= track["started_at"] - longest,
     )

@@ -37,6 +37,7 @@ from eclume_server.meeting_tracks import lock_account, settle_recording
 from eclume_server.operations import check_collections
 from eclume_server.pagination import iso
 from eclume_server.problems import (
+    HASH_MISMATCH,
     ApiProblemError,
     conflict,
     forbidden,
@@ -656,10 +657,11 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     if agenda_type is not None:
         inserted = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
         await apply_type(conn, inserted, agenda_type, "edited")
-    released = await settle_recording(conn, principal.user_id, recording_id)
     recording = {"id": recording_id, "owner_id": principal.user_id, "language": values["language"]}
-    error = None if matches else ("hash_mismatch", "O SHA-256 do arquivo recebido difere do declarado no upload.")
+    error = None if matches else (HASH_MISMATCH, "O SHA-256 do arquivo recebido difere do declarado no upload.")
     await insert_job(conn, recording, 1, error=error)
+    # After the job: a track does not match an upload that failed its hash check.
+    released = await settle_recording(conn, principal.user_id, recording_id)
     await conn.execute(
         update(t.uploads)
         .where(t.uploads.c.id == row["id"])
