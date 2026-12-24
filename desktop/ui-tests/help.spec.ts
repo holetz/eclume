@@ -13,8 +13,9 @@ test("the help icon opens the DS menu with the version", async ({ open }) => {
     /Atalhos de teclado\s*Ctrl\+\//,
     /Abrir a central de ajuda\s*↗/,
     /Relatar um problema…\s*Anexe o eclume\.log/,
+    'Verificar atualizações',
   ])
-  await expect(page.locator('#help-version')).toHaveText('eclume 0.2.0 · atualizado')
+  await expect(page.locator('#help-version')).toHaveText('eclume 0.2.0')
   await expect(page.locator('#help-version')).toHaveAttribute('aria-disabled', 'true')
 
   await page.keyboard.press('Escape')

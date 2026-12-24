@@ -471,3 +471,9 @@
   background: color-mix(in srgb, var(--color-text) 10%, transparent);
   color: var(--color-text);
 }
+
+/* Updates: release notes keep their lines and a long word wraps. */
+#update-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

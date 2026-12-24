@@ -3,7 +3,8 @@
 
 Boots the image of `deploy/web.Dockerfile` with the Caddyfile of each compose and an upstream that counts
 what it reads. The clip is above the 9 MiB net of the rest of the API, and Caddy's 413 has no problem+json,
-so a route left out of the ceiling would only show in a long dictation, in production.
+so a route left out of the ceiling would only show in a long dictation, in production. Staging has the same
+edge: the restore rehearsal runs smoke_prod.py against it, which demands the ceilings and the headers (spec 797).
 
 Docker missing or unreachable skips, as in deploy/test_redis_aof_reload.py.
 """
@@ -92,7 +93,7 @@ def _caddyfile(compose: str, port: int, upstream: int) -> str:
     return content
 
 
-@pytest.fixture(params=["docker-compose.prod.yml", "docker-compose.e2e.yml"])
+@pytest.fixture(params=["docker-compose.prod.yml", "docker-compose.e2e.yml", "docker-compose.staging.yml"])
 def edge(request: pytest.FixtureRequest, tmp_path: Path, upstream: int) -> Iterator[str]:
     """The base URL of the edge booted with that compose's Caddyfile."""
     _require_docker()
@@ -137,3 +138,12 @@ def test_a_five_minute_clip_crosses_the_edge_on_its_own_route_alone(edge: str) -
     for other in ("/api/v1/dictation/rewrite", "/api/v1/recordings", CLIP + "/x"):
         assert _post(edge + other, 9 * MIB)[0] == 200, other  # noqa: PLR2004
         assert _post(edge + other, 9 * MIB + 1)[0] == refused, other
+
+
+def test_the_api_answers_with_the_security_headers_the_smoke_demands(edge: str) -> None:
+    """The upstream sets none: they come from the edge, on `/api` too."""
+    answer = _run("curl", "-sk", "-D", "-", "-o", "/dev/null", "-H", "Content-Length: 0", "-X", "POST", edge + CLIP)
+    headers = dict(line.lower().split(": ", 1) for line in answer.stdout.decode().splitlines() if ": " in line)
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in headers["content-security-policy"]

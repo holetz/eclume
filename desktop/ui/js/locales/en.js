@@ -98,12 +98,65 @@ export default {
     "change": "Change shortcuts in settings",
     "import": "Import file",
     "settings": "Settings",
-    "version": "eclume {version} · up to date",
+    "version": "eclume {version}",
     "shortcut": {
       "record": "Start / stop recording",
       "note": "New voice note",
       "marker": "Add marker",
       "split": "Split recording"
+    }
+  },
+  "updates": {
+    "heading": "Updates",
+    "check": "Check for updates",
+    "install": "Install",
+    "checking": {
+      "title": "Checking for updates…",
+      "text": "Asking your eclume server."
+    },
+    "current": {
+      "title": "eclume is up to date",
+      "text": "Version {version} is the latest your server offers."
+    },
+    "available": {
+      "title": "Version {version} is available",
+      "text": "Install it now or leave it to the automatic update."
+    },
+    "downloading": {
+      "title": "Downloading version {version}…",
+      "text": "You can keep using eclume."
+    },
+    "waiting": {
+      "title": "Version {version} is waiting"
+    },
+    "busy": {
+      "recording": "A recording is in progress. It installs after the recording ends.",
+      "syncing": "An upload is in progress. It installs after the upload ends.",
+      "dictating": "A dictation is in progress. It installs after the dictation ends."
+    },
+    "installing": {
+      "title": "Installing version {version}…",
+      "text": "Your computer may ask for the administrator password."
+    },
+    "installed": {
+      "title": "Version {version} is installed",
+      "text": "Restarting eclume…",
+      "later": "eclume restarts when the recording, dictation or upload ends."
+    },
+    "refused": {
+      "title": "Version {version} was not installed",
+      "text": "The administrator password was refused or the prompt was closed. You can install it whenever you want."
+    },
+    "failed": {
+      "title": "The update did not finish",
+      "development": "A development build does not update itself.",
+      "noServer": "No server is configured. Set its address in the Server tab.",
+      "ca": "The server's certificate authority cannot be read. Check it in the Server tab.",
+      "unreachable": "The server is out of reach. Check the connection and try again.",
+      "manifest": "The server has no update information it can read. Tell whoever runs it.",
+      "download": "The download failed. Try again.",
+      "install": "The installation failed. Try again, or install the package from your server's downloads.",
+      "app": "eclume could not run the check."
     }
   },
   "home": {

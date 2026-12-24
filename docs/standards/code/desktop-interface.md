@@ -4,10 +4,10 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760
+source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760, holetz/eclume#817
 maintainer: holetz
 ---
 
@@ -414,9 +414,16 @@ app's pinned transport.
 - The help icon opens a `.menu`: "Primeiros passos" (the `first-recording` article) and
   "Permissões de microfone" (`microphone-permissions`), opened at `<web_url>/ajuda/<artigo>`, "Atalhos de teclado", "Abrir a central de ajuda", "Relatar um
   problema…" (opens the logs folder, with the hint "Anexe o eclume.log": the server is local and
-  there is no form) and the version line. Every article the UI asks `open_help` for must exist in
+  there is no form), "Verificar atualizações" and the version line. Every article the UI asks `open_help` for must exist in
   `web/src/features/help/articles/en/`: the `ui_assets` test extracts the slugs from `desktop/ui/js`
   and fails without the `.md`, and the CI `desktop` filter includes the English articles.
+- "Verificar atualizações" opens Settings · General and starts a check in the **Updates** section
+  (`js/views/updates.js`), which also has the version and the same button. Every state the app
+  publishes has its answer there: up to date, available (notes and Install), downloading, waiting
+  for a recording, upload or dictation, installing, installed, password refused (Install stays) and
+  failed with a reason ([desktop-distribuicao.md](desktop-distribuicao.md) §Updater in the app).
+  Opening Settings checks nothing. The tray has no item: it carries the recording actions of the
+  DS frame ([desktop-gravacao.md](desktop-gravacao.md) §App and tray).
 - After an automatic update, the main view shows the `.alert-success` "Atualizado para
   X" with the release notes until the person closes it ([desktop-distribuicao.md](desktop-distribuicao.md)).
 

@@ -75,6 +75,10 @@ export function wireMenu(app) {
   });
   $("#help-center").addEventListener("click", () => execute("open_help", { article: null }));
   $("#help-problem").addEventListener("click", () => execute("open_log_dir"));
+  $("#help-updates").addEventListener("click", () => {
+    open(false);
+    app.go("settings", { tab: "general", checkUpdates: true });
+  });
   $("#help-shortcuts-tecla").textContent = MAC ? "⌘/" : "Ctrl+/";
 
   let currentVersion = null;

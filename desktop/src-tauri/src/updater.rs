@@ -1,22 +1,36 @@
 //! Automatic updates through the Tauri updater: the eclume server serves the `latest.json`
 //! manifest at `<web_url>/downloads/`, and the package is checked against the minisign key in
-//! `tauri.conf.json` before installing. Never installs or restarts during recording or sync.
+//! `tauri.conf.json` before installing. Never installs or restarts during
+//! recording, dictation or sync.
 //!
 //! The updater HTTP client trusts the server like sync ([`AppState::trust`]): the CA pinned
 //! at first run is the only root (`tls_certs_only`); a manually chosen CA is added to system
 //! roots (`tls_certs_merge`); without a custom CA, uses the default client. An unreadable pinned
 //! CA, or one with multiple certificates, skips the check (logged), without using system roots.
 //! The package is still checked by minisign; pinned TLS protects `latest.json` and the download.
+//!
+//! A person can also ask ([`check_update`], [`install_update`]): the same path, one job at a
+//! time, with every phase published as [`UpdateState`]. On a Linux package the app asks `pkexec`
+//! itself, so a refused password is one prompt and an outcome of its own, and the automatic check
+//! does not ask again for that version while the app runs.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use eclume_sync::transport::TrustMode;
-use tauri::{AppHandle, Manager, Url};
-use tauri_plugin_updater::UpdaterExt;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Url};
+use tauri_plugin_updater::{Error as PluginError, Update, UpdaterExt};
 
+use crate::dictation::{self, Phase};
 use crate::state::{AppState, AppStatus};
+
+/// The event that carries each new [`UpdateState`] to the window.
+const CHANGED: &str = "update-changed";
+/// How often a job a person asked for looks for the app to become idle.
+const IDLE_POLL: Duration = Duration::from_secs(5);
 
 /// Wait after opening the app to avoid competing with startup.
 const FIRST_CHECK: Duration = Duration::from_secs(30);
@@ -86,26 +100,184 @@ fn read_certs(path: &Path) -> Result<Vec<reqwest::Certificate>> {
     Ok(certs)
 }
 
-fn is_idle(app: &AppHandle) -> bool {
-    matches!(app.state::<AppState>().status(), Ok(AppStatus::Idle))
+/// What keeps the app from installing or restarting now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Busy {
+    Recording,
+    Syncing,
+    Dictating,
 }
 
-/// How one check ended.
+/// Why a check or an install did not finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// A development build does not update itself.
+    Development,
+    NoServer,
+    /// The pinned CA cannot be read.
+    Ca,
+    Unreachable,
+    /// The server answered without a usable manifest.
+    Manifest,
+    Download,
+    Install,
+}
+
+/// What the window shows about updates.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdateState {
+    /// Nothing checked since the app opened.
+    #[default]
+    Idle,
+    Checking,
+    Current {
+        version: String,
+    },
+    Available {
+        version: String,
+        notes: Option<String>,
+    },
+    Downloading {
+        version: String,
+    },
+    Waiting {
+        version: String,
+        busy: Busy,
+    },
+    /// The system may be asking for the administrator password.
+    Installing {
+        version: String,
+    },
+    /// `busy` holds the restart back.
+    Installed {
+        version: String,
+        busy: Option<Busy>,
+    },
+    /// The password prompt was refused or closed; the version stays installable.
+    Refused {
+        version: String,
+    },
+    Failed {
+        reason: Reason,
+        detail: String,
+    },
+}
+
+/// What the jobs remember while the app runs; its lock is the job itself.
+#[derive(Default)]
+struct Memory {
+    /// A version whose password prompt did not end in an install: the automatic check leaves it.
+    held: Option<String>,
+    /// A version installed and waiting for the restart.
+    installed: Option<String>,
+}
+
+/// The updater, managed by the app.
+#[derive(Default)]
+pub struct Updater {
+    /// Held by the one check or install that runs.
+    job: Arc<tokio::sync::Mutex<Memory>>,
+    state: Mutex<UpdateState>,
+}
+
+impl Updater {
+    fn state(&self) -> UpdateState {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn publish(app: &AppHandle, next: UpdateState) {
+    *app.state::<Updater>()
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = next.clone();
+    let _ = app.emit(CHANGED, next);
+}
+
+fn busy_with(status: AppStatus, dictating: bool) -> Option<Busy> {
+    match status {
+        AppStatus::Recording => Some(Busy::Recording),
+        _ if dictating => Some(Busy::Dictating),
+        AppStatus::Syncing => Some(Busy::Syncing),
+        AppStatus::Idle => None,
+    }
+}
+
+fn busy(app: &AppHandle) -> Option<Busy> {
+    let dictating = dictation::dictation_status(app.clone()).phase != Phase::Idle;
+    // A state that cannot be read counts as recording: never install over it.
+    let status = app
+        .state::<AppState>()
+        .status()
+        .unwrap_or(AppStatus::Recording);
+    busy_with(status, dictating)
+}
+
+/// How one check or install ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Checked {
     /// No newer version.
     Current,
-    /// A newer version was installed.
+    /// A newer version is there and this job does not install it.
+    Offered,
+    /// A newer version was installed and the restart is pending.
     Installed,
     /// A newer version was downloaded but the app was busy: nothing installed, retry soon.
     Deferred,
+    /// The password prompt did not end in an install.
+    NotInstalled,
 }
 
-/// Checks, downloads and installs a new version, if available.
-async fn check_and_install(app: &AppHandle) -> Result<Checked> {
+/// Whether the automatic check waits the full interval: anything that would only raise the
+/// password prompt again does.
+fn completed(checked: Checked) -> bool {
+    matches!(
+        checked,
+        Checked::Current | Checked::Offered | Checked::NotInstalled
+    )
+}
+
+/// Who started the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    /// The timer: installs on its own, unless the version is held.
+    Automatic,
+    /// A person asked what there is.
+    Check,
+    /// A person clicked Install.
+    Install,
+}
+
+fn installs(job: Job, held: Option<&str>, version: &str) -> bool {
+    match job {
+        Job::Automatic => held != Some(version),
+        Job::Check => false,
+        Job::Install => true,
+    }
+}
+
+/// A job that did not finish: why, for the window, and the error, for the log.
+struct Failure(Reason, anyhow::Error);
+
+/// The newer version the server publishes, if any.
+async fn find(app: &AppHandle) -> Result<Option<Update>, Failure> {
     let state = app.state::<AppState>();
-    let url = endpoint(&state.web_url()?)?;
-    let mut builder = app.updater_builder().endpoints(vec![url.clone()])?;
-    let trust = state.trust()?;
+    let url = state
+        .web_url()
+        .and_then(|web_url| endpoint(&web_url))
+        .map_err(|err| Failure(Reason::NoServer, err))?;
+    let manifest = |err: PluginError| Failure(Reason::Manifest, err.into());
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![url.clone()])
+        .map_err(manifest)?;
+    let trust = state.trust().map_err(|err| Failure(Reason::Ca, err))?;
     match roots(&trust) {
         Ok(Roots::Default) => {}
         Ok(Roots::Merge(certs)) => {
@@ -116,36 +288,292 @@ async fn check_and_install(app: &AppHandle) -> Result<Checked> {
         }
         // An unreadable pinned CA stops the check: system roots do not replace it.
         Err(err) if matches!(trust, TrustMode::Pinned(_)) => {
-            return Err(err.context("update not checked"));
+            return Err(Failure(Reason::Ca, err.context("update not checked")));
         }
         // An unreadable manually chosen CA does not stop the check: system roots may still suffice.
         Err(err) => log::warn!("update without the extra CA: {err:#}"),
     }
-    let updater = builder.build()?;
-    let Some(update) = updater
-        .check()
-        .await
-        .with_context(|| format!("failed to check {url}"))?
-    else {
-        return Ok(Checked::Current);
-    };
-    log::info!("version {} available; downloading", update.version);
-    let bytes = update.download(|_, _| {}, || {}).await?;
-    if !is_idle(app) {
-        log::info!("update {} deferred: the app is not idle", update.version);
-        return Ok(Checked::Deferred);
+    let updater = builder.build().map_err(manifest)?;
+    updater.check().await.map_err(|err| {
+        let reason = if matches!(err, PluginError::Reqwest(_)) {
+            Reason::Unreachable
+        } else {
+            Reason::Manifest
+        };
+        Failure(
+            reason,
+            anyhow::Error::from(err).context(format!("failed to check {url}")),
+        )
+    })
+}
+
+/// Why an install did not happen.
+#[derive(Debug)]
+enum NotInstalled {
+    Refused,
+    Failed(anyhow::Error),
+}
+
+/// How `pkexec` ended: 126 is a dismissed prompt, 127 a refused authorization.
+#[cfg(target_os = "linux")]
+fn elevated(code: Option<i32>) -> Result<(), NotInstalled> {
+    match code {
+        Some(0) => Ok(()),
+        Some(126 | 127) => Err(NotInstalled::Refused),
+        code => Err(NotInstalled::Failed(anyhow::anyhow!(
+            "the package manager ended with {code:?}"
+        ))),
     }
-    // The notes go into the "Updated to X" notice on the next launch.
-    if let Err(err) = state.record_pending_update(&update.version, update.body.clone()) {
-        log::warn!(
-            "failed to save notes for version {}: {err:#}",
-            update.version
-        );
+}
+
+/// The command and file extension that install the Linux package this app came from.
+#[cfg(target_os = "linux")]
+fn package() -> Option<(&'static str, &'static str, &'static str)> {
+    use tauri::utils::config::BundleType;
+
+    match tauri::utils::platform::bundle_type() {
+        Some(BundleType::Deb) => Some(("dpkg", "-i", "deb")),
+        Some(BundleType::Rpm) => Some(("rpm", "-U", "rpm")),
+        _ => None,
+    }
+}
+
+/// Installs the verified package with one password prompt; `None` without `pkexec`. The plugin
+/// follows a dismissed prompt with a second one and hides which of the two failed.
+#[cfg(target_os = "linux")]
+fn install_package(bytes: &[u8]) -> Option<Result<(), NotInstalled>> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let (command, flag, extension) = package()?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let dir = std::env::temp_dir().join(format!("eclume-update-{}-{nanos}", std::process::id()));
+    let file = dir.join(format!("package.{extension}"));
+    // Created anew and private: nothing else writes what `pkexec` reads.
+    let written = std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .and_then(|()| std::fs::write(&file, bytes));
+    let ended = written.and_then(|()| {
+        std::process::Command::new("pkexec")
+            .args([command, flag])
+            .arg(&file)
+            .status()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    match ended {
+        Ok(status) => Some(elevated(status.code())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => Some(Err(NotInstalled::Failed(err.into()))),
+    }
+}
+
+/// Installs a package already verified by `download`.
+fn install(update: &Update, bytes: Vec<u8>) -> Result<(), NotInstalled> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = install_package(&bytes) {
+        return result;
     }
     // On Windows, `install` opens the installer in passive mode and exits the app.
-    update.install(bytes)?;
-    log::info!("version {} installed", update.version);
-    Ok(Checked::Installed)
+    update.install(bytes).map_err(|err| match err {
+        PluginError::AuthenticationFailed => NotInstalled::Refused,
+        err => NotInstalled::Failed(err.into()),
+    })
+}
+
+/// Whether installing on this system raises a password prompt.
+#[cfg(target_os = "linux")]
+fn prompts() -> bool {
+    package().is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn prompts() -> bool {
+    false
+}
+
+/// Restarts once the app is idle. A person's job waits for it; the automatic one comes back later.
+async fn restart(app: &AppHandle, job: Job, version: String) -> Checked {
+    loop {
+        let busy = busy(app);
+        publish(
+            app,
+            UpdateState::Installed {
+                version: version.clone(),
+                busy,
+            },
+        );
+        match busy {
+            // Linux and macOS: the new version takes effect after reopening.
+            None => app.restart(),
+            Some(_) if job == Job::Automatic => return Checked::Installed,
+            Some(_) => tokio::time::sleep(IDLE_POLL).await,
+        }
+    }
+}
+
+/// Checks and, as `job` says, downloads and installs a new version.
+async fn check_and_install(
+    app: &AppHandle,
+    job: Job,
+    memory: &mut Memory,
+) -> Result<Checked, Failure> {
+    // Installed already: installing it again would ask for the password again.
+    if let Some(version) = memory.installed.clone() {
+        return Ok(restart(app, job, version).await);
+    }
+    publish(app, UpdateState::Checking);
+    let Some(update) = find(app).await? else {
+        publish(
+            app,
+            UpdateState::Current {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+        );
+        return Ok(Checked::Current);
+    };
+    let version = update.version.clone();
+    if !installs(job, memory.held.as_deref(), &version) {
+        publish(
+            app,
+            UpdateState::Available {
+                version,
+                notes: update.body.clone(),
+            },
+        );
+        return Ok(Checked::Offered);
+    }
+    log::info!("version {version} available; downloading");
+    publish(
+        app,
+        UpdateState::Downloading {
+            version: version.clone(),
+        },
+    );
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|err| Failure(Reason::Download, err.into()))?;
+    while let Some(busy) = busy(app) {
+        publish(
+            app,
+            UpdateState::Waiting {
+                version: version.clone(),
+                busy,
+            },
+        );
+        if job == Job::Automatic {
+            log::info!("update {version} deferred: the app is not idle");
+            return Ok(Checked::Deferred);
+        }
+        tokio::time::sleep(IDLE_POLL).await;
+    }
+    // The notes go into the "Updated to X" notice on the next launch.
+    if let Err(err) = app
+        .state::<AppState>()
+        .record_pending_update(&version, update.body.clone())
+    {
+        log::warn!("failed to save notes for version {version}: {err:#}");
+    }
+    publish(
+        app,
+        UpdateState::Installing {
+            version: version.clone(),
+        },
+    );
+    // Off the async threads: the password prompt blocks until the person answers.
+    let installed = tauri::async_runtime::spawn_blocking(move || install(&update, bytes))
+        .await
+        .unwrap_or_else(|err| Err(NotInstalled::Failed(err.into())));
+    match installed {
+        Ok(()) => {
+            log::info!("version {version} installed");
+            memory.installed = Some(version.clone());
+            Ok(restart(app, job, version).await)
+        }
+        Err(NotInstalled::Refused) => {
+            log::warn!("update {version}: the password prompt was refused or closed");
+            memory.held = Some(version.clone());
+            publish(app, UpdateState::Refused { version });
+            Ok(Checked::NotInstalled)
+        }
+        Err(NotInstalled::Failed(err)) => {
+            if !prompts() {
+                return Err(Failure(Reason::Install, err));
+            }
+            memory.held = Some(version);
+            log::warn!("update: {err:#}");
+            publish(app, failed(Reason::Install, &err));
+            Ok(Checked::NotInstalled)
+        }
+    }
+}
+
+fn failed(reason: Reason, err: &anyhow::Error) -> UpdateState {
+    UpdateState::Failed {
+        reason,
+        detail: format!("{err:#}"),
+    }
+}
+
+/// Runs one job under its lock, in a subtask: a panic is logged and the loop continues.
+async fn run(
+    app: AppHandle,
+    job: Job,
+    mut memory: tokio::sync::OwnedMutexGuard<Memory>,
+) -> Option<Checked> {
+    let task = {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            check_and_install(&app, job, &mut memory)
+                .await
+                .map_err(|Failure(reason, err)| {
+                    log::warn!("update: {err:#}");
+                    publish(&app, failed(reason, &err));
+                })
+        })
+    };
+    match task.await {
+        Ok(checked) => checked.ok(),
+        Err(err) => {
+            log::error!("update check interrupted: {err}");
+            publish(&app, failed(Reason::Install, &err.into()));
+            None
+        }
+    }
+}
+
+/// Starts a person's job, unless one is running: the window then follows that one.
+fn ask(app: AppHandle, job: Job) -> UpdateState {
+    if cfg!(debug_assertions) {
+        publish(
+            &app,
+            UpdateState::Failed {
+                reason: Reason::Development,
+                detail: String::new(),
+            },
+        );
+    } else if let Ok(memory) = app.state::<Updater>().job.clone().try_lock_owned() {
+        publish(&app, UpdateState::Checking);
+        tauri::async_runtime::spawn(run(app.clone(), job, memory));
+    }
+    app.state::<Updater>().state()
+}
+
+#[tauri::command]
+pub fn update_status(app: AppHandle) -> UpdateState {
+    app.state::<Updater>().state()
+}
+
+#[tauri::command]
+pub fn check_update(app: AppHandle) -> UpdateState {
+    ask(app, Job::Check)
+}
+
+#[tauri::command]
+pub fn install_update(app: AppHandle) -> UpdateState {
+    ask(app, Job::Install)
 }
 
 /// Checks for updates 30 s after launch and every 6 h. Debug builds do not update themselves.
@@ -157,33 +585,16 @@ pub fn spawn(app: AppHandle) {
         tokio::time::sleep(FIRST_CHECK).await;
         let mut attempts = 0u32;
         loop {
-            let mut completed = false;
-            if is_idle(&app) {
-                // Each check runs in a subtask: a panic is logged and the loop continues.
-                let check = {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move { check_and_install(&app).await })
-                };
-                match check.await {
-                    // Linux and macOS: the new version takes effect after reopening. Busy now:
-                    // the install is retried on the short backoff.
-                    Ok(Ok(Checked::Installed)) if is_idle(&app) => app.restart(),
-                    Ok(Ok(Checked::Installed | Checked::Deferred)) => {}
-                    Ok(Ok(Checked::Current)) => completed = true,
-                    Ok(Err(err)) => log::warn!("update: {err:#}"),
-                    Err(tauri::Error::JoinError(err)) if err.is_panic() => {
-                        log::error!("panic during update check; retrying on the short backoff");
-                    }
-                    Err(err) => log::warn!("update check interrupted: {err}"),
-                }
+            let mut done = false;
+            if busy(&app).is_none() {
+                let memory = app.state::<Updater>().job.clone().lock_owned().await;
+                done = run(app.clone(), Job::Automatic, memory)
+                    .await
+                    .is_some_and(completed);
             }
             // A tick skipped (app busy) or failed retries soon, never after a full INTERVAL.
-            attempts = if completed {
-                0
-            } else {
-                attempts.saturating_add(1)
-            };
-            tokio::time::sleep(next_delay(completed, attempts)).await;
+            attempts = if done { 0 } else { attempts.saturating_add(1) };
+            tokio::time::sleep(next_delay(done, attempts)).await;
         }
     });
 }
@@ -192,7 +603,11 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use eclume_sync::transport::TrustMode;
 
-    use super::{endpoint, next_delay, roots, Roots, INTERVAL, RETRY_BASE, RETRY_MAX};
+    use super::{
+        busy_with, completed, endpoint, installs, next_delay, roots, Busy, Checked, Job, Roots,
+        UpdateState, INTERVAL, RETRY_BASE, RETRY_MAX,
+    };
+    use crate::state::AppStatus;
 
     const CA: &str = "-----BEGIN CERTIFICATE-----
 MIIBhTCCASugAwIBAgIUZq/L15v8O8Pr4T/lykPSvtBCcvUwCgYIKoZIzj0EAwIw
@@ -272,5 +687,56 @@ urwVrn2LuMQiFhpsFqzijXlyfFPQmgIhALpw58Bg8XjfqCOaXRJ53v7gVlG7SPkr
         assert_eq!(next_delay(false, 1000), RETRY_MAX);
         assert_eq!(next_delay(false, u32::MAX), RETRY_MAX);
         assert!(RETRY_MAX < INTERVAL);
+    }
+
+    #[test]
+    fn busy_covers_recording_dictation_and_sync() {
+        assert_eq!(busy_with(AppStatus::Idle, false), None);
+        assert_eq!(busy_with(AppStatus::Idle, true), Some(Busy::Dictating));
+        assert_eq!(busy_with(AppStatus::Syncing, false), Some(Busy::Syncing));
+        assert_eq!(busy_with(AppStatus::Recording, true), Some(Busy::Recording));
+    }
+
+    #[test]
+    fn a_held_version_installs_only_at_a_click() {
+        assert!(installs(Job::Automatic, None, "1.0.0"));
+        assert!(!installs(Job::Automatic, Some("1.0.0"), "1.0.0"));
+        assert!(installs(Job::Automatic, Some("1.0.0"), "1.0.1"));
+        assert!(installs(Job::Install, Some("1.0.0"), "1.0.0"));
+        assert!(!installs(Job::Check, None, "1.0.0"));
+    }
+
+    #[test]
+    fn a_refused_password_prompt_never_retries_on_the_short_backoff() {
+        assert_eq!(next_delay(completed(Checked::NotInstalled), 0), INTERVAL);
+        assert_eq!(next_delay(completed(Checked::Offered), 0), INTERVAL);
+        assert!(!completed(Checked::Deferred));
+        assert!(!completed(Checked::Installed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pkexec_126_and_127_are_a_refusal() {
+        use super::{elevated, NotInstalled};
+
+        assert!(elevated(Some(0)).is_ok());
+        for code in [126, 127] {
+            assert!(matches!(elevated(Some(code)), Err(NotInstalled::Refused)));
+        }
+        for code in [Some(1), None] {
+            assert!(matches!(elevated(code), Err(NotInstalled::Failed(_))));
+        }
+    }
+
+    #[test]
+    fn update_state_is_what_the_window_reads() {
+        let state = UpdateState::Waiting {
+            version: "1.0.0".to_string(),
+            busy: Busy::Syncing,
+        };
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!({"state": "waiting", "version": "1.0.0", "busy": "syncing"})
+        );
     }
 }

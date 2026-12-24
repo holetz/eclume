@@ -13,7 +13,7 @@ test("Ctrl+, opens General with Appearance, Startup and Notifications; Meetings 
   await expect(page.locator('[data-view="settings"]')).toBeVisible()
   await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Servidor'])
   await expect(page.locator('[data-tab="general"]')).toHaveAttribute('aria-selected', 'true')
-  await expect(page.locator('[data-panel="general"] .kicker')).toHaveText(['Aparência', 'Início', 'Avisos'])
+  await expect(page.locator('[data-panel="general"] .kicker')).toHaveText(['Aparência', 'Início', 'Avisos', 'Atualizações'])
   await expect(page.locator('[data-panel="meetings"]')).toBeHidden()
   await page.locator('[data-tab="meetings"]').click()
   await expect(page.locator('[data-panel="general"]')).toBeHidden()
