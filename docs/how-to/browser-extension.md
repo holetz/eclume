@@ -19,7 +19,11 @@ record the call as you already do. How it works is in
 
 You need Chrome or Edge 120 or newer, and a server on contract 2.41.0 or newer.
 
-## 1. Build the package
+## 1. Get the package
+
+Your eclume server offers it: open **Browser extension** in the settings menu and press **Download the
+extension**. The same page gives the server address and the link code of step 3. To build it from the
+source instead:
 
 ```bash
 npm --prefix extension ci
@@ -41,7 +45,7 @@ connection and the calls not sent yet stay.
 
 ## 3. Connect it to your server
 
-1. In eclume, open **Mobile app** and copy the code under the QR. It works once, for 10 minutes. The code
+1. In eclume, open **Browser extension** and press **Generate a link code**. It works once, for 10 minutes. The code
    serves any device, not only a phone.
 2. On the settings page of the extension, write the server address with its port, such as
    `https://eclume.example.com:8443`, and the code. Press **Connect**.
@@ -118,3 +122,14 @@ In a meeting of your own, with someone who knows about the test:
 If the sign never appears, or says it reads no names, the markers to correct are in `extension/src/sites/meet.ts`.
 With Meet in a language other than English, Portuguese, Spanish or French, your own words go under the word Meet
 uses for "You".
+
+## Prove the screens in eclume
+
+After a real call that was sent (above), with the recording transcribed:
+
+1. The recording says **The title came from the meeting.** Write another title: the line goes away.
+2. In **Speakers**, a name of someone in **People** shows as **Name from the meeting**. Other names are
+   suggestions: accept one and refuse another. Transcribe again: the meeting must not suggest or link the refused name (voice
+   recognition may still link that person).
+3. Record two calls back to back in one recording: it offers to split where the second begins. Cancel first
+   and check nothing changed, then confirm.

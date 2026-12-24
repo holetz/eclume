@@ -7,6 +7,7 @@ import { errorMessage, unwrap } from '../../api/problem'
 
 import { PEOPLE_KEY } from '../people/queries'
 import { PersonCombobox } from '../people/PersonCombobox'
+import { meetingKey, useDecideName, useMeeting, type MeetingName } from './meeting'
 import { transcriptKey, updateTranscriptCache } from './queries'
 import { pickSample } from './speakerSample'
 import { usePlayback, usePlaybackSelect } from './playback'
@@ -20,6 +21,7 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
   const [notice, setNotice] = useState('')
   const titleId = useId()
   const { speakers } = transcript
+  const meeting = useMeeting(transcript.recording_id, [transcript.revision])
 
   return (
     <section id="locutores" tabIndex={-1} className={styles.panel} aria-labelledby={titleId}>
@@ -31,12 +33,15 @@ export function SpeakersPanel({ transcript }: { transcript: Transcript }) {
           <SpeakerItem
             key={speaker.id}
             transcriptId={transcript.id}
+            recordingId={transcript.recording_id}
+            meetingNames={meeting.data?.names.filter((name) => name.speaker_id === speaker.id) ?? []}
             speaker={speaker}
             segments={transcript.segments}
             color={speakerColorIndex(speakers, speaker.id)}
           />
         ))}
       </ul>
+      {meeting.isError && <p role="status">{t('meeting.unreadable')}</p>}
       <p className="visually-hidden" role="status">
         {notice}
       </p>
@@ -130,11 +135,15 @@ function SpeakerSample({ segments, speakerId, name }: { segments: Transcript['se
 
 function SpeakerItem({
   transcriptId,
+  recordingId,
+  meetingNames,
   speaker,
   segments,
   color,
 }: {
   transcriptId: string
+  recordingId: string
+  meetingNames: MeetingName[]
   speaker: Speaker
   segments: Transcript['segments']
   color: number
@@ -157,10 +166,13 @@ function SpeakerItem({
       ...transcript,
       speakers: transcript.speakers.map((s) => (s.id === updated.id ? updated : s)),
     }))
+  // A speaker named or unnamed changes what the meeting still suggests: read it again.
+  const readMeeting = () => queryClient.invalidateQueries({ queryKey: meetingKey(recordingId) })
   const rename = useMutation({
     mutationFn: (newLabel: string) => patch({ label: newLabel }),
     onSuccess: (updated) => {
       apply(updated)
+      readMeeting()
       setEditing(false)
     },
   })
@@ -169,6 +181,7 @@ function SpeakerItem({
     mutationFn: (personId: string | null) => patch({ person_id: personId }),
     onSuccess: (updated) => {
       apply(updated)
+      readMeeting()
       queryClient.invalidateQueries({ queryKey: PEOPLE_KEY })
       setLinking(false)
     },
@@ -183,6 +196,8 @@ function SpeakerItem({
     onSuccess: apply,
   })
 
+  const decide = useDecideName(recordingId, transcriptId)
+
   function submit(event: FormEvent) {
     event.preventDefault()
     const value = label.trim()
@@ -191,8 +206,10 @@ function SpeakerItem({
 
   const name = speakerName(speaker)
   const suggestions = speaker.person ? [] : (speaker.suggestions ?? [])
+  // A speaker somebody named has nothing left to suggest, whatever an earlier read said.
+  const fromMeeting = speaker.person ? [] : meetingNames
   const idle = !editing && !linking
-  const deciding = link.isPending || reject.isPending
+  const deciding = link.isPending || reject.isPending || decide.isPending
 
   return (
     <li className={styles.item} data-speaker={color}>
@@ -219,7 +236,11 @@ function SpeakerItem({
       </div>
       {idle && speaker.person && speaker.auto_score != null && (
         <div className={styles.suggestion}>
-          <span>{t('speakers.auto', { percent: Math.round(speaker.auto_score * 100) })}</span>
+          <span>
+            {t(speaker.from_meeting ? 'speakers.fromMeeting' : 'speakers.auto', {
+              percent: Math.round(speaker.auto_score * 100),
+            })}
+          </span>
           <span className={styles.buttons}>
             <button
               type="button"
@@ -268,6 +289,63 @@ function SpeakerItem({
             </li>
           ))}
         </ul>
+      )}
+      {idle && fromMeeting.length > 0 && (
+        <ul className={styles.suggestions} aria-label={t('speakers.meetingSuggestions', { name })}>
+          {fromMeeting.map((suggestion) => (
+            <li key={suggestion.name} className={styles.suggestion}>
+              <span>
+                <Trans
+                  t={t}
+                  i18nKey="speakers.meetingName"
+                  values={{ name: suggestion.name }}
+                  components={{ person: <strong /> }}
+                />
+              </span>
+              <span className={styles.buttons}>
+                {suggestion.people.length === 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => decide.mutate({ name: suggestion, accept: true })}
+                    disabled={deciding}
+                    aria-label={t('speakers.useNameLabel', { suggested: suggestion.name, name })}
+                  >
+                    {t('speakers.useName')}
+                  </button>
+                ) : (
+                  suggestion.people.map((person) => (
+                    <button
+                      key={person.id}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => decide.mutate({ name: suggestion, accept: true, personId: person.id })}
+                      disabled={deciding}
+                      aria-label={t('speakers.acceptLabel', { person: person.name, name })}
+                    >
+                      {t('speakers.linkPerson', { person: person.name })}
+                    </button>
+                  ))
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => decide.mutate({ name: suggestion, accept: false })}
+                  disabled={deciding}
+                  aria-label={t('speakers.refuseNameLabel', { suggested: suggestion.name, name })}
+                >
+                  {t('speakers.refuse')}
+                </button>
+              </span>
+            </li>
+          ))}
+          <li className="field-hint">{t('speakers.refuseHint')}</li>
+        </ul>
+      )}
+      {decide.isError && (
+        <p className="alert alert-error" role="alert">
+          {errorMessage(decide.error)}
+        </p>
       )}
       {idle && (
         <div className={styles.buttons}>

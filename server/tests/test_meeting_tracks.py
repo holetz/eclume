@@ -205,7 +205,7 @@ def test_track_before_or_after_the_audio_gives_the_same_result(
         assert first["person"]["id"] == person["id"]
         assert first["auto_score"] >= 0.5
         assert second["person"] is None
-        assert api.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json() == {"items": [track]}
+        assert api.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json()["items"] == [track]
         report = [(s["speaker_id"], s["name"], s["outcome"]) for s in track["speakers"]]
         results.append((recording["title"], report))
     assert results[0] == results[1]
@@ -324,29 +324,31 @@ def test_deleting_a_person_who_spoke_is_an_edit(
     _only_suggested(api, recording, url)
 
 
+@pytest.mark.parametrize("edit", ["rename", "link", "unlink", "merge"])
 def test_a_track_that_arrives_after_the_edit_only_suggests(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, edit: str
 ):
     api = as_user(make_user())
     turns, other = _two_known_people(api, services)
     recording = _transcribed(api, services)
-    _edit_speakers(api, recording, "rename", other)
+    _edit_speakers(api, recording, edit, other)
+    before = [(s["id"], s["label"], s["person"]) for s in _speakers(api, recording)]
     url = _send(api, turns)
-    first, second = _speakers(api, recording)[:2]
-    assert (first["label"], first["person"], second["person"]) == ("The guest", None, None)
-    assert [(s["speaker_id"], s["outcome"]) for s in api.get(url).json()["speakers"]] == [("S2", "suggested")]
+    assert [(s["id"], s["label"], s["person"]) for s in _speakers(api, recording)] == before
+    outcomes = {s["outcome"] for s in api.get(url).json()["speakers"]}
+    assert outcomes == {"suggested"}
 
 
-@pytest.mark.parametrize("edited", [True, False])
+@pytest.mark.parametrize("edit", [None, "rename", "link", "unlink", "merge"])
 def test_the_parts_of_a_split_recording_keep_the_edit(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, *, edited: bool
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services, edit: str | None
 ):
     """Without an edit (the control) the track names the part's speakers on its own."""
     api = as_user(make_user())
     turns, other = _two_known_people(api, services)
     recording = _transcribed(api, services)
-    if edited:
-        _edit_speakers(api, recording, "rename", other)
+    if edit:
+        _edit_speakers(api, recording, edit, other)
     split = api.post(f"/api/v1/recordings/{recording['id']}/split", json={"at_ms": 60_000}).json()
     run_cpu(services.settings)
     for _ in range(2):  # one transcription of the account goes to the GPU queue at a time
@@ -357,7 +359,7 @@ def test_the_parts_of_a_split_recording_keep_the_edit(
     part_id = api.get(url).json()["recording_id"]
     assert part_id in part_ids
     part = api.get(f"/api/v1/recordings/{part_id}").json()
-    if edited:
+    if edit:
         _only_suggested(api, part, url)
     else:
         assert [s["person"]["name"] for s in _speakers(api, part)[:2]] == ["Alex Example", "Sam Sample"]
@@ -394,7 +396,7 @@ def test_another_accounts_track_never_touches_a_recording(
     url = _send(other, [_turn(end=60_000)])
     recording = upload_file(owner, audio_bytes(300), recorded_at=RECORDED_AT, source="desktop", duration_ms=60_000)
     assert other.get(url).json()["recording_id"] is None
-    assert owner.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json() == {"items": []}
+    assert owner.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").json()["items"] == []
     assert other.get(f"/api/v1/recordings/{recording['id']}/meeting-tracks").status_code == 404
 
 
@@ -513,7 +515,7 @@ def test_an_edit_committed_while_a_track_is_applied_is_not_overwritten(
     }
     # No title, so nothing but the speakers is written; held after the mark and the speakers were read.
     complete = _unclosed(api, turns, title=None)
-    gate = _Gate(monkeypatch, meeting_tracks, "_people_named")
+    gate = _Gate(monkeypatch, meeting_tracks, "people_named")
     applied, edited = _overlapping(services, gate, complete, requests[edit])
     assert (applied.status_code, edited.status_code) == (200, 204 if edit == "delete" else 200), edited.text
     first = _speakers(api, recording)[0]

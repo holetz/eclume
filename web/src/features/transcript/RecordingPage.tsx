@@ -10,6 +10,8 @@ import { usePageTitle } from '../../app/usePageTitle'
 import { ChatPanel } from './ChatPanel'
 import { FieldsPanel } from './FieldsPanel'
 import { MarkerBar } from './MarkerBar'
+import { useMeeting } from './meeting'
+import { MeetingNotice } from './MeetingNotice'
 import { useMarkers } from './markers'
 import { Pipeline } from './Pipeline'
 import { PlaybackProvider } from './PlaybackProvider'
@@ -62,6 +64,7 @@ function RecordingPageOf() {
   const summary = useSummaryState(id, Boolean(recording.data?.transcript_id))
   const markers = useMarkers(id, (recording.data?.marker_count ?? 0) > 0)
   useRefreshOnPipeline(recording.data)
+  const meeting = useMeeting(id, [recording.data?.title, recording.data?.updated_at, transcript.data?.revision])
   // Stopped waiting for the names (`speakers` step in `waiting`), the Locutores block opens by itself, and the
   // link in the "Aguardando locutores" notice (`#locutores`) reopens it if the person has collapsed it.
   const awaitingSpeakers =
@@ -124,6 +127,7 @@ function RecordingPageOf() {
             if (isOnShow(`/gravacoes/${id}`)) navigate(backTo, { state: { notice: t('page.deleted') } })
           }}
         />
+        <MeetingNotice recording={data} meeting={meeting} />
         <Pipeline recording={data} />
 
         <PlaybackProvider
@@ -136,7 +140,12 @@ function RecordingPageOf() {
           {/* Inside the playback: the dialog offers the player's current position as a cut point. Keyed by the
               recording, so the dialog closes when the split opens the first new recording. */}
           <div className={styles.tools}>
-            <SplitRecording key={data.id} recording={data} markers={markers.data ?? []} />
+            <SplitRecording
+              key={data.id}
+              recording={data}
+              markers={markers.data ?? []}
+              secondCallMs={meeting.data?.items.find((track) => track.split_at_ms !== null)?.split_at_ms ?? null}
+            />
           </div>
           {data.transcript_id !== null && (
             <>

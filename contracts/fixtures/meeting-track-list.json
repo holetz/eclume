@@ -34,5 +34,13 @@
       "split_at_ms": null,
       "expires_at": null
     }
+  ],
+  "title_from_meeting": true,
+  "names": [
+    {
+      "speaker_id": "S2",
+      "name": "Sam Sample",
+      "people": []
+    }
   ]
 }

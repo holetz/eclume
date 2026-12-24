@@ -16,14 +16,25 @@ export interface CutPoint {
   atMs: number
   /** The marker the point comes from; `null` for the player's current position. */
   marker: Marker | null
+  /** The point where the meeting tracks say a second call begins. */
+  meeting?: boolean
 }
 
 /** The current position first, then the markers in time order; a marker on the same instant replaces it. */
-export function cutPoints(markers: readonly Marker[], currentMs: number): CutPoint[] {
+export function cutPoints(
+  markers: readonly Marker[],
+  currentMs: number,
+  secondCallMs: number | null = null,
+): CutPoint[] {
   const current = Math.round(currentMs)
-  const fromMarkers = [...markers].sort((a, b) => a.at_ms - b.at_ms).map((marker) => ({ atMs: marker.at_ms, marker }))
+  const fromMarkers: CutPoint[] = [...markers]
+    .sort((a, b) => a.at_ms - b.at_ms)
+    .map((marker) => ({ atMs: marker.at_ms, marker }))
   const onMarker = fromMarkers.some((point) => point.atMs === current)
-  return onMarker ? fromMarkers : [{ atMs: current, marker: null }, ...fromMarkers]
+  const points = onMarker ? fromMarkers : [{ atMs: current, marker: null }, ...fromMarkers]
+  if (secondCallMs === null) return points
+  // It replaces whatever sits on the same instant, so each value is offered once.
+  return [{ atMs: secondCallMs, marker: null, meeting: true }, ...points.filter((p) => p.atMs !== secondCallMs)]
 }
 
 /** The parts' durations: before and after the cut. */

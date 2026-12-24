@@ -1035,11 +1035,63 @@ export interface paths {
          * Meeting tracks matched to a recording
          * @description Since 2.41.0. In order of start. `speakers` says which names the track linked or suggests, and
          *     `split_at_ms` where a second call begins inside the recording (offered to the user, who splits
-         *     with `POST /recordings/{recording_id}/split`).
+         *     with `POST /recordings/{recording_id}/split`). Since 2.42.0, `title_from_meeting` and `names`
+         *     say what on the screen came from the meeting and which names are still to be decided.
          */
         get: operations["listRecordingMeetingTracks"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recordings/{recording_id}/meeting-names/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a name the meeting suggested
+         * @description Since 2.42.0. Links the speaker to the person chosen, or names it when nobody has the name. It is
+         *     an edit of who speaks, as the speaker's `PATCH`. Sending it again while the speaker still has what it
+         *     asks answers 200. A suggestion that is not open in the current transcript (the speaker was named,
+         *     the name was refused, the recording is being transcribed) answers 409 `suggestion_gone` and changes
+         *     nothing. A name suggested again by a later transcription can be accepted again.
+         */
+        post: operations["acceptMeetingName"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recordings/{recording_id}/meeting-names/refuse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refuse a name the meeting suggested
+         * @description Since 2.42.0. The meeting neither suggests nor links the name in this recording again, for any speaker,
+         *     through retranscriptions, later tracks and splits; voice identification is not affected. Unlinking a
+         *     speaker the meeting named does the same. Sending it again answers 200; a name not yet refused whose
+         *     suggestion is not open, 409 `suggestion_gone`.
+         */
+        post: operations["refuseMeetingName"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2919,7 +2971,7 @@ export interface components {
          *       action that is no longer `proposed`)
          * @enum {string}
          */
-        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "track_closed" | "parts_missing" | "track_limit" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
+        ProblemCode: "unauthorized" | "insufficient_scope" | "forbidden" | "session_required" | "notice_required" | "not_found" | "method_not_allowed" | "validation_failed" | "conflict" | "hash_mismatch" | "upload_expired" | "upload_completing" | "rate_limited" | "email_taken" | "signup_closed" | "summary_changed" | "summary_missing" | "transcript_missing" | "chat_busy" | "invalid_pairing_code" | "invalid_reset_link" | "payload_too_large" | "unsupported_media_type" | "internal_error" | "quota_exceeded" | "audio_deleted" | "recording_busy" | "split_in_progress" | "track_closed" | "parts_missing" | "track_limit" | "suggestion_gone" | "tag_exists" | "skill_exists" | "builtin_field" | "fallback_agenda_type" | "not_auto" | "too_many_files" | "action_not_proposed" | "action_expired" | "action_cancelled" | "audio_too_long" | "dictation_unavailable" | "rewrite_unavailable" | "rewrite_failed" | "shortcut_taken" | "transcript_changed" | "account_mismatch" | "error";
         /** @description RFC 9457 error. The client decides by `code`, never by `title`. */
         Problem: {
             /** Format: uri-reference */
@@ -3798,7 +3850,34 @@ export interface components {
              */
             expires_at: string | null;
         };
+        /** @description Since 2.42.0. A name the meeting gave to a speaker of the current transcript that nobody named yet, to accept or refuse. */
+        MeetingName: {
+            speaker_id: string;
+            name: string;
+            /** @description The people with that name now. With one or more, accepting links the one chosen; with none, it names the speaker. */
+            people: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            }[];
+        };
+        MeetingNameRefuse: {
+            speaker_id: string;
+            name: string;
+        };
+        MeetingNameAccept: {
+            speaker_id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description The person of `people` chosen; `null` or absent when nobody has the name.
+             */
+            person_id?: string | null;
+        };
         MeetingTrackList: {
+            /** @description Since 2.42.0. The recording's title is still the automatic one a track gave: `false` once a person wrote or accepted a title, when a pattern rewrote it and after the track is deleted. */
+            title_from_meeting: boolean;
+            names: components["schemas"]["MeetingName"][];
             items: components["schemas"]["MeetingTrack"][];
         };
         /** @description Since 2.31.0. Where to split the recording, and whether to keep the part after the cut. */
@@ -5489,6 +5568,8 @@ export interface components {
             auto_score?: number | null;
             /** @description Voice suggestions not yet confirmed, from highest to lowest `score`. */
             suggestions?: components["schemas"]["SpeakerSuggestion"][];
+            /** @description Since 2.42.0. The automatic link (`auto_score`, then the part of the speaker's speech the captions cover) came from a meeting track and not from the voice. */
+            from_meeting?: boolean;
             /** @description Total speaking time of the speaker, in milliseconds. */
             talk_ms?: number;
         };
@@ -7267,6 +7348,74 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    acceptMeetingName: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingNameAccept"];
+            };
+        };
+        responses: {
+            /** @description What the meeting says about the recording now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrackList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    refuseMeetingName: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with a session: the value of the `eclume_csrf` cookie, or of `eclume_admin_csrf` on `/api/v1/admin/*`. Ignored with a PAT. */
+                "X-CSRF-Token"?: components["parameters"]["CsrfToken"];
+            };
+            path: {
+                recording_id: components["parameters"]["RecordingId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingNameRefuse"];
+            };
+        };
+        responses: {
+            /** @description What the meeting says about the recording now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingTrackList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     getRecordingSummary: {

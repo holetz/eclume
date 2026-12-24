@@ -17,6 +17,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.exports import slug
 from eclume_server.input_limits import MAX_SEGMENT_TEXT
+from eclume_server.name_refusals import refuse_name
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.people import get_person
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, not_found
@@ -164,7 +165,7 @@ async def update_speaker(
         await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
         where = (t.speakers.c.transcript_id == transcript_id, t.speakers.c.speaker_id == speaker_id)
-        current = (await conn.execute(select(t.speakers.c.person_id).where(*where))).first()
+        current = (await conn.execute(speakers_select().where(*where))).mappings().first()
         if current is None:
             raise not_found("Speaker does not exist in this transcript.")
         if values.get("person_id") is not None:
@@ -176,27 +177,36 @@ async def update_speaker(
         if "person_id" in values:
             # Linking, confirming or unlinking is a person's decision: it stops being an automatic link.
             values["auto_score"] = None
+            if current["meeting_name"] is not None and values["person_id"] != current["person_id"]:
+                # The person's own choice from here on, so no longer the meeting's.
+                values["meeting_name"] = None
+                if values["person_id"] is None:
+                    # The meeting's link, undone by the person: its name stays out of this recording.
+                    await refuse_name(conn, await _recording_id(conn, transcript_id), current["meeting_name"])
         await conn.execute(update(t.speakers).where(*where).values(**values))
         if "person_id" in values:
             key = SpeakerKey(transcript_id, speaker_id)
             await on_link(conn, principal, key, values["person_id"])
         await bump_revision(conn, transcript_id)
-        released = await _release(conn, transcript_id) if "person_id" in values else None
+        released = await release_held(conn, transcript_id) if "person_id" in values else None
         response = await speaker_response(conn, transcript_id, speaker_id)
-    await _resume_chain(ctx, released)
+    await resume_chain(ctx, released)
     return response
 
 
-async def _release(conn: AsyncConnection, transcript_id: UUID) -> tuple[UUID, int] | None:
+async def _recording_id(conn: AsyncConnection, transcript_id: UUID) -> UUID:
+    query = select(t.transcripts.c.recording_id).where(t.transcripts.c.id == transcript_id)
+    return (await conn.execute(query)).scalar_one()
+
+
+async def release_held(conn: AsyncConnection, transcript_id: UUID) -> tuple[UUID, int] | None:
     """Releases the recording held waiting for names once the last speaker got a person."""
-    recording_id = (
-        await conn.execute(select(t.transcripts.c.recording_id).where(t.transcripts.c.id == transcript_id))
-    ).scalar_one()
+    recording_id = await _recording_id(conn, transcript_id)
     revision = await release_if_named(conn, recording_id)
     return (recording_id, revision) if revision is not None else None
 
 
-async def _resume_chain(ctx: AppContext, released: tuple[UUID, int] | None) -> None:
+async def resume_chain(ctx: AppContext, released: tuple[UUID, int] | None) -> None:
     """After the commit, the agent chain proceeds by agenda type."""
     if released is not None:
         await ctx.queue.enqueue_step("detect_agenda_type", *released)
@@ -242,9 +252,9 @@ async def merge_speakers(transcript_id: UUID, body: SpeakerMerge, principal: Edi
         await recompute_talk(conn, transcript_id, {body.target_speaker_id})
         await bump_revision(conn, transcript_id)
         # Merging a speaker with no person into a named one can also clear what was missing.
-        released = await _release(conn, transcript_id)
+        released = await release_held(conn, transcript_id)
         response = await load_transcript(conn, transcript_id, words=False)
-    await _resume_chain(ctx, released)
+    await resume_chain(ctx, released)
     return response
 
 
@@ -336,7 +346,7 @@ async def split_segment(
             await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await bump_revision(conn, transcript_id)
         # Moving speech between speakers changes what the speaker-naming wait counts.
-        released = await _release(conn, transcript_id)
+        released = await release_held(conn, transcript_id)
         response = await load_transcript(conn, transcript_id, words=False)
-    await _resume_chain(ctx, released)
+    await resume_chain(ctx, released)
     return response

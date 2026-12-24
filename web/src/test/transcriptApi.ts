@@ -11,6 +11,7 @@ export function mockTranscriptApi(extra: Parameters<typeof mockFetch>[0] = {}) {
   return mockFetch({
     'GET /api/v1/me': () => fixtures.me(),
     'GET /api/v1/recordings/:id': () => fixtures.recordingTranscribed(),
+    'GET /api/v1/recordings/:id/meeting-tracks': () => ({ items: [], title_from_meeting: false, names: [] }),
     'GET /api/v1/transcripts/:id': () => fixtures.transcript(),
     'GET /api/v1/agenda-types': () => fixtures.agendaTypePage(),
     'GET /api/v1/transcripts/:id/summaries': () => fixtures.summaryPage(),

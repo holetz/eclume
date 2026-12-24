@@ -34,6 +34,7 @@ const ConversationsPage = named(() => import('../features/agent/ConversationsPag
 const SkillsPage = named(() => import('../features/agent/SkillsPage'), 'SkillsPage')
 const EnvironmentPage = named(() => import('../features/environment/EnvironmentPage'), 'EnvironmentPage')
 const AccountPage = named(() => import('../features/account/AccountPage'), 'AccountPage')
+const ExtensionPage = named(() => import('../features/extension/ExtensionPage'), 'ExtensionPage')
 const DesktopPage = named(() => import('../features/desktop/DesktopPage'), 'DesktopPage')
 const FieldsPage = named(() => import('../features/organize/FieldsPage'), 'FieldsPage')
 const HelpCenterPage = named(() => import('../features/help/HelpCenterPage'), 'HelpCenterPage')
@@ -105,6 +106,7 @@ export const routes: RouteObject[] = [
               { path: '/config/ambiente', ...page(EnvironmentPage) },
               { path: '/tokens', ...page(TokensPage) },
               { path: '/app-desktop', ...page(DesktopPage) },
+              { path: '/extensao', ...page(ExtensionPage) },
               { path: '/app-movel', ...page(MobilePage) },
               { path: '/ajuda', ...page(HelpCenterPage) },
               { path: '/ajuda/:slug', ...page(ArticlePage) },
