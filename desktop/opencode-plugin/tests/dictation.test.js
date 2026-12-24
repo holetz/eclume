@@ -570,3 +570,69 @@ test("five minutes are recorded, handed over whole and waited for as long as the
   await host.settle()
   assert.deepEqual([host.inserted, host.toasts], [["five minutes of speech"], []])
 })
+
+// --- the kept clip: sending a failed dictation again (spec 790) ---------------------------------
+
+const clipOf = (seconds) => new Uint8Array(44 + Math.round(seconds * 16000) * 2)
+
+test("one clip is kept for 10 minutes, then it is gone", () => {
+  assert.equal(dictation.KEEP_SECONDS, 600)
+  const keeper = dictation.keeper()
+  assert.equal(keeper.has(0), false)
+  const first = clipOf(1)
+  const second = clipOf(2)
+  keeper.keep(first, { code: "unreachable" }, 1_000)
+  keeper.keep(second, { code: "timeout" }, 2_000)
+  assert.equal(keeper.peek(2_000).wav, second, "a newer clip replaces the older")
+  assert.equal(keeper.has(601_999), true)
+  assert.equal(keeper.has(602_000), false)
+  assert.equal(keeper.peek(0), null, "an expired clip is dropped, not hidden")
+})
+
+test("a kept clip is handed over once, and dropped on demand", () => {
+  const keeper = dictation.keeper()
+  keeper.keep(clipOf(1), { code: "unreachable" }, 0)
+  assert.equal(keeper.take(1).code, "unreachable")
+  assert.equal(keeper.take(1), null)
+  keeper.keep(clipOf(1), { code: "unreachable" }, 0)
+  keeper.clear()
+  assert.equal(keeper.has(1), false)
+})
+
+test("each failure says whether sending the same clip again can work", () => {
+  const now = ["unreachable", "timeout", "rate_limited", "dictation_unavailable", "clip_not_delivered", "bad_answer", "prompt_closed", "client_unavailable", "stdin_unreadable", "internal_error", "http_502", "http_408", "http_429", "something_new"]
+  const fix = ["not_signed_in", "no_server", "ca_changed", "credential_unreadable", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "http_401", "http_403"]
+  const never = ["audio_too_long", "audio_too_large", "payload_too_large", "http_413", "empty_audio", "empty_text", "too_short", "unsupported_media_type", "quota_exceeded", "http_400", "http_404", "http_422"]
+  for (const code of now) assert.equal(dictation.retryKind(code), "now", code)
+  for (const code of fix) assert.equal(dictation.retryKind(code), "after_fix", code)
+  for (const code of never) assert.equal(dictation.retryKind(code), "never", code)
+})
+
+test("the failure message says what it means for sending again", () => {
+  assert.match(dictation.failureMessage("unreachable"), /could not be reached\. .*send it again.*10 minutes/i)
+  assert.match(dictation.failureMessage("not_signed_in"), /Sign in .*After fixing that.*10 minutes/)
+  for (const code of ["audio_too_long", "quota_exceeded", "empty_text", "http_404"]) {
+    assert.match(dictation.failureMessage(code), /was not kept/, code)
+    assert.doesNotMatch(dictation.failureMessage(code), /send it again/i, code)
+  }
+})
+
+test("retry leaves idle only, so the clip is never sent twice at once", () => {
+  assert.deepEqual(dictation.next({ name: "idle" }, "retry"), { state: { name: "transcribing" }, action: "retry" })
+  for (const name of ["recording", "transcribing"]) {
+    assert.deepEqual(dictation.next({ name }, "retry"), { state: { name }, action: "none" })
+  }
+})
+
+test("the retry pill offers to send only what could work, and hides otherwise", () => {
+  assert.equal(dictation.retryPillView(null), null)
+  const now = dictation.retryPillView({ code: "unreachable" })
+  assert.equal(now.label, "Send again")
+  assert.match(now.title, /could not be reached.*same recording/)
+  const fix = dictation.retryPillView({ code: "not_signed_in" })
+  assert.equal(fix.label, "Recording kept")
+  assert.equal(fix.tone, "warning")
+  assert.match(fix.title, /Sign in/)
+  const cancelled = dictation.retryPillView({ code: "cancelled" })
+  assert.equal(cancelled.label, "Send cancelled dictation")
+})

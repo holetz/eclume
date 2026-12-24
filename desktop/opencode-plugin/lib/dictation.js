@@ -1,6 +1,6 @@
 // The plugin's pure logic, with no host service: what the binary is run with, how the clip is handed
 // to it, how its answer reads, the capture's ceiling and floor, the toggle/cancel state machine, the
-// pill's look and a timeout race. CommonJS with no Node API, so the same file loads in OpenCode
+// pill's look, a timeout race and the failed clip kept to be sent again. CommonJS with no Node API, so the same file loads in OpenCode
 // Desktop's plugin runtime and under `node --test`.
 // Contract: docs/standards/code/desktop-interface.md §The OpenCode plugin.
 
@@ -34,6 +34,10 @@ const WRITE_TIMEOUT_SECONDS = 5
 // An input level above this counts as sound; the pill shows it for `HEARD_SECONDS` after.
 const SOUND_LEVEL = 0.01
 const HEARD_SECONDS = 1
+// The last clip that was not delivered stays in memory this long, as the app keeps its own; a
+// cancelled one only from `UNDO_MIN_SECONDS`, below which the cancel was not a slip.
+const KEEP_SECONDS = 600
+const UNDO_MIN_SECONDS = 5
 const FLAG = "--dictate-stdin"
 const WARM_UP_FLAG = "--warm-up"
 
@@ -107,11 +111,113 @@ const MESSAGES = {
   clip_not_delivered: "OpenCode did not pass the recording to the eclume app: try again.",
   timeout: "The eclume server took too long to answer.",
   bad_answer: "The eclume app gave an answer the plugin cannot read.",
+  prompt_closed: "The prompt closed before the text arrived.",
+  failed: "Dictation failed.",
 }
 
 /** The message shown for an error code; an unknown code is named as it came. */
 function messageFor(code) {
   return MESSAGES[code] || `Dictation failed (${code}).`
+}
+
+// What sending the same clip again would meet. Refused for what the clip is or for a limit that
+// outlasts it: nothing is kept. Refused until the person fixes something: kept, and offered as that.
+// Anything else, a code this plugin does not know included, may pass the next time.
+const NEVER_AGAIN = new Set([
+  "audio_too_long",
+  "audio_too_large",
+  "payload_too_large",
+  "empty_audio",
+  "empty_text",
+  "too_short",
+  "unsupported_media_type",
+  "quota_exceeded",
+])
+const AFTER_A_FIX = new Set([
+  "not_signed_in",
+  "no_server",
+  "ca_changed",
+  "credential_unreadable",
+  "config_unreadable",
+  "no_config_dir",
+  "binary_missing",
+  "unauthorized",
+  "insufficient_scope",
+  "http_401",
+  "http_403",
+])
+
+/** `never`, `after_fix` or `now`. */
+function retryKind(code) {
+  if (AFTER_A_FIX.has(code)) return "after_fix"
+  // A 4xx that is not about time answers the same to the same request.
+  if (NEVER_AGAIN.has(code) || (/^http_4\d\d$/.test(code) && code !== "http_408" && code !== "http_429")) {
+    return "never"
+  }
+  return "now"
+}
+
+const AGAIN = {
+  now: "You can send it again from the pill below the prompt for 10 minutes.",
+  after_fix: "After fixing that, you can send it again from the pill below the prompt for 10 minutes.",
+  never: "The recording was not kept: sending it again would not work.",
+}
+
+/** A failure's message followed by what it means for the recording. */
+function failureMessage(code) {
+  return `${messageFor(code)} ${AGAIN[retryKind(code)]}`
+}
+
+/**
+ * Holds at most one clip that was not delivered, in memory only: `{ wav, code }`. The clock is the
+ * caller's; an expired clip is dropped as soon as it is asked for.
+ */
+function keeper() {
+  let entry = null
+  const peek = (now) => {
+    if (entry && now - entry.keptAt >= KEEP_SECONDS * 1000) entry = null
+    return entry
+  }
+  return {
+    keep(wav, { code }, now) {
+      entry = { wav, code, keptAt: now }
+    },
+    peek,
+    has: (now) => peek(now) !== null,
+    take(now) {
+      const taken = peek(now)
+      entry = null
+      return taken
+    },
+    clear() {
+      entry = null
+    },
+  }
+}
+
+/** The second composer pill for a kept clip, or `null` to hide it. */
+function retryPillView(entry) {
+  if (!entry) return null
+  if (entry.code === "cancelled") {
+    return {
+      label: "Send cancelled dictation",
+      icon: "arrow-undo-down",
+      title: "Click to send the recording you cancelled; kept in memory for 10 minutes",
+    }
+  }
+  if (retryKind(entry.code) === "after_fix") {
+    return {
+      label: "Recording kept",
+      icon: "warning",
+      tone: "warning",
+      title: `${messageFor(entry.code)} After fixing that, click to send the same recording`,
+    }
+  }
+  return {
+    label: "Send again",
+    icon: "refresh",
+    title: `${messageFor(entry.code)} Click to send the same recording; kept in memory for 10 minutes`,
+  }
 }
 
 function failure(code) {
@@ -149,15 +255,16 @@ function parseAnswer(stdout, exit) {
 /**
  * The state machine. States: `idle`, `recording` and `transcribing`. Events: `toggle` (the keybind
  * or a click on the pill), `limit` (the ceiling), `startFailed` (no capture), `cancel` and `done`
- * (the dictation ended, however it ended). Returns the next state and the action the caller runs:
+ * (the dictation ended, however it ended) and `retry` (send the kept clip). Returns the next state and the action the caller runs:
  * `start`, `stop`, `discard` (drop the capture), `abort` (kill the process; a late answer is
- * ignored) or `none`.
+ * ignored), `retry` or `none`.
  */
 function next(state, event) {
   const current = state || { name: "idle" }
   switch (current.name) {
     case "idle":
       if (event === "toggle") return { state: { name: "recording" }, action: "start" }
+      if (event === "retry") return { state: { name: "transcribing" }, action: "retry" }
       return { state: current, action: "none" }
     case "recording":
       if (event === "toggle" || event === "limit") {
@@ -315,6 +422,8 @@ module.exports = {
   WRITE_RETRY_SECONDS,
   WRITE_TIMEOUT_SECONDS,
   SOUND_LEVEL,
+  KEEP_SECONDS,
+  UNDO_MIN_SECONDS,
   FLAG,
   captureOptions,
   spawnSpec,
@@ -325,6 +434,10 @@ module.exports = {
   tooShort,
   messageFor,
   failure,
+  retryKind,
+  failureMessage,
+  keeper,
+  retryPillView,
   parseAnswer,
   next,
   formatElapsed,
