@@ -691,8 +691,12 @@ def test_a_refused_edit_does_not_mark_the_speakers_as_edited(
 
 
 def test_two_calls_in_one_recording_offer_the_split_and_each_part_takes_its_own(
-    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    monkeypatch.setattr("eclume_server.dispatch.enqueue", AsyncMock())  # the parts are not transcribed here
     api = as_user(make_user())
     first = _send(api, [_turn(end=200_000)], title="First call")
     second = _send(api, [_turn(end=300_000)], title="Second call", at=300)
