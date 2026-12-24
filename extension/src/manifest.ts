@@ -28,4 +28,29 @@ export function manifest(version: string): chrome.runtime.ManifestV3 & Record<st
   }
 }
 
+/**
+ * Firefox's: an event page instead of a worker, an id of its own, and the declaration of what is sent.
+ * docs/standards/code/browser-extension.md §Firefox.
+ */
+export function firefoxManifest(version: string): Record<string, unknown> {
+  const shared: Record<string, unknown> = { ...manifest(version) }
+  delete shared['key']
+  delete shared['minimum_chrome_version']
+  return {
+    ...shared,
+    background: { scripts: ['worker.js'] },
+    browser_specific_settings: {
+      gecko: {
+        id: FIREFOX_ID,
+        // The first Firefox that knows the data declaration.
+        strict_min_version: '140.0',
+        // What goes to the person's own server: what was said, who said it and the title of the call.
+        data_collection_permissions: { required: ['personalCommunications', 'personallyIdentifyingInfo', 'websiteContent'] },
+      },
+    },
+  }
+}
+
+export const FIREFOX_ID = 'extension@eclume'
+
 const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4RyJQ5FkUYO7F8W17xTBd7ZdtdST8t6r7UUCOmTDZc7uvTp7gDDEnD9+yj2GzzB1A0ui/xskFvSd8No+srZesWDl5Yyrf+vjhwxKtx3sVy/dRSC31flGXPCuAmRJHm/06ZepDmXqoJG67rZkVVzeH7pVEgSABbtPIMGj1BeF+FW0kRU9mUljqp1ZUfTOYGHp9RuGDr6Y4QXTHWy4P4P0Pci34FRFJyn+Lkb1FtEPs/NRyCNCJh88NT/IEK690wT67ttNmx1bCBjtquVu4HyZMmXZ/CsKQl5/NlLxZYvK4J4dZBNnc/zvp1Z8DqPi1zMG3vWHR+C9xrTikVe64lbwRwIDAQAB'
