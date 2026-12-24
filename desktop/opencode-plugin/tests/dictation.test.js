@@ -815,3 +815,81 @@ test("a cancel before the capture has stopped still keeps a long clip", async ()
   assert.equal(host.dictations().length, 0)
   assert.equal(host.retryPill.show().label, "Send cancelled dictation")
 })
+
+/** A failed dictation of `clipBytes`, sent again and then dropped while it is being sent. */
+async function dropDuringResend(options) {
+  const host = openWindow(options)
+  await dictate(host, unreachable)
+  host.commands.retry()
+  await host.settle()
+  host.commands.discard()
+  await host.settle()
+  return host
+}
+
+test("a recording dropped during a re-send stays dropped, whatever comes after", async () => {
+  const outcomes = {
+    "a failure": (host, child) => child.answer(unreachable, 1),
+    "a refusal to fix": (host, child) => child.answer('{"error":"not_signed_in"}', 1),
+    "a text": (host, child) => child.answer('{"text":"dropped words"}'),
+    "a text with no prompt": (host, child) => {
+      host.composerOpen = false
+      child.answer('{"text":"dropped words"}')
+    },
+    "a crash": (host, child) => child.exit({ code: null, error: "gone" }),
+    "a cancel": (host) => host.commands.cancel(),
+    "no answer at all": () => {},
+  }
+  for (const [name, outcome] of Object.entries(outcomes)) {
+    const host = await dropDuringResend({ clipBytes: 44 + 6 * 32000 })
+    const child = host.dictations()[1]
+    assert.equal(child.kills, 1, `${name}: the send is stopped`)
+    assert.equal(host.label(), "Dictate", name)
+    const toasts = host.toasts.length
+    outcome(host, child)
+    await host.settle()
+    await host.pass(700)
+    assert.equal(host.retryPill.show(), null, name)
+    assert.deepEqual([host.inserted, host.toasts.length], [[], toasts], name)
+  }
+})
+
+test("a re-send whose clip the host has not taken yet hands nothing over once dropped", async () => {
+  const host = openWindow({ takesClip: false })
+  await host.press()
+  await host.press()
+  await host.pass(6)
+  host.commands.retry()
+  await host.settle()
+  host.commands.discard()
+  await host.settle()
+  const child = host.dictations()[1]
+  const writes = child.writes
+  await host.pass(700)
+  assert.equal(child.writes, writes)
+  assert.equal(host.retryPill.show(), null)
+})
+
+test("a drop right after a cancel, the capture still stopping, keeps nothing", async () => {
+  for (const stopped of [false, true]) {
+    const host = openWindow({ clipBytes: 44 + 6 * 32000, slowStop: true })
+    await host.press()
+    if (stopped) await host.press()
+    host.commands.cancel()
+    await host.settle()
+    host.commands.discard()
+    host.stopped()
+    await host.settle()
+    assert.equal(host.retryPill.show(), null, stopped ? "cancelled while stopping" : "cancelled while recording")
+  }
+})
+
+test("dropping does not stop a first dictation: nothing of it is kept yet", async () => {
+  const host = openWindow()
+  await host.press()
+  await host.press()
+  host.commands.discard()
+  host.dictations()[0].answer('{"text":"hello"}')
+  await host.settle()
+  assert.deepEqual(host.inserted, ["hello"])
+})

@@ -377,7 +377,8 @@ app's pinned transport.
   ([desktop-gravacao.md](desktop-gravacao.md)). It is dropped when its text is delivered, a new
   recording starts, a newer clip replaces it, the person runs "eclume: Drop the kept recording", the
   time passes or the plugin is disposed (`ctx.Disposing`); closing OpenCode ends the process that
-  holds it. A second composer pill, hidden unless a clip is kept and no dictation runs, and the
+  holds it. Dropping it while it is being sent again stops that send: its text is not inserted and
+  nothing keeps the clip again (the app has no drop to follow). A second composer pill, hidden unless a clip is kept and no dictation runs, and the
   command "eclume: Send the last dictation again" send the same bytes through the same
   `--dictate-stdin`, with a warm-up, only when asked and never twice at once. What a failure means
   (`retryKind` in `lib/dictation.js`):

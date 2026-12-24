@@ -51,6 +51,9 @@ module.exports = plugin.defineWindow((ctx) => {
   let expiry = null
   let sending = null
   let disposed = false
+  // How many times the person dropped: a capture cancelled before the last one keeps nothing.
+  let drops = 0
+  let dropsAtCancel = 0
 
   const refresh = () => {
     if (pill) pill.Refresh()
@@ -73,6 +76,17 @@ module.exports = plugin.defineWindow((ctx) => {
       forget()
     })
     refresh()
+  }
+
+  // The person's drop, of the kept clip or of the one being sent again: that send is stopped, so
+  // nothing it brings lands, and nothing keeps the clip again. A first send holds no kept clip.
+  const drop = () => {
+    drops += 1
+    if (sending && sending.resent) {
+      sending = null
+      dispatch("cancel")
+    }
+    forget()
   }
 
   // A cancelled re-send was already worth keeping, whatever its length.
@@ -178,9 +192,10 @@ module.exports = plugin.defineWindow((ctx) => {
     releaseCapture()
     debug("recording cancelled")
     if (!handle) return
+    const dropsThen = drops
     try {
       const wav = await stopCapture(handle)
-      if (wav && mine === run) keepCancelled(wav, false)
+      if (wav && mine === run && drops === dropsThen) keepCancelled(wav, false)
     } catch (_err) {
       handle.Cancel()
     }
@@ -189,6 +204,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // Cancel while transcribing: kill the binary; its answer, if any, is ignored.
   function abort() {
     run += 1
+    dropsAtCancel = drops
     if (proc) proc.Kill()
     proc = null
     if (sending) keepCancelled(sending.wav, sending.resent)
@@ -253,7 +269,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const wav = await stopCapture(handle)
       if (mine !== run) {
         // Cancelled while the capture stopped: a newer dictation would have moved `run` further.
-        if (wav && run === mine + 1) keepCancelled(wav, false)
+        if (wav && run === mine + 1 && drops === dropsAtCancel) keepCancelled(wav, false)
         return
       }
       if (!wav) {
@@ -372,7 +388,7 @@ module.exports = plugin.defineWindow((ctx) => {
     description: "Removes the recording kept in memory to be sent again.",
     keywords: "dictation voice discard forget drop",
     group: TITLE,
-    run: forget,
+    run: drop,
   })
 
   retryPill = ctx.AddComposerPill({
