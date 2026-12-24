@@ -69,6 +69,12 @@ export class Call {
   captionsOn() {
     return this.page.evaluate(() => (window as unknown as Wired).site.captionsOn())
   }
+  /** A real press of the last control of the sign, the one that turns the call off or on. */
+  async pressSign() {
+    const box = await this.badge.boundingBox()
+    if (!box) throw new Error('no sign on the page')
+    await this.page.mouse.click(box.x + box.width - 20, box.y + box.height / 2)
+  }
   get badge() {
     return this.page.locator('eclume-badge')
   }
@@ -217,6 +223,16 @@ export class Extension {
       const tab = (await chrome.tabs.query({ url: `${url}/*` }))[0]
       return tab?.id === undefined ? 'no tab' : chrome.action.getBadgeText({ tabId: tab.id })
     }, new URL(call.page.url()).origin)
+  }
+
+  /** The disk refuses the worker, or takes what it stores again. */
+  async breakStorage(broken: boolean): Promise<void> {
+    await (await this.worker()).evaluate((fail) => {
+      const scope = globalThis as unknown as { transaction?: IDBDatabase['transaction'] }
+      scope.transaction ??= IDBDatabase.prototype.transaction
+      const real = scope.transaction
+      IDBDatabase.prototype.transaction = fail ? () => { throw new DOMException('no space', 'QuotaExceededError') } : real
+    }, broken)
   }
 
   /** Stops the worker as the browser does when it is idle: its memory is gone. */

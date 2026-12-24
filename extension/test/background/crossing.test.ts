@@ -369,3 +369,28 @@ test('a deletion the person gave up on is forgotten here, and only a deletion ca
   await h.ui({ type: 'ui/track', track: id, action: 'forget' })
   expect((await h.state()).tracks).toEqual([])
 })
+
+describe('a message that names the call of another tab', () => {
+  test.each(['call/report', 'call/end'] as const)('%s: refused, and nothing of either call changes', async (type) => {
+    await inCall()
+    const other = h.open(2)
+    other.page.join('Other', { captions: true })
+    await h.wait(2_000)
+    const before = (await h.state(tab)).call
+    const others = (await h.state(other)).call
+    expect(before?.id).not.toBe(others?.id)
+    const forged = { call: before?.id ?? '', epoch: 1, turns: [{ seq: 90, name: 'Sam Sample', text: 'Not of this call.', startAt: h.now, endAt: h.now }], title: 'Forged', reading: 'no-names' as const, captionsSeen: true }
+    const from = { kind: 'page' as const, site: h.site, tabId: other.id, documentId: other.documentId }
+    const message = type === 'call/report' ? { type, ...forged } : { type, at: h.now, choice: null, ...forged }
+    expect(await h.service.page(message, from)).toEqual({ state: 'gone' })
+    // Not even from another document of the very same tab, as a page that is already gone.
+    expect(await h.service.page(message, { ...from, tabId: tab.id })).toEqual({ state: 'gone' })
+    expect((await h.state(tab)).call).toEqual(before)
+    expect((await h.state(other)).call).toEqual(others)
+    await h.leave(tab)
+    await h.leave(other)
+    expect(h.sent()).toEqual(['Alex Example: Said before.'])
+    expect(h.server.closed.map((track) => track.title)).not.toContain('Forged')
+    expect(said()).not.toContain('Not of this call.')
+  })
+})
