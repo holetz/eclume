@@ -40,6 +40,7 @@
           <button type="button" class="menu-item" role="menuitem" id="help-shortcuts">
             <span data-i18n="help.shortcuts">Keyboard shortcuts</span><kbd id="help-shortcuts-tecla"></kbd>
           </button>
+          <button type="button" class="menu-item" role="menuitem" id="help-integrations" data-i18n="help.integrations">Integrations</button>
           <button type="button" class="menu-item" role="menuitem" id="help-center">
             <span data-i18n="help.center">Open the help center</span><kbd>↗</kbd>
           </button>
@@ -297,6 +298,7 @@
           <button type="button" class="tab" role="tab" data-tab="dictation" aria-selected="false" data-i18n="settings.tabs.dictation">Dictation</button>
           <button type="button" class="tab" role="tab" data-tab="storage" aria-selected="false" data-i18n="settings.tabs.storage">Storage</button>
           <button type="button" class="tab" role="tab" data-tab="folder" aria-selected="false" data-i18n="settings.tabs.folder">Folder</button>
+          <button type="button" class="tab" role="tab" data-tab="integrations" aria-selected="false" data-i18n="settings.tabs.integrations">Integrations</button>
           <button type="button" class="tab" role="tab" data-tab="server" aria-selected="false" data-i18n="settings.tabs.server">Server</button>
         </div>
       </div>
@@ -658,6 +660,13 @@
             <li><strong data-i18n="settings.folderRules.mirrorTitle">It is a mirror.</strong> <span data-i18n="settings.folderRules.mirrorBody">eclume overwrites the files it generated; edit a copy. Your own files in the folder are never touched.</span></li>
           </ul>
           <a href="#" class="small" id="folder-help" data-i18n="settings.folderHelp">Learn more in help</a>
+        </div>
+      </div>
+
+      <div data-panel="integrations" hidden>
+        <div class="tray-section tray-section-list">
+          <div class="alert alert-error" id="integrations-message" role="alert" hidden></div>
+          <ul class="integration-list" id="integrations" aria-label="Integrations" data-i18n-aria-label="settings.tabs.integrations"></ul>
         </div>
       </div>
 

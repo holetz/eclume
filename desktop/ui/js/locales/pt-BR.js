@@ -84,6 +84,7 @@ export default {
     }
   },
   "help": {
+    "integrations": "Integrações",
     "title": "Ajuda",
     "firstSteps": "Primeiros passos",
     "permissions": "Permissões de microfone",
@@ -383,6 +384,67 @@ export default {
       "cancelled": "Cancelado"
     }
   },
+  "integrations": {
+    "connect": "Conectar ao servidor",
+    "folder": "Mostrar pasta",
+    "version": "versão {version}",
+    "working": "Aguarde…",
+    "keep": "Manter ligada",
+    "turnOffConfirm": "Desligar e apagar",
+    "action": {
+      "turn_on": "Ligar",
+      "turn_off": "Desligar",
+      "install": "Instalar"
+    },
+    "state": {
+      "not_found": "Não encontrado neste computador",
+      "installed": "Instalada",
+      "not_installed": "Não instalada",
+      "restart": "Aguarda reiniciar",
+      "approval": "Aguarda você",
+      "off": "Desligada aqui",
+      "failed": "Falhou",
+      "unavailable": "Não disponível",
+      "manual": "Instale à mão",
+      "by_hand": "Carregada à mão",
+      "duplicated": "Instalada duas vezes",
+      "removed": "Removida no navegador"
+    },
+    "note": {
+      "browser_pending": "O navegador a instala na próxima vez que abrir.",
+      "browser_older": "O navegador tem uma versão anterior. Reinicie-o para atualizar.",
+      "browser_leaving": "O navegador a remove na próxima vez que abrir.",
+      "browser_removed": "O navegador não a aceita de novo. Carregue à mão: abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
+      "browser_by_hand": "Você a carregou de uma pasta, por isso o eclume não instala nada aqui.",
+      "browser_duplicated": "Há duas cópias, a do eclume e uma carregada à mão. Remova uma no navegador.",
+      "browser_store": "Neste sistema o navegador só instala pela loja dele. Abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
+      "browser_administrator": "Este navegador só aceita extensões das pastas do administrador. Abra {page}, ligue o modo de desenvolvedor, escolha Carregar sem compactação e aponte a pasta.",
+      "firefox_not_built": "A extensão para Firefox ainda não está disponível.",
+      "no_browser": "Nenhum Chrome, Edge, Chromium ou Firefox foi encontrado.",
+      "opencode_not_found": "O eclume não achou a pasta de configurações do OpenCode.",
+      "opencode_approval": "O OpenCode a carrega na próxima vez que abrir e pede sua aprovação a cada mudança. O eclume não vê a resposta.",
+      "gnome_not_found": "A extensão vem no pacote .deb.",
+      "gnome_log_out": "Saia da sessão e entre de novo.",
+      "gnome_older": "Esta sessão ainda roda a versão anterior. Saia e entre de novo.",
+      "gnome_version": "A extensão não suporta esta versão do GNOME.",
+      "gnome_enabled_outside": "Ligada no próprio GNOME.",
+      "gnome_disabled_outside": "Desligada no próprio GNOME."
+    },
+    "browser_extension": {
+      "title": "Extensão do navegador",
+      "description": "Grava a chamada que roda no navegador.",
+      "confirmTitle": "Desligar a extensão do navegador?",
+      "confirmText": "O navegador a remove na próxima vez que abrir, com a conexão e as chamadas ainda não enviadas. Elas não podem ser recuperadas."
+    },
+    "opencode": {
+      "title": "Ditado no OpenCode",
+      "description": "Dite no OpenCode Desktop."
+    },
+    "gnome": {
+      "title": "Extensão do GNOME Shell",
+      "description": "Segura as teclas do ditado, cola o texto e posiciona o indicador."
+    }
+  },
   "settings": {
     "title": "Configurações",
     "back": "Voltar",
@@ -393,7 +455,8 @@ export default {
       "dictation": "Ditado",
       "storage": "Armazenamento",
       "folder": "Pasta",
-      "server": "Servidor"
+      "server": "Servidor",
+      "integrations": "Integrações"
     },
     "appearance": "Aparência",
     "theme": "Tema",

@@ -37,6 +37,28 @@
     };
   }
 
+  /** A line of an integration, as returned by the Rust `integrations` command. */
+  function line(id, state, extra) {
+    return { id, name: null, state, note: null, reason: null, version: null, page: null, connect: false, folder: false, ...extra };
+  }
+
+  function defaultIntegrations() {
+    return [
+      {
+        id: "browser_extension",
+        action: "turn_off",
+        confirm: true,
+        lines: [
+          line("edge", "installed", { name: "Microsoft Edge", version: "0.1.2", connect: true }),
+          line("chrome", "manual", { name: "Google Chrome", note: "browser_administrator", page: "chrome://extensions", folder: true, connect: true }),
+          line("firefox", "unavailable", { name: "Firefox", note: "firefox_not_built" }),
+        ],
+      },
+      { id: "opencode", action: "turn_off", confirm: false, lines: [line("opencode", "installed", { note: "opencode_approval" })] },
+      { id: "gnome", action: "turn_off", confirm: false, lines: [line("gnome", "approval", { note: "gnome_log_out" })] },
+    ];
+  }
+
   /** A Recent panel row, as returned by the Rust `recent` command. */
   function recentItem(key, extra) {
     return {
@@ -89,6 +111,7 @@
         connection: "account",
         account: ACCOUNT,
       },
+      integrations: defaultIntegrations(),
       recordings: [
         recording("a", { started_at: today(9, 0), duration_ms: 54 * MIN }),
         recording("b", { started_at: today(8, 18), duration_ms: 1 * MIN }),
@@ -589,6 +612,26 @@
     dictation_close_window: () => null,
     dictation_open_window: () => null,
     storage_info: (e) => e.storage,
+    integrations: (e) => e.integrations,
+    // As in Rust: the choice is applied at once and the states come back.
+    set_integration(e, { id, enabled }) {
+      if (e.integrationFailure) throw e.integrationFailure;
+      const found = e.integrations.find((item) => item.id === id);
+      found.action = enabled ? "turn_off" : "turn_on";
+      found.confirm = enabled && id === "browser_extension";
+      for (const line of found.lines) {
+        if (line.id === "firefox") continue;
+        Object.assign(line, {
+          state: enabled ? "installed" : "off",
+          note: !enabled && line.version ? "browser_leaving" : null,
+          connect: enabled && id === "browser_extension",
+          reason: null,
+        });
+      }
+      return e.integrations;
+    },
+    open_extension_page: () => null,
+    browser_extension_folder: () => "/home/ana/.local/share/eclume/browser-extension/eclume-extension",
     open_help: () => null,
     dismiss_update_notice(e) {
       e.status.updated = null;

@@ -11,7 +11,7 @@ test("Ctrl+, opens General with Appearance, Startup and Notifications; Meetings 
   const page = await open()
   await page.keyboard.press('Control+,')
   await expect(page.locator('[data-view="settings"]')).toBeVisible()
-  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Servidor'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Integrações', 'Servidor'])
   await expect(page.locator('[data-tab="general"]')).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('[data-panel="general"] .kicker')).toHaveText(['Aparência', 'Início', 'Avisos', 'Atualizações'])
   await expect(page.locator('[data-panel="meetings"]')).toBeHidden()
@@ -475,7 +475,7 @@ test("General: language changes immediately and Automatic restores the resolved 
   await page.evaluate(() => { document.documentElement.dataset.localeTest = 'same-document' })
   await page.locator('#locale .seg-opt', { has: english }).click()
   await expect(english).toBeChecked()
-  await expect(page.locator('[role="tab"]')).toHaveText(['General', 'Meetings', 'Audio', 'Dictation', 'Storage', 'Folder', 'Server'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['General', 'Meetings', 'Audio', 'Dictation', 'Storage', 'Folder', 'Integrations', 'Server'])
   expect((await calls(page)).filter((c) => c.command === 'set_locale')).toEqual([
     { command: 'set_locale', args: { choice: 'en' } },
   ])
@@ -488,7 +488,7 @@ test("General: language changes immediately and Automatic restores the resolved 
   await expect(english).toBeChecked()
   await page.locator('#locale .seg-opt', { has: automatic }).click()
   await expect(automatic).toBeChecked()
-  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Servidor'])
+  await expect(page.locator('[role="tab"]')).toHaveText(['Geral', 'Reuniões', 'Áudio', 'Ditado', 'Armazenamento', 'Pasta', 'Integrações', 'Servidor'])
   await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR')
   await expect(page.locator('html')).toHaveAttribute('data-locale-test', 'same-document')
   expect((await calls(page)).filter((c) => c.command === 'set_locale')).toEqual([

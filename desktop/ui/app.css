@@ -477,3 +477,52 @@
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+
+/* Settings · Integrations: one block per program, one line per place it lives in. */
+.integration-list,
+.integration-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.integration {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
+  min-width: 0;
+}
+
+.integration:last-child {
+  border-bottom: 0;
+}
+
+.integration-line {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-divider);
+  overflow-wrap: anywhere;
+}
+
+.integration-state,
+.integration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.integration-name {
+  font-weight: 700;
+}
+
+.integration-reason {
+  color: var(--color-warning);
+}
+
+.integration-folder {
+  overflow-wrap: anywhere;
+  user-select: text;
+}

@@ -84,6 +84,7 @@ export default {
     }
   },
   "help": {
+    "integrations": "Integrations",
     "title": "Help",
     "firstSteps": "First steps",
     "permissions": "Microphone permissions",
@@ -383,6 +384,67 @@ export default {
       "cancelled": "Cancelled"
     }
   },
+  "integrations": {
+    "connect": "Connect to the server",
+    "folder": "Show folder",
+    "version": "version {version}",
+    "working": "Working…",
+    "keep": "Keep it on",
+    "turnOffConfirm": "Turn off and delete",
+    "action": {
+      "turn_on": "Turn on",
+      "turn_off": "Turn off",
+      "install": "Install"
+    },
+    "state": {
+      "not_found": "Not found on this computer",
+      "installed": "Installed",
+      "not_installed": "Not installed",
+      "restart": "Waiting for a restart",
+      "approval": "Waiting for you",
+      "off": "Turned off here",
+      "failed": "Failed",
+      "unavailable": "Not available",
+      "manual": "Install by hand",
+      "by_hand": "Loaded by hand",
+      "duplicated": "Installed twice",
+      "removed": "Removed in the browser"
+    },
+    "note": {
+      "browser_pending": "The browser installs it the next time it starts.",
+      "browser_older": "The browser has an earlier version. Restart it to update.",
+      "browser_leaving": "The browser removes it the next time it starts.",
+      "browser_removed": "The browser does not take it again. Load it by hand: open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "browser_by_hand": "You loaded it from a folder, so eclume installs nothing here.",
+      "browser_duplicated": "There are two copies, the one from eclume and one loaded by hand. Remove one in the browser.",
+      "browser_store": "This system lets the browser install only from its store. Open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "browser_administrator": "This browser takes extensions only from the administrator's folders. Open {page}, turn on Developer mode, choose Load unpacked and pick the folder.",
+      "firefox_not_built": "The Firefox extension is not available yet.",
+      "no_browser": "No Chrome, Edge, Chromium or Firefox was found.",
+      "opencode_not_found": "eclume found no OpenCode settings folder.",
+      "opencode_approval": "OpenCode picks it up the next time it starts, and asks you to approve it after every change. eclume cannot see your answer.",
+      "gnome_not_found": "The extension comes with the .deb package.",
+      "gnome_log_out": "Log out of your session and back in.",
+      "gnome_older": "This session still runs the earlier version. Log out and back in.",
+      "gnome_version": "The extension does not support this GNOME version.",
+      "gnome_enabled_outside": "Turned on in GNOME itself.",
+      "gnome_disabled_outside": "Turned off in GNOME itself."
+    },
+    "browser_extension": {
+      "title": "Browser extension",
+      "description": "Records a call that runs in the browser.",
+      "confirmTitle": "Turn off the browser extension?",
+      "confirmText": "The browser removes it at its next start, with its connection and the calls it has not sent. They cannot be recovered."
+    },
+    "opencode": {
+      "title": "OpenCode dictation",
+      "description": "Dictate into OpenCode Desktop."
+    },
+    "gnome": {
+      "title": "GNOME Shell extension",
+      "description": "Holds the dictation keys, pastes the text and places the indicator."
+    }
+  },
   "settings": {
     "title": "Settings",
     "back": "Back",
@@ -393,7 +455,8 @@ export default {
       "dictation": "Dictation",
       "storage": "Storage",
       "folder": "Folder",
-      "server": "Server"
+      "server": "Server",
+      "integrations": "Integrations"
     },
     "appearance": "Appearance",
     "theme": "Theme",
