@@ -12,7 +12,9 @@ use eclume_detect::{
     default_policy, Action, AppKey, AutoRecorder, ChangePolicy, Condition, Guard, GuardAction,
     GuardConfig, Observation, Policy, Recording,
 };
-use eclume_recorder::session::{self, ActiveRecording, RecorderConfig, StartOptions, StopReason};
+use eclume_recorder::session::{
+    self, ActiveRecording, AudioLoss, RecorderConfig, StartOptions, StopReason,
+};
 use eclume_recorder::{AudioSource, Mixer, SilenceDetector, SourceState};
 use eclume_recorder::{
     Kind, Marker, MeetingEvent, NewImport, Queue, QueueCounts, QueuedRecording, RecordedAtSource,
@@ -26,6 +28,7 @@ use crate::account::{self, Login, Net, PreparedServer, SignedIn};
 use crate::capture::{AudioChoice, OpenedSources};
 use crate::config::{self, Account, Config, Connection, DictationConfig, PendingUpdate};
 use crate::i18n::{self, Locale, Msg};
+use crate::notify::short_duration;
 use crate::shortcuts::{
     DictationAction, DictationRegistrations, DictationShortcuts, Registration, Registrations,
     ShortcutAction, ShortcutMode, Shortcuts,
@@ -87,6 +90,30 @@ const MIC_LOST_AFTER: Duration = Duration::from_secs(5);
 /// equality, and the language may have changed since it was set.
 fn is_mic_lost_notice(notice: &str) -> bool {
     notice == i18n::EN.notice_mic_lost || notice == i18n::PT_BR.notice_mic_lost
+}
+
+/// Marks each loss where it began, with its length; returns the total, in ms, or `None` without
+/// any.
+fn mark_losses(
+    queue: &Queue,
+    id: &str,
+    locale: Locale,
+    losses: &[AudioLoss],
+) -> Result<Option<i64>> {
+    for loss in losses {
+        let note = locale.loss_marker(&short_duration(loss.lost_ms));
+        queue.add_marker(id, loss.at_ms, Some(&note))?;
+    }
+    Ok((!losses.is_empty()).then(|| losses.iter().map(|loss| loss.lost_ms).sum()))
+}
+
+/// The window notice for `lost_ms` of lost audio.
+fn loss_notice(locale: Locale, lost_ms: i64) -> String {
+    format!(
+        "{} · {}",
+        locale.texts().audio_lost,
+        locale.loss_body(&short_duration(lost_ms))
+    )
 }
 
 /// Microphone transition in the current recording, observed by [`AppState::watch_sources`].
@@ -480,6 +507,11 @@ struct Inner {
     stopping: Option<Stopping>,
     /// Microphone in the current recording has been unavailable for longer than [`MIC_LOST_AFTER`].
     mic_lost: bool,
+    /// Losses of `active` already marked and shown.
+    losses_marked: usize,
+    /// Audio lost, in ms, found only when the recording stopped: the next
+    /// [`AppState::watch_losses`] announces it.
+    loss_unannounced: Option<i64>,
     /// Who started `active`.
     origin: Option<Origin>,
     /// Forgotten-recording guard of `active`, for meeting recordings only.
@@ -713,6 +745,8 @@ impl AppState {
                 active: None,
                 stopping: None,
                 mic_lost: false,
+                losses_marked: 0,
+                loss_unannounced: None,
                 origin: None,
                 guard: None,
                 starting: false,
@@ -1036,6 +1070,7 @@ impl AppState {
         inner.guard = (active.kind() == Kind::Meeting).then(Guard::new);
         inner.active = Some(active);
         inner.mic_lost = false;
+        inner.losses_marked = 0;
         inner.origin = Some(origin);
         Ok(())
     }
@@ -1052,7 +1087,7 @@ impl AppState {
     /// unanswered stop): the closed file is trimmed before it is queued, and markers past the
     /// new end move to it.
     pub fn stop_recording_trimmed(&self, cut_ms: Option<i64>) -> Result<QueuedRecording> {
-        let active = {
+        let (active, locale, marked) = {
             let mut inner = self.inner()?;
             let Some(active) = inner.active.take() else {
                 if inner.stopping.is_some() {
@@ -1065,14 +1100,20 @@ impl AppState {
                 started_at: active.started_at(),
                 kind: active.kind(),
             });
-            active
+            (active, resolved_locale(&inner.config), inner.losses_marked)
         };
+        let mut lost_ms = None;
         let result = active.close().and_then(|closed| {
             let closed = match cut_ms {
                 Some(at_ms) => closed.trim_to(at_ms),
                 None => closed,
             };
             let queue = self.lock_queue()?;
+            let losses = closed.losses().get(marked..).unwrap_or_default();
+            match mark_losses(&queue, closed.id(), locale, losses) {
+                Ok(lost) => lost_ms = lost,
+                Err(err) => log::warn!("recording {}: lost audio marker: {err:#}", closed.id()),
+            }
             let recording = closed.deliver(&queue)?;
             if let (Some(_), Some(duration_ms)) = (cut_ms, recording.duration_ms) {
                 queue.clamp_markers(&recording.id, duration_ms)?;
@@ -1085,8 +1126,11 @@ impl AppState {
         inner.origin = None;
         inner.guard = None;
         inner.auto.on_recording_stopped();
+        if let Some(lost_ms) = lost_ms {
+            inner.notice = Some(loss_notice(locale, lost_ms));
+            inner.loss_unannounced = Some(lost_ms);
+        }
         if let Err(err) = &result {
-            let locale = resolved_locale(&inner.config);
             inner.notice = Some(
                 Msg::new(|t| t.notice_close_failed)
                     .arg("error", i18n::render(err, locale))
@@ -1221,6 +1265,30 @@ impl AppState {
             _ => return Ok(None),
         };
         Ok(Some(change))
+    }
+
+    /// Watches the current recording for audio lost to a stall of the computer: marks each loss
+    /// where it began, with its length, and sets the window notice, which stays until the next
+    /// recording. Returns what to announce, in ms, a loss found on stop included. Called by the
+    /// reaper every second.
+    pub fn watch_losses(&self) -> Result<Option<i64>> {
+        let mut inner = self.inner()?;
+        let unannounced = inner.loss_unannounced.take();
+        let Some(active) = inner.active.as_ref() else {
+            return Ok(unannounced);
+        };
+        let losses = active.progress().losses();
+        let id = active.id().to_string();
+        let locale = resolved_locale(&inner.config);
+        let new = losses.get(inner.losses_marked..).unwrap_or_default();
+        let queue = self.lock_queue()?;
+        let Some(lost_ms) = mark_losses(&queue, &id, locale, new)? else {
+            return Ok(unannounced);
+        };
+        drop(queue);
+        inner.losses_marked = losses.len();
+        inner.notice = Some(loss_notice(locale, lost_ms));
+        Ok(Some(lost_ms + unannounced.unwrap_or(0)))
     }
 
     /// Ticks the forgotten-recording guard of the current meeting recording with what it and
@@ -2283,6 +2351,67 @@ mod tests {
         );
         state.stop_recording().unwrap();
         stop.store(true, Ordering::Release);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Starts a recording whose ring (1 s) already overflowed by 3 s, as a stall would leave it.
+    /// The writer comes back so the source stays open.
+    fn start_with_loss(state: &AppState) -> eclume_audio_capture::ring::RingWriter {
+        let (mut writer, source) = eclume_audio_capture::ring::channel(16_000, 16_000);
+        writer.push_interleaved(4 * 16_000, 1, |i| (i as f32 * 0.1).sin() * 0.3);
+        state
+            .start_recording(|| {
+                Ok(OpenedSources {
+                    sources: vec![Box::new(source)],
+                    missing: Vec::new(),
+                })
+            })
+            .unwrap();
+        writer
+    }
+
+    const LOSS_NOTICE: &str =
+        "Part of the recording was lost · the computer stalled and 3 s of audio became silence";
+
+    fn assert_loss_marked(state: &AppState, id: &str) {
+        let markers = state.lock_queue().unwrap().markers(id).unwrap();
+        let [marker] = markers.as_slice() else {
+            panic!("{markers:?}");
+        };
+        assert_eq!(marker.note.as_deref(), Some("audio lost: 3 s"));
+        assert!((900..=1_100).contains(&marker.at_ms), "{marker:?}");
+    }
+
+    #[test]
+    fn lost_audio_becomes_notice_and_marker_once() {
+        let (state, dir) = state_en("audio-perdido");
+        let _writer = start_with_loss(&state);
+        let started = std::time::Instant::now();
+        let mut lost = None;
+        while lost.is_none() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+            lost = state.watch_losses().unwrap();
+        }
+        assert_eq!(lost, Some(3_000));
+        assert_eq!(state.view().unwrap().notice.as_deref(), Some(LOSS_NOTICE));
+        assert_eq!(state.watch_losses().unwrap(), None);
+        let recording = state.stop_recording().unwrap();
+        assert_loss_marked(&state, &recording.id);
+        assert_eq!(state.watch_losses().unwrap(), None);
+        // The notice stays after the meeting.
+        assert_eq!(state.view().unwrap().notice.as_deref(), Some(LOSS_NOTICE));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn audio_lost_before_stop_is_marked_and_announced_later() {
+        let (state, dir) = state_en("audio-perdido-parada");
+        let _writer = start_with_loss(&state);
+        let recording = state.stop_recording().unwrap();
+        assert_loss_marked(&state, &recording.id);
+        assert_eq!(state.view().unwrap().notice.as_deref(), Some(LOSS_NOTICE));
+        assert_eq!(state.watch_losses().unwrap(), Some(3_000));
+        assert_eq!(state.watch_losses().unwrap(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
