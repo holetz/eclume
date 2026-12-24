@@ -27,6 +27,8 @@ the browser completely and open it again: the settings page of the extension ope
 and the calls not sent stay.
 
 - The browser may list it as an extension it cannot verify, because it does not come from a store.
+- **Connect to the server**, in the app's Integrations tab, opens **Browser extension** with connecting first. For
+  Edge or Chromium, do not download the package again; the steps to load it by hand come after, for the others.
 - **Google Chrome** and every browser on **Windows and macOS** do not take it from an app: follow steps 1 and 2.
 - If you had loaded the extension by hand, the app does not install a second one. To change to the app's, send the
   calls that wait, remove yours on the extensions page, close the browser, open the eclume app again, then the browser,

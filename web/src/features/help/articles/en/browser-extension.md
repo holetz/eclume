@@ -13,8 +13,13 @@ audio: record the call as you already do.
 
 ## Install and connect
 
-Open [Browser extension](/extensao), download the file and follow the steps. To connect it, write the server
-address and a link code in the extension settings, then turn on Microsoft Teams or Google Meet.
+First see whether the browser already has it. On Linux the eclume desktop app installs it by itself in Microsoft
+Edge and Chromium: then do not download it, because two copies would read the same call. If it is not there yet,
+close the browser completely and open it again. In Chrome, and on Windows and macOS, open
+[Browser extension](/extensao), download the file and follow the steps to load it by hand.
+
+To connect it, open the extension settings (the eclume icon in the browser, then Settings), write the server
+address and a link code from [Browser extension](/extensao), then turn on Microsoft Teams or Google Meet.
 
 ## What you see on the recording
 
