@@ -37,7 +37,7 @@ export type ConnectError =
   | 'code' | 'token' | 'scope' | 'too-many' | 'answer-lost' | 'missing'
 
 /** What the popup and the settings page say when something asked there was not done. */
-export type UiError = ConnectError | 'nothing-kept' | 'failed'
+export type UiError = ConnectError | 'nothing-kept' | 'failed' | 'unreadable'
 
 export interface CallView {
   id: string

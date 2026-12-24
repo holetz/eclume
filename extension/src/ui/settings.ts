@@ -1,5 +1,5 @@
 import { parseAddress } from '../core/address.ts'
-import type { ConnectError, State } from '../background/service.ts'
+import type { ConnectError, State, UiError } from '../background/service.ts'
 import { named, t } from './text.ts'
 import { type Send, button, chooseSite, connectionLine, el, outcomeSection, redrawer, siteBox, trackSection, unsavedLine } from './view.ts'
 
@@ -7,16 +7,30 @@ const status = document.getElementById('status') as HTMLElement
 const formRoot = document.getElementById('connect') as HTMLElement
 const lists = document.getElementById('lists') as HTMLElement
 let state: State | null = null
+/** The worker could not say what is stored. */
+let unreadable = false
+/** Why the last thing asked of the connection, or of a call that waits, was not done. */
+const problems: Record<'connection' | 'track', UiError | null> = { connection: null, track: null }
 const refused = new Set<string>()
 
+const ask: Send = (message) => chrome.runtime.sendMessage<unknown, unknown>(message).catch(() => ({ error: 'failed' }))
 const send: Send = async (message) => {
-  const reply: unknown = await chrome.runtime.sendMessage(message).catch(() => ({ error: 'failed' }))
+  const reply = await ask(message)
   await load()
   return reply
 }
 
+/** A press whose failure is said beside it until the next one. */
+const press = (where: 'connection' | 'track'): Send => async (message) => {
+  const reply = (await ask(message)) as { error?: UiError } | undefined
+  problems[where] = reply?.error ?? null
+  await load()
+  return reply
+}
+const errorLine = (error: UiError | null) => error !== null && el('p', { className: 'problem' }, named('error', error))
+
 /** One exact set of origins, asked at the person's click. Nothing is asked for every site. */
-async function ask(origins: string[]): Promise<boolean> {
+async function permit(origins: string[]): Promise<boolean> {
   return chrome.permissions.request({ origins }).catch(() => false)
 }
 
@@ -46,7 +60,7 @@ function connectForm(): HTMLElement {
     if ('error' in parsed) return fail(parsed.error)
     if (!code.value.trim() && !token.value.trim()) return fail('missing')
     // First, and with nothing awaited before it: the browser only asks during the click.
-    const allowed = ask([`${parsed.origin}/*`])
+    const allowed = permit([`${parsed.origin}/*`])
     submit.disabled = true
     submit.textContent = t('connecting')
     problem.replaceChildren()
@@ -68,14 +82,14 @@ function connectForm(): HTMLElement {
   return form
 }
 
-const drawStatus = redrawer(status, () => (state ? [connectionLine(state)] : []))
+const drawStatus = redrawer(status, () => [errorLine(unreadable ? 'unreadable' : null), state && connectionLine(state), errorLine(problems.connection)])
 const drawLists = redrawer(lists, () => {
   if (!state) return []
   return [
     state.connection && el('section', {}, el('h2', {}, t('sites')), ...state.sites.flatMap((site) => {
       const choose = (what: 'enabled' | 'captions', wanted: boolean) => chooseSite(send, () => drawLists(), site.id, what, wanted)
       const turnOn = async () => {
-        const yes = await ask(site.origins)
+        const yes = await permit(site.origins)
         if (yes) refused.delete(site.id)
         else refused.add(site.id)
         if (yes) await choose('enabled', true)
@@ -93,7 +107,8 @@ const drawLists = redrawer(lists, () => {
         site.enabled && site.allowed && el('p', { className: 'muted sub' }, t('site_captions_hint')),
       ]
     })),
-    trackSection(state, send, () => drawLists()),
+    errorLine(problems.track),
+    trackSection(state, press('track'), () => drawLists()),
     outcomeSection(state),
   ]
 })
@@ -101,17 +116,23 @@ const drawLists = redrawer(lists, () => {
 let connected: boolean | null = null
 async function load(): Promise<void> {
   const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: null }).catch(() => ({ error: 'failed' }))) as State | { error: string }
-  if ('error' in reply) return
-  state = reply
+  unreadable = 'error' in reply
+  if (!('error' in reply)) {
+    state = reply
+    // Done after all, here or in the popup: there is nothing left to say about it.
+    if (!state.connection) problems.connection = null
+    if (state.tracks.length === 0) problems.track = null
+  }
   drawStatus()
   drawLists()
+  if (!state) return
   // The form is drawn again only when it changes shape, so what is being typed stays.
   if (connected === (state.connection !== null)) return
   connected = state.connection !== null
   formRoot.replaceChildren(
     ...(connected
       ? [
-          el('div', { className: 'row' }, button(t('disconnect'), () => send({ type: 'ui/disconnect' }), 'danger')),
+          el('div', { className: 'row' }, button(t('disconnect'), () => press('connection')({ type: 'ui/disconnect' }), 'danger')),
           el('p', { className: 'muted' }, t('disconnect_hint')),
           el('details', { className: 'change' }, el('summary', {}, t('change_server')), connectForm()),
         ]

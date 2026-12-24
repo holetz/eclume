@@ -295,6 +295,9 @@
   "confirm_forget": {
     "message": "The server keeps its copy. Press again to confirm"
   },
+  "error_unreadable": {
+    "message": "eclume could not read what is saved in this browser and is trying again."
+  },
   "error_nothing_kept": {
     "message": "Nothing of this call is kept here any more. If it was sent, delete it on the server."
   }

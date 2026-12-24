@@ -40,12 +40,12 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
-async function open(page: 'popup' | 'settings') {
+async function open(page: 'popup' | 'settings', shows = NAME) {
   const { body } = new JSDOM(readFileSync(`src/ui/${page}.html`, 'utf8')).window.document
   body.querySelector('script')?.remove()
   document.body.replaceChildren(...Array.from(body.children, (node) => document.importNode(node, true)))
   await import(`../../src/ui/${page}.ts`)
-  await vi.waitFor(() => expect(document.body.textContent).toContain(NAME))
+  await vi.waitFor(() => expect(document.body.textContent).toContain(shows))
 }
 const button = (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === name)
 
@@ -166,5 +166,65 @@ describe.each(['settings', 'popup'] as const)('a choice for a site that could no
     button(text('retry'))?.click()
     await vi.waitFor(() => expect(box('captions').checked).toBe(true))
     expect(sent.at(-1)).toEqual({ type: 'ui/site', site: 'site', captions: true })
+  })
+})
+
+describe('something else that could not be saved', () => {
+  const track = { id: 't', title: 'Weekly', startedAt: 0, turns: 1, problem: 'refused' as const, stopped: true, deleting: false, nextAt: 0, other: null }
+  const failures = [['the worker says so', () => ({ error: 'failed' })], ['the worker does not answer', () => Promise.reject(new Error('no worker'))]] as const
+  const failed = () => document.body.textContent?.split(text('error_failed')).length ?? 0
+
+  describe.each(['settings', 'popup'] as const)('in the %s', (page) => {
+    describe.each(failures)('%s', (_, failure) => {
+      test.each([['retry', { action: 'retry' }], ['delete', { action: 'delete' }], ['forget', { action: 'forget' }]] as const)('%s: an error line, the call stays as it is stored, and the next press ends it', async (what, sends) => {
+        state = { ...state, tracks: [{ ...track, deleting: what === 'forget' }] }
+        reply = failure
+        await open(page)
+        const go = async () => {
+          button(text(what))?.click()
+          if (what === 'delete') button(text('confirm_delete'))?.click()
+          if (what === 'forget') button(text('confirm_forget'))?.click()
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        await go()
+        await vi.waitFor(() => expect(document.body.textContent).toContain(text('error_failed')))
+        expect(failed()).toBe(2)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(document.body.textContent).toContain(text('error_failed'))
+        expect(document.body.textContent).toContain('Weekly')
+        expect(sent).toEqual([{ type: 'ui/track', track: 't', ...sends }])
+        reply = () => ({ ok: true })
+        await go()
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(text('error_failed')))
+      })
+    })
+
+    test('the page opens while what is stored cannot be read: it says so, and shows it when it can', async () => {
+      const real = state
+      state = { error: 'failed' } as unknown as State
+      await open(page, text('error_unreadable'))
+      expect(document.body.textContent).not.toContain(NAME)
+      state = real
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(document.body.textContent).toContain(NAME))
+      expect(document.body.textContent).not.toContain(text('error_unreadable'))
+      // And it stops being readable with the page open: what was known stays.
+      state = { error: 'failed' } as unknown as State
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(() => expect(document.body.textContent).toContain(text('error_unreadable')))
+      expect(document.body.textContent).toContain(NAME)
+    })
+  })
+
+  test.each(failures)('disconnecting, and %s: an error line in the settings, still connected, until it is done', async (_, failure) => {
+    reply = failure
+    await open('settings')
+    button(text('disconnect'))?.click()
+    await vi.waitFor(() => expect(document.querySelector('#status')?.textContent).toContain(text('error_failed')))
+    expect(document.querySelector('#status')?.textContent).toContain(connection.origin)
+    expect(button(text('disconnect'))).toBeDefined()
+    state = { ...state, connection: null }
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(document.querySelector('#status')?.textContent).toBe(text('not_connected')))
   })
 })

@@ -295,6 +295,9 @@
   "confirm_forget": {
     "message": "O servidor fica com a cópia dele. Pressione de novo para confirmar"
   },
+  "error_unreadable": {
+    "message": "O eclume não conseguiu ler o que está guardado neste navegador e está tentando de novo."
+  },
   "error_nothing_kept": {
     "message": "Nada desta reunião está mais guardado aqui. Se ela foi enviada, apague no servidor."
   }

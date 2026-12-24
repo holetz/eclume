@@ -6,6 +6,8 @@ const root = document.getElementById('app') as HTMLElement
 let state: State | null = null
 /** Why the last thing asked here was not done. */
 let problem: UiError | null = null
+/** The worker could not say what is stored. */
+let unreadable = false
 
 const send: Send = async (message) => {
   const reply = (await chrome.runtime.sendMessage(message).catch(() => ({ error: 'failed' }))) as { error?: UiError } | undefined
@@ -17,9 +19,11 @@ const send: Send = async (message) => {
 const settings = () => chrome.runtime.openOptionsPage()
 
 const draw = redrawer(root, () => {
-  if (!state) return []
+  const unread = unreadable && el('p', { className: 'problem' }, named('error', 'unreadable'))
+  if (!state) return [unread, unreadable && button(t('open_settings'), settings)]
   const { sites } = state
   return [
+    unread,
     connectionLine(state),
     problem !== null && el('p', { className: 'problem' }, named('error', problem)),
     state.connection && callSection(state, send, () => draw()),
@@ -38,8 +42,8 @@ const draw = redrawer(root, () => {
 async function load(): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   const reply = (await chrome.runtime.sendMessage({ type: 'ui/state', tabId: tab?.id ?? null }).catch(() => ({ error: 'failed' }))) as State | { error: string }
-  if ('error' in reply) return
-  state = reply
+  unreadable = 'error' in reply
+  if (!('error' in reply)) state = reply
   draw()
 }
 
