@@ -302,12 +302,14 @@ def holds(bus: Bus, keyboard: Keyboard, windows: Windows) -> None:
     keyboard.tap(CTRL, ALT, ZERO)
     expect_calls("Ctrl+Alt+0 asks for the window", before, ["--dictate-window"])
 
-    for place, show, hide in (
-        ("the overview", "Main.overview.show()", "Main.overview.hide()"),
-        ("an open menu", "Main.panel.statusArea.dateMenu.menu.open()", "Main.panel.statusArea.dateMenu.menu.close()"),
+    menu = "Main.panel.statusArea.dateMenu.menu"
+    for place, show, shown, hide in (
+        ("the overview", "Main.overview.show()", "Main.overview.visible", "Main.overview.hide()"),
+        ("an open menu", f"{menu}.open()", f"{menu}.isOpen", f"{menu}.close()"),
     ):
         bus.read(show)
         time.sleep(1)
+        check(f"{place} is there", bus.read(shown) is True)
         before = len(calls())
         keyboard.down(CTRL, ALT, ONE)
         time.sleep(0.2)
