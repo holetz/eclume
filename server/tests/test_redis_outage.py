@@ -1166,7 +1166,6 @@ def _cancel_at(  # noqa: C901, PLR0913, PLR0917
         monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
 
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
-    real = ctx.queue.pool
     reached = asyncio.Event()  # the request got to `point`: the cancellation goes out now
     if point == "take":
         # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
