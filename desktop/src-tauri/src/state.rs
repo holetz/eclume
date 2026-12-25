@@ -891,7 +891,13 @@ impl AppState {
                 .config
                 .effective_web_url(std::env::var(config::WEB_URL_ENV).ok()),
             notice: inner.notice.clone(),
-            sync_notice: sync_notice(&inner, locale),
+            // With an unreadable note, the first run says why it shows.
+            sync_notice: match connection(&inner) {
+                Connection::FirstRun if !inner.ca_changed && self.pat.unreadable_note() => {
+                    Some(locale.texts().notice_note_unreadable.into())
+                }
+                _ => sync_notice(&inner, locale),
+            },
             queue_waits: inner.queue_waits.clone(),
             updated: inner.config.update_notice(CURRENT_VERSION).cloned(),
             connection: connection(&inner),
