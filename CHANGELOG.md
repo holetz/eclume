@@ -53,6 +53,10 @@ v1) has its own line and each entry cites it.
   while a tag, a marker or a summary of it is being saved, nor does changing the agenda type while a summary
   finishes. A storage that answers slowly while a transcript is saved no longer holds the other changes of the
   account.
+- Changing a field's kind while the field or the account is being deleted, and forgetting a person's voice while a
+  recording of theirs is being transcribed again or the account is being deleted, no longer end in a server error,
+  nor does turning voice samples off while a new transcription that brings no voices is saved. Forgetting a voice
+  while a new transcription is saved no longer leaves the vector or the sample it wrote (spec 872).
 - Agent: leaving the page while a conversation is being created no longer pulls the person into it; returning before
   it ends shows the question on its way, instead of an empty box that let it be sent twice, in two conversations.
   A question or a file that fails shows its error in its own conversation whenever it is opened, naming the files,
