@@ -4,7 +4,7 @@ title: API contract v1
 description: The conventions of the eclume API v1 — one account per user, user session and PAT with scopes, a separate admin session for /admin/*, device credential and public descriptor, /mcp outside /api/v1, RFC 9457 errors, cursor pagination, S3 multipart upload with hash dedup, transcript in JSON Schema, the browsable reference generated from the bundle and served by the web at /referencia-api.html — and the rule that v1 only evolves additively, with the redesign's 2.x line as the single exception.
 resource: contracts/**, deploy/docker-compose.mock.yml, server/**
 tags: [api, contrato, openapi, pat, upload, evolucao]
-timestamp: 2026-12-24
+timestamp: 2026-12-25
 audience: both
 authority: current
 source: holetz/eclume#3, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#41, holetz/eclume#100, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#121, holetz/eclume#101, holetz/eclume#127, holetz/eclume#128, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#433
