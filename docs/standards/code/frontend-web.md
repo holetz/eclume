@@ -4,7 +4,7 @@ title: Web app structure
 description: The eclume web app (web/) talks to the API through a client generated from the contract, on the same origin and with a cookie session and double-submit CSRF; the admin panel is a separate app, with its own login, session and frame; it is organized into a shell with grouped navigation, the Ask item highlighted at the top and a help drawer, features (library timeline with the Import modal, recording centered on the summary, people, search, collections, organize, rules with the view of automatic processing, grouped my settings, help center, admin) and an upload engine without React; and it is tested with vitest over the contract fixtures and with a Playwright E2E against the Prism mock.
 resource: web/src/**, web/e2e/**, web/playwright.config.ts, web/vite.config.ts, web/package.json
 tags: [code, web, react, api, upload, testes]
-timestamp: 2026-12-22
+timestamp: 2026-12-24
 audience: both
 authority: current
 source: holetz/eclume#10, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#36, holetz/eclume#37, holetz/eclume#38, holetz/eclume#39, holetz/eclume#72, holetz/eclume#75, holetz/eclume#76, holetz/eclume#77, holetz/eclume#78, holetz/eclume#79, holetz/eclume#86, holetz/eclume#110, holetz/eclume#111, holetz/eclume#112, holetz/eclume#113, holetz/eclume#100, holetz/eclume#114, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#115, holetz/eclume#120, holetz/eclume#121, holetz/eclume#127, holetz/eclume#144, holetz/eclume#143, holetz/eclume#142, holetz/eclume#145, holetz/eclume#153, holetz/eclume#249, holetz/eclume#469, holetz/eclume#501
@@ -931,7 +931,10 @@ After a reload, the import starts over from the conversion.
 - **Without depending on load time nor on the real clock.** Each on-demand page of `routes.tsx`
   has `preload()` in the route's `handle`, and `preloadRoute(...caminhos)` (`src/test/render.tsx`)
   loads the chunks of the routes the file mounts: every test file that mounts a lazy route
-  calls it in `beforeAll`, where `hookTimeout` applies, and not in the time of the first `findBy`. A test that
+  calls it in `beforeAll`, where `hookTimeout` applies, and not in the time of the first `findBy`. The same
+  holds for anything else a test loads on demand: the `en` catalog (`loadLocale('en')`) and a module the code
+  `import()`s for real are loaded in that hook, since vitest's transform cache is empty on a new checkout.
+  A test in another language waits on text that differs from pt-BR. A test that
   depends on a date fixes the clock only where it matters (`vi.useFakeTimers({ toFake: ['Date',
   'performance'] })` with `vi.setSystemTime`, like the App móvel validity), with real
   timers for React Query and Testing Library. A `findBy` returns when the DOM is committed, which may be
