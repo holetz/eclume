@@ -1,13 +1,13 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { empty, json, mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 import { detectOs, parseInstallers, PLATFORMS } from './installers'
 
-beforeAll(() => preloadRoute('/app-desktop'))
+beforeAll(() => Promise.all([preloadRoute('/app-desktop'), loadLocale('en')]))
 
 afterEach(async () => {
   vi.unstubAllGlobals()

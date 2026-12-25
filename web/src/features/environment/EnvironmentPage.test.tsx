@@ -1,12 +1,12 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 
-beforeAll(() => preloadRoute('/config/ambiente'))
+beforeAll(() => Promise.all([preloadRoute('/config/ambiente'), loadLocale('en')]))
 
 afterEach(async () => {
   vi.unstubAllGlobals()

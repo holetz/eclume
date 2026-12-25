@@ -1,12 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkEnvironment, convertAudio, probeMedia, readRecordedAt } from '../../lib/media-convert'
+import { loadLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch } from '../../test/http'
 import { renderApp } from '../../test/render'
 import { runUpload } from '../../upload/multipart'
 import { toLocalInput } from './useImportQueue'
+
+beforeAll(() => loadLocale('en'))
 
 vi.mock('../../lib/media-convert', async (original) => ({
   ...(await original<typeof import('../../lib/media-convert')>()),

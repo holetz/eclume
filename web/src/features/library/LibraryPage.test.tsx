@@ -1,11 +1,14 @@
 import { focusManager } from '@tanstack/react-query'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { recordingState } from '../../shared/format'
+import { loadLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch, problem } from '../../test/http'
 import { renderApp } from '../../test/render'
+
+beforeAll(() => loadLocale('en'))
 
 afterEach(() => {
   vi.useRealTimers()
