@@ -152,6 +152,20 @@ pillar_windows() {
     --target x86_64-pc-windows-msvc -- -D warnings
 }
 
+# pip-audit evaluates the export's markers with its own interpreter: on one they exclude (3.14) it drops
+# the gpu extra and still exits 0. A second run, in JSON, lists what it audited; torch has to be there.
+require_torch_audited() {
+  pip-audit --no-deps --disable-pip -r "$1" "${@:2}" --format json --output "$1.json"
+  python3 - "$1.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as listing:
+    dependencies = json.load(listing)["dependencies"]
+if not any(d["name"] == "torch" and "skip_reason" not in d for d in dependencies):
+    sys.exit("pip-audit did not audit torch: check its Python against the markers of the gpu extra")
+PY
+  rm -f "$1.json"
+}
+
 # Known vulnerabilities in the production dependencies: pip-audit over uv.lock with every extra
 # (`gpu` is what the GPU worker image installs: whisperx, torch, transformers), npm audit (high or
 # critical) in the projects that ship to users and cargo-deny (advisories) in the Rust workspaces.
@@ -184,6 +198,7 @@ pillar_audit() {
     if [[ "$deadline" > "$(date +%F)" ]]; then ignore+=(--ignore-vuln "$id"); fi
   done < deploy/audit-exceptions.txt
   run pip-audit --no-deps --disable-pip -r "$req" "${ignore[@]}"
+  run require_torch_audited "$req" "${ignore[@]}"
   rm -f "$req"
   for project in web mobile desktop; do
     run npm --prefix "$project" audit --omit=dev --audit-level=high
