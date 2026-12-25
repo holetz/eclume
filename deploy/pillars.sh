@@ -14,6 +14,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# `playwright install` deletes every browser no installation it can find refers to, and the cache of a
+# workstation or of the gate host is shared with other checkouts. A GitHub runner is discarded. `CI` is
+# not the test: a shell on a shared machine may set it.
+[[ "${GITHUB_ACTIONS:-}" == "true" ]] || export PLAYWRIGHT_SKIP_BROWSER_GC=1
+
 PILLARS=(python contracts web web-browser extension desktop mobile docs windows audit android claude gpu-e2e)
 
 # One foldable group per command in the CI log; on the gate, just a header.

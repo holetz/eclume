@@ -136,6 +136,8 @@ against the mock (every scenario in Chromium, the `@smoke` smoke in WebKit and F
 `web/` or at the root); the E2E needs the mock
 up, and `ECLUME_MOCK_URL` names the port when 4010 is taken.
 
+The browser cache (`~/.cache/ms-playwright`) is shared by every checkout and project of a machine, and `playwright install` deletes the browsers it finds no installation for: `deploy/pillars.sh` exports `PLAYWRIGHT_SKIP_BROWSER_GC=1` outside GitHub Actions, and every install run by hand, the ones in this file included, takes the same variable.
+
 ```bash
 remote-run web 'npx playwright install webkit firefox && npm run fixtures && npm run test:browser'
 remote-run . 'ECLUME_MOCK_PORT=4110 docker compose -p eclume-mock-web -f deploy/docker-compose.mock.yml up -d --wait && cd web && npx playwright install chromium && ECLUME_MOCK_URL=http://127.0.0.1:4110 npm run test:e2e'
