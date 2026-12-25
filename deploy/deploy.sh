@@ -9,7 +9,8 @@
 #                              [--gpu-wait MINUTES] [--interrupt-gpu]
 #   --plan            only shows what it would do (read-only): SHA in production and target, the
 #                     product version and the tag the deploy would create, commits between them,
-#                     pending migrations, env × host, busy GPU and the gate state.
+#                     pending migrations, env × host, busy GPU, the gate state and which kept
+#                     versions a --rollback can reach (a warning when there is none).
 #   --context         Docker context of the host (or $ECLUME_DOCKER_CONTEXT, or `git config eclume.gateContext`); required, no default.
 #   --no-gpu          host without an NVIDIA GPU: adds deploy/docker-compose.cpu.yml (transcription
 #                     worker on the cpu engine, no GPU reservation and no diarization).
@@ -84,7 +85,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || { echo "--gpu-wait needs the minutes." >&2; exit 2; }
       GPU_WAIT="$2"; shift 2 ;;
     --interrupt-gpu) INTERRUPT_GPU=1; shift ;;
-    --help|-h) sed -n '2,29p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "Unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -391,6 +392,67 @@ if [[ -n "$ROLLBACK" ]]; then
   done
 fi
 
+# --- which kept versions a --rollback can reach: it only reports, it never refuses a deploy ---------
+# The images of a kept SHA are the ones its own production compose names. A SHA of the log may not
+# be in this checkout: both readers then answer nothing instead of ending the script.
+images_of() {
+  git show "$1:deploy/docker-compose.prod.yml" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*image:[[:space:]]*eclume-\([a-z0-9-]*\):prod[[:space:]]*$/\1/p' | sort -u || true
+}
+# major.minor of the Valkey in the SHA's compose; 0 before Valkey (holetz/eclume#324).
+valkey_of() {
+  local found
+  found="$(git show "$1:deploy/docker-compose.prod.yml" 2>/dev/null \
+    | sed -n 's|^[[:space:]]*image:[[:space:]]*valkey/valkey:\([0-9]*\.[0-9]*\).*|\1|p' | head -n 1 || true)"
+  echo "${found:-0}"
+}
+rollback_reach() {
+  local sha image reason missing names newest="0" valkey reached=0 note
+  local -a window=()
+  mapfile -t window < <("$PYTHON" deploy/deploy_lib.py kept "$work/deploys.log" "$KEPT" | sed -n 's/^keep\t//p')
+  # The data on the host was written by the newest Valkey that ran: production's, then the target's.
+  for sha in "$PROD_SHA" "$SHA"; do
+    [[ -n "$sha" ]] || continue
+    newest="$(printf '%s\n' "$newest" "$(valkey_of "$sha")" | sort -V | tail -n 1)"
+  done
+  echo "Rollback reach (kept deploys, newest first):" >&2
+  [[ -n "$pg" ]] || echo "  (database down: migrations not checked)" >&2
+  for sha in "${window[@]}"; do
+    names="$(images_of "$sha")"
+    missing=""
+    for image in $names; do
+      docker image inspect "eclume-$image:$sha" >/dev/null 2>&1 || missing+=" eclume-$image"
+    done
+    if [[ "$sha" == "$PROD_SHA" ]]; then
+      if [[ -z "$names" ]]; then echo "  $sha (in production): images unknown (commit or compose not in this checkout)" >&2
+      elif [[ -z "$missing" ]]; then echo "  $sha (in production): images kept" >&2
+      else
+        echo "  $sha (in production): missing$missing" >&2
+        echo "  warning: the images of the version in production are not all kept: after the next deploy there is no --rollback to it" >&2
+      fi
+    elif [[ -z "$names" ]]; then
+      echo "  $sha: not reachable: its commit or compose is not in this checkout (git fetch)" >&2
+    elif [[ -n "$missing" ]]; then
+      echo "  $sha: not reachable: missing$missing" >&2
+    else
+      git ls-tree --name-only "$sha" server/src/eclume_server/db/migrations/ \
+        | sed -n 's|.*/\([0-9][0-9][0-9]_.*\)\.sql$|\1|p' | sort > "$work/migrations.kept"
+      if reason="$("$PYTHON" deploy/deploy_lib.py rollback "$work/deploys.log" "$sha" "$work/migrations.database" "$work/migrations.kept" --kept "$KEPT")"; then
+        reached=1
+        note=""
+        valkey="$(valkey_of "$sha")"
+        if [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" != "$valkey" ]]; then
+          note=", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
+        fi
+        echo "  $sha: reachable$note" >&2
+      else
+        echo "  $sha: not reachable: $reason" >&2
+      fi
+    fi
+  done
+  [[ "$reached" -eq 1 ]] || echo "  warning: no kept version is within reach of a --rollback" >&2
+}
+
 disk_pct() { host "df --output=pcent / | tail -n 1 | tr -dc 0-9"; }
 
 # --- plan ------------------------------------------------------------------------------------------
@@ -409,6 +471,7 @@ else
 fi
 [[ -z "$OFF_MAIN" ]] || echo "Off main: $OFF_MAIN" >&2
 [[ -z "$ROLLBACK" ]] || echo "Rollback: $rollback_decision" >&2
+rollback_reach
 echo "Pending migrations: ${pending:-none}" >&2
 if [[ -n "$env_diverge" ]]; then echo "Env × host: diverges in ${env_diverge% }" >&2; else echo "Env × host: equal by key" >&2; fi
 echo "GPU: $([[ "$busy" == 1 ]] && echo "busy (the deploy waits up to ${GPU_WAIT} min)" || echo free)" >&2

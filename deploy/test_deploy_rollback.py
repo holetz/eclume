@@ -1,4 +1,4 @@
-# ruff: noqa: INP001, S101, S603, PLR2004, D101, D102  # loose tests of the deploy scripts; runs real bash and git
+# ruff: noqa: INP001, S101, S603, PLR2004, D101, D102, PLR0913  # loose tests of the deploy scripts; runs real bash and git
 """`deploy.sh --rollback` run for real, with `docker`, `ssh` and `gh` swapped for stubs on PATH.
 
 `deploy_lib.py rollback` already has a unit test; here it is the shell that calls it (flag, gate
@@ -125,7 +125,22 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(cmd, cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _case(tmp_path: Path, *, database: str, kept_images: bool, deploys: int = 2, old_version: bool = False) -> Case:
+def _compose_text(valkey: str) -> str:
+    """The lines of the production compose that the rollback reach reads."""
+    lines = [f"  image: eclume-{name}:prod" for name in IMAGES]
+    lines.append(f"  image: valkey/valkey:{valkey}-alpine@sha256:0")
+    return "services:\n" + "\n".join(lines) + "\n"
+
+
+def _case(
+    tmp_path: Path,
+    *,
+    database: str,
+    kept_images: bool,
+    deploys: int = 2,
+    old_version: bool = False,
+    valkey: tuple[str, str] = ("9.2", "9.2"),
+) -> Case:
     repo = tmp_path / "repo"
     stubs = tmp_path / "stubs"
     migrations = repo / "server/src/eclume_server/db/migrations"
@@ -134,7 +149,8 @@ def _case(tmp_path: Path, *, database: str, kept_images: bool, deploys: int = 2,
     stubs.mkdir()
     for name in ("deploy.sh", "deploy_lib.py", "gpu-lib.sh", "context-lib.sh"):
         shutil.copy(DEPLOY / name, repo / "deploy" / name)
-    (repo / "deploy/docker-compose.prod.yml").write_text("services: {}\n", encoding="utf-8")
+    compose = repo / "deploy/docker-compose.prod.yml"
+    compose.write_text(_compose_text(valkey[0]), encoding="utf-8")
     (repo / "deploy/.env.prod").write_text(ENV_PROD + "\n", encoding="utf-8")
     (migrations / "001_base.sql").write_text("select 1;\n", encoding="utf-8")
     if old_version:
@@ -145,6 +161,7 @@ def _case(tmp_path: Path, *, database: str, kept_images: bool, deploys: int = 2,
     _git(repo, "commit", "-q", "-m", "kept")
     kept = _git(repo, "rev-parse", "HEAD")
     (migrations / "002_new.sql").write_text("select 2;\n", encoding="utf-8")
+    compose.write_text(_compose_text(valkey[1]), encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "current")
     current = _git(repo, "rev-parse", "HEAD")
@@ -210,3 +227,48 @@ def test_plan_rollback_to_a_tree_before_the_rename_reads_its_versao_py(tmp_path:
     result = case.run("--plan", "--rollback", case.kept)
     assert result.returncode == 0, result.stderr
     assert "Product version: 0.1.0 (rollback: no tag)" in result.stderr
+
+
+NONE_REACHABLE = "no kept version is within reach"
+
+
+def _reach(case: Case, *args: str) -> str:
+    result = case.run("--plan", *args)
+    assert result.returncode == 0, result.stderr
+    assert not case.wrote()
+    return result.stderr
+
+
+def test_plan_lists_the_kept_version_a_rollback_reaches(tmp_path: Path) -> None:
+    """The kept trio is on the host and one step back: reachable, and the production one is reported as missing."""
+    case = _case(tmp_path, database="001_base\n002_new\n", kept_images=True)
+    plan = _reach(case)
+    assert f"{case.kept}: reachable\n" in plan
+    assert NONE_REACHABLE not in plan
+    # The stub only has the images of the previous one: the one in production is reported.
+    assert "(in production): missing eclume-server eclume-web eclume-worker-gpu" in plan
+    assert "after the next deploy there is no --rollback to it" in plan
+
+
+def test_plan_warns_when_no_kept_version_can_be_reached(tmp_path: Path) -> None:
+    """Without the kept images the plan warns that there is no way back, and still exits 0."""
+    case = _case(tmp_path, database="001_base\n002_new\n", kept_images=False)
+    plan = _reach(case)
+    assert f"{case.kept}: not reachable: missing eclume-server" in plan
+    assert NONE_REACHABLE in plan
+
+
+def test_plan_does_not_count_a_version_whose_migrations_refuse_the_rollback(tmp_path: Path) -> None:
+    """Images on the host are not enough: the migrations decide as in the --rollback itself."""
+    case = _case(tmp_path, database="001_base\n002_new\n", kept_images=True, deploys=3)
+    plan = _reach(case)
+    assert f"{case.kept}: not reachable: more than one step back" in plan
+    assert NONE_REACHABLE in plan
+
+
+def test_plan_says_a_version_with_an_older_valkey_needs_its_data_set_aside(tmp_path: Path) -> None:
+    """A kept compose with an older Valkey than production's is marked."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
+    plan = _reach(case)
+    assert f"{case.kept}: reachable, after setting the Valkey data aside" in plan
+    assert "older Valkey than 9.2" in plan
