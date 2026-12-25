@@ -584,7 +584,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   locks rows as it reads them, by index or not, so several recordings are always locked by
   `lock_recording_rows` first. These write without locking the recording, and ask for none after what they
   lock: changing a field's kind and deleting a field (the account lock, the field, then its values, always the
-  field first), editing a field without changing its kind (its row alone), the status of a summary while its
+  field first), any other edit of a field (its row, after the account lock when the request names a kind), the status of a summary while its
   job runs (the summary alone), a track before its close (its own rows), removing one voice sample (its row
   alone) and turning the voice samples off (the user row, then the vectors, the samples and the pending
   suggestions). An ingest shares that user row before it touches any of those three, so the two wait for each

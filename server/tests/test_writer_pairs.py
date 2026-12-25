@@ -1,6 +1,6 @@
 """The writers of docs/standards/code/server-nucleo.md `§Meeting tracks`, two by two: no pair may deadlock.
 
-Each one is held after each of its statements that lock, on real Postgres, while the other runs (holetz/eclume#809).
+Each one is held after the first of its statements that makes the other wait, on real Postgres (holetz/eclume#809).
 A new writer of a recording, or of what hangs from it, goes into `_writers`.
 """
 
