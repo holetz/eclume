@@ -44,7 +44,7 @@ from eclume_server_testing.fakes import (
     run_cpu,
     run_gpu,
 )
-from eclume_server_testing.harness import run
+from eclume_server_testing.harness import run, store_last
 from eclume_server_testing.tracks import RECORDED_AT, captions, execute_sql, send_track, track_url, transcribed_call
 from eclume_server_testing.writer_pairs import Writer, deadlocks, install, watching
 
@@ -199,7 +199,6 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
     async def rest(conn: Any) -> None:  # noqa: ANN401
         queued = text("SELECT id FROM summaries WHERE transcript_id = :id AND status = 'queued'")
         ids["summary"] = (await conn.execute(queued, {"id": transcript})).scalar_one()
-        await _store_last(conn, first=high, last=low)
         # The voice of the person linked above, and a suggestion of the same person for another speaker.
         kept = await conn.execute(
             text(
@@ -255,21 +254,10 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         ).scalar_one()
 
     run(services.sql(rest))
+    # A query that reads the waiting steps as they are stored takes the higher recording first.
+    store_last(services, "pipeline_steps", "recording_id", low)
     owner, version = UUID(str(account.user_id)), edited.json()["version"]
     return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts)
-
-
-async def _store_last(conn: Any, *, first: UUID, last: UUID) -> None:  # noqa: ANN401
-    """Store the waiting step of `last` after the one of `first`, for a query that reads them as they are stored."""
-    order = text(
-        "SELECT recording_id FROM pipeline_steps WHERE state = 'waiting' AND recording_id IN (:first, :last) ORDER BY ctid"
-    )
-    move = text("UPDATE pipeline_steps SET detail = detail WHERE state = 'waiting' AND recording_id = :last")
-    for _ in range(200):
-        if (await conn.execute(order, {"first": first, "last": last})).scalars().all() == [first, last]:
-            return
-        await conn.execute(move, {"last": last})
-    pytest.fail("the step did not move")
 
 
 def _writers(  # noqa: C901 — one small function per writer

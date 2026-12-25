@@ -16,6 +16,7 @@ import socket
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import boto3
 import redis
@@ -128,6 +129,27 @@ class Services:
                 return await fn(conn)
         finally:
             await engine.dispose()
+
+
+def store_last(services: Services, table: str, column: str, last: UUID) -> None:
+    """Store the rows whose `column` is `last` after the others, for a query that reads rows as they are stored.
+
+    An update does not say where the new row goes; `CLUSTER` rewrites the table in the order of an index. It takes
+    the owner of the table, which the role of the product is not.
+    """
+
+    async def go() -> None:
+        engine = create_async_engine(DATABASE_URL.rsplit("/", 1)[0] + f"/{services.database}")
+        try:
+            async with engine.begin() as conn:
+                key = f"(({column} = '{UUID(str(last))}'::uuid))"
+                await conn.execute(text(f"CREATE INDEX store_last ON {table} {key}"))
+                await conn.execute(text(f"CLUSTER {table} USING store_last"))
+                await conn.execute(text("DROP INDEX store_last"))
+        finally:
+            await engine.dispose()
+
+    run(go())
 
 
 async def while_recording_locked(
