@@ -414,6 +414,8 @@ class _Heard:
     """What one track says about the speech of one transcription revision."""
 
     revision: int
+    # The transcript's own revision, which goes up with each edit.
+    edits: int
     delay: int
     winners: dict[str, Winner]
 
@@ -429,9 +431,16 @@ async def ready_transcript(conn: AsyncConnection, recording_id: UUID) -> tuple[U
     return (await conn.execute(query)).scalar_one_or_none(), revision
 
 
+async def _edits(conn: AsyncConnection, transcript_id: UUID) -> int:
+    query = select(t.transcripts.c.revision).where(t.transcripts.c.id == transcript_id)
+    return (await conn.execute(query)).scalar_one()
+
+
 async def _hear(conn: AsyncConnection, recording: Row, track: Row, transcript: tuple[UUID, int]) -> _Heard:
     """Match the captions against the speech: the slow part, seconds for the largest track and transcript."""
     transcript_id, revision = transcript
+    # Before the segments: an edit between the two reads makes this one old, never the other way.
+    edits = await _edits(conn, transcript_id)
     turns = await _turns(conn, recording["owner_id"], track, recording["recorded_at"])
     s = t.segments.c
     speech: dict[str, list[tuple[int, int]]] = {}
@@ -443,7 +452,7 @@ async def _hear(conn: AsyncConnection, recording: Row, track: Row, transcript: t
     )
     delay = await asyncio.to_thread(estimate_delay, turns, speech)
     winners = await asyncio.to_thread(name_speakers, turns, speech, window, delay)
-    return _Heard(revision, delay, winners)
+    return _Heard(revision, edits, delay, winners)
 
 
 async def _hear_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> dict[UUID, _Heard]:
@@ -533,11 +542,13 @@ async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
     transcript_id, revision = await ready_transcript(conn, recording_id)
     linked = False
     if transcript_id is not None:
+        edits = await _edits(conn, transcript_id)
         for track in tracks:
             if track["applied_revision"] == revision:
                 continue
             of_track = heard.get(track["id"])
-            if of_track is None or of_track.revision != revision:
+            # Compared before the lock: an edit may have moved the speech to other speakers meanwhile.
+            if of_track is None or (of_track.revision, of_track.edits) != (revision, edits):
                 of_track = await _hear(conn, recording, track, (transcript_id, revision))
             linked |= await _apply_names(conn, recording, track, transcript_id, of_track)
     if changed or linked:

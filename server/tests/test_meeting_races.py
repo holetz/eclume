@@ -477,3 +477,31 @@ def test_two_requests_that_register_the_same_tags_do_not_deadlock(
             await engine.dispose()
 
     run(go())
+
+
+# --- what changes while the server works -----------------------------------------------------------------
+
+
+def test_the_suggestions_follow_an_edit_made_during_the_matching(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    turns = captions(api, services, EVERYONE)
+    recording = transcribed_call(api, services)
+    talk = {speaker["id"]: speaker["talk_ms"] for speaker in speakers_of(api, recording)}
+    most, *_, least = sorted(talk, key=lambda speaker: -talk[speaker])
+    merge = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/merge"
+    gate = Gate(monkeypatch, meeting_tracks, "_hear", after=True)
+    applied, edited = overlapping(
+        services,
+        gate,
+        unclosed_track(api, turns, title=None),
+        lambda: api.post(merge, json={"source_speaker_ids": [most], "target_speaker_id": least}),
+    )
+    assert (applied.status_code, edited.status_code) == (200, 200), (applied.text, edited.text)
+    fresh = api.get(send_track(api, turns, title=None)).json()["speakers"]
+    assert {item["speaker_id"]: item["name"] for item in fresh}[least] == EVERYONE[most]
+    assert applied.json()["speakers"] == fresh
