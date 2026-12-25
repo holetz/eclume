@@ -36,7 +36,7 @@ from eclume_server.queue import resume_chains
 from eclume_server.recordings import get_visible
 from eclume_server.routes.transcripts import SPEAKER_ID, release_held, resume_chain
 from eclume_server.transcripts import bump_revision, mark_speakers_edited
-from eclume_server.voice import SpeakerKey, on_link
+from eclume_server.voice import SpeakerKey, keeps_samples, on_link
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -133,6 +133,9 @@ async def accept_meeting_name(recording_id: UUID, body: NameAccept, principal: M
     released = None
     async with user_tx(ctx.engine, principal.user_id) as conn:
         recording = await lock_recording(conn, principal.user_id, recording_id)
+        if body.person_id is not None:
+            # Before the speaker: an opt-out waits for the sample, or this waits for it and keeps none.
+            await keeps_samples(conn, principal.user_id, lock=True)
         accepted = await accept_name(conn, principal.user_id, recording, body.speaker_id, body.name, body.person_id)
         if accepted is not None:
             transcript_id = accepted.transcript_id

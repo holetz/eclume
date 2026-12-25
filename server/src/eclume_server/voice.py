@@ -91,6 +91,7 @@ async def add_sample(conn: AsyncConnection, transcript_id: UUID, speaker_id: str
 
     A link the voice made on its own (`auto_score`) does not go in: only a confirmation reinforces the
     voiceprint. A recording without audio (deleted by retention) does not yield a new sample either.
+    The caller holds the account's choice since before it wrote the speaker (`keeps_samples` with `lock`).
     """
     params = {"transcript": transcript_id, "speaker": speaker_id, "actor": actor_id, "min_talk": MIN_SAMPLE_TALK_MS}
     return (await conn.execute(_ADD_SAMPLE, params)).first() is not None
@@ -430,7 +431,9 @@ async def reject(conn: AsyncConnection, principal: Principal, key: SpeakerKey, p
 async def keeps_samples(conn: AsyncConnection, user_id: UUID, *, lock: bool = False) -> bool:
     """Whether the account keeps voice samples (the default, if the account no longer exists).
 
-    `lock` takes the `users` row `FOR SHARE` (connection role): a concurrent opt-out waits for this transaction.
+    `lock` takes the `users` row `FOR SHARE`: a concurrent opt-out waits for this transaction. Taken after the
+    recording and before any speaker, vector, sample or suggestion, which the opt-out deletes holding that row
+    (docs/standards/code/server-nucleo.md `§Meeting tracks`).
     """
     query = select(t.users.c.voice_keep_samples).where(t.users.c.id == user_id)
     if lock:

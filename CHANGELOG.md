@@ -57,6 +57,8 @@ v1) has its own line and each entry cites it.
   recording of theirs is being transcribed again or the account is being deleted, no longer end in a server error,
   nor does turning voice samples off while a new transcription that brings no voices is saved. Forgetting a voice
   while a new transcription is saved no longer leaves the vector or the sample it wrote (spec 872).
+- Turning voice samples off while a speaker is being linked to a person, or a suggested meeting name is being
+  accepted, no longer leaves that speaker's voice sample stored. The link stays (spec 882).
 - Agent: leaving the page while a conversation is being created no longer pulls the person into it; returning before
   it ends shows the question on its way, instead of an empty box that let it be sent twice, in two conversations.
   A question or a file that fails shows its error in its own conversation whenever it is opened, naming the files,

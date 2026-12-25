@@ -39,7 +39,7 @@ from eclume_server.transcripts import (
     summary_json,
     transcript_select,
 )
-from eclume_server.voice import SpeakerKey, load_suggestions, on_link
+from eclume_server.voice import SpeakerKey, keeps_samples, load_suggestions, on_link
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -164,6 +164,9 @@ async def update_speaker(
         # First, as it locks the recording; a refused edit rolls it back.
         await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
         await editable_transcript(conn, transcript_id)
+        if values.get("person_id") is not None:
+            # Before the speaker: an opt-out waits for the sample, or this waits for it and keeps none.
+            await keeps_samples(conn, principal.user_id, lock=True)
         where = (t.speakers.c.transcript_id == transcript_id, t.speakers.c.speaker_id == speaker_id)
         current = (await conn.execute(speakers_select().where(*where))).mappings().first()
         if current is None:

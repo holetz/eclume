@@ -58,10 +58,11 @@ async def patch_speaker_naming(body: SpeakerNamingPatch, principal: Member, ctx:
     """Turn mandatory naming on or off; turning it off releases the held recordings."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
         await lock_account(conn, principal.user_id)
+        # The recordings before the user row: linking a speaker holds its recording and then shares that row.
+        released = [] if body.required else await release_account(conn, principal.user_id)
         await conn.execute(
             update(t.users).where(t.users.c.id == principal.user_id).values(require_speaker_naming=body.required)
         )
-        released = [] if body.required else await release_account(conn, principal.user_id)
         result = await _preference_json(conn, principal.user_id)
     for recording_id, revision in released:
         await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
