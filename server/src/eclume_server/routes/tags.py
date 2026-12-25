@@ -22,8 +22,8 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.fields import builtin_fields
-from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import iso
+from eclume_server.pipeline import lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.tags import MAX_CATALOG, MAX_NEW_LIMIT, replace_everywhere
 

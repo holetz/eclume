@@ -25,8 +25,9 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
 from eclume_server.fields import LOCKED, builtin_fields, set_value
-from eclume_server.meeting_tracks import MIN_PART_MS, lock_account, recording_period, release_tracks, settle
+from eclume_server.meeting_tracks import MIN_PART_MS, recording_period, release_tracks, settle
 from eclume_server.pagination import iso
+from eclume_server.pipeline import lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.queue import resume_chains
 from eclume_server.recordings import insert_job, lock_recording

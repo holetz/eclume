@@ -34,9 +34,10 @@ from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.input_limits import IN_RANGE
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
-from eclume_server.meeting_tracks import lock_account, settle_recording
+from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
 from eclume_server.pagination import iso
+from eclume_server.pipeline import lock_account
 from eclume_server.problems import (
     HASH_MISMATCH,
     ApiProblemError,

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
-from sqlalchemy import delete, func, insert, literal, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from eclume_server.agenda_types import refresh_title
@@ -33,7 +33,7 @@ from eclume_server.meeting_matching import (
 from eclume_server.name_refusals import is_refused
 from eclume_server.pagination import iso
 from eclume_server.people import normalized
-from eclume_server.pipeline import current_revision, mark_recording_changed
+from eclume_server.pipeline import current_revision, lock_account, mark_recording_changed
 from eclume_server.problems import HASH_MISMATCH, conflict, invalid_field, not_found
 from eclume_server.speaker_naming import release_if_named
 
@@ -288,17 +288,6 @@ async def lock_recording_account(conn: AsyncConnection, recording_id: UUID) -> N
     query = select(t.recordings.c.owner_id).where(t.recordings.c.id == recording_id)
     if (owner_id := (await conn.execute(query)).scalar_one_or_none()) is not None:
         await lock_account(conn, owner_id)
-
-
-async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
-    """Serialize, until the commit, everything that matches the account's tracks and recordings.
-
-    Without it, a track closed while its recording is being written would miss it, and the reverse.
-    Taken before any row lock of the transaction.
-    """
-    await conn.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended('meeting_tracks:' || :owner, 0))"), {"owner": str(owner_id)}
-    )
 
 
 async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | None:

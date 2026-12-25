@@ -17,9 +17,8 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.input_limits import MAX_COLLECTION_DESCRIPTION, MAX_COLLECTION_NAME
-from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import Cursor, Limit, decode_named_position, encode_position, iso
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.problems import ApiProblemError, invalid_field, not_found
 
 if TYPE_CHECKING:

@@ -12,10 +12,10 @@ from eclume_server import queue_status, quotas
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.fields import field_filters
-from eclume_server.meeting_tracks import lock_account, recording_period, settle
+from eclume_server.meeting_tracks import recording_period, settle
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
 from eclume_server.people import attribute_conditions, participant_filter
-from eclume_server.pipeline import FAILED_STEP, load_pipelines, pipeline_json, set_step
+from eclume_server.pipeline import FAILED_STEP, load_pipelines, lock_account, pipeline_json, set_step
 from eclume_server.problems import conflict, not_found
 from eclume_server.queue import (
     LiveDataUnavailable,

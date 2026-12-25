@@ -24,7 +24,6 @@ from eclume_server.meeting_tracks import (
     TrackStart,
     complete,
     delete_track,
-    lock_account,
     put_part,
     put_track,
     recording_tracks_json,
@@ -32,6 +31,7 @@ from eclume_server.meeting_tracks import (
     track_json,
     use_closed_track,
 )
+from eclume_server.pipeline import lock_account
 from eclume_server.queue import resume_chains
 from eclume_server.recordings import get_visible
 from eclume_server.routes.transcripts import SPEAKER_ID, release_held, resume_chain

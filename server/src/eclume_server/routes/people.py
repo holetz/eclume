@@ -16,7 +16,6 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.input_limits import MAX_EMAIL, MAX_PERSON_NOTES
-from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import Cursor, Limit, decode_cursor, decode_named_position, encode_position, page
 from eclume_server.people import (
     MAX_PERSON_TAG,
@@ -29,6 +28,7 @@ from eclume_server.people import (
     person_select,
     prefix_filter,
 )
+from eclume_server.pipeline import lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.routes.auth import check_email
 from eclume_server.transcripts import (

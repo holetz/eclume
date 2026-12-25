@@ -29,10 +29,10 @@ from eclume_server.input_limits import (
     MAX_RECORDING_TAGS,
 )
 from eclume_server.markers import MAX_AT_MS
-from eclume_server.meeting_tracks import lock_account, recording_period, settle
+from eclume_server.meeting_tracks import recording_period, settle
 from eclume_server.operations import change_agenda_type, check_collections
 from eclume_server.pagination import Cursor, Limit
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, not_found, unauthorized
 from eclume_server.queue import resume_chains
 from eclume_server.recordings import (

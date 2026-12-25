@@ -11,9 +11,8 @@ from sqlalchemy.exc import IntegrityError
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import iso
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.security import (
     hash_password_async,
     needs_rehash,

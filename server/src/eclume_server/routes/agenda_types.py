@@ -32,9 +32,8 @@ from eclume_server.auth import Principal, requires, requires_any
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
-from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.previews import create_preview
 from eclume_server.problems import conflict, invalid_field
 from eclume_server.quotas import agent_limit
