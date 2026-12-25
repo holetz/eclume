@@ -28,6 +28,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- On Linux with KeePassXC, one "Test connection" now opens a closed database and asks you to approve eclume,
+  instead of needing a second one. And when eclume cannot read its note about the stored sign-in, the first
+  screen says why it asks you to sign in (spec 864).
 - On Linux, eclume no longer stops uploading when the system keyring restarts: it reads your credential again
   by itself, and the recordings that waited go up. While the keyring is locked or not answering, the window
   and "Test connection" say so, instead of "connected" or "sign in". The uploads never ask for the keyring to

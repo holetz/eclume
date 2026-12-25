@@ -81,7 +81,8 @@ impl<S: Service> Vault<S> {
     /// Runs `access` on the kept session, or on a new one when there is none or the service failed
     /// on it: a daemon that restarts takes the session with it. A new one that fails is tried once
     /// more. A person is asked about a locked entry on a new session too, because their answer to
-    /// a session of a daemon that is gone would be lost.
+    /// a session of a daemon that is gone would be lost. Only an access that asked the person
+    /// replaces a session kept meanwhile, which may have their approval.
     fn on_session<T>(
         &self,
         unlock: Unlock,
@@ -96,7 +97,7 @@ impl<S: Service> Vault<S> {
                 match problem_of(&answer) {
                     Some(KeyringProblem::Failed) => {
                         self.forget(&session);
-                        return self.on_new_session(&access);
+                        return self.on_new_session(unlock, &access);
                     }
                     Some(KeyringProblem::NoService) => self.forget(&session),
                     _ => {}
@@ -104,28 +105,26 @@ impl<S: Service> Vault<S> {
                 return answer;
             }
         }
-        let answer = self.on_new_session(&access);
+        let answer = self.on_new_session(unlock, &access);
         match problem_of(&answer) {
-            Some(KeyringProblem::Failed) => self.on_new_session(&access),
+            Some(KeyringProblem::Failed) => self.on_new_session(unlock, &access),
             _ => answer,
         }
     }
 
     fn on_new_session<T>(
         &self,
+        unlock: Unlock,
         access: impl Fn(&S::Session) -> KeyringResult<T>,
     ) -> KeyringResult<T> {
         let session = Arc::new(self.service.connect()?);
         let answer = access(&session);
         let problem = problem_of(&answer);
-        if problem.is_none() {
+        if problem.is_none() && unlock == Unlock::Ask {
             let _old = self.kept().replace(session);
-        } else if is_locked(problem) {
+        } else if problem.is_none() || is_locked(problem) {
             // The kept one, if any, may have an approval.
-            let mut kept = self.kept();
-            if kept.is_none() {
-                *kept = Some(session);
-            }
+            self.kept().get_or_insert(session);
         }
         answer
     }
@@ -195,6 +194,12 @@ fn find(session: &impl Session, unlock: Unlock) -> KeyringResult<Option<String>>
             err
         })?;
         found = session.search()?;
+        // KeePassXC with its database closed lists nothing: once open, the entry still wants its
+        // own approval.
+        if !listed && found.unlocked.is_empty() && !found.locked.is_empty() {
+            session.unlock(&found.locked)?;
+            found = session.search()?;
+        }
         if found.unlocked.is_empty() && !found.locked.is_empty() {
             return Err(locked("the keyring is still locked"));
         }
@@ -368,6 +373,9 @@ mod tests {
         confirms_deletion: bool,
         /// Tells that a prompt is open, and waits for the person.
         person: Option<(Sender<()>, Receiver<()>)>,
+        refuses_approval: bool,
+        /// The next search tells it has its answer, and waits to give it.
+        slow_search: Option<(Sender<()>, Receiver<()>)>,
         /// How many of the next accesses to a secret fail.
         failures: u32,
         secret: Option<String>,
@@ -444,7 +452,7 @@ mod tests {
             Ok(daemon)
         }
 
-        fn prompt(&self) -> KeyringResult<()> {
+        fn prompt(&self, approves: bool) -> KeyringResult<()> {
             let person = {
                 let mut daemon = self.daemon.daemon();
                 daemon.prompts += 1;
@@ -455,25 +463,34 @@ mod tests {
                 answered.recv().unwrap();
             }
             let mut daemon = self.daemon.daemon();
-            if daemon.refuses_password {
+            if daemon.refuses_password || (approves && daemon.refuses_approval) {
                 return Err(locked("prompt dismissed"));
             }
             daemon.locked = false;
-            daemon.approved.push(self.connection);
+            if approves {
+                daemon.approved.push(self.connection);
+            }
             Ok(())
         }
     }
 
     impl Session for FakeSession {
         fn search(&self) -> KeyringResult<Matches> {
-            let daemon = self.daemon.daemon();
+            let mut daemon = self.daemon.daemon();
             let mut found = Matches::default();
             if daemon.secret.is_some() {
                 if !daemon.locked_for(self.connection) {
                     found.unlocked.push(ITEM.into());
-                } else if !daemon.hides_locked {
+                } else if !(daemon.hides_locked && daemon.locked) {
+                    // Once the database is open, an entry that wants an approval is listed.
                     found.locked.push(ITEM.into());
                 }
+            }
+            let slow = daemon.slow_search.take();
+            drop(daemon);
+            if let Some((searched, go_on)) = slow {
+                searched.send(()).unwrap();
+                go_on.recv().unwrap();
             }
             Ok(found)
         }
@@ -484,11 +501,11 @@ mod tests {
 
         fn unlock(&self, items: &[String]) -> KeyringResult<()> {
             assert_eq!(items, [ITEM]);
-            self.prompt()
+            self.prompt(true)
         }
 
         fn unlock_default(&self) -> KeyringResult<()> {
-            self.prompt()
+            self.prompt(false)
         }
 
         fn read(&self, item: &str) -> KeyringResult<Vec<u8>> {
@@ -519,7 +536,7 @@ mod tests {
                 if unlock == Unlock::Never {
                     return Err(locked("a prompt was left"));
                 }
-                self.prompt()?;
+                self.prompt(true)?;
             }
             self.secrets()?.secret = None;
             Ok(())
@@ -612,6 +629,68 @@ mod tests {
         assert_eq!(vault.get(Unlock::Ask).unwrap().as_deref(), Some("eclp_b"));
         assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_b"));
         assert_eq!(fake.daemon().prompts, 2);
+    }
+
+    /// KeePassXC with `UnlockBeforeSearch` off: closed, it lists nothing; open, it wants the entry
+    /// approved for the connection.
+    fn closed_database() -> Fake {
+        let fake = Fake::with("eclp_a");
+        let mut daemon = fake.daemon();
+        daemon.confirms = true;
+        daemon.locked = true;
+        daemon.hides_locked = true;
+        drop(daemon);
+        fake
+    }
+
+    #[test]
+    fn one_request_opens_the_database_and_asks_for_the_approval() {
+        let fake = closed_database();
+        let vault = Vault::new(fake.clone());
+        assert_eq!(
+            problem(vault.get(Unlock::Never)),
+            KeyringProblem::LockedUnlisted
+        );
+        assert_eq!(fake.daemon().prompts, 0);
+        assert_eq!(vault.get(Unlock::Ask).unwrap().as_deref(), Some("eclp_a"));
+        assert_eq!(fake.daemon().prompts, 2);
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
+        assert_eq!(fake.daemon().prompts, 2);
+    }
+
+    #[test]
+    fn a_dismissed_approval_after_the_database_opens_is_a_locked_keyring() {
+        let fake = closed_database();
+        fake.daemon().refuses_approval = true;
+        let vault = Vault::new(fake.clone());
+        assert_eq!(problem(vault.get(Unlock::Ask)), KeyringProblem::Locked);
+        assert_eq!(fake.daemon().prompts, 2);
+        assert_eq!(problem(vault.get(Unlock::Never)), KeyringProblem::Locked);
+        assert_eq!(fake.daemon().prompts, 2);
+    }
+
+    #[test]
+    fn a_quiet_read_that_ends_late_does_not_replace_an_approved_connection() {
+        let fake = Fake::with("eclp_a");
+        fake.daemon().confirms = true;
+        let vault = Arc::new(Vault::new(fake.clone()));
+        // A daemon that has just restarted: the quiet read finds nothing yet.
+        fake.daemon().secret = None;
+        let (searched, search) = channel();
+        let (go_on, waiting) = channel();
+        fake.daemon().slow_search = Some((searched, waiting));
+        let quiet = {
+            let vault = Arc::clone(&vault);
+            std::thread::spawn(move || vault.get(Unlock::Never))
+        };
+        search.recv().unwrap();
+        // Meanwhile the entry is there, and the person approves it.
+        fake.daemon().secret = Some("eclp_a".into());
+        assert_eq!(vault.get(Unlock::Ask).unwrap().as_deref(), Some("eclp_a"));
+        go_on.send(()).unwrap();
+        assert_eq!(quiet.join().unwrap().unwrap(), None);
+        assert_eq!(vault.get(Unlock::Never).unwrap().as_deref(), Some("eclp_a"));
+        assert_eq!(fake.daemon().prompts, 1);
     }
 
     #[test]

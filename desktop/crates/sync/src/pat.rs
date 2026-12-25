@@ -12,7 +12,7 @@
 //! again, and leaves when the keyring lets it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use anyhow::{bail, Context, Result};
@@ -232,6 +232,8 @@ pub struct PatStore {
     changing: Mutex<()>,
     /// Reads since the entry was left over ([`Self::delete_left_over`]).
     left_over_reads: AtomicU32,
+    /// Whether the log already says that the note cannot be read.
+    warned_of_note: AtomicBool,
     keyring: Box<dyn SecretBackend>,
     env: Option<String>,
 }
@@ -260,6 +262,7 @@ impl PatStore {
             file,
             changing: Mutex::new(()),
             left_over_reads: AtomicU32::new(0),
+            warned_of_note: AtomicBool::new(false),
             keyring,
             env: env.filter(|pat| !pat.trim().is_empty()),
         }
@@ -312,16 +315,25 @@ impl PatStore {
         if let Some(pat) = self.read_file()? {
             return Ok(Some((pat, PatSource::File)));
         }
-        match self.entry() {
-            Ok(Entry::Unknown | Entry::Stored) => {}
-            Ok(Entry::LeftOver) => return Ok(None),
-            Err(err) => {
-                log::debug!("the keyring entry is taken for left over: {err:#}");
-                return Ok(None);
+        let entry = self.entry();
+        match &entry {
+            // Once, not at every read of the loops.
+            Err(err) if !self.warned_of_note.swap(true, Ordering::Relaxed) => {
+                log::warn!("the keyring entry is taken for left over: {err:#}");
             }
+            Err(_) => {}
+            Ok(_) => self.warned_of_note.store(false, Ordering::Relaxed),
+        }
+        if !matches!(entry, Ok(Entry::Unknown | Entry::Stored)) {
+            return Ok(None);
         }
         let stored = self.keyring.get(unlock)?;
         Ok(stored.map(|pat| (pat, PatSource::Keyring)))
+    }
+
+    /// Whether the keyring entry is not used because the note about it cannot be read.
+    pub fn unreadable_note(&self) -> bool {
+        self.env.is_none() && matches!(self.read_file(), Ok(None)) && self.entry().is_err()
     }
 
     /// Waits for whoever is changing the entry. Nothing is left half done by a panic: the note is
