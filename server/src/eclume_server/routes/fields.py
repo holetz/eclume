@@ -32,7 +32,7 @@ from eclume_server.fields import (
     validate_value,
 )
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.previews import MAX_RECORDINGS, create_preview
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.quotas import agent_limit
@@ -120,7 +120,10 @@ async def update_field(field_id: UUID, body: FieldPatch, principal: Writer, ctx:
         if name in values and values[name] is None:
             raise invalid_field(name, "cannot be null")
     async with user_tx(ctx.engine, principal.user_id) as conn:
-        current = await get_field(conn, field_id)
+        if "kind" in values:
+            # The values go with the kind: the field before them, and never beside the account's deletion.
+            await lock_account(conn, principal.user_id)
+        current = await get_field(conn, field_id, lock=True)
         kind = values.get("kind", current["kind"])
         kind_changed = kind != current["kind"]
         if kind_changed and current["builtin"]:
@@ -149,6 +152,7 @@ async def update_field(field_id: UUID, body: FieldPatch, principal: Writer, ctx:
 async def delete_field(field_id: UUID, principal: Writer, ctx: Ctx) -> Response:
     """Deletes the field and its values; built-in ones stay (409 `builtin_field`)."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_account(conn, principal.user_id)
         current = await get_field(conn, field_id)
         if current["builtin"]:
             raise conflict("Title and tags are built-in fields and cannot be deleted.", "builtin_field")

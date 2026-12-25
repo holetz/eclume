@@ -5,17 +5,19 @@ from __future__ import annotations
 import ast
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
 
 import pytest
 import redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server import dictation
 from eclume_server_testing import harness
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
     from eclume_server_testing.harness import Services
 
@@ -113,3 +115,35 @@ def test_the_dictation_channels_belong_to_the_session(services: Services):
         "WARM_UP_CHANNEL": f"eclume:gpu:dictation:warm-up:{services.database}",
         "REWRITE_CHANNEL": f"eclume:rewrite:{services.database}",
     }
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_the_rows_of_one_key_are_stored_after_the_others(services: Services, *, already: bool):
+    keys = [uuid4(), uuid4()]
+    first, last = keys if already else reversed(keys)
+
+    async def create(conn: Any) -> None:  # noqa: ANN401
+        await conn.execute(text("CREATE TABLE stored (id uuid)"))
+        for key in keys:
+            await conn.execute(text("INSERT INTO stored VALUES (:key)"), {"key": key})
+
+    async def read(conn: Any) -> list[UUID]:  # noqa: ANN401
+        return list((await conn.execute(text("SELECT id FROM stored ORDER BY ctid"))).scalars())
+
+    owner_url = harness.DATABASE_URL.rsplit("/", 1)[0] + f"/{services.database}"
+
+    async def as_owner(fn: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401
+        engine = create_async_engine(owner_url)
+        try:
+            async with engine.begin() as conn:
+                return await fn(conn)
+        finally:
+            await engine.dispose()
+
+    harness.run(as_owner(create))
+    try:
+        assert harness.run(as_owner(read)) == keys
+        harness.store_last(services, "stored", "id", last)
+        assert harness.run(as_owner(read)) == [first, last]
+    finally:
+        harness.run(as_owner(lambda conn: conn.execute(text("DROP TABLE stored"))))

@@ -3,7 +3,8 @@
 A writer is a coroutine that runs its own transactions. Every commit is turned into a rollback: the locks last
 as long as in production and the scene stays the same for the next pair.
 
-It does not see two later transactions that meet: the writer that is not held always runs from its start. Nor what
+It does not see two later transactions that meet: the writer that is not held always runs from its start. Nor two
+statements that lock the same rows in different orders: a writer is held between statements, never inside one. Nor what
 a deleted thing does to who still refers to it, which ends in other errors.
 """
 
@@ -56,6 +57,8 @@ class _Run:
     reached: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     over: bool = False
+    # Whether the statement it is in may hold a lock while it waits for another.
+    adds_up: bool = False
 
     def transaction_of(self, conn: AsyncConnection) -> int:
         current = conn.sync_connection.get_transaction()
@@ -75,6 +78,11 @@ def _takes_locks(statement: Any) -> bool:  # noqa: ANN401
     return _LOCKS.search(str(statement)) is not None
 
 
+def _adds_up(statement: Any) -> bool:  # noqa: ANN401
+    """Whether the statement takes one lock after another: a `DELETE` holds its row while the cascade waits."""
+    return not isinstance(statement, Select) and "advisory_xact_lock" not in str(statement)
+
+
 def install(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make writers holdable and their commits rollbacks."""
     original = AsyncConnection.execute
@@ -83,6 +91,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
         writer = _RUN.get()
         if writer is None or not _takes_locks(statement):
             return await original(conn, statement, *args, **kwargs)
+        writer.adds_up = _adds_up(statement)
         result = await original(conn, statement, *args, **kwargs)
         writer.steps.append(Step(" ".join(str(statement).split())[:90], writer.transaction_of(conn)))
         if len(writer.steps) == writer.stop_after:
@@ -196,6 +205,7 @@ async def _meet(watch: AsyncConnection, held: Writer, number: int, other: Writer
     """Hold one writer after its step `number` and run the other.
 
     How many statements of the other had locked when it waited, or `None` if it did not, and whether they deadlocked.
+    The one it waits in counts when it is the first and may hold a lock already.
     """
     one, two = _Run(number), _Run()
     first = asyncio.create_task(_go(held, one))
@@ -203,7 +213,7 @@ async def _meet(watch: AsyncConnection, held: Writer, number: int, other: Writer
     await asyncio.wait([first, stop], return_when=asyncio.FIRST_COMPLETED)
     stop.cancel()
     second = asyncio.create_task(_go(other, two))
-    locks = None if await _ended_or_waits(watch, second) else len(two.steps)
+    locks = None if await _ended_or_waits(watch, second) else len(two.steps) or int(two.adds_up)
     # Only a writer that waits with a lock of its own can deadlock.
     one.over = two.over = not locks
     one.release.set()

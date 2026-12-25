@@ -545,12 +545,16 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **One lock per account.** `lock_account` (an advisory lock) is taken before any recording row is
   locked or written by whoever may match a track or holds several recordings: closing a track,
   finishing an upload, ingesting a transcript, committing a split, changing a recording's date,
-  deleting a recording, a person or the account, renaming a person, a collection or a tag, merging or
-  deleting a collection or a tag, deleting an agenda type, and turning the naming preference on or off.
+  deleting a recording, a person or the account, forgetting a person's voice, renaming a person, a
+  collection or a tag, merging or deleting a collection or a tag, deleting an agenda type, and turning the
+  naming preference on or off.
   `adopt` takes it too when it registers a tag: the new tag holds the user row by its foreign key, and the
   deletion of the account wants that row after the recordings. Without it a track closed while its
   recording is being written would miss it, and the reverse; a track could be matched to a recording
-  being deleted; and two updates of many recordings could each hold what the other wants.
+  being deleted; and two updates of many recordings could each hold what the other wants. Changing a
+  field's kind and deleting a field take it as well, though they lock no recording: the deletion of the
+  account reaches the fields and their values by cascades, whose order is that of the names Postgres gave
+  its own triggers, so no other path can count on it.
 - **One lock order** (holetz/eclume#809), for every path that holds a recording with anything else:
   1. the upload row and the account's upload lock (`lock_owner_uploads`), only in an upload and, for the
      rows, in the deletion of the account;
@@ -568,9 +572,9 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   fields still open to the agent) is read after that lock. Edits and track applies take it `FOR NO KEY
   UPDATE`: they exclude each other, and do not wait for the key-share that matching a track takes on its
   recording. `set_step` locks the recording by itself. `test_writer_pairs.py` runs the writers of an account
-  two by two, one held after each statement that locks, and fails when a pair deadlocks: a new writer goes in
-  its list. The list still lacks a field's change of kind, forgetting a voice and an ingest with embeddings
-  (holetz/eclume#872).
+  two by two, one held in each of its transactions after the first statement that makes the other wait, and
+  fails when a pair deadlocks: a new writer goes in its list. It holds a writer between two statements, never
+  inside one, so it does not see two statements that lock the same rows in different orders.
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,
@@ -578,12 +582,16 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   which nobody else sees yet, and before locking any other. Merging and deleting a tag write its row last:
   who registers a tag holds no recording while waiting for that row. An `UPDATE` or a `SELECT` with no order
   locks rows as it reads them, by index or not, so several recordings are always locked by
-  `lock_recording_rows` first. These stay outside the order, because they ask for no recording after what they
-  lock: deleting a field (its values), editing one without changing its kind, the status of a summary while its
-  job runs (the summary alone), a track before its close (its own rows) and turning the voice samples off (the
-  user row, then the vectors). Two paths outside the order can still deadlock, and Postgres undoes one of the two requests
-  (holetz/eclume#872): changing a field's kind, which takes the values and then the field, against deleting the
-  field or the account, which go the other way; and forgetting a voice against the ingest of a retranscription.
+  `lock_recording_rows` first. These write without locking the recording, and ask for none after what they
+  lock: changing a field's kind and deleting a field (the account lock, the field, then its values, always the
+  field first), any other edit of a field (its row, after the account lock when the request names a kind), the status of a summary while its
+  job runs (the summary alone), a track before its close (its own rows), removing one voice sample (its row
+  alone) and turning the voice samples off (the user row, then the vectors, the samples and the pending
+  suggestions). An ingest that writes shares that user row, after its recording and job, before it touches any of
+  those three, so the two wait for each other there ([identificacao-por-voz.md](identificacao-por-voz.md)).
+- **Forgetting a voice** takes the account lock, then the recordings where the person speaks or has a sample or
+  a suggestion (`voice.heard_in`), then deletes. A retranscription being saved is waited for, and what it wrote
+  of that voice is forgotten too.
 - **Matching runs before the recording lock.** The captions are compared with the speech first, then
   the recording is locked and the mark, the speakers and the revisions are read. An edit does not wait
   for the comparison; made during it, the track only suggests, and the comparison runs again under the

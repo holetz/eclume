@@ -141,15 +141,15 @@ def _embeddings(document: Any, mapping: dict[str, str]) -> tuple[str, dict[str, 
     return model, result
 
 
-async def _lock_voice_switches(conn: AsyncConnection, owner_id: UUID, embeddings_key: str | None) -> None:
-    """Take the platform and owner voice switches `FOR SHARE`, before any row lock of the ingestion.
+async def _lock_voice_switches(conn: AsyncConnection, owner_id: UUID) -> None:
+    """Take the platform and owner voice switches `FOR SHARE`, before the ingestion touches a speaker, vector or sample.
 
     The opt-out and the admin switch-off hold these rows and then delete embeddings; a retranscription
-    deleting its embeddings first and locking these later would cross them and deadlock.
+    deleting its embeddings first and locking these later would cross them and deadlock. One that brings no
+    embeddings takes them too: with the old speakers it deletes the vectors and samples kept before.
     """
-    if embeddings_key:
-        await platform_voice(conn, lock=True)
-        await keeps_samples(conn, owner_id, lock=True)
+    await platform_voice(conn, lock=True)
+    await keeps_samples(conn, owner_id, lock=True)
 
 
 @dataclass(frozen=True)
@@ -394,7 +394,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     if job is None:
         await _queue_late_rendition(conn, recording, revision, engine_info)
         return Ingested(_obsolete(revision))
-    await _lock_voice_switches(conn, recording["owner_id"], embeddings_key)
+    await _lock_voice_switches(conn, recording["owner_id"])
 
     raw = artifacts.opened()
     speakers, segments, mapping = normalize_raw(raw)

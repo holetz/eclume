@@ -141,9 +141,12 @@ def check_options(kind: str, options: list[str]) -> list[str]:
     return unique
 
 
-async def get_field(conn: AsyncConnection, field_id: UUID) -> Row:
-    """The transaction user's field (RLS only shows theirs), or 404."""
-    row = (await conn.execute(select(t.fields).where(t.fields.c.id == field_id))).mappings().first()
+async def get_field(conn: AsyncConnection, field_id: UUID, *, lock: bool = False) -> Row:
+    """The transaction user's field (RLS only shows theirs), or 404; `lock` holds its row (`FOR NO KEY UPDATE`)."""
+    query = select(t.fields).where(t.fields.c.id == field_id)
+    if lock:
+        query = query.with_for_update(key_share=True)
+    row = (await conn.execute(query)).mappings().first()
     if row is None:
         raise not_found("Field does not exist or is not accessible.")
     return row

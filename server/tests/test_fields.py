@@ -6,12 +6,14 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Delete, select
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.db import tables as t
 from eclume_server.fields import set_value
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.harness import run
+from eclume_server_testing.overlap import Gate, overlapping, writes
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -244,3 +246,26 @@ def test_another_accounts_values_do_not_exist(
     # Another account's field does not exist for this one, not even on one of its recordings.
     assert other.put(f"/api/v1/recordings/{own['id']}/fields/{field['id']}", json={"value": "x"}).status_code == 404
     assert user.pat("recordings:read").post(f"{base}/accept").json()["code"] == "insufficient_scope"
+
+
+@pytest.mark.parametrize("first", ["edit", "delete"])
+def test_a_new_kind_and_the_deletion_of_the_field_wait_for_each_other(
+    user: Api, services: Services, monkeypatch: pytest.MonkeyPatch, first: str
+):
+    field = user.post(URL, json={"name": "Client", "kind": "text"}).json()
+    recording = upload_file(user, audio_bytes(500))
+    value = f"/api/v1/recordings/{recording['id']}/fields/{field['id']}"
+    assert user.put(value, json={"value": "x"}).status_code == 200
+
+    requests = {
+        "edit": lambda: user.patch(f"{URL}/{field['id']}", json={"kind": "list"}),
+        "delete": lambda: user.delete(f"{URL}/{field['id']}"),
+    }
+    held = requests.pop(first)
+    [other] = requests.values()
+    table = {"edit": "field_values", "delete": "fields"}[first]
+    gate = Gate(monkeypatch, AsyncConnection, "execute", writes(Delete, table), after=True)
+    answers = [response.status_code for response in overlapping(services, gate, held, other)]
+    # The edit that comes second finds the field gone.
+    assert answers == {"edit": [200, 204], "delete": [204, 404]}[first]
+    assert user.get(f"{URL}/{field['id']}").status_code == 404
