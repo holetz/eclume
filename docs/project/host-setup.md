@@ -110,10 +110,14 @@ What the repository's own commands start:
 | `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | `eclume-aof-reload-*`, `eclume-body-limits-*` (the Caddy one on the host network) | every container |
 | `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-source-*`, `eclume-rehearsal-test-*` | every container |
 | `docker compose -f deploy/docker-compose.mock.yml up -d` (needed by web `test:e2e`) | `eclume-mock` | every service |
+| `bash desktop/scripts/gnome-shell/prove.sh` | none: containers `eclume-gnome-shell-<version>-<scenario>`, one at a time, removed at the end; images `eclume-gnome-shell:<version>` stay | every container (1500 MB, swap included); **none** on the image build |
 | `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers and `eclume-gate-<slot>` only: **none** in `eclume-gpu-test` nor in its pytest container |
 
 `eclume-test` can take 2 GiB (Postgres 1 GiB, MinIO 768 MiB, Valkey 256 MiB). The gate runs on the host by
 design ([monorepo.md](../standards/code/monorepo.md)): this section neither allows nor forbids it anew.
+
+`prove.sh` has no compose project and builds its images with no memory limit, so on the host it waits for
+the owner's word. Each image takes about 1.3 GB and stays after the run.
 
 This runs the suite without the three test files that start containers; the server tests run with that
 compose up and skip without it:
