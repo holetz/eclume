@@ -136,8 +136,10 @@ async def create_dictation_transcription(
         try:
             rewritten = await dictation.rewrite(ctx, principal.user_id, instruction, said[: dictation.MAX_TEXT])
         except ApiProblemError as exc:
-            # The raw text is not lost with the rewrite.
-            error = exc.code
+            # The raw text is not lost with the rewrite. A quota counter that Redis did not answer is the same
+            # outage as below, not an error of its own.
+            unanswered = isinstance(exc.__cause__, (RedisError, OSError))
+            error = "rewrite_unavailable" if unanswered else exc.code
         except (RedisError, OSError) as exc:  # nor with a Redis that stops answering during the rewrite
             log.warning("rewrite unavailable, Redis did not answer: %r", exc)
             error = "rewrite_unavailable"

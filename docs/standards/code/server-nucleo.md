@@ -130,8 +130,9 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   it expires), and the attempt counters refuse. A preview or a library question whose reply alone was lost is
   refused and its quota given back, and yet it runs, uncharged, holding one of the account's open places until it
   ends. A rewrite already sent asks Redis every 5 s whether the CPU worker still holds it, so a silence ends it
-  within about 7 s; one that begins after the last question of the wait ends as 503 `rewrite_unavailable`. After
-  a transcription, either way, the clip's text is answered with `rewrite_error` `rewrite_unavailable`. The quota a
+  within 10 s; one that begins after the last question of the wait ends as 503 `rewrite_unavailable`. After
+  a transcription, whichever step of the rewrite met the silence (the quota included), the clip's text is answered
+  with `rewrite_error` `rewrite_unavailable`; an error that is not Redis keeps its own code. The quota a
   refused request had taken is given back at once or by the background refund, which tries for 30 s: after a
   longer outage the request stays counted until it leaves the 24 h window. A clip already transcribed is
   answered all the same.

@@ -23,6 +23,7 @@ from sqlalchemy import text
 from eclume_engines import rpc
 from eclume_server import agent_actions, dictation, quotas
 from eclume_server.db import session
+from eclume_server.problems import ApiProblemError
 from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, Queue, _limit_silence
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
 from eclume_server.resume import resume
@@ -591,16 +592,16 @@ def test_a_write_redis_stops_reading_leaves_no_connection_open(cut: str, monkeyp
     assert asyncio.run(work()) == [-1]
 
 
+async def _transcribed(*_args: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"text": "oi", "language": "pt", "duration_ms": 1000}
+
+
 def test_a_clip_keeps_its_text_when_redis_goes_silent_during_the_rewrite(
     client: TestClient, dictating: Api, monkeypatch: pytest.MonkeyPatch
 ):
     template = _template(dictating)
     monkeypatch.setattr(dictation, "rewrite_wait", lambda *_: 30)
-
-    async def transcribed(*_args: Any) -> dict[str, Any]:  # noqa: ANN401
-        return {"text": "oi", "language": "pt", "duration_ms": 1000}
-
-    monkeypatch.setattr(dictation, "transcribe", transcribed)
+    monkeypatch.setattr(dictation, "transcribe", _transcribed)
     with server_redis(client) as proxy:
 
         async def heard(*_args: Any) -> None:  # noqa: ANN401
@@ -611,3 +612,29 @@ def test_a_clip_keeps_its_text_when_redis_goes_silent_during_the_rewrite(
         response = _ends(client, lambda: dictating.post(url, content=b"RIFF", headers=WAV), waits=6)
     assert response.status_code == 200, response.text
     assert (response.json()["text"], response.json()["rewrite_error"]) == ("oi", "rewrite_unavailable")
+
+
+def test_a_clip_says_the_rewrite_is_unavailable_when_redis_goes_silent_at_its_quota(
+    client: TestClient, dictating: Api, monkeypatch: pytest.MonkeyPatch
+):
+    url = f"/api/v1/dictation/transcriptions?template_id={_template(dictating)}"
+    monkeypatch.setattr(dictation, "transcribe", _transcribed)
+    with server_redis(client, at=b"eclume:quota:agent"):
+        response = _ends(client, lambda: dictating.post(url, content=b"RIFF", headers=WAV), waits=3)
+    assert response.status_code == 200, response.text
+    assert (response.json()["text"], response.json()["rewrite_error"]) == ("oi", "rewrite_unavailable")
+    assert dictating.get("/api/v1/me/usage").json()["usage"]["agent_requests_24h"] == 0
+
+
+def test_a_clip_whose_rewrite_fails_for_another_reason_keeps_the_code_of_that_error(
+    client: TestClient, dictating: Api, monkeypatch: pytest.MonkeyPatch
+):
+    async def broken(*_args: Any) -> str:  # noqa: ANN401
+        raise ApiProblemError(500, "internal_error") from ValueError("not Redis")
+
+    url = f"/api/v1/dictation/transcriptions?template_id={_template(dictating)}"
+    monkeypatch.setattr(dictation, "transcribe", _transcribed)
+    monkeypatch.setattr(dictation, "rewrite", broken)
+    with server_redis(client):  # it answers: the error is not its own
+        response = dictating.post(url, content=b"RIFF", headers=WAV)
+    assert (response.status_code, response.json()["rewrite_error"]) == (200, "internal_error"), response.text
