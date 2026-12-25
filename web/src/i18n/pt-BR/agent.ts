@@ -30,6 +30,11 @@ const agent: Catalog<typeof en> = {
     hint: 'Anexos: .txt, .md, .csv, .pdf ou .docx, até 10 MB cada. Comece com /nome para usar uma <skill>habilidade</skill>.',
     maxAttachments: 'Anexe até {{max}} arquivos por pergunta.',
     tooBig: '{{name}} passa de 10 MB.',
+    notAttached: 'Não foi possível anexar {{names}}. {{reason}}',
+  },
+  late: {
+    question: 'Uma pergunta ao Agente não foi enviada, em “{{title}}”.',
+    file: 'Não foi possível anexar {{names}} à conversa “{{title}}” do Agente.',
   },
   answer: {
     who: 'Agente',

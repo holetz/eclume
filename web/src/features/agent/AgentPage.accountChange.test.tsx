@@ -1,6 +1,6 @@
 // Text typed in the Agent is not kept for another account: when the account of the tab changes (#742), the typed
-// question of the previous account is gone with its page, in the new conversation and in the one that was open
-// (#744 keeps the text per conversation in the page's own memory, so the page leaving is what clears it).
+// question of the previous account is gone with its session, in the new conversation and in the one that was open
+// (the text is kept per conversation in a store of the session, `work.ts`, so the session ending is what clears it).
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
