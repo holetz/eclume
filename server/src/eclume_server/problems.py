@@ -233,6 +233,12 @@ async def _http_handler(_: Request, exc: Exception) -> JSONResponse:
     return ApiProblemError(exc.status_code, code, str(exc.detail) if exc.detail else None).response()
 
 
+async def _redis_handler(request: Request, exc: Exception) -> JSONResponse:
+    # An outage, not a defect: one line in the log, and the same answer as any server failure.
+    logger.warning("refused %s %s: Redis failed or went silent: %r", request.method, request.url.path, exc)
+    return internal_error().response()
+
+
 async def _internal_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("unhandled error in %s %s", request.method, request.url.path, exc_info=exc)
     return internal_error().response()
@@ -241,9 +247,11 @@ async def _internal_handler(request: Request, exc: Exception) -> JSONResponse:
 def install_handlers(app: FastAPI) -> None:
     """Make every API error come out as problem+json, including the unexpected 500."""
     from fastapi.exceptions import RequestValidationError  # noqa: PLC0415
+    from redis.exceptions import RedisError  # noqa: PLC0415
     from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: PLC0415
 
     app.add_exception_handler(ApiProblemError, _problem_handler)
     app.add_exception_handler(RequestValidationError, _validation_handler)
     app.add_exception_handler(StarletteHTTPException, _http_handler)
+    app.add_exception_handler(RedisError, _redis_handler)
     app.add_exception_handler(Exception, _internal_handler)

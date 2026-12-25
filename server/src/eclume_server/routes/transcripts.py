@@ -212,7 +212,7 @@ async def release_held(conn: AsyncConnection, transcript_id: UUID) -> tuple[UUID
 async def resume_chain(ctx: AppContext, released: tuple[UUID, int] | None) -> None:
     """After the commit, the agent chain proceeds by agenda type."""
     if released is not None:
-        await ctx.queue.enqueue_step("detect_agenda_type", *released)
+        await ctx.queue.resume_chains([released])
 
 
 async def speaker_response(conn: AsyncConnection, transcript_id: UUID, speaker_id: str) -> dict[str, Any]:

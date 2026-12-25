@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -10,6 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
+from redis.exceptions import RedisError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -56,6 +58,7 @@ from eclume_server.splits import get_split, request_split
 from eclume_server.summaries import promote_done_summaries
 from eclume_server.tags import adopt
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 media_router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
@@ -182,6 +185,16 @@ async def _write(
     return await settle(conn, owner_id, *before, *after)
 
 
+async def _enqueue_committed_summary(ctx: AppContext, summary_id: UUID | None) -> None:
+    """After the commit: a summary Redis does not take stays `queued`, and `resume_pipelines` enqueues it."""
+    if summary_id is None:
+        return
+    try:
+        await ctx.queue.enqueue_summarize(summary_id)
+    except (RedisError, OSError) as exc:
+        log.warning("summary %s not enqueued, Redis did not answer: %r", summary_id, exc)
+
+
 @router.patch("/recordings/{recording_id}")
 async def update_recording(recording_id: UUID, body: RecordingPatch, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Edits the metadata (lists and `metadata` replace the whole value).
@@ -223,8 +236,7 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
         row = await get_visible(conn, recording_id)
     await promote_done_summaries(ctx.engine, recording_id, promotions)
     await resume_chains(ctx.queue.pool, released)
-    if summary_id is not None:
-        await ctx.queue.enqueue_summarize(summary_id)
+    await _enqueue_committed_summary(ctx, summary_id)
     return (await render(ctx, principal.user_id, [row]))[0]
 
 
@@ -364,7 +376,7 @@ async def continue_without_names(recording_id: UUID, principal: Writer, ctx: Ctx
         if revision is None:
             raise conflict("The recording is not waiting for the speaker names.")
         refreshed = await get_visible(conn, recording_id)
-    await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
+    await ctx.queue.resume_chains([(recording_id, revision)])
     return (await render(ctx, principal.user_id, [refreshed]))[0]
 
 

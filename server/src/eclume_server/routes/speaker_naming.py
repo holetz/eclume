@@ -64,6 +64,5 @@ async def patch_speaker_naming(body: SpeakerNamingPatch, principal: Member, ctx:
             update(t.users).where(t.users.c.id == principal.user_id).values(require_speaker_naming=body.required)
         )
         result = await _preference_json(conn, principal.user_id)
-    for recording_id, revision in released:
-        await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
+    await ctx.queue.resume_chains(released)
     return result

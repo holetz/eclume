@@ -9,11 +9,13 @@ import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from arq.constants import in_progress_key_prefix, job_key_prefix, result_key_prefix
 from arq.jobs import serialize_job
+from redis.asyncio import ConnectionPool
 from redis.exceptions import RedisError
 
 from eclume_engines.fila import desserializar
@@ -218,9 +220,50 @@ async def enqueue(
     return bool(await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _ENQUEUE, len(keys), *keys, *values))
 
 
+# The state of a request the agent worker answers (a hash), its place among the account's open ones, and its job.
+_OPEN_AND_ENQUEUE = """
+redis.call('HSET', KEYS[1], unpack(ARGV, 8))
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
+redis.call('EXPIRE', KEYS[2], ARGV[1])
+redis.call('PSETEX', KEYS[3], ARGV[4], ARGV[5])
+redis.call('ZADD', KEYS[4], ARGV[6], ARGV[7])
+"""
+
+
+async def open_and_enqueue(  # noqa: PLR0913 — the request's two keys and its job, all named
+    redis: ArqRedis,
+    function: str,
+    request_id: UUID,
+    *,
+    state_key: str,
+    open_key: str,
+    ttl_s: int,
+    state: dict[str, str],
+    job_id: str,
+) -> None:
+    """Write a request's state, count it as open and enqueue its job, all in one command.
+
+    Raises `RedisError` within `REDIS_TIMEOUT_S` of the last reply. Either the three happened or none did, so a
+    failure never leaves an entry that holds one of the account's open places and that no job will close.
+    """
+    now = time.time()
+    job = serialize_job(function, (str(request_id),), {}, None, int(now * 1000), serializer=redis.job_serializer)
+    keys = (state_key, open_key, job_key_prefix + job_id, AGENT_QUEUE)
+    fields = [item for pair in state.items() for item in pair]
+    # The open set is scored in seconds; arq's queue, in milliseconds.
+    values = (ttl_s, now, str(request_id), redis.expires_extra_ms, job, int(now * 1000), job_id)
+    await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _OPEN_AND_ENQUEUE, len(keys), *keys, *values, *fields)
+
+
 async def enqueue_summary(pool: ArqRedis, summary_id: UUID | str) -> None:
     """Enqueue a summary's `summarize` on the agent worker's queue."""
     await enqueue(pool, "summarize", str(summary_id), job_id=summarize_job_id(summary_id), queue=AGENT_QUEUE)
+
+
+async def enqueue_split(pool: ArqRedis, split_id: UUID | str) -> None:
+    """Enqueue a split's `split_recording` on the CPU worker's queue."""
+    await enqueue(pool, "split_recording", str(split_id), job_id=split_job_id(split_id), queue=DEFAULT_QUEUE)
 
 
 async def resume_chains(redis: ArqRedis, released: Sequence[tuple[UUID, int]]) -> None:
@@ -271,6 +314,32 @@ class RedisBudget:
             self._left = max(0.0, self._left - (time.monotonic() - started))
 
 
+class _ApiPool(ConnectionPool):
+    """redis-py's pool, connecting outside its lock: behind it, every request would queue behind a silent handshake."""
+
+    async def get_connection(self, command_name: Any = None, *keys: Any, **options: Any) -> Any:  # noqa: ANN401, ARG002
+        connection = self.get_available_connection()
+        try:
+            await self.ensure_connection(connection)
+        except BaseException:
+            await self.release(connection)
+            raise
+        return connection
+
+
+async def _limit_silence(redis: ArqRedis, limit_s: float) -> None:
+    """Give up on any reply or write of `redis` that takes more than `limit_s`, the handshake's included.
+
+    It is a limit on each one, not on a conversation: a Redis that is slow and answers is not cut.
+    """
+    old = redis.connection_pool
+    options = old.connection_kwargs | {"socket_timeout": limit_s, "socket_connect_timeout": limit_s}
+    redis.connection_pool = _ApiPool(
+        connection_class=old.connection_class, max_connections=old.max_connections, **options
+    )
+    await old.disconnect()
+
+
 class Queue:
     """The arq pool shared by the API."""
 
@@ -282,11 +351,12 @@ class Queue:
     async def connect(cls, redis_url: str) -> Queue:
         """Open the pool from the Redis URL."""
         # Phase A of the pickle-free queue (holetz/eclume#94): reads JSON and pickle without globals; writes pickle.
-        return cls(
-            await create_pool(
-                RedisSettings.from_dsn(redis_url), default_queue_name=DEFAULT_QUEUE, job_deserializer=desserializar
-            )
+        pool = await create_pool(
+            RedisSettings.from_dsn(redis_url), default_queue_name=DEFAULT_QUEUE, job_deserializer=desserializar
         )
+        # Somebody is waiting on every call of this pool (the workers' pool is arq's own, and waits an outage out).
+        await _limit_silence(pool, quotas.REDIS_TIMEOUT_S)
+        return cls(pool)
 
     async def close(self) -> None:
         """Close the pool."""
@@ -302,11 +372,9 @@ class Queue:
             self.pool, "summary_chat", str(message_id), job_id=summary_chat_job_id(message_id), queue=AGENT_QUEUE
         )
 
-    async def enqueue_step(self, job: str, recording_id: UUID, revision: int) -> None:
-        """Enqueue a pipeline agent step (`detect_agenda_type`), by the revision's `_job_id`."""
-        await self.pool.enqueue_job(
-            job, str(recording_id), revision, _job_id=step_job_id(job, recording_id, revision), _queue_name=AGENT_QUEUE
-        )
+    async def resume_chains(self, released: Sequence[tuple[UUID, int]]) -> None:
+        """Enqueue the chains a commit released; never raises (`resume_chains` of this module)."""
+        await resume_chains(self.pool, released)
 
     async def request_cancel(self, jobs: list[tuple[UUID, int]]) -> None:
         """Ask the GPU worker to stop the `transcribe` jobs of `(recording, revision)`; never raises.
@@ -325,15 +393,26 @@ class Queue:
             log.warning("%d transcription(s) not asked to stop, Redis did not answer: %r", len(jobs), exc)
 
     async def enqueue_purge_embedding_objects(self, owner_id: UUID | None = None) -> None:
-        """Enqueue on the CPU worker the removal of the `speaker_embeddings.json` of the platform, or of one account only."""
+        """Enqueue on the CPU worker the removal of the `speaker_embeddings.json` of the platform, or of one account only.
+
+        It comes after the commit that switched voices off, so it never raises: the weekly `reconcile_storage`
+        removes the files this job would have.
+        """
         args = (str(owner_id),) if owner_id is not None else ()
-        await self.pool.enqueue_job("purge_embedding_objects", *args, _queue_name=DEFAULT_QUEUE)
+        try:
+            await enqueue(self.pool, "purge_embedding_objects", *args, job_id=uuid4().hex, queue=DEFAULT_QUEUE)
+        except (RedisError, OSError) as exc:
+            log.warning("embedding files not all removed now, Redis did not answer: %r", exc)
 
     async def enqueue_split(self, split_id: UUID) -> None:
-        """Enqueue `split_recording` on the CPU worker; one job per split."""
-        await self.pool.enqueue_job(
-            "split_recording", str(split_id), _job_id=split_job_id(split_id), _queue_name=DEFAULT_QUEUE
-        )
+        """Enqueue `split_recording` on the CPU worker; one job per split; never raises.
+
+        It comes after the commit that stored the split, which `resume_pipelines` enqueues if this does not.
+        """
+        try:
+            await enqueue_split(self.pool, split_id)
+        except (RedisError, OSError) as exc:
+            log.warning("split %s not enqueued, Redis did not answer: %r", split_id, exc)
 
     async def raw_progress(self, recording_ids: list[UUID]) -> dict[UUID, dict[str, str]]:
         """Progress hashes published by the GPU worker, per recording (only those present)."""

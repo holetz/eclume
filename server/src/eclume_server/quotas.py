@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 
 from eclume_server.db import tables as t
 from eclume_server.problems import ApiProblemError, rate_limited
-from eclume_server.redis_answers import silence_limit
+from eclume_server.redis_answers import ask, silence_limit
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -45,6 +45,7 @@ REDIS_TIMEOUT_S = 2.0
 REFUND_TIMEOUT_S = 1.0
 # How long a refund that did not finish within `REFUND_TIMEOUT_S` keeps trying in the background.
 LATE_REFUND_TIMEOUT_S = 30.0
+LATE_REFUND_PAUSE_S = 1.0
 _late_refunds: set[asyncio.Future[None]] = set()
 
 
@@ -224,16 +225,10 @@ async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None)
     so the token (born here) is refunded before the error leaves.
     """
     member = str(uuid4())
-    script = redis.register_script(_TAKE)
+    values = (time.time(), WINDOW_S, -1 if limit is None else limit, member)
     try:
-        async with asyncio.timeout(REDIS_TIMEOUT_S):
-            refused = int(
-                await script(
-                    keys=[agent_key(owner_id)],
-                    args=[time.time(), WINDOW_S, -1 if limit is None else limit, member],
-                )
-            )
-    except (RedisError, OSError, TimeoutError) as exc:
+        refused = int(await ask(redis, REDIS_TIMEOUT_S, "EVAL", _TAKE, 1, agent_key(owner_id), *values))
+    except (RedisError, OSError) as exc:
         _log.warning("agent quota of %s: the counter did not answer", owner_id, exc_info=True)
         await refund_through_cancellation(redis, owner_id, member)  # a cancel during it wins
         raise counter_unavailable() from exc
@@ -247,10 +242,18 @@ async def take_agent_request(redis: ArqRedis, owner_id: UUID, limit: int | None)
 
 
 async def _zrem_late(redis: ArqRedis, owner_id: UUID, token: str) -> None:
-    """The refund itself: one `zrem`, bounded by `LATE_REFUND_TIMEOUT_S`; it logs its failure and never raises."""
+    """The refund itself: a `zrem`, tried again for up to `LATE_REFUND_TIMEOUT_S`; it logs its failure and never raises.
+
+    A silent Redis fails each try (the pool's limit); the `zrem` is safe to repeat.
+    """
     try:
         async with asyncio.timeout(LATE_REFUND_TIMEOUT_S):
-            await redis.zrem(agent_key(owner_id), token)
+            while True:
+                try:
+                    await redis.zrem(agent_key(owner_id), token)
+                    break
+                except (RedisError, OSError):
+                    await asyncio.sleep(LATE_REFUND_PAUSE_S)
     except asyncio.CancelledError:
         _log.warning("the agent quota refund of %s was cut short (shutdown)", owner_id)
         raise
