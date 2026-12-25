@@ -16,8 +16,8 @@ function SessionReader() {
 
 /** One text of the `en` catalog on screen: it shows only once the app has loaded that catalog. */
 function LibraryLabel() {
-  const { t } = useTranslation()
-  return <p>{t('shell:nav.item.library')}</p>
+  const { t } = useTranslation('shell')
+  return <p>{t('nav.item.library')}</p>
 }
 
 function renderSync(readsSession = true) {
