@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,9 @@ S3_ENDPOINT = os.environ.get("ECLUME_GPU_E2E_S3_ENDPOINT", "http://127.0.0.1:190
 BUCKET = "eclume"
 # The first run downloads the models to /srv/eclume/models.
 TIMEOUT_S = float(os.environ.get("ECLUME_GPU_E2E_TIMEOUT", "1800"))
+POLL_S = 2.0
+# Bound of one Redis connect or reply: a busy host takes seconds (arq's default is 1 s, with no command retried).
+REDIS_TIMEOUT_S = 10.0
 
 
 def s3() -> Any:
@@ -47,30 +49,52 @@ def s3() -> Any:
 
 
 async def enqueue_and_wait(recording_id: str, audio_key: str, options: dict) -> tuple[Any, dict]:
-    from arq import create_pool  # noqa: PLC0415
-    from arq.connections import RedisSettings  # noqa: PLC0415
+    """Enqueue the transcription and wait for its return job, under the one deadline `TIMEOUT_S`.
 
-    pool = await create_pool(RedisSettings.from_dsn(REDIS_URL))
+    A Redis that refuses, is slow or stays silent is tried again until the deadline.
+    """
+    from arq.connections import ArqRedis  # noqa: PLC0415
+    from redis import exceptions as redis_errors  # noqa: PLC0415
+    from redis.asyncio import ConnectionPool  # noqa: PLC0415
+
+    pool = ArqRedis(
+        ConnectionPool.from_url(REDIS_URL, socket_connect_timeout=REDIS_TIMEOUT_S, socket_timeout=REDIS_TIMEOUT_S)
+    )
+    job_id = f"transcribe:{recording_id}:1"
+    enqueued = False
+    last = "redis has not answered"
     try:
-        await pool.enqueue_job(
-            "transcribe",
-            recording_id,
-            audio_key,
-            options,
-            _queue_name="eclume:gpu",
-            _job_id=f"transcribe:{recording_id}:1",
-        )
-        deadline = time.monotonic() + TIMEOUT_S
-        while time.monotonic() < deadline:
-            for job in await pool.queued_jobs(queue_name="eclume:default"):
-                if job.args and job.args[0] == recording_id:
-                    progress = await pool.hgetall(f"eclume:progress:{recording_id}")
-                    ttl = await pool.ttl(f"eclume:progress:{recording_id}")
-                    return job, {"progress": {k.decode(): v.decode() for k, v in progress.items()}, "ttl": ttl}
-            await asyncio.sleep(2)
-        pytest.fail(f"no return job for {recording_id} within {TIMEOUT_S:.0f} s")
+        async with asyncio.timeout(TIMEOUT_S):
+            while True:
+                try:
+                    if not enqueued:
+                        sent = await pool.enqueue_job(
+                            "transcribe",
+                            recording_id,
+                            audio_key,
+                            options,
+                            _queue_name="eclume:gpu",
+                            _job_id=job_id,
+                        )
+                        # arq also returns None when the connection drops during EXEC and nothing was enqueued.
+                        enqueued = sent is not None or bool(
+                            await pool.exists(f"arq:job:{job_id}", f"arq:result:{job_id}")
+                        )
+                    for job in await pool.queued_jobs(queue_name="eclume:default"):
+                        if job.args and job.args[0] == recording_id:
+                            progress = await pool.hgetall(f"eclume:progress:{recording_id}")
+                            ttl = await pool.ttl(f"eclume:progress:{recording_id}")
+                            decoded = {k.decode(): v.decode() for k, v in progress.items()}
+                            return job, {"progress": decoded, "ttl": ttl}
+                    last = "redis answers, no return job" if enqueued else "the job was not enqueued"
+                # WatchError: the connection dropped inside enqueue_job's transaction.
+                except (redis_errors.ConnectionError, redis_errors.TimeoutError, redis_errors.WatchError) as error:
+                    last = f"redis unreachable, last error {type(error).__name__}: {error}"
+                await asyncio.sleep(POLL_S)
+    except TimeoutError:
+        pytest.fail(f"no return job for {recording_id} within {TIMEOUT_S:.0f} s: {last}")
     finally:
-        await pool.aclose()
+        await pool.aclose(close_connection_pool=True)
 
 
 def _check_rendition(client: Any, rendition: dict, recording_id: str, tmp_path: Path) -> None:
