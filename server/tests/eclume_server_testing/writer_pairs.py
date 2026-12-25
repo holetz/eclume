@@ -2,6 +2,9 @@
 
 A writer is a coroutine that runs its own transactions. Every commit is turned into a rollback: the locks last
 as long as in production and the scene stays the same for the next pair.
+
+It does not see two later transactions that meet: the writer that is not held always runs from its start. Nor what
+a deleted thing does to who still refers to it, which ends in other errors.
 """
 
 from __future__ import annotations
