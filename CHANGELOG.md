@@ -48,8 +48,11 @@ v1) has its own line and each entry cites it.
   the track of the call. Closing a track while its recording is being deleted no longer ends in a server error, nor
   does a date in year 1 or 9999, now refused as invalid. Suggested names follow an edit made while a track is
   being compared, and automatic filling no longer replaces a title the meeting gave meanwhile. Renaming, merging or
-  deleting a collection, a tag, a person or an agenda type, and deleting an account, no longer fail when a track or
-  another edit touches the same recordings.
+  deleting a collection, a tag, a person or an agenda type no longer fails when a track or another edit touches the
+  same recordings, nor does turning off the naming of speakers. Deleting a recording or an account no longer fails
+  while a tag, a marker or a summary of it is being saved, nor does changing the agenda type while a summary
+  finishes. A storage that answers slowly while a transcript is saved no longer holds the other changes of the
+  account.
 - Browser extension 0.1.3: the settings page and the popup keep their texts when the browser returns no
   translations right after the install; a connection made takes away an old "could not save" line, and a
   deletion that was saved is no longer said to have failed; a failed attempt to connect no longer keeps the
