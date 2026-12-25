@@ -136,6 +136,8 @@ against the mock (every scenario in Chromium, the `@smoke` smoke in WebKit and F
 `web/` or at the root); the E2E needs the mock
 up, and `ECLUME_MOCK_URL` names the port when 4010 is taken.
 
+The browser cache (`~/.cache/ms-playwright`) is shared by every checkout and project of a machine, and `playwright install` deletes the browsers it finds no installation for: `deploy/pillars.sh` exports `PLAYWRIGHT_SKIP_BROWSER_GC=1` outside GitHub Actions, and every install run by hand, the ones in this file included, takes the same variable.
+
 ```bash
 remote-run web 'npx playwright install webkit firefox && npm run fixtures && npm run test:browser'
 remote-run . 'ECLUME_MOCK_PORT=4110 docker compose -p eclume-mock-web -f deploy/docker-compose.mock.yml up -d --wait && cd web && npx playwright install chromium && ECLUME_MOCK_URL=http://127.0.0.1:4110 npm run test:e2e'
@@ -292,7 +294,9 @@ reports them. An exception only with a reason and a deadline: `deploy/audit-exce
 it stops applying), the `[advisories] ignore` of `desktop/deny.toml` and `mobile/deny.toml` (Rust) and
 `overrides` in `package.json` (npm). A Rust exception writes `deadline YYYY-MM-DD` in its `reason`; cargo-deny
 does not read it, so the pillar fails from that day on, by the same date comparison as the Python ones, until
-the exception is removed or the owner renews it.
+the exception is removed or the owner renews it. Each line of
+`audit-exceptions.txt` that matches no finding (id or alias) of a second pip-audit run without exceptions is
+warned about; the warning, or a crash of that run, never changes the pillar's result.
 
 ## CI and gate — `deploy/pillars.sh`, `.github/workflows/ci.yml` and `deploy/gate.sh`
 

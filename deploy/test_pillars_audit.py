@@ -1,5 +1,5 @@
 # ruff: noqa: INP001, S101, S603, S607, D103  # loose tests of the deploy scripts; deploy/ is not a Python package
-"""`pillar_audit` fails on a passed `deny.toml` deadline and when pip-audit did not audit torch."""
+"""`pillar_audit` fails on a passed deadline or a torch not audited, and only warns about an unused exception."""
 
 from __future__ import annotations
 
@@ -17,16 +17,24 @@ TODAY = datetime.datetime.now(tz=datetime.UTC).date()
 TORCH = {"name": "torch", "version": "2.8.0", "vulns": []}
 
 
-def audit(
-    root: Path, desktop: str = "", mobile: str = "", audited: tuple[dict, ...] = (TORCH,), findings: str = ""
+def audit(  # noqa: PLR0913  # one knob per thing a test fakes
+    root: Path,
+    *,
+    desktop: str = "",
+    mobile: str = "",
+    audited: tuple[dict, ...] = (TORCH,),
+    findings: str = "",
+    exceptions: str = "",
+    unignored: tuple[dict, ...] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the real pillar over a fake tree, with every audit tool stubbed.
 
     pip-audit writes `audited` to its `--output` file and, given `findings`, prints them and exits 1.
+    The run without exceptions (`*.all.json`) writes `unignored` and exits 1, or crashes when it is None.
     """
     (root / "deploy").mkdir()
     shutil.copy(PILLARS, root / "deploy" / "pillars.sh")
-    (root / "deploy" / "audit-exceptions.txt").write_text("", encoding="utf-8")
+    (root / "deploy" / "audit-exceptions.txt").write_text(exceptions, encoding="utf-8")
     for workspace, text in (("desktop", desktop), ("mobile", mobile)):
         (root / workspace).mkdir()
         (root / workspace / "deny.toml").write_text(f"[advisories]\n{text}\n", encoding="utf-8")
@@ -36,9 +44,13 @@ def audit(
         (stubs / tool).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (stubs / tool).chmod(0o755)
     (root / "listing.json").write_text(json.dumps({"dependencies": audited}), encoding="utf-8")
+    if unignored is not None:
+        (root / "unignored.json").write_text(json.dumps({"dependencies": unignored}), encoding="utf-8")
     report = f"echo '{findings}'\nexit 1\n" if findings else "exit 0\n"
     (stubs / "pip-audit").write_text(
-        f'#!/bin/sh\nfor a; do [ "$last" = --output ] && cp "{root}/listing.json" "$a"; last=$a; done\n{report}',
+        '#!/bin/sh\nfor a; do [ "$last" = --output ] && out=$a; last=$a; done\n'
+        f'case "$out" in *.all.json) cp "{root}/unignored.json" "$out"; echo extra run broke >&2; exit 1;; esac\n'
+        f'[ -n "$out" ] && cp "{root}/listing.json" "$out"\n{report}',
         encoding="utf-8",
     )
     return subprocess.run(
@@ -85,3 +97,34 @@ def test_findings_still_fail_the_pillar_and_are_printed(tmp_path: Path) -> None:
     result = audit(tmp_path, findings="torch 2.8.0 PYSEC-2000-0001")
     assert result.returncode == 1, result.stderr
     assert "PYSEC-2000-0001" in result.stdout
+
+
+EXCEPTIONS = """# comment
+PYSEC-2000-0001 2999-01-01 found by id
+CVE-2000-0002 2999-01-01 found by alias
+PYSEC-2000-0003 2000-01-01 expired and unused
+"""
+UNIGNORED = (
+    {**TORCH, "vulns": [{"id": "PYSEC-2000-0001", "aliases": []}]},
+    {"name": "nltk", "vulns": [{"id": "PYSEC-2000-0009", "aliases": ["CVE-2000-0002"]}]},
+)
+
+
+def test_only_an_exception_that_matches_no_finding_is_warned_about(tmp_path: Path) -> None:
+    result = audit(tmp_path, exceptions=EXCEPTIONS, unignored=UNIGNORED)
+    assert result.returncode == 0, result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("::warning")] == [
+        "::warning file=deploy/audit-exceptions.txt,line=4::PYSEC-2000-0003 matches no finding: remove the line"
+    ]
+
+
+@pytest.mark.parametrize(("findings", "status"), [("", 0), ("torch 2.8.0 PYSEC-2000-0008", 1)])
+def test_a_crash_of_the_extra_run_keeps_the_pillar_result(tmp_path: Path, findings: str, status: int) -> None:
+    result = audit(tmp_path, exceptions=EXCEPTIONS, findings=findings)
+    assert result.returncode == status, result.stderr
+    if status == 0:
+        assert "could not check for unused audit exceptions" in result.stdout
+        assert "extra run broke" in result.stdout
+        assert "matches no finding" not in result.stdout
+    else:
+        assert findings in result.stdout
