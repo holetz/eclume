@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -18,11 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server import fields, meeting_tracks
 from eclume_server.db.session import make_engine
+from eclume_server.storage import Storage
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
 from eclume_server_testing.fakes import FakeAgents, run_cpu, run_gpu
 from eclume_server_testing.harness import run
-from eclume_server_testing.overlap import Gate, overlapping, writes
+from eclume_server_testing.overlap import Gate, finished_or_blocked, overlapping, writes
 from eclume_server_testing.tracks import (
     RECORDED_AT,
     captions,
@@ -480,6 +482,47 @@ def test_two_requests_that_register_the_same_tags_do_not_deadlock(
 
 
 # --- what changes while the server works -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("artifact", ["transcript.raw.json", "speaker_embeddings.json"])
+def test_a_slow_bucket_does_not_hold_the_other_writes_of_the_account(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    admin: Api,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact: str,
+):
+    api = as_user(make_user())
+    admin.patch("/api/v1/admin/settings", json={"voice_identification": {"enabled": True}})
+    arriving = _upload(api, seconds=CALL_MS // 1000)
+    run_gpu(services.settings)
+    dated, deleted = _upload(api, 1000), _upload(api, 2000)
+    named = {kind: api.post(f"/api/v1/{kind}", json={"name": "one"}).json()["id"] for kind in ("collections", "tags")}
+    named["people"] = api.post("/api/v1/people", json={"name": "One"}).json()["id"]
+    requests = {
+        "date": lambda: api.patch(f"/api/v1/recordings/{dated['id']}", json={"recorded_at": _at(3000)}),
+        "deletion": lambda: api.delete(f"/api/v1/recordings/{deleted['id']}"),
+    } | {
+        kind: lambda url=f"/api/v1/{kind}/{which}": api.patch(url, json={"name": "Renamed"})
+        for kind, which in named.items()
+    }
+    gate = Gate(monkeypatch, Storage, "read_json", lambda _storage, key: key.endswith(artifact))
+    waited = []
+    with ThreadPoolExecutor(len(requests) + 1) as pool:
+        ingest = pool.submit(run_cpu, services.settings)
+        try:
+            assert gate.reached.wait(30)
+            for name, request in requests.items():
+                answer = pool.submit(request)
+                finished_or_blocked(services, answer)
+                if not answer.done():
+                    waited.append(name)
+        finally:
+            gate.release.set()
+        ingest.result(60)
+    assert waited == []
+    assert _recording(api, arriving)["status"] == "transcribed"
 
 
 def test_the_suggestions_follow_an_edit_made_during_the_matching(
