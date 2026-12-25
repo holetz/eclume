@@ -123,6 +123,9 @@ v1) has its own line and each entry cites it.
 - `av` goes from 19.0.0, yanked from PyPI, to 18.1.1, in the GPU worker image as well: rebuild it to get
   the fix. An environment without a GPU runs `uv sync` again. No migration or new variable; the contract
   does not change (spec 789).
+- `deploy.sh --plan` lists the versions a `--rollback` can reach and warns when there is none or when the images
+  of the version in production are not kept. The production runbook has the step for going back across
+  Valkey 9.2 (spec 798).
 
 ## [0.3.0] - 2026-12-16
 
