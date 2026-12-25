@@ -228,12 +228,16 @@ export function AgentPage() {
     }
   }
 
-  /** What failed stays with its conversation; with no conversation on the screen, the shell says it too. */
+  /**
+   * What failed stays with its conversation. The shell says it too when no saved conversation is on the screen, unless
+   * it failed on the new-conversation screen on show, whose composer says it.
+   */
   function fail(at: string, change: Partial<Work>, error: unknown, notice: (title: string) => string) {
     // The conversation was deleted meanwhile, or the session ended.
-    if (!work.has(at) || !work.live()) return
+    if (!work.has(at)) return
     work.set(at, change)
-    if (onShow() !== null || error instanceof StaleSessionError) return
+    const shown = onShow()
+    if (shown === at || (shown !== null && shown !== NEW) || error instanceof StaleSessionError) return
     const title = queryClient.getQueryData<AgentSessionDetail>(sessionKey(at))?.title
     postLateNotice(notice(title || i18n.t(at === NEW ? 'agent:newConversation' : 'agent:untitled')))
   }

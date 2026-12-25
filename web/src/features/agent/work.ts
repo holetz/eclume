@@ -3,7 +3,7 @@
 // conversation on screen, and a request writes to the entry it started in, whatever is mounted when it ends.
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
-import { currentAccountEpoch } from '../../api/client'
+import { onAccountEpochEnd } from '../../api/client'
 import { guardChunkReload } from '../../app/chunkReload'
 
 /** The key of the new-conversation screen: the conversation that has no id yet, also while it is being created. */
@@ -36,24 +36,30 @@ const NOTHING: Work = {
 }
 
 class AgentWork {
-  private readonly epoch = currentAccountEpoch()
+  private ended = false
   private readonly entries = new Map<string, Work>()
   private readonly listeners = new Set<() => void>()
   // The app's own reload after a failed chunk would drop what is in hand, also with the person on another page.
-  readonly release = guardChunkReload(
-    () =>
-      this.live() &&
-      [...this.entries.values()].some((work) => work.text || work.creating || work.sending || work.uploading),
+  private readonly unguard = guardChunkReload(() =>
+    [...this.entries.values()].some((work) => work.text || work.creating || work.sending || work.uploading),
   )
+  // Emptied as the session ends, with nobody opening the Agent again: the text is the user's own data.
+  private readonly unfollow = onAccountEpochEnd(() => {
+    this.ended = true
+    this.entries.clear()
+    this.unguard()
+    this.unfollow()
+  })
 
   /** Whether the session it belongs to is still the one in use: past it, a request that ends does nothing more. */
-  live = () => this.epoch === currentAccountEpoch()
+  live = () => !this.ended
 
   has = (key: string) => this.entries.has(key)
 
   get = (key: string): Work => this.entries.get(key) ?? NOTHING
 
   set(key: string, change: Partial<Work>): void {
+    if (this.ended) return
     this.entries.set(key, { ...this.get(key), ...change })
     this.publish()
   }
@@ -92,7 +98,6 @@ const works = new WeakMap<QueryClient, AgentWork>()
 export function workOf(client: QueryClient): AgentWork {
   let work = works.get(client)
   if (!work?.live()) {
-    work?.release()
     work = new AgentWork()
     works.set(client, work)
   }

@@ -11,6 +11,7 @@ import { ME_KEY } from '../../app/session'
 import { fixtures } from '../../test/fixtures'
 import { empty, mockFetch, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
+import { NEW, workOf } from './work'
 
 // A page whose chunk is still on its way when the person opens it: the Agent stays on the screen meanwhile.
 const slowChunk = vi.hoisted(() => {
@@ -233,6 +234,93 @@ describe('leaving the Agent while a conversation is created', () => {
     await go(router, '/agente')
     expect((await box()).value).toBe('')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('the end of the session', () => {
+  it.each([
+    ['signing out', async () => userEvent.click(screen.getByRole('button', { name: 'Sair' }))],
+    ['a session that expired', async (client: ReturnType<typeof renderApp>['client']) => {
+      vi.stubGlobal('fetch', vi.fn(async () => problem('unauthorized', 401)))
+      await act(async () => void (await client.refetchQueries({ queryKey: ['agent', 'sessions'] })))
+    }],
+  ])('%s empties what was in hand right away, and what ends later puts nothing back', async (_name, end) => {
+    const held = gate()
+    const http = mockAgent({
+      [FILES]: async () => {
+        await held.opened
+        return tooMany()
+      },
+    })
+    const { router, client } = renderApp('/agente')
+    await userEvent.type(await box(), 'texto da tela nova')
+    await go(router, `/agente/${A}`)
+    await waitFor(async () => expect((await box()).value).toBe(''))
+    await userEvent.type(await box(), 'texto de A')
+    await pick('ata.txt')
+    await waitFor(() => expect(http.requests(FILES)).toHaveLength(1))
+    // What the tab holds in memory, with no page of the Agent opened again.
+    const work = workOf(client)
+    expect(work.get(NEW).text).toBe('texto da tela nova')
+    await end(client)
+    await screen.findByLabelText('E-mail')
+    expect([work.has(NEW), work.has(A)]).toEqual([false, false])
+    held.open()
+    await settle()
+    expect([work.has(NEW), work.has(A)]).toEqual([false, false])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('a failure with the new-conversation screen on show', () => {
+  it('a first question that fails after the person came back to an empty screen is told once, and kept in its conversation', async () => {
+    const { open, ...held } = heldCreation()
+    const answer = gate()
+    const http = mockAgent({
+      ...held,
+      [ASK]: async () => {
+        await answer.opened
+        return tooMany()
+      },
+    })
+    const { router } = renderApp('/agente')
+    await userEvent.type(await box(), 'primeira pergunta')
+    await userEvent.click(sendButton())
+    await waitFor(() => expect(http.requests(CREATE)).toHaveLength(1))
+    await leave(router)
+    open()
+    await waitFor(() => expect(http.requests(ASK)).toHaveLength(1))
+    await go(router, '/agente')
+    expect((await box()).value).toBe('')
+    answer.open()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Uma pergunta ao Agente não foi enviada, em “Conversa sem título”.')
+    expect(router.state.location.pathname).toBe('/agente')
+    await go(router, `/agente/${CREATED}`)
+    expect((await box()).value).toBe('primeira pergunta')
+  })
+
+  it('so is a file of another conversation, while a failure of this screen shows only in its composer', async () => {
+    const held = gate()
+    const http = mockAgent({
+      [FILES]: async () => {
+        await held.opened
+        return tooMany()
+      },
+      [CREATE]: tooMany,
+    })
+    const { router } = renderApp(`/agente/${A}`)
+    await screen.findByRole('heading', { level: 1, name: 'Conversa A' })
+    await pick('ata.txt')
+    await waitFor(() => expect(http.requests(FILES)).toHaveLength(1))
+    await go(router, '/agente')
+    await screen.findByRole('heading', { level: 1, name: 'Nova conversa' })
+    held.open()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/ata\.txt.*Conversa A/)
+    await userEvent.click(screen.getByRole('button', { name: 'Dispensar' }))
+    await userEvent.type(await box(), 'primeira pergunta')
+    await userEvent.click(sendButton())
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Muitas requisições seguidas/)
+    expect(screen.queryByRole('button', { name: 'Dispensar' })).not.toBeInTheDocument()
   })
 })
 
