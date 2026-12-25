@@ -239,7 +239,8 @@ protocol, arq, the ACL users and every key stay the same.
   have). It warns when no version is within reach and when the images of the version in production are
   not all kept; neither warning stops a deploy. A tag alone does not survive an `image prune -a`, so
   read these lines before counting on a way back.
-- **A version with an older Valkey** is marked `after setting the Valkey data aside`: follow
+- **A version with an older Valkey**, the one in production included, is marked `after setting the
+  Valkey data aside`: follow
   [Rolling back across Valkey 9.2](#rolling-back-across-valkey-92).
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
@@ -251,22 +252,117 @@ Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its 
 base file starts with `VALKEY081`, and a `--rollback` to a SHA whose compose runs Valkey 9.1 stops with
 Valkey unhealthy. A rewrite happens on its own as the file grows, so take it as done. The data is
 transient, as in the [cutover from Redis](#one-time-cutover-from-redis-to-valkey): **drain the queues,
-set the data aside, then roll back**.
+set the data aside, then roll back**. `--plan` marks each such version, the one in production included,
+so the deploy that brings 9.2 already says what going back will need.
+
+Run every step from the root of the checkout, in one bash terminal that stays open to the end.
+
+**1. Check, with everything still up.** Go on only if this prints no `STOP`. On a `STOP`, fix the cause
+and run the whole block again.
 
 ```bash
 P=(docker --context gpu-host compose -p eclume -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod)
-bash deploy/deploy.sh --plan --context gpu-host --rollback <sha>   # stop here if it says refused or an image is missing
+SHA="$(git rev-parse <sha>)"                 # the version to go back to
+plan="$(bash deploy/deploy.sh --plan --context gpu-host --rollback "$SHA" 2>&1)"; rc=$?
+printf '%s\n' "$plan"
+PREV="$(sed -n 's/^In production: \([0-9a-f]\{40\}\) .*/\1/p' <<< "$plan")"
+read -r used limit <<< "$(sed -n 's/^Host disk: \([0-9]*\)% (limit \([0-9]*\)%)$/\1 \2/p' <<< "$plan")"
+stop() { echo "STOP: $*"; }
+[ "$rc" -eq 0 ] || stop "the plan failed"
+! grep -qi 'warning:' <<< "$plan" || stop "the plan has warnings (the lines above)"
+[ -n "$used" ] && [ "$used" -lt "$limit" ] || stop "host disk at the limit, or unreadable"
+grep -q '^GPU: free' <<< "$plan" || stop "the GPU is busy: wait for the job to end"
+[ -n "$PREV" ] || stop "the plan does not say what is in production"
+grep -q "^  $PREV (in production): images kept" <<< "$plan" || stop "no way back: the images in production are not all kept"
+grep -q "^  $SHA: reachable" <<< "$plan" || stop "the target is not reachable"
+[ -f deploy/.env.prod ] || stop "deploy/.env.prod is missing"
+! grep -qE '=(change-me|troque)-' deploy/.env.prod || stop "deploy/.env.prod has placeholder values"
+flock -n deploy/.deploy.lock true && [ ! -e deploy/.deploy.lock.d ] || stop "another deploy holds the lock"
+ssh -t <host> 'sudo test ! -e /srv/eclume/redis.pre-rollback' || stop "/srv/eclume/redis.pre-rollback exists, or sudo failed"
+back="$(mktemp -d)" && git archive "$PREV" deploy | tar -x -C "$back" && [ -f "$back/deploy/docker-compose.prod.yml" ] || stop "no compose of the version in production"
+old="$(mktemp -d)" && git archive "$SHA" deploy | tar -x -C "$old" &&
+  docker --context gpu-host compose -p eclume -f "$old/deploy/docker-compose.prod.yml" --env-file deploy/.env.prod \
+    pull --policy missing postgres redis minio publish-ca || stop "the target's infrastructure images are not on the host"
+echo "Target $SHA, back to $PREV"
+```
+
+Write down the last line: `PREV` is what the way back needs. Once Caddy is stopped, do not run this block
+again: `PREV` and `$back` must stay the ones read with everything up.
+
+**2. Drain, set the data aside, roll back.**
+
+```bash
 "${P[@]}" stop caddy                                              # no new uploads or agent requests
 # Wait until the three queues are empty and nothing is in progress (repeat until it prints 0 0 0 0):
 "${P[@]}" exec redis sh -c 'c() { valkey-cli --no-auth-warning --user eclume-server --pass "$ECLUME_REDIS_SERVER_PASSWORD" "$@"; };
   echo $(c zcard eclume:gpu) $(c zcard eclume:default) $(c zcard eclume:agents) $(c --scan --pattern "arq:in-progress:*" | wc -l)'
 "${P[@]}" stop redis
-ssh <host> 'sudo mv /srv/eclume/redis /srv/eclume/redis.pre-rollback && sudo mkdir /srv/eclume/redis'
-bash deploy/deploy.sh --context gpu-host --rollback <sha>          # brings caddy back with the rest
+ssh -t <host> 'sudo mv /srv/eclume/redis /srv/eclume/redis.pre-rollback && sudo mkdir /srv/eclume/redis'
+bash deploy/deploy.sh --context gpu-host --rollback "$SHA" 2>&1 | tee "$back/rollback.log"   # brings caddy back with the rest
 ```
 
-Once healthy, `sudo rm -rf /srv/eclume/redis.pre-rollback` on the host. Going forward again needs no
-step: Valkey 9.2 reads what 9.1 wrote. This procedure has not been run against production.
+Success is the line `Deploy finished:`. Once healthy, `sudo rm -rf /srv/eclume/redis.pre-rollback` on
+the host. Going forward again needs no step: Valkey 9.2 reads what 9.1 wrote.
+
+**3. The way back, when there is no `Deploy finished:`.** It does not use `deploy.sh`: a full disk, a
+held lock or a bad env would refuse that too. To give up between `stop caddy` and the `deploy.sh`
+line, this is also the way. First look for the line that says whether the containers were replaced:
+
+```bash
+grep -q '^Starting the infrastructure' "$back/rollback.log" 2>/dev/null && echo "B: containers replaced" || echo "A: containers untouched"
+```
+
+Then, in both cases, put the data and the image tags back:
+
+```bash
+Q=(docker --context gpu-host compose -p eclume -f "$back/deploy/docker-compose.prod.yml" --env-file deploy/.env.prod)
+"${Q[@]}" stop caddy redis
+ssh -t <host> 'if sudo test -d /srv/eclume/redis.pre-rollback; then
+    if sudo test -e /srv/eclume/redis; then sudo mv /srv/eclume/redis /srv/eclume/redis.rollback-failed.$(date +%s); fi &&
+    sudo mv /srv/eclume/redis.pre-rollback /srv/eclume/redis
+  else echo "the data was not moved: nothing to put back"; fi'
+for image in $(sed -n 's/^[[:space:]]*image:[[:space:]]*eclume-\([a-z0-9-]*\):prod[[:space:]]*$/\1/p' "$back/deploy/docker-compose.prod.yml" | sort -u); do
+  docker --context gpu-host tag "eclume-$image:$PREV" "eclume-$image:prod"
+done
+```
+
+**A, containers untouched.** Start the two that were stopped:
+
+```bash
+"${Q[@]}" start redis
+"${Q[@]}" start caddy
+```
+
+**B, containers replaced.** Recreate the stack from the compose of the version that was in production:
+
+```bash
+"${Q[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 180
+"${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 caddy
+"${Q[@]}" run --rm --no-deps publish-ca
+"${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 mdns
+```
+
+Either way, confirm: `"${Q[@]}" ps` shows every service up and healthy, and
+`/api/v1/health` reports `PREV` as `commit`. What reached the older version while it was up stays in
+`redis.rollback-failed.<time>` and is not replayed. Once the cause of the refusal is fixed, run
+`bash deploy/deploy.sh --context gpu-host --rollback "$PREV"`: it puts back the host scripts and cron
+of that version and records it in `deploys.log`, which may name the target if the refusal came from
+the final checks.
+
+**What refuses a rollback after a plan that exits 0**, and where step 1 catches it:
+
+| The real run refuses on | Exit | Caught by |
+|---|---|---|
+| anything the plan lists as `warning:` (`origin/main` not updated, env against the host copy, compose, memory limits, `--rollback` itself, a kept image, the CA, `ECLUME_CLAUDE_CLI`) | 2 | the warnings check |
+| no `deploy/.env.prod`, or a placeholder value in it | 2 | the env checks |
+| host disk at the limit (the plan shows the number and still exits 0) | 3 | the disk check |
+| another deploy holds the lock of this checkout | 3 | the lock check |
+| the GPU busy past `--gpu-wait` | 3 | the GPU check and the drain; with Redis stopped the deploy does not wait |
+| an infrastructure image that cannot be pulled | 1 | the pull |
+| SSH or a host step failing (folders, env copy, scripts, cron, restic, own root) | not 0 | not predictable: way back A |
+| Valkey or another service not healthy, the `eclume-gpu` ACL, the worker queues, the health, commit and CA checks | 1 | not predictable: way back B |
+
+None of this procedure has been run against production.
 
 ### Gate and waiver
 
