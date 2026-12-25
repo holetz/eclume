@@ -596,7 +596,7 @@ CPU. Required by a change in `worker-gpu/**`, `engines/**`, `contracts/transcrip
 the files of `deploy/` that say so in the table above, and whatever runs every pillar. It needs the host's docker and GPU, so
 `gate-host.sh` runs it on the host, outside the other pillars' container: `deploy/gpu-e2e.sh` brings up the
 `eclume-gpu-test` compose (its own ports and volumes; the models of `/srv/eclume/models` are
-shared), runs the 2 tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU_E2E=1` in an
+shared), runs the tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU_E2E=1` in an
 `eclume-gate` container with `--network host`, checks the skips against an empty list
 (`deploy/expected-skips-gpu-e2e.txt`: a skip is a failure) and tears the compose down with `down -v` on every
 path. Before bringing it up, it waits for the GPU to be free (the production worker's `busy`, `gpu_busy` in
