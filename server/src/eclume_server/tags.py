@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import func, select, text
 
 from eclume_server.db import tables as t
-from eclume_server.pipeline import lock_account, lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows, recording_exists
+from eclume_server.problems import not_found
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -60,12 +61,15 @@ async def catalog(conn: AsyncConnection, owner_id: UUID) -> list[Row]:
     return list((await conn.execute(query)).mappings().all())
 
 
-async def adopt(conn: AsyncConnection, owner_id: UUID, names: list[str], origin: str = "user") -> list[str]:
+async def adopt(
+    conn: AsyncConnection, owner_id: UUID, names: list[str], origin: str = "user", *, recording_id: UUID | None = None
+) -> list[str]:
     """The tags in the registry's spelling, registering the missing ones; without repeats, in the given order.
 
     Compares ignoring accents and case, like the unique index: "Cliente" becomes the already registered "cliente".
     Called before any recording is locked. Registering takes the account lock: a new tag holds the account's row,
-    which the deletion of the account wants after the recordings.
+    which the deletion of the account wants after the recordings. With `recording_id`, the recording that gets
+    the tags, a 404 when it was deleted before that lock: the account may have gone with it, and takes no tag.
     """
     known = {_plain(row["name"]): row["name"] for row in await catalog(conn, owner_id)}
     result: list[str] = []
@@ -81,6 +85,8 @@ async def adopt(conn: AsyncConnection, owner_id: UUID, names: list[str], origin:
         result.append(known[key])
     if missing:
         await lock_account(conn, owner_id)
+        if recording_id is not None and not await recording_exists(conn, recording_id):
+            raise not_found("Recording does not exist or is not accessible.")
         # Sorted, as the unique index compares them: two requests that register the same tags do not deadlock.
         missing.sort(key=_plain)
         await conn.execute(

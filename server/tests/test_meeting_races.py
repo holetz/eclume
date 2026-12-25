@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import fields, meeting_tracks
+from eclume_server import fields, meeting_tracks, worker
 from eclume_server.db.session import make_engine
 from eclume_server.storage import Storage
 from eclume_server.tags import adopt
@@ -446,6 +446,74 @@ def test_a_tag_rename_and_an_edit_of_its_recording_do_not_deadlock(  # noqa: PLR
     assert api.get(url).json()["tags"] == expected
     left = {tag["name"] for tag in api.get("/api/v1/tags").json()["items"]} & {"one", "new", "other"}
     assert left == ({"new", "other"} if edit in {"patch", "mcp"} else {"other"})
+
+
+NEW_TAG = {"tags": ["new"]}
+
+
+@pytest.mark.parametrize("edit", ["tags", "tags-and-date", "field", "mcp"])
+def test_a_new_tag_during_the_deletion_of_the_account_finds_no_recording(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    api = as_user(make_user())
+    token = api.pat("recordings:write").token
+    assert token is not None
+    recording = _upload(api)
+    url = f"/api/v1/recordings/{recording['id']}"
+    field = next(item["id"] for item in api.get("/api/v1/fields").json()["items"] if item["builtin"] == "tags")
+    edits = {
+        "tags": lambda: api.patch(url, json=NEW_TAG),
+        "tags-and-date": lambda: api.patch(url, json={**NEW_TAG, "recorded_at": _at(7)}),
+        "field": lambda: api.put(f"{url}/fields/{field}", json={"value": ["new"]}),
+        "mcp": lambda: _mcp_update(client, token, recording_id=recording["id"], **NEW_TAG),
+    }
+    # The deletion holds the account and its recordings, and the edit has already been let in.
+    gate = Gate(monkeypatch, AsyncConnection, "execute", writes(Delete, "users"))
+    deleted, edited = overlapping(
+        services, gate, lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD}), edits[edit]
+    )
+    assert deleted.status_code == 204, deleted.text
+    if edit == "mcp":
+        answer = edited.json()["result"]
+        assert answer["isError"] is True
+        assert "Recording does not exist" in answer["content"][0]["text"]
+    else:
+        assert (edited.status_code, edited.json()["code"]) == (404, "not_found")
+
+
+@pytest.mark.usefixtures("platform")
+def test_a_new_tag_of_the_agent_after_the_deletion_of_the_account_is_no_failure(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    account = make_user()
+    api = as_user(account)
+    _upload(api)
+    execute_sql(services, "UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id", id=account.user_id)
+    run_gpu(services.settings)
+    broken: list[str] = []  # the worker's loggers do not reach `caplog`
+    monkeypatch.setattr(worker.log, "exception", lambda message, *_: broken.append(message))
+    gate = Gate(monkeypatch, fields, "call_agent_step", after=True)
+    agents = FakeAgents(replies={"fields": ['{"tags": ["new"]}']})
+    _, deleted = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings, agents),
+        lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD}),
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert agents.of("fields")
+    assert broken == []
 
 
 def test_two_requests_that_register_the_same_tags_do_not_deadlock(

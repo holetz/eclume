@@ -97,6 +97,12 @@ async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
     )
 
 
+async def recording_exists(conn: AsyncConnection, recording_id: UUID) -> bool:
+    """Whether the recording is still there. Under `lock_account`, the account's deletion cannot take it meanwhile."""
+    query = select(t.recordings.c.id).where(t.recordings.c.id == recording_id)
+    return (await conn.execute(query)).first() is not None
+
+
 async def lock_recording_rows(conn: AsyncConnection, recordings: ColumnElement[bool]) -> None:
     """Lock these recordings (`FOR NO KEY UPDATE`), ascending, until the commit.
 

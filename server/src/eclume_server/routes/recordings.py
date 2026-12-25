@@ -208,7 +208,7 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
         if "recorded_at" in values:
             await lock_account(conn, principal.user_id)
         if "tags" in values:
-            values["tags"] = await adopt(conn, principal.user_id, values["tags"])
+            values["tags"] = await adopt(conn, principal.user_id, values["tags"], recording_id=recording_id)
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)
         await get_visible(conn, recording_id)
         now = datetime.now(UTC)
