@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.1
+  version: 2.42.2
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -833,6 +833,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
     post:
       tags:
       - tokens
@@ -1610,6 +1612,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /api/v1/recordings/{recording_id}:
     parameters:
     - $ref: '#/components/parameters/RecordingId'
@@ -4071,6 +4075,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
     post:
       tags:
       - agent
@@ -4642,6 +4648,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /api/v1/agent/actions/{action_id}:
     parameters:
     - $ref: '#/components/parameters/AgentActionId'
@@ -4957,6 +4965,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /api/v1/people/{person_id}/voiceprint:
     parameters:
     - $ref: '#/components/parameters/PersonId'
@@ -5897,6 +5907,8 @@ paths:
       security:
       - adminSessionCookie: []
       summary: Summarization agent providers
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Providers. The API key never comes back; only `api_key_set`.
@@ -5911,6 +5923,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
     post:
       tags:
       - admin
@@ -6204,6 +6218,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
   /api/v1/admin/users/{user_id}:
     parameters:
     - $ref: '#/components/parameters/UserId'

@@ -208,7 +208,8 @@ class Planner:
             since=None,
             from_=start,
             # `to` is the last day, inclusive.
-            to=end + timedelta(days=1) if end else None,
+            # The last day there is has no next one, and nothing comes after it to leave out.
+            to=end + timedelta(days=1) if end and end.date() < date.max else None,
             kind=None,
             status=None,
             tag=[targets["tag"]] if "tag" in targets else None,

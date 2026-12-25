@@ -4,7 +4,7 @@ title: API contract v1
 description: The conventions of the eclume API v1 — one account per user, user session and PAT with scopes, a separate admin session for /admin/*, device credential and public descriptor, /mcp outside /api/v1, RFC 9457 errors, cursor pagination, S3 multipart upload with hash dedup, transcript in JSON Schema, the browsable reference generated from the bundle and served by the web at /referencia-api.html — and the rule that v1 only evolves additively, with the redesign's 2.x line as the single exception.
 resource: contracts/**, deploy/docker-compose.mock.yml, server/**
 tags: [api, contrato, openapi, pat, upload, evolucao]
-timestamp: 2026-12-24
+timestamp: 2026-12-25
 audience: both
 authority: current
 source: holetz/eclume#3, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#41, holetz/eclume#100, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#117, holetz/eclume#118, holetz/eclume#119, holetz/eclume#116, holetz/eclume#121, holetz/eclume#101, holetz/eclume#127, holetz/eclume#128, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#433
@@ -25,6 +25,11 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   Context Protocol JSON-RPC, outside the OpenAPI; see
   [server-mcp-e-dispositivos.md](../code/server-mcp-e-dispositivos.md)). Dates in RFC 3339 UTC, durations in integer
   milliseconds (`*_ms`), ids in UUID; speakers have an id `S<n>` unique within the transcript.
+- **Dates taken (2.42.2).** Every date the API or an MCP tool takes, in a query or a body, must be,
+  as an instant in UTC, at least a day away from the first and the last one there is (years 1 and
+  9999); a date with no offset is read in the server's time zone. Closer than that it is refused with
+  422 (on `/mcp`, a tool error). A cursor is not held to the margin: one the server issued is always
+  accepted, and 422 is only for one whose date cannot be turned into UTC.
 - **One account per user.** There is no organization: each account sees and changes only what is
   its own. The account is born at open sign-up (`POST /auth/signup`), with acceptance of the notice
   in force; an account without the current acceptance gets `notice_required: true` in `GET /me`
@@ -359,9 +364,7 @@ this order:
 - **Limits.** Parts are numbered 1 to 200; 1,000 turns a part and 20,000 a track; `name` up to
   200 characters, `text` up to 2,000, `title` up to 300; offsets and the call's length up to 24
   hours; 1 MiB a request (413, so a client sizes its parts by bytes too). At most 100 tracks with
-  no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422, and so
-  is a date less than a day from the first or the last one there is (years 1 and 9999), here and in a
-  recording's `recorded_at`: its UTC equivalent may not exist.
+  no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422.
 - **Resend.** Every call may be repeated after a lost answer. While the track is open, `PUT`
   replaces its platform, title and start, and a part `PUT` replaces that part. Once closed, the
   same content answers 200 and different content 409 `track_closed`. Two first `PUT`s of one track

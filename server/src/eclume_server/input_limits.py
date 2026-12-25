@@ -7,7 +7,7 @@ readable; only new writes are limited.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from pydantic import AfterValidator
 
@@ -29,12 +29,16 @@ MAX_TOOL_NAME_LENGTH = 64
 def _in_range(value: datetime) -> datetime:
     day = timedelta(days=1)
     try:
-        value - day, value + day
-    except OverflowError:
+        # A date with no offset is read in the process's time zone, as the database driver does.
+        instant = value.astimezone(UTC)
+        instant - day, instant + day
+    except (OverflowError, ValueError):
         msg = "is too close to the first or the last date there is"
         raise ValueError(msg) from None
     return value
 
 
-# A date whose UTC equivalent, and the one of any offset, exists: Postgres and Python can hold it.
+# A date whose instant, in UTC, is a day away from the first and the last one: Postgres and Python can hold it.
 IN_RANGE = AfterValidator(_in_range)
+# The last date `IN_RANGE` accepts, for a date the server works out from one it took.
+LATEST = datetime.max.replace(tzinfo=UTC) - timedelta(days=1)
