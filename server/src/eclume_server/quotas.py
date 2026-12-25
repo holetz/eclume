@@ -38,8 +38,9 @@ WINDOW_S = 24 * 3600
 _log = logging.getLogger(__name__)
 # Queued or running summaries per account: each one occupies the agent.
 MAX_OPEN_SUMMARIES = 3
-# How long a request waits for the quota counter in Redis (the shared pool has no limit of its own). The wait
-# never happens inside a database transaction: a hung Redis must not hold the API's connections.
+# How long a request waits for Redis to answer: the quota counter, and every reply and write on the API's pool
+# (`queue.Queue.connect`; the workers' pool has no limit of its own). The wait never happens inside a database
+# transaction: a hung Redis must not hold the API's connections.
 REDIS_TIMEOUT_S = 2.0
 # The refund of a take whose reply was lost, and the refund of a failed request: shorter, it only tidies up.
 REFUND_TIMEOUT_S = 1.0
@@ -369,7 +370,7 @@ async def enqueuing(
     """
 
     async def bounded() -> None:
-        async with silence_limit(REDIS_TIMEOUT_S):  # the shared pool has no limit; a hung Redis must not pin it
+        async with silence_limit(REDIS_TIMEOUT_S):  # the whole enqueue, whatever pool it is on
             await enqueue()
 
     task = asyncio.ensure_future(bounded())

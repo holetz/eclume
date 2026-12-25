@@ -110,6 +110,8 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   outside redis-py's pool lock, so simultaneous requests do not wait one after the other behind a silent
   handshake. Each reply, the handshake's included, has the limit to itself, so a Redis that is slow and answers
   still works; a request that makes several calls and goes on after one fails may wait the limit more than once.
+  A write cut short, by the limit or by a cancellation, aborts the socket: closing it would wait for bytes that a
+  Redis that stopped reading never takes.
   The workers' pool is arq's own and has no such limit: a call there that must not wait uses `redis_answers.ask`,
   which also works on the requests' pool. Never put `asyncio.timeout` around several commands to protect a write:
   a slow Redis fails it (the reads of live data, the admin's request counts and the stale Agent actions keep a
@@ -124,8 +126,12 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   `reconcile_storage` queues the files for deletion. Work asked of the agent by name (a summary, a chat reply, a
   confirmed Agent action) is marked failed instead ([server-agentes.md](server-agentes.md)). Where nothing was
   changed yet, the request is refused with 500 `internal_error`: a preview and a library question are written
-  whole or not at all (one whose reply alone was lost still runs), a dictation stores no text (a warm-up may
-  leave its mark, which skips the next ones until it expires), and the attempt counters refuse. The quota a
+  whole or not at all, a dictation stores no text (a warm-up may leave its mark, which skips the next ones until
+  it expires), and the attempt counters refuse. A preview or a library question whose reply alone was lost is
+  refused and its quota given back, and yet it runs, uncharged, holding one of the account's open places until it
+  ends. A rewrite already sent asks Redis every 5 s whether the CPU worker still holds it, so a silence ends it
+  within about 7 s; one that begins after the last question of the wait ends as 503 `rewrite_unavailable`. After
+  a transcription, either way, the clip's text is answered with `rewrite_error` `rewrite_unavailable`. The quota a
   refused request had taken is given back at once or by the background refund, which tries for 30 s: after a
   longer outage the request stays counted until it leaves the 24 h window. A clip already transcribed is
   answered all the same.
@@ -723,7 +729,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   `agent_files.storage_key` and `uploads.audio_key` under `users/` and `orgs/`; or whose `recordings/{id}/`
   has no recording), and every multipart older than 24 h with no
   `in_progress` upload with that `s3_upload_id`. The margin covers a `complete` not yet committed. It also
-  queues, whatever their age, the `speaker_embeddings.json` of an account that stopped keeping samples, and every one while voice identification is off on the platform.
+  queues, whatever their age, the `speaker_embeddings.json` of an account that stopped keeping samples, and every one while voice identification is off on the platform, as both switches are on that day (the limit
+  is in [identificacao-por-voz.md](identificacao-por-voz.md)).
 - **Minimum retention** (`purge_expired`, daily): user and admin sessions expired for more than
   1 day and terminal uploads (`completed`, `deduplicated`, `aborted`, `expired`) older than 30
   days. An app that resumes after that gets 404, opens another upload and falls into dedup by hash.

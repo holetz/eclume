@@ -314,7 +314,7 @@ async def expire_stale_actions(conn: AsyncConnection, redis: ArqRedis) -> None:
     waiting for a retry is alive while that key exists; a running job is alive while the worker holds
     `arq:in-progress:<id>`, even after the job key expired. Either key keeps the action open however long it
     waited. One limit, `REDIS_CHECK_TIMEOUT_S`, covers the whole check of a read however many actions are
-    stale (the shared pool has none): if Redis cannot be read or does not answer in time, the actions it did
+    stale (the API pool's limit is on each reply, not on their sum): if Redis cannot be read or does not answer in time, the actions it did
     not confirm gone stay open and the next read decides.
     """
     stmt = select(A.id, A.status).where(and_(A.status.in_(OPEN), A.decided_at < func.now() - STALE_AFTER))
