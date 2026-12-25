@@ -349,7 +349,8 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   so the connection lives as long as the process. A Secret Service session belongs to the daemon
   that opened it, and after a restart the old one answers `NoSession`: an access that fails is tried
   once more on a new connection, which is then the kept one. When the entry is locked, a person is
-  asked on a new connection too. No lock is held during an access, so a person at a prompt stops
+  asked on a new connection too. Only an access that asked the person replaces a kept connection: a
+  quiet one that ends late keeps its own only when there is none. No lock is held during an access, so a person at a prompt stops
   neither the loops nor the window. The entry has the attributes, label and content type `keyring`
   wrote, so a credential stored before is found.
 - **A credential that cannot be read is not a missing one.** `PatStore::load` returns a
@@ -376,13 +377,16 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   pasted PAT, and is taken for one. A note that cannot be read counts as `left-over`, and never
   blocks a sign-in: when it cannot be replaced, the credential goes to `pat`. Only the running app
   writes the note; `--dictate-stdin` obeys it. An earlier version does not: after going back to
-  0.12.0 or older and signing in there, the update asks for one more sign-in.
+  0.12.0 or older and signing in there, the update asks for one more sign-in. A note that cannot be
+  read is one warning in the log, and the first run it leads to says why.
 - **The app asks for an unlock only for a person.** `load`, which the loops use, never unlocks;
   `Unlock::Ask` may, when there is a sign of a credential, and is used on open, by "Testar conexão"
   and by a dictation from OpenCode. Signing in and out may open it too; the sign-out the app does by
   itself, when the pinned CA has extra certificates, does not. What a keyring does on a mere search is
   its own: KeePassXC, by default (`UnlockBeforeSearch`), opens its unlock window when an app looks
-  for an entry while no database is unlocked.
+  for an entry while no database is unlocked. With that off and the database closed, it lists
+  nothing; once the person opens it, the same request asks for the approval of the entry, so one
+  "Testar conexão" is enough.
 - **Each keyring access runs on its own thread.** The Secret Service client does `block_on`
   internally and panics on a thread that already runs a Tokio runtime (a Tauri `async` command,
   the updater). On its own thread `block_on` works, and a leftover panic becomes a `KeyringError`.
