@@ -50,12 +50,22 @@ export function mount(section, app) {
   let busy = false;
   /** The latest choice: discard a late response from an earlier choice. */
   let request = 0;
-  let noticeKey = null;
+  /** What the state says while it asks for the first run, or `null`. */
+  let stateNotice = null;
+  /** The error of the person's last action, or `null`: it takes precedence over the state. */
+  let error = null;
 
-  function showNotice(text, key = null) {
-    noticeKey = key;
-    notice.hidden = !text;
-    $("#first-run-notice-text", notice).textContent = text ?? "";
+  /** Writes only on a change: rewriting the alert would announce it again at every poll. */
+  function drawNotice() {
+    const text = error?.text ?? stateNotice;
+    const line = $("#first-run-notice-text", notice);
+    if (notice.hidden === Boolean(text)) notice.hidden = !text;
+    if (line.textContent !== (text ?? "")) line.textContent = text ?? "";
+  }
+
+  function showError(text, key = null) {
+    error = text ? { text, key } : null;
+    drawNotice();
   }
 
   function showSearching(key) {
@@ -125,14 +135,14 @@ export function mount(section, app) {
     drawServers();
     $("#first-run-searching", section).hidden = true;
     drawTrust();
-    showNotice(null);
+    showError(null);
     try {
       const ready = await app.invoke("prepare_server", { url: server.url, caSha256: server.ca_sha256 ?? null });
       if (thisRequest !== request) return;
       prepared = ready;
     } catch (failure) {
       if (thisRequest !== request) return;
-      showNotice(String(failure));
+      showError(String(failure));
     }
     drawTrust();
   }
@@ -143,7 +153,7 @@ export function mount(section, app) {
       servers = await app.invoke("discover_servers");
     } catch (failure) {
       servers = [];
-      showNotice(String(failure));
+      showError(String(failure));
     }
     if (chosen?.origin === "typed" && !servers.some((s) => s.url === chosen.url)) servers.push(chosen);
     if (servers.length === 0) {
@@ -159,7 +169,7 @@ export function mount(section, app) {
     if (!canSignIn()) return;
     busy = true;
     drawButtons();
-    showNotice(null);
+    showError(null);
     try {
       await app.invoke(command, args);
       $("#first-run-password", section).value = "";
@@ -167,7 +177,7 @@ export function mount(section, app) {
       await app.refresh();
       app.back();
     } catch (failure) {
-      showNotice(String(failure));
+      showError(String(failure));
     } finally {
       busy = false;
       drawButtons();
@@ -181,7 +191,7 @@ export function mount(section, app) {
   $("#first-run-pair", section).addEventListener("click", () => {
     const code = $("#first-run-code", section).value.trim();
     if (!code) {
-      showNotice(t("firstRun.missingCode"), "firstRun.missingCode");
+      showError(t("firstRun.missingCode"), "firstRun.missingCode");
       return;
     }
     signInWith("pair", { code: code });
@@ -192,14 +202,14 @@ export function mount(section, app) {
       await app.invoke("confirm_server", { url: prepared.url, caSha256: prepared.ca_sha256 ?? null });
       trusted = true;
     } catch (failure) {
-      showNotice(String(failure));
+      showError(String(failure));
     }
     drawTrust();
   });
   $("#first-run-use-address", section).addEventListener("click", () => {
     const url = typedAddress($("#first-run-address", section).value);
     if (!url) {
-      showNotice(t("firstRun.invalidAddress"), "firstRun.invalidAddress");
+      showError(t("firstRun.invalidAddress"), "firstRun.invalidAddress");
       return;
     }
     const typed = { name: "", url, ca_sha256: null, origin: "typed" };
@@ -214,13 +224,13 @@ export function mount(section, app) {
     event.preventDefault();
     const url = prepared?.url ?? chosen?.url;
     if (!url) {
-      showNotice(t("firstRun.chooseServer"), "firstRun.chooseServer");
+      showError(t("firstRun.chooseServer"), "firstRun.chooseServer");
       return;
     }
     try {
       await app.invoke("open_signup", { url });
     } catch (failure) {
-      showNotice(String(failure));
+      showError(String(failure));
     }
   });
   $("#first-run-back", section).addEventListener("click", () => app.back());
@@ -228,12 +238,12 @@ export function mount(section, app) {
   app.onLocaleChange(() => {
     drawServers();
     drawTrust();
-    if (noticeKey) showNotice(t(noticeKey), noticeKey);
+    if (error?.key) showError(t(error.key), error.key);
   });
 
   return {
     enter() {
-      showNotice(null);
+      showError(null);
       drawButtons();
       discover();
     },
@@ -241,9 +251,8 @@ export function mount(section, app) {
     refresh(state) {
       // People already syncing (legacy PAT) arrive via email and password sign-in and can go back.
       $("#first-run-back", section).hidden = state.connection === "first_run";
-      if (state.connection === "first_run" && state.sync_notice && notice.hidden) {
-        showNotice(state.sync_notice);
-      }
+      stateNotice = state.connection === "first_run" ? state.sync_notice : null;
+      drawNotice();
     },
   };
 }

@@ -28,6 +28,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- The first screen no longer keeps asking you to sign in once eclume can read its note about the stored
+  sign-in again, and that notice now ends in "Sign in to connect" (spec 867).
 - On Linux with KeePassXC, one "Test connection" now opens a closed database and asks you to approve eclume,
   instead of needing a second one. And when eclume cannot read its note about the stored sign-in, the first
   screen says why it asks you to sign in (spec 864).
