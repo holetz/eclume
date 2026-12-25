@@ -560,7 +560,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   5. what hangs from a recording: field values, transcript, speakers, segments, steps, markers, summaries
      (under `lock_versions`, which locks the recording first) and the adjustment chat;
   6. the user row, when the account is deleted. An insert holds it too, shared, by its foreign keys, so
-     whoever inserts any of the third or the fifth has the account lock or the recording by then.
+     whoever inserts any of the third or the fifth has the account lock or the recording by then, with two
+     exceptions that take neither: `POST /tags` and the request of the adjustment chat (`open_request`).
 
   Whoever writes any of the fifth, or a recording and its transcript, locks or writes the recording
   first; what the write depends on (`speakers_edited`, `person_id`, `label`, `applied_revision`, the
@@ -568,7 +569,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   UPDATE`: they exclude each other, and do not wait for the key-share that matching a track takes on its
   recording. `set_step` locks the recording by itself. `test_writer_pairs.py` runs the writers of an account
   two by two, one held after each statement that locks, and fails when a pair deadlocks: a new writer goes in
-  its list.
+  its list. The list still lacks a field's change of kind, forgetting a voice and an ingest with embeddings
+  (holetz/eclume#872).
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,
@@ -577,9 +579,11 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   who registers a tag holds no recording while waiting for that row. An `UPDATE` or a `SELECT` with no order
   locks rows as it reads them, by index or not, so several recordings are always locked by
   `lock_recording_rows` first. These stay outside the order, because they ask for no recording after what they
-  lock: changing or deleting a field (its values), the status of a summary while its job runs (the summary
-  alone), a track before its close (its own rows) and turning the voice samples off (the user row, then the
-  vectors).
+  lock: deleting a field (its values), editing one without changing its kind, the status of a summary while its
+  job runs (the summary alone), a track before its close (its own rows) and turning the voice samples off (the
+  user row, then the vectors). Two paths outside the order can still deadlock, and Postgres undoes one of the two requests
+  (holetz/eclume#872): changing a field's kind, which takes the values and then the field, against deleting the
+  field or the account, which go the other way; and forgetting a voice against the ingest of a retranscription.
 - **Matching runs before the recording lock.** The captions are compared with the speech first, then
   the recording is locked and the mark, the speakers and the revisions are read. An edit does not wait
   for the comparison; made during it, the track only suggests, and the comparison runs again under the
