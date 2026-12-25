@@ -891,7 +891,13 @@ impl AppState {
                 .config
                 .effective_web_url(std::env::var(config::WEB_URL_ENV).ok()),
             notice: inner.notice.clone(),
-            sync_notice: sync_notice(&inner, locale),
+            // With an unreadable note, the first run says why it shows.
+            sync_notice: match connection(&inner) {
+                Connection::FirstRun if !inner.ca_changed && self.pat.unreadable_note() => {
+                    Some(locale.texts().notice_note_unreadable.into())
+                }
+                _ => sync_notice(&inner, locale),
+            },
             queue_waits: inner.queue_waits.clone(),
             updated: inner.config.update_notice(CURRENT_VERSION).cloned(),
             connection: connection(&inner),
@@ -4337,6 +4343,27 @@ pub(crate) mod tests {
             assert!(!text.contains(wrong), "{text}");
         }
         assert!(Config::load(&dir.join("config.json")).account.is_some());
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_note_says_why_the_first_run_shows() {
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("nota-ilegivel", &keyring, true);
+        assert_eq!(state.view().unwrap().sync_notice, None);
+        drop(state);
+        std::fs::write(dir.join("pat-keyring"), "from a later version").unwrap();
+        let state = reopened_over(&dir, &keyring);
+        assert_eq!(connection_of(&state), "first_run");
+        let notice = state.view().unwrap().sync_notice.unwrap();
+        assert!(notice.contains("could not read"), "{notice}");
+        // A loop with recordings to send does not take its place.
+        state
+            .set_sync_notice(Some("sign in to send".into()))
+            .unwrap();
+        assert_eq!(state.view().unwrap().sync_notice, Some(notice));
+        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_a"));
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
