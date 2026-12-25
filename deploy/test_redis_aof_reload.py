@@ -6,6 +6,9 @@ Boots the compose's pinned `redis` image with the rendered `redis-conf`, writes 
 Redis 7.4 replays the AOF's MULTI/EXEC under `default`: with `user default off` and no grant, it
 refuses them (NOPERM) and stops on `Bad file format`.
 
+The container is the only service of a compose project of its own, with memory and swap capped, so that
+it can run on the computer production runs on (docs/project/host-setup.md).
+
 Docker missing or unreachable skips, unless `ECLUME_TEST_REQUIRE_SERVICES=1` (the python pillar),
 which turns it into a failure. The host gate's pillar container has no Docker socket by contract
 (deploy/gate-host.sh): there (`ECLUME_SKIPS=gate`) it skips, and deploy/expected-skips-gate.txt lists it.
@@ -14,6 +17,7 @@ which turns it into a failure. The host gate's pillar container has no Docker so
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -41,6 +45,7 @@ VARIABLES = {
     "${ECLUME_REDIS_GPU_PASSWORD}": "eclume-gpu-test",
 }
 TIMEOUT = 120  # seconds: pulling the pinned image on a cold machine
+MEMORY = 256 * 1024 * 1024  # production's ECLUME_MEM_REDIS, with no swap on top
 
 
 def _docker(*args: str, stdin: str | bytes | None = None) -> subprocess.CompletedProcess[str]:
@@ -79,7 +84,7 @@ def _conf_tar(target: str) -> bytes:
 
 
 @pytest.fixture
-def redis() -> Iterator[tuple[str, str]]:
+def redis(tmp_path: Path) -> Iterator[tuple[str, str]]:
     """A created-and-started container of the pinned image with the rendered config, and its CLI."""
     reason = _docker_unavailable()
     if reason:
@@ -89,16 +94,23 @@ def redis() -> Iterator[tuple[str, str]]:
     server, conf = REDIS["command"]
     cli = server.replace("-server", "-cli")
     name = f"eclume-aof-reload-{uuid.uuid4().hex[:12]}"
-    created = _docker("create", "--name", name, REDIS["image"], server, conf)
-    assert created.returncode == 0, created.stderr
+    service = {"image": REDIS["image"], "command": [server, conf], "container_name": name}
+    compose = tmp_path / "compose.json"
+    limits = {"mem_limit": MEMORY, "memswap_limit": MEMORY}
+    compose.write_text(json.dumps({"services": {"redis": service | limits}}), encoding="utf-8")
+    project = ("compose", "-p", name, "-f", str(compose))
     try:
+        created = _docker(*project, "create")
+        assert created.returncode == 0, created.stderr
         copied = _docker("cp", "-", f"{name}:/", stdin=_conf_tar(REDIS["configs"][0]["target"]))
         assert copied.returncode == 0, copied.stderr
         started = _docker("start", name)
         assert started.returncode == 0, started.stderr
+        limit = _docker("inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", name)
+        assert limit.stdout.split() == [str(MEMORY), str(MEMORY)], limit.stdout + limit.stderr
         yield name, cli
     finally:
-        _docker("rm", "-f", "-v", name)
+        _docker(*project, "down", "-v")
 
 
 def _cli(name: str, cli: str, *args: str, stdin: str | None = None) -> str:

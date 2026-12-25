@@ -5,12 +5,16 @@
 Postgres to the real daemon, in a project with a random name. The snapshot's roles and dump come from another
 throwaway cluster, whose superuser has another password, as production's does.
 
+Every container belongs to a compose project of its own test, with memory and swap capped, so that the
+tests can run on the computer production runs on (docs/project/host-setup.md).
+
 Docker missing or unreachable skips, as in deploy/test_redis_aof_reload.py.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -36,6 +40,8 @@ host, staging = backup.host, backup.staging  # the fixtures: a fake host, ready 
 STAGING = DEPLOY / "docker-compose.staging.yml"
 TIMEOUT = 180  # seconds: pulling the pinned image on a cold machine
 SLOW_INIT = 6  # seconds the entrypoint keeps its temporary server up: three rounds of the health check
+MEMORY = 768 * 1024 * 1024  # of each Postgres, tmpfs included, with no swap on top
+LIMITS = {"mem_limit": MEMORY, "memswap_limit": MEMORY}
 SCHEMA = """
 create role eclume_app nologin;
 create role eclume_server login password 'synthetic-runtime';
@@ -78,28 +84,23 @@ def snapshot(docker: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = tmp_path_factory.mktemp("pg")
     name = f"eclume-rehearsal-source-{uuid.uuid4().hex[:12]}"
     image = yaml.safe_load(STAGING.read_text(encoding="utf-8"))["services"]["postgres"]["image"]
-    settings = (
-        "-e",
-        "POSTGRES_USER=eclume",
-        "-e",
-        "POSTGRES_PASSWORD=synthetic-production",
-        "-e",
-        "POSTGRES_DB=eclume",
-    )
-    created = _run(
-        docker,
-        "run",
-        "-d",
-        "--name",
-        name,
-        "--network",
-        "none",
-        "--tmpfs",
-        "/var/lib/postgresql/data",
-        *settings,
-        image,
-    )
+    service = {
+        "image": image,
+        "container_name": name,
+        "network_mode": "none",
+        "tmpfs": ["/var/lib/postgresql/data"],
+        "environment": {
+            "POSTGRES_USER": "eclume",
+            "POSTGRES_PASSWORD": "synthetic-production",
+            "POSTGRES_DB": "eclume",
+        },
+        **LIMITS,
+    }
+    compose = tmp_path_factory.mktemp("source") / "compose.json"  # outside `folder`, the snapshot's content
+    compose.write_text(json.dumps({"services": {"source": service}}), encoding="utf-8")
+    source = (docker, "compose", "-p", name, "-f", str(compose))
     try:
+        created = _run(*source, "up", "-d")
         assert created.returncode == 0, created.stderr
         deadline = time.monotonic() + 60
         while _run(
@@ -118,7 +119,7 @@ def snapshot(docker: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
             assert dump.returncode == 0, dump.stderr
             (folder / file).write_bytes(dump.stdout)
     finally:
-        _run(docker, "rm", "-f", "-v", name)
+        _run(*source, "down", "-v")
     return folder
 
 
@@ -140,27 +141,38 @@ def test_ready_means_the_final_server_and_not_the_one_of_the_initialization(
     tmp_path.chmod(0o755)
     extra = tmp_path / "slow.yml"
     mount = f"{slow}:/docker-entrypoint-initdb.d/slow.sh:ro"
-    extra.write_text(yaml.safe_dump({"services": {"postgres": {"volumes": [mount]}}}))
+    extra.write_text(yaml.safe_dump({"services": {"postgres": {"volumes": [mount], **LIMITS}}}))
     compose = (docker, "compose", "-p", project, "-f", str(STAGING), "-f", str(extra))
     env = {"ECLUME_ENCRYPTION_KEY": "k"}
 
     up = _run(*compose, "up", "-d", "--wait", "--wait-timeout", "120", "postgres", env=env)
 
     assert up.returncode == 0, up.stderr.decode()
+    container = _run(*compose, "ps", "-q", "postgres", env=env).stdout.decode().strip()
+    limit = _run(docker, "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", container)
+    assert limit.stdout.decode().split() == [str(MEMORY), str(MEMORY)], limit.stderr.decode()
     assert (
         _run(*compose, "exec", "-T", "postgres", "cat", "/proc/1/comm", env=env).stdout.decode().strip() == "postgres"
     )
 
 
 def test_the_rehearsal_restores_the_backup_into_a_real_postgres(
-    docker: str, project: str, snapshot: Path, staging: backup.Host
+    docker: str, project: str, snapshot: Path, staging: backup.Host, tmp_path: Path
 ) -> None:
     """The network login of `migrate`, with staging's password, works after the roles; every row came back."""
     main = staging.data.parent / "main" / "deploy" / STAGING.name
     main.write_text(STAGING.read_text(encoding="utf-8"), encoding="utf-8")
 
+    limits = tmp_path / "limits.yml"
+    limits.write_text(yaml.safe_dump({"services": {"postgres": LIMITS}}), encoding="utf-8")
+
     r = staging.run(
-        "staging.sh", "rehearse", FAKE_REAL_DOCKER=docker, FAKE_REAL_PROJECT=project, FAKE_PG_DIR=str(snapshot)
+        "staging.sh",
+        "rehearse",
+        FAKE_REAL_DOCKER=docker,
+        FAKE_REAL_PROJECT=project,
+        FAKE_REAL_LIMITS=str(limits),
+        FAKE_PG_DIR=str(snapshot),
     )
 
     assert r.returncode == 0, r.stderr + r.stdout
