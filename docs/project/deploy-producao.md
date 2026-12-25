@@ -296,7 +296,7 @@ again: `PREV` and `$back` must stay the ones read with everything up.
 # Wait until the three queues are empty and nothing is in progress (repeat until it prints 0 0 0 0):
 "${P[@]}" exec redis sh -c 'c() { valkey-cli --no-auth-warning --user eclume-server --pass "$ECLUME_REDIS_SERVER_PASSWORD" "$@"; };
   echo $(c zcard eclume:gpu) $(c zcard eclume:default) $(c zcard eclume:agents) $(c --scan --pattern "arq:in-progress:*" | wc -l)'
-"${P[@]}" stop redis
+"${P[@]}" stop server worker worker-gpu redis                    # left running, they turn unhealthy and fail the start
 ssh -t <host> 'sudo mv /srv/eclume/redis /srv/eclume/redis.pre-rollback && sudo mkdir /srv/eclume/redis'
 bash deploy/deploy.sh --context gpu-host --rollback "$SHA" 2>&1 | tee "$back/rollback.log"   # brings caddy back with the rest
 ```
@@ -326,25 +326,42 @@ for image in $(sed -n 's/^[[:space:]]*image:[[:space:]]*eclume-\([a-z0-9-]*\):pr
 done
 ```
 
-**A, containers untouched.** Start the two that were stopped:
+Then bring the services up in order: Redis healthy, then the server and the workers healthy, and only
+then Caddy. Compose refuses at once to start Caddy while `server` is `unhealthy`, and a server that
+lost Redis stays so for a while after Redis is back; starting it again resets its health. Each block
+is one chain: it stops at the first command that fails, and prints `Way back done` only at the end.
+
+**A, containers untouched.** Start the containers that exist:
 
 ```bash
-"${Q[@]}" start redis
-"${Q[@]}" start caddy
+"${Q[@]}" start --wait --wait-timeout 120 redis &&
+  "${Q[@]}" restart server worker worker-gpu &&
+  "${Q[@]}" start --wait --wait-timeout 180 server worker worker-gpu &&
+  "${Q[@]}" start --wait --wait-timeout 60 caddy &&
+  echo "Way back done"
 ```
 
-**B, containers replaced.** Recreate the stack from the compose of the version that was in production:
+**B, containers replaced.** Recreate them from the compose of the version that was in production:
 
 ```bash
-"${Q[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 180
-"${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 caddy
-"${Q[@]}" run --rm --no-deps publish-ca
-"${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 mdns
+"${Q[@]}" up -d --no-build --wait --wait-timeout 120 postgres redis minio &&
+  "${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 180 server worker worker-gpu &&
+  "${Q[@]}" up -d --no-build --force-recreate --remove-orphans --wait --wait-timeout 60 caddy &&
+  "${Q[@]}" run --rm --no-deps publish-ca &&
+  "${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 mdns &&
+  echo "Way back done"
 ```
 
-Either way, confirm: `"${Q[@]}" ps` shows every service up and healthy, and
-`/api/v1/health` reports `PREV` as `commit`. What reached the older version while it was up stays in
-`redis.rollback-failed.<time>` and is not replayed. Once the cause of the refusal is fixed, run
+**If a step fails**, the edge stays down and the data is safe in `/srv/eclume/redis`. Find the service
+that is not healthy and why, with `"${Q[@]}" ps -a` and `"${Q[@]}" logs --tail 100 <service>`, fix that,
+and run the same block again from its first line: it is safe to repeat. Do not get Caddy up by hand
+with `--no-deps` or `docker start`: it would serve errors from a server that is not ready. For a
+Redis that cannot read its own file, see "Redis does not come back after a restart" in
+[Operation](#operation).
+
+Then confirm: `"${Q[@]}" ps` shows every service up and healthy, and `/api/v1/health` reports `PREV`
+as `commit`. What reached the older version while it was up stays in `redis.rollback-failed.<time>`
+and is not replayed. Once the cause of the refusal is fixed, run
 `bash deploy/deploy.sh --context gpu-host --rollback "$PREV"`: it puts back the host scripts and cron
 of that version and records it in `deploys.log`, which may name the target if the refusal came from
 the final checks.
