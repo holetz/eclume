@@ -272,3 +272,21 @@ def test_plan_says_a_version_with_an_older_valkey_needs_its_data_set_aside(tmp_p
     plan = _reach(case)
     assert f"{case.kept}: reachable, after setting the Valkey data aside" in plan
     assert "older Valkey than 9.2" in plan
+
+
+@pytest.mark.parametrize(
+    ("production", "note"),
+    [("9.1", ", after setting the Valkey data aside (it runs an older Valkey than 9.2"), ("9.2", "\n")],
+)
+def test_plan_marks_the_version_in_production_when_the_target_runs_a_newer_valkey(
+    tmp_path: Path, production: str, note: str
+) -> None:
+    """The deploy that upgrades Valkey says that going back to what runs today needs its data set aside."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=(production, production))
+    running = _git(case.repo, "rev-parse", "HEAD")
+    with (case.stubs / "images").open("a", encoding="utf-8") as images:
+        images.write("".join(f"{i}:{running}\n" for i in IMAGES))
+    (case.repo / "deploy/docker-compose.prod.yml").write_text(_compose_text("9.2"), encoding="utf-8")
+    _git(case.repo, "commit", "-q", "--allow-empty", "-am", "target")
+    plan = _reach(case)
+    assert f"{running} (in production): images kept{note}" in plan

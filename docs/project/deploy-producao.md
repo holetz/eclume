@@ -211,10 +211,9 @@ bash deploy/deploy.sh --context gpu-host              # brings caddy back with t
 
 Once the deploy reports healthy, `sudo rm -rf /srv/eclume/redis.pre-valkey` on the host. If the
 deploy stops with Valkey unhealthy, `"${P[@]}" logs redis` names the cause; a format error means the
-old data is still in place. A `--rollback` to a SHA before holetz/eclume#324 brings Redis 7.4 back on
-data it did not write: drain and set `/srv/eclume/redis` aside the same way first (or move
-`redis.pre-valkey` back while it still exists). The workers and the server need no change: the
-protocol, arq, the ACL users and every key stay the same.
+old data is still in place. Do not run a `--rollback` to a SHA before holetz/eclume#324: it brings Redis
+7.4 back on data it did not write ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)). The
+workers and the server need no change: the protocol, arq, the ACL users and every key stay the same.
 
 ### Tracing, retention and rollback
 
@@ -239,34 +238,34 @@ protocol, arq, the ACL users and every key stay the same.
   have). It warns when no version is within reach and when the images of the version in production are
   not all kept; neither warning stops a deploy. A tag alone does not survive an `image prune -a`, so
   read these lines before counting on a way back.
-- **A version with an older Valkey** is marked `after setting the Valkey data aside`: follow
-  [Rolling back across Valkey 9.2](#rolling-back-across-valkey-92).
+- **A version with an older Valkey**, the one in production included, is marked `after setting the
+  Valkey data aside`: do not run `--rollback` to it, even when the line says `reachable`
+  ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)).
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
 
 ### Rolling back across Valkey 9.2
 
+**There is no proved way to do this rollback. Do not run `--rollback` to a version that `--plan` marks
+`after setting the Valkey data aside`.** The script does not refuse it: the mark is the only warning.
+
 Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its first AOF rewrite the
-base file starts with `VALKEY081`, and a `--rollback` to a SHA whose compose runs Valkey 9.1 stops with
-Valkey unhealthy. A rewrite happens on its own as the file grows, so take it as done. The data is
-transient, as in the [cutover from Redis](#one-time-cutover-from-redis-to-valkey): **drain the queues,
-set the data aside, then roll back**.
+base file starts with `VALKEY081`, and Valkey 9.1 does not start on it. A rewrite happens on its own as
+the file grows, so take it as done. The rollback then stops with Valkey unhealthy, and the server and
+the workers depend on it. Setting the data aside first is the idea behind the mark, but no procedure for
+it has passed its checks, so there is none to follow here.
 
-```bash
-P=(docker --context gpu-host compose -p eclume -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod)
-bash deploy/deploy.sh --plan --context gpu-host --rollback <sha>   # stop here if it says refused or an image is missing
-"${P[@]}" stop caddy                                              # no new uploads or agent requests
-# Wait until the three queues are empty and nothing is in progress (repeat until it prints 0 0 0 0):
-"${P[@]}" exec redis sh -c 'c() { valkey-cli --no-auth-warning --user eclume-server --pass "$ECLUME_REDIS_SERVER_PASSWORD" "$@"; };
-  echo $(c zcard eclume:gpu) $(c zcard eclume:default) $(c zcard eclume:agents) $(c --scan --pattern "arq:in-progress:*" | wc -l)'
-"${P[@]}" stop redis
-ssh <host> 'sudo mv /srv/eclume/redis /srv/eclume/redis.pre-rollback && sudo mkdir /srv/eclume/redis'
-bash deploy/deploy.sh --context gpu-host --rollback <sha>          # brings caddy back with the rest
-```
+The version in production is marked too in the plan of the deploy that brings 9.2: after that deploy
+there is no proved way back to it.
 
-Once healthy, `sudo rm -rf /srv/eclume/redis.pre-rollback` on the host. Going forward again needs no
-step: Valkey 9.2 reads what 9.1 wrote. This procedure has not been run against production.
+**Go forward instead.** Revert the faulty change on `main` and run a normal [deploy](#deploy), with its
+gate. Leave the `valkey/valkey` image of `deploy/docker-compose.prod.yml` as it is: the stack keeps the
+Valkey that wrote the data. Leave the migrations already applied too: they have no `down`
+([server-nucleo.md](../standards/code/server-nucleo.md)).
+
+**If that is not possible**, or if such a rollback was already run and Valkey does not start, stop and ask
+the maintainer. Do not delete or move `/srv/eclume/redis`.
 
 ### Gate and waiver
 

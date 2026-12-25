@@ -141,8 +141,10 @@ v1) has its own line and each entry cites it.
   the fix. An environment without a GPU runs `uv sync` again. No migration or new variable; the contract
   does not change (spec 789).
 - `deploy.sh --plan` lists the versions a `--rollback` can reach and warns when there is none or when the images
-  of the version in production are not kept. The production runbook has the step for going back across
-  Valkey 9.2 (spec 798).
+  of the version in production are not kept (spec 798).
+- `deploy.sh --plan` also marks the version in production when its Valkey cannot read the data of the version
+  being deployed. There is no proved way to run `--rollback` to a marked version, and the script does not
+  refuse it: the production runbook says not to, and to revert on `main` and deploy instead (spec 887).
 
 ## [0.3.0] - 2026-12-16
 
