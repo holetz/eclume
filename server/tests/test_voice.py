@@ -10,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server import transcripts
+from eclume_server.routes import meeting_tracks as meeting_routes
+from eclume_server.routes import transcripts as transcript_routes
 from eclume_server.voice import DEFAULT_THRESHOLD
 from eclume_server_testing.api import agenda_types, audio_bytes, upload_file
 from eclume_server_testing.fakes import (
@@ -23,9 +25,12 @@ from eclume_server_testing.fakes import (
 )
 from eclume_server_testing.harness import run
 from eclume_server_testing.overlap import Gate, overlapping
+from eclume_server_testing.tracks import captions, send_track, transcribed_call
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import httpx
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -582,6 +587,56 @@ def test_confirming_a_speaker_of_an_opted_out_account_creates_no_sample(account:
     _sql(services, "UPDATE users SET voice_keep_samples = false WHERE id = :u", u=account.owner_id)
     account.link(tid, "S2", rafael["id"])
     assert _sql(services, "SELECT count(*) FROM voice_samples WHERE owner_id = :u", u=account.owner_id) == [(0,)]
+
+
+def _opted_out_during(
+    account: VoiceAccount, services: Services, gate: Gate, tid: str, confirm: Callable[[], httpx.Response]
+) -> None:
+    """Hold the confirmation of S1 with its sample written, opt out meanwhile: both go through and no voice stays."""
+    assert account.speakers(tid)["S2"]["suggestions"]
+    confirmed, opted_out = overlapping(
+        services,
+        gate,
+        confirm,
+        lambda: account.owner.patch("/api/v1/me/voice-assignment", json={"keep_samples": False}),
+    )
+    assert (confirmed.status_code, opted_out.status_code) == (200, 200), (confirmed.text, opted_out.text)
+    stored = """
+        SELECT (SELECT count(*) FROM voice_samples WHERE owner_id = :o),
+               (SELECT count(*) FROM speaker_embeddings WHERE owner_id = :o),
+               (SELECT count(*) FROM speaker_suggestions WHERE owner_id = :o AND status = 'pending')
+    """
+    assert _sql(services, stored, o=account.owner_id) == [(0, 0, 0)]
+    assert opted_out.json()["sample_count"] == 0
+    # The person's choice of who speaks stays.
+    assert account.speakers(tid)["S1"]["person"]["name"] == "Alex Example"
+
+
+def test_an_opt_out_while_a_speaker_is_linked_leaves_no_voice(
+    account: VoiceAccount, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    account.voice_on()
+    account.link(account.transcript(), "S2", account.person("Rafael Lima")["id"])
+    tid = account.transcript()
+    speaker, body = f"/api/v1/transcripts/{tid}/speakers/S1", {"person_id": account.person("Alex Example")["id"]}
+    gate = Gate(monkeypatch, transcript_routes, "bump_revision")
+    _opted_out_during(account, services, gate, tid, lambda: account.owner.patch(speaker, json=body))
+
+
+def test_an_opt_out_while_a_meeting_name_is_accepted_leaves_no_voice(
+    account: VoiceAccount, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    account.voice_on()
+    account.link(account.transcript(), "S2", account.person("Rafael Lima")["id"])
+    turns = captions(account.owner, services, {"S1": "Alex Example"})
+    recording = transcribed_call(account.owner, services)
+    send_track(account.owner, turns)
+    # Registered after the track, so the name is still a suggestion.
+    body = {"speaker_id": "S1", "name": "Alex Example", "person_id": account.person("Alex Example")["id"]}
+    accept = f"/api/v1/recordings/{recording['id']}/meeting-names/accept"
+    gate = Gate(monkeypatch, meeting_routes, "bump_revision")
+    tid = recording["transcript_id"]
+    _opted_out_during(account, services, gate, tid, lambda: account.owner.post(accept, json=body))
 
 
 _SWITCH_OFFS = {
