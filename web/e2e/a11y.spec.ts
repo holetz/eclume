@@ -53,6 +53,7 @@ test('user screens without WCAG 2.1 A/AA violations, light and dark', async ({ p
   await page.getByLabel('E-mail').fill('mariana.couto@example.com')
   await page.getByLabel('Senha').fill('senha-de-teste')
   await page.getByRole('button', { name: 'Entrar' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Biblioteca' })).toBeVisible()
   await page.goto('/?visao=semana&data=2026-09-21')
   await expect(page.locator('.toolbar-title')).toHaveText('21–27 de setembro de 2026')
   await expectAccessible(page, 'biblioteca')

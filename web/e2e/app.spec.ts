@@ -70,6 +70,8 @@ async function login(page: Page, shot?: string) {
   await page.getByLabel('E-mail').fill('mariana.couto@example.com')
   await page.getByLabel('Senha').fill('senha-de-teste')
   await page.getByRole('button', { name: 'Entrar' }).click()
+  // A `goto` before the sign-in is answered leaves the page, and no session is opened.
+  await expect(page.getByRole('heading', { level: 1, name: 'Biblioteca' })).toBeVisible()
 }
 
 test('create an account accepting the notice and enter the library @smoke', async ({ page }) => {
