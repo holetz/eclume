@@ -477,7 +477,7 @@ measure):
 
 The other jobs took 6 to 473 s, `python` the longest. The jobs run at once, so a PR that requires all of them
 takes as long as the slowest: 8 minutes with the caches and up to 11 without. One of documentation alone takes
-about 15 s. On the host the short gate is `gpu-e2e` plus `claude`, not measured yet as a pillar of its own.
+about 15 s. On the host the short gate is `gpu-e2e` plus `claude`, which took 30 s on 2026-12-23, on a busy host.
 `gpu-e2e` takes 82 to 89 s with the GPU free and its image in the Docker cache, and 506 s when `uv.lock` changed
 and the GPU image installs its packages again.
 
