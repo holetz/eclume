@@ -51,6 +51,8 @@ if TYPE_CHECKING:
 
 PROPOSAL_TTL = timedelta(hours=24)
 RETRY_DEFER_S = 30
+# Between two tries to put the next run on the queue, with Redis silent.
+RESCHEDULE_RETRY_S = 5.0
 MAX_RETRIES = 120
 # The floor of the stale rule, counted from the confirmation: the reschedule chain (`MAX_RETRIES` x
 # `RETRY_DEFER_S` = 60 min) plus the arq tries (3 x the job timeout of 10 min, in `worker.py`, which imports
@@ -596,8 +598,31 @@ async def _one(ctx: dict[str, Any], owner_id: UUID, row: Row, rid: str) -> bool:
             return go_on
         await promote_done_summaries(engine, UUID(rid), promotions)
         if summary_id is not None:
-            await enqueue_summary(redis, summary_id)
+            await _enqueue_stored_summary(redis, summary_id)
     return True
+
+
+async def _enqueue_stored_summary(redis: ArqRedis, summary_id: UUID) -> None:
+    """Enqueue a summary already stored; if Redis does not take it, `resume_pipelines` does, and the action goes on."""
+    try:
+        await enqueue_summary(redis, summary_id)
+    except (RedisError, OSError) as exc:
+        log.warning("summary %s not enqueued, Redis did not answer: %r", summary_id, exc)
+
+
+async def _reschedule(redis: ArqRedis, action_id: UUID, attempt: int) -> None:
+    """Enqueue the next run of the action, trying until Redis takes it: nobody waits, and the job's limit ends it.
+
+    A try whose reply was lost adds no second job: the job id is the same.
+    """
+    while True:
+        try:
+            await enqueue_action(redis, action_id, attempt)
+        except (RedisError, OSError) as exc:
+            log.warning("action %s: not rescheduled, Redis did not answer: %r", action_id, exc)
+            await asyncio.sleep(RESCHEDULE_RETRY_S)
+        else:
+            return
 
 
 async def _finish(engine: AsyncEngine, owner_id: UUID, action_id: UUID, **values: Any) -> None:  # noqa: ANN401
@@ -650,7 +675,7 @@ async def run_agent_action_job(ctx: dict[str, Any], action_id: str, attempt: int
             error = {"code": "rate_limited", "message": "Os resumos em aberto não liberaram a tempo."}
             await _finish(engine, owner_id, aid, status="failed", error=error)
             return "falhou: rate_limited"
-        await enqueue_action(ctx["redis"], aid, attempt + 1)
+        await _reschedule(ctx["redis"], aid, attempt + 1)
         return "reagendada: resumos em aberto no teto"
     except Exception as exc:
         log.exception("action %s: unexpected failure", action_id)
