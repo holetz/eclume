@@ -194,7 +194,8 @@ each one into its owner's type, with the same id. The types, the admin's default
   and saves in a second short transaction that reads the transcript and the open summaries again; the charge comes
   first, so nothing is saved without it, and `refunding` gives it back if the save or the enqueue fails. A Redis
   that stops answering would otherwise let ten requests take the API pool (5+5) and every other route fail after
-  30 s. `take_agent_request` and `agent_requests_used` wait at most `REDIS_TIMEOUT_S` (2 s) and a counter that
+  30 s. `take_agent_request` waits at most `REDIS_TIMEOUT_S` (2 s) for each reply (`redis_answers.ask`), so a
+  slow Redis that answers still counts; `agent_requests_used` waits at most that for the whole read. A counter that
   does not answer refuses the request with 500 `internal_error`, never lets it through; the script may have run
   before the reply was lost, so the token is refunded (`REFUND_TIMEOUT_S`, 1 s) before the error leaves.
   `GET /me/usage` and the admin user pages read the database figures in the transaction and the request count
@@ -216,7 +217,8 @@ each one into its owner's type, with the same id. The types, the admin's default
   request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
   that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
   refund is re-raised after it. A refund that has not reached Redis within `REFUND_TIMEOUT_S` goes on in the
-  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`), so a slow Redis
+  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`, tried again every
+  `LATE_REFUND_PAUSE_S`, 1 s, while Redis does not answer), so a slow Redis or a short silence
   does not keep a charge while the answer stays bounded; the app's shutdown ends those tasks (`cancel_late_refunds`).
   The Agent's `post_message` uses the same path: a failed or timed-out enqueue marks the answer failed
   (`abandon_answer`, only while it is open, which frees the conversation) and refunds once; the job of a failed
@@ -424,7 +426,10 @@ registry.
   Each regenerated summary counts against the agent's 24 h quota (when exceeded, the rest becomes `failed`
   `quota_exceeded`) and respects the 3 open summaries: on the 429, the job reschedules itself in 30 s
   (`agent_action:{id}:{n}`, up to 120 times) and continues from where it stopped. The open summaries are
-  enqueued after each target's commit.
+  enqueued after each target's commit. With Redis silent nobody is waiting on this job, so (holetz/eclume#863): a
+  summary that cannot be enqueued is left `queued` for `resume_pipelines` and the action goes on; a reschedule is
+  tried again every `RESCHEDULE_RETRY_S` (5 s), with the same job id, until Redis takes it or the job's own
+  10 minutes end.
 - **An action whose job dies:** a confirmed action still `queued` or `running` 100 minutes after
   `decided_at` (`STALE_AFTER`: the 120 × 30 s reschedule chain, the 3 arq tries of 10 minutes, and a
   margin) becomes `failed` on read (`GET /agent/actions`, `GET /agent/actions/{id}` and the reply's

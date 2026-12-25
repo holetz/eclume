@@ -193,6 +193,7 @@ deduplicates; there is no outbox:
 - **The summaries** `queued`/`running` for more than 5 min: vanished from arq → re-enqueued; finished in
   arq with the summary still open → `failed` (`internal_error`) and the step closed. What arq still
   knows (queued, deferred, running) is never touched — the summary waiting for the GPU stays intact.
+- **Recording splits** `queued` for more than 5 min and vanished from arq → `split_recording` re-enqueued.
 - Up to 50 relaunches per pass, oldest first, each one in a `log.warning`.
 
 ## The per-agent jobs

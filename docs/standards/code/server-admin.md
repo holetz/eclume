@@ -219,6 +219,9 @@ have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
   | `mcp` | `absent` until holetz/eclume#35 |
 
   The bucket quota does not appear: the S3 API does not expose it.
+- **With Redis down the panel still opens** (holetz/eclume#863): `redis` is `down`, `queues` is empty and the
+  `queue` counters read zero, there is no heartbeat and no live progress. `saude --json` fails instead, so the
+  watchdog reads no answer rather than zeros.
 - **Readiness (`GET /api/v1/health/ready`, public):** reuses the `postgres`, `redis` and
   `storage` probes above (`check_*` in `health.py`, 2-s ceiling, in parallel) and answers 200 with everything `ok`
   or 503 with the name of whoever went down (`down`), with no latency or error message, because it is public.

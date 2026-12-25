@@ -152,7 +152,9 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   old keys, without a revision — (batches of 1000; nothing, if voice was switched back on in the meantime). The job
   accepts and ignores the old `org_id` argument, which a job from the previous version may carry. The
   samples (confirmed speakers) stay: forgetting them goes through the person. Switching back on does not bring back the old
-  vectors: only a retranscription recreates them.
+  vectors: only a retranscription recreates them. If Redis does not take this job, or the account's below, the
+  `PATCH` answers all the same and the weekly `reconcile_storage` queues the files for deletion
+  (holetz/eclume#863).
 - **The account can stop keeping samples** (holetz/eclume#116): `users.voice_keep_samples`
   (migration 028, default `true`), exposed as `keep_samples` in `/me/voice-assignment` along with
   `sample_count` and `voiceprint_people` (read-only). The `true → false` transition deletes, in the same
