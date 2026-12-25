@@ -360,6 +360,13 @@ one that proves nothing. The start of the run does not count: running one job of
 run and keeps the start of the others. The job is proved only if it and its run ended in `success`, and `audit`
 only on the UTC day it ran.
 
+A newest result that is not known yet is not replaced by an older one. While a run of the tree has not ended,
+no job of it is proved: the gate waits, and the push to `main` runs every job its filter asks for. GitHub lists
+a job only once it exists, so an unfinished run does not say which jobs it may still take back. The push run
+that asks is itself one of these runs, on its own commit: the one `GITHUB_RUN_ID` names does not count. A push
+run that is run again (`GITHUB_RUN_ATTEMPT` above 1) proves nothing, since the red of its earlier attempt is not
+listed.
+
 The first 100 runs of a head and the first 100 jobs of a run are read. When GitHub says there are more, nothing
 is proved, and the reason says how many it listed: the gate answers `error` without asking again, and the push to
 `main` runs its jobs.
@@ -426,7 +433,7 @@ stops. When a test fails only in parallel, the fix is the state it shares, never
 **A push does not repeat what the pull request proved.** Most merges bring to `main` exactly the tree the
 PR tested. On `push`, the `changes` job leaves out each job that is proved for the pushed commit by the rule
 above. One that the PR's filter skipped proved nothing, so the push runs it if its own filter asks for it.
-Without an answer from GitHub nothing is proved and the jobs run. The nightly and a run by hand never look for a
+Without an answer from GitHub, or with another run of the tree still going, nothing is proved and the jobs run. The nightly and a run by hand never look for a
 proof.
 
 **Caches.** Only runs on `main` save the large ones, and `deploy/test_ci_cache.py` checks that: the rust-cache of
