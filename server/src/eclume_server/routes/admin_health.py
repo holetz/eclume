@@ -17,4 +17,4 @@ Ctx = Annotated[AppContext, Depends(get_ctx)]
 @router.get("/health")
 async def get_admin_health(ctx: Ctx) -> dict[str, Any]:
     """Current state of the queues, the GPU worker and the platform's jobs."""
-    return await admin_health(ctx)
+    return await admin_health(ctx, partial=True)

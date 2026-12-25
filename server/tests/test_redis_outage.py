@@ -24,7 +24,9 @@ from uuid import UUID, uuid4
 import pytest
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from arq.jobs import Job
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import text
 
 from eclume_server import agent_actions, quotas
@@ -720,27 +722,18 @@ def test_the_enqueue_leaves_in_redis_what_arq_does_and_adds_a_job_only_once(serv
 # --- the take and the refund against a Redis that stops answering ---------------------------------
 
 
-class _LostReply:
-    """A Redis whose script runs for real and whose reply never arrives (a connection that dropped after the send)."""
+def _lose_reply(monkeypatch: pytest.MonkeyPatch, lost: asyncio.Event | None = None) -> None:
+    """The take's script runs for real and its reply never arrives: the wait for it ends as redis-py's does."""
+    real = quotas.ask
 
-    def __init__(self, real: ArqRedis, lost: asyncio.Event | None = None) -> None:
-        self.real = real
-        self.lost = lost  # set once the script ran and the wait for its reply begins
+    async def ask(redis: ArqRedis, limit_s: float, *command: Any) -> Any:  # noqa: ANN401
+        await real(redis, limit_s, *command)
+        if lost is not None:
+            lost.set()  # the script ran and the wait for its reply begins
+        await asyncio.sleep(limit_s)
+        raise RedisTimeoutError("the reply was lost")
 
-    def register_script(self, body: str) -> Any:  # noqa: ANN401
-        script = self.real.register_script(body)
-
-        async def call(**kwargs: Any) -> int:  # noqa: ANN401
-            await script(**kwargs)
-            if self.lost is not None:
-                self.lost.set()
-            await asyncio.sleep(60)
-            return 0
-
-        return call
-
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
-        return getattr(self.real, name)
+    monkeypatch.setattr(quotas, "ask", ask)
 
 
 def _redis_run(services: Services, work: Callable[[ArqRedis], Any]) -> Any:  # noqa: ANN401
@@ -755,14 +748,15 @@ def _redis_run(services: Services, work: Callable[[ArqRedis], Any]) -> Any:  # n
 
 
 def test_a_take_whose_reply_is_lost_is_refused_and_not_left_charged(
-    services: Services, make_user: Callable[..., Account]
+    services: Services, make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
 ):
     owner = make_user().user_id
+    _lose_reply(monkeypatch)
 
     async def work(redis: ArqRedis) -> tuple[float, str, int]:
         started = time.monotonic()
         try:
-            await asyncio.wait_for(take_agent_request(_LostReply(redis), owner, None), timeout=10)  # type: ignore[arg-type]
+            await asyncio.wait_for(take_agent_request(redis, owner, None), timeout=10)
         except ApiProblemError as exc:
             return time.monotonic() - started, exc.code, await agent_requests_used(redis, owner)
         raise AssertionError("the request went through with no answer from the counter")
@@ -1172,11 +1166,10 @@ def _cancel_at(  # noqa: C901, PLR0913, PLR0917
         monkeypatch.setattr(quotas, "REDIS_TIMEOUT_S", 0.5)
 
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
-    real = ctx.queue.pool
     reached = asyncio.Event()  # the request got to `point`: the cancellation goes out now
     if point == "take":
         # The take runs in Redis and its reply never comes back; the cancellation arrives while it waits.
-        monkeypatch.setattr(ctx.queue, "pool", _LostReply(real, reached))
+        _lose_reply(monkeypatch, reached)
     if point in {"save", "failed-save"}:
         module = importlib.import_module(path.module)
         original = getattr(module, path.save)
@@ -1264,20 +1257,11 @@ def test_an_enqueue_that_fails_marks_the_request_failed_and_refunds_it_once(
     assert _charged(account.api) == 0, "a request with no job stays charged (or was refunded twice)"
 
 
-class _FailsThenRefundsSlowly:
-    """The take's script runs and then the connection breaks; the refund (`zrem`) that follows takes 0.5 s."""
+class _RefundsSlowly:
+    """A Redis whose refund (`zrem`) takes 0.5 s."""
 
     def __init__(self, real: ArqRedis) -> None:
         self.real = real
-
-    def register_script(self, body: str) -> Any:  # noqa: ANN401
-        script = self.real.register_script(body)
-
-        async def call(**kwargs: Any) -> int:  # noqa: ANN401
-            await script(**kwargs)
-            raise ConnectionError("the reply was lost")
-
-        return call
 
     async def zrem(self, *args: Any) -> int:  # noqa: ANN401
         await asyncio.sleep(0.5)
@@ -1287,13 +1271,28 @@ class _FailsThenRefundsSlowly:
         return getattr(self.real, name)
 
 
+def _break_after_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The take's script runs and then the connection breaks."""
+    real = quotas.ask
+
+    async def ask(redis: ArqRedis, limit_s: float, *command: Any) -> Any:  # noqa: ANN401
+        await real(redis, limit_s, *command)
+        raise RedisConnectionError("the reply was lost")
+
+    monkeypatch.setattr(quotas, "ask", ask)
+
+
 @pytest.mark.parametrize("how", ["asyncio", "anyio"])
-def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(client: TestClient, how: str):
+def test_a_cancel_during_the_refund_of_a_failed_take_does_not_lose_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, how: str
+):
     owner = uuid4()
     real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
 
+    _break_after_take(monkeypatch)
+
     async def work() -> tuple[bool, int]:
-        cancelled = await _cancelled(lambda: take_agent_request(_FailsThenRefundsSlowly(real), owner, None), how, 0.2)
+        cancelled = await _cancelled(lambda: take_agent_request(_RefundsSlowly(real), owner, None), how, 0.2)
         return cancelled, await agent_requests_used(real, owner)
 
     cancelled, used = client.portal.call(work)  # type: ignore[attr-defined]

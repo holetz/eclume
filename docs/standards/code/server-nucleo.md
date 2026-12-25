@@ -105,13 +105,37 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   that the probe does not import `anthropic`, `fastapi` or `sqlalchemy` and that `eclume_server.worker` does not
   import `anthropic`, `docx` or `fastapi`: whoever adds an import at the top of those modules
   breaks the test.
-- **The limit on Redis's silence** (holetz/eclume#846). A request that writes to Redis outside a read of live
-  data uses `redis_answers.ask`: it gives up when a reply takes more than `quotas.REDIS_TIMEOUT_S` (2 s), and
-  each reply, the handshake's included, has the limit to itself, so a Redis that is slow and answers still
-  works. Never put `asyncio.timeout` around several commands: a slow Redis fails it. Never put it around arq's
-  `enqueue_job`: silent after its `WATCH`, redis-py sends an `UNWATCH` with no limit. A request enqueues with
-  `queue.enqueue`, one command with arq's own keys and rule (nothing if the job or its result exists); check
-  `_ENQUEUE` against `ArqRedis.enqueue_job` when arq is updated.
+- **The limit on Redis's silence** (holetz/eclume#846, #863). The pool that `Queue.connect` builds, the one the
+  requests use, gives up when a reply or a write takes more than `quotas.REDIS_TIMEOUT_S` (2 s), and connects
+  outside redis-py's pool lock, so simultaneous requests do not wait one after the other behind a silent
+  handshake. Each reply, the handshake's included, has the limit to itself, so a Redis that is slow and answers
+  still works; a request that makes several calls and goes on after one fails may wait the limit more than once.
+  A write cut short, by the limit or by a cancellation, aborts the socket: closing it would wait for bytes that a
+  Redis that stopped reading never takes.
+  The workers' pool is arq's own and has no such limit: a call there that must not wait uses `redis_answers.ask`,
+  which also works on the requests' pool. Never put `asyncio.timeout` around several commands to protect a write:
+  a slow Redis fails it (the reads of live data, the admin's request counts and the stale Agent actions keep a
+  limit on the whole on purpose). Never call arq's `enqueue_job` in a request: it takes a `WATCH`, and a
+  connection lost at its `EXEC` passes for a job already there. A request enqueues with `queue.enqueue`, one
+  command with arq's own keys and rule (nothing if the job or its result exists); a preview and a library
+  question use `queue.open_and_enqueue`, which writes their state, their open place and their job in one command.
+  Check `_ENQUEUE` and `_OPEN_AND_ENQUEUE` against `ArqRedis.enqueue_job` when arq is updated.
+- **What a request answers when Redis fails or goes silent.** A change the person made is kept and answered as
+  stored: a split stays `queued`, a released recording stops waiting, a changed agenda type leaves its summary
+  `queued`, and `resume_pipelines` enqueues each of them later; voices switched off stay switched off and
+  `reconcile_storage` queues the files for deletion. Work asked of the agent by name (a summary, a chat reply, a
+  confirmed Agent action) is marked failed instead ([server-agentes.md](server-agentes.md)). Where nothing was
+  changed yet, the request is refused with 500 `internal_error`: a preview and a library question are written
+  whole or not at all, a dictation stores no text (a warm-up may leave its mark, which skips the next ones until
+  it expires), and the attempt counters refuse. A preview or a library question whose reply alone was lost is
+  refused and its quota given back, and yet it runs, uncharged, holding one of the account's open places until it
+  ends. A rewrite already sent asks Redis every 5 s whether the CPU worker still holds it, so a silence ends it
+  within 10 s; one that begins after the last question of the wait ends as 503 `rewrite_unavailable`. After
+  a transcription, whichever step of the rewrite met the silence (the quota included), the clip's text is answered
+  with `rewrite_error` `rewrite_unavailable`; an error that is not Redis keeps its own code. The quota a
+  refused request had taken is given back at once or by the background refund, which tries for 30 s: after a
+  longer outage the request stays counted until it leaves the 24 h window. A clip already transcribed is
+  answered all the same.
 - **Image.** `deploy/server.Dockerfile` pins `MALLOC_ARENA_MAX=2` (fewer glibc arenas in
   threaded processes) and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the `claude` CLI does no
   telemetry, update or other traffic beyond what is needed).
@@ -282,7 +306,9 @@ in both.
   window) or if the account `eclume:rl:{escopo}_fail:{email}` reached
   `ECLUME_LOGIN_FAILURES_PER_ACCOUNT` (1-h window) and the IP is not in
   `eclume:rl:{escopo}_known:{email}` (sorted set of the IPs with a correct login in the last 30 days).
-  A failure adds to both counters; a success zeroes the pair and records the IP as known. Counting only
+  A failure adds to both counters; a success zeroes the pair and records the IP as known. When Redis fails or
+  goes silent, the check refuses with 500 `internal_error`, and so does a wrong password that cannot be
+  counted; a right password signs in even if the success cannot be noted. Counting only
   failures, and sparing the known IP, keeps the attempts of an arbitrary IP from locking out the account's
   owner, without opening uncapped distributed brute force.
 - **Password reset link** (`password_resets`, migration 027; only the connection role reads it,
@@ -326,7 +352,10 @@ in both.
   with the login cookies. `GET /auth/signup` says whether sign-up is open and returns the notice.
 - **Ceilings:** besides the attempts per minute and per IP (`attempts`), at most
   `ECLUME_SIGNUPS_PER_IP_PER_DAY` (default 5) sign-ups **created** per IP in a sliding
-  24-h window (`ratelimit.check_signups`, zset `eclume:rl:signup_day:{ip}`); the next one gets 429
+  24-h window (`ratelimit.check_signups`, zset `eclume:rl:signup_day:{ip}`). The account is counted before it
+  is created (`ratelimit.counting_signup`) and the count is given back if the creation fails, so a counter
+  that does not answer refuses the sign-up with 500 `internal_error` and creates nothing; a count that cannot
+  be given back stays for its 24 h. The next one over the ceiling gets 429
   `rate_limited` with `Retry-After` until the oldest leaves the window. A refused sign-up (422, 409,
   403) does not count (holetz/eclume#98).
 - **Errors:** sign-up closed (`ECLUME_SIGNUP_OPEN=false`) → 403 `signup_closed`; e-mail already
@@ -411,7 +440,8 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   a short transaction with `FOR UPDATE` creates recording and job and marks `completed`; deleting the duplicate
   object comes after the commit. Another `complete` with the lock held → 409 `upload_completing` with
   `Retry-After`; the lock of a dead process expires and the next `complete` resumes (step 2 is
-  idempotent through the already assembled object). Taking and releasing the lock give up on a Redis silent for
+  idempotent through the already assembled object). A renewal that Redis does not answer is tried again at the
+  next round. Taking and releasing the lock give up on a Redis silent for
   `quotas.REDIS_TIMEOUT_S` (2 s): without the lock the request is refused with 500 `internal_error` and
   nothing done, never run unlocked (the loser of two assemblies would mark the upload expired); a release that
   fails is left to the TTL and never fails a `complete` already committed (holetz/eclume#846). Chosen over a `completing` state in the database, which
@@ -699,7 +729,9 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   `users/`, `orgs/` and `recordings/` older than 24 h whose key no table owns (`recordings.audio_key`,
   `agent_files.storage_key` and `uploads.audio_key` under `users/` and `orgs/`; or whose `recordings/{id}/`
   has no recording), and every multipart older than 24 h with no
-  `in_progress` upload with that `s3_upload_id`. The margin covers a `complete` not yet committed.
+  `in_progress` upload with that `s3_upload_id`. The margin covers a `complete` not yet committed. It also
+  queues, whatever their age, the `speaker_embeddings.json` of an account that stopped keeping samples, and every one while voice identification is off on the platform, as both switches are on that day (the limit
+  is in [identificacao-por-voz.md](identificacao-por-voz.md)).
 - **Minimum retention** (`purge_expired`, daily): user and admin sessions expired for more than
   1 day and terminal uploads (`completed`, `deduplicated`, `aborted`, `expired`) older than 30
   days. An app that resumes after that gets 404, opens another upload and falls into dedup by hash.

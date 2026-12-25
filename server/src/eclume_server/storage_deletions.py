@@ -5,7 +5,8 @@ The migration 024 triggers enqueue, in the same transaction as the `DELETE`, the
 `drain_storage_deletions` cron (every minute) removes them from the bucket; a failure increments
 `attempts`, stores `last_error` and postpones (1 min, doubling up to 1 h), never giving up. The
 `reconcile_storage` cron (weekly) enqueues what is left in the bucket with no database row for more
-than 24 h, and the listening renditions a purged recording still has in the bucket. Rules in
+than 24 h, the listening renditions a purged recording still has in the bucket, and the
+`speaker_embeddings.json` of voices switched off (what the purge job left, or never ran). Rules in
 docs/standards/code/server-nucleo.md `§Exclusão no armazenamento`.
 """
 
@@ -20,7 +21,8 @@ from sqlalchemy import delete, insert, select, update
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.storage import ARTIFACTS_ROOT
+from eclume_server.storage import ARTIFACTS_ROOT, EMBEDDINGS_FILE
+from eclume_server.voice import platform_voice
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -121,6 +123,12 @@ async def reconcile(engine: AsyncEngine, storage: Storage, now: datetime | None 
         purged_ids = {
             str(value) for value in (await conn.execute(select(r.id).where(r.audio_deleted_at.is_not(None)))).scalars()
         }
+        # Recordings whose voice embeddings must not be kept: the platform's switch or the account's.
+        voiceless_ids = recording_ids
+        if (await platform_voice(conn))["enabled"]:
+            query = select(r.id).join(t.users, t.users.c.id == r.owner_id)
+            query = query.where(t.users.c.voice_keep_samples.is_(False))
+            voiceless_ids = {str(value) for value in (await conn.execute(query)).scalars()}
         u = t.uploads.c
         open_uploads = set((await conn.execute(select(u.s3_upload_id).where(u.status == "in_progress"))).scalars())
         queued_keys, queued_prefixes, queued_uploads = await _queued(conn)
@@ -143,6 +151,10 @@ async def reconcile(engine: AsyncEngine, storage: Storage, now: datetime | None 
         # ingestion before that rule is personal audio past its retention.
         rendition = _RENDITION.match(obj.key)
         if rendition and obj.last_modified <= cutoff and rendition.group(1) in purged_ids and obj.key not in known_keys:
+            rows.append({"key": obj.key})
+        # No age margin: the account or the platform said no, and ingestion reads no vector for them.
+        voiceless = obj.key.endswith(f"/{EMBEDDINGS_FILE}") and recording_id in voiceless_ids
+        if voiceless and obj.key not in known_keys:
             rows.append({"key": obj.key})
     rows.extend({"prefix": prefix} for prefix in sorted(orphan_prefixes))
     rows.extend(

@@ -42,9 +42,9 @@ from eclume_server.ratelimit import (
     check_login,
     check_signups,
     client_ip,
+    counting_signup,
     login_failed,
     login_succeeded,
-    signup_created,
 )
 from eclume_server.recordings import open_jobs_of
 from eclume_server.security import new_session_token, sha256_hex
@@ -158,7 +158,7 @@ async def signup(
     await check_signups(ctx, ip)
     password_hash = await new_password_hash(body.password)
     now = datetime.now(UTC)
-    async with system_tx(ctx.engine) as conn:
+    async with counting_signup(ctx, ip), system_tx(ctx.engine) as conn:
         try:
             user_id = await create_user(
                 conn,
@@ -171,9 +171,7 @@ async def signup(
             raise conflict("An account with this e-mail already exists.", code="email_taken") from exc
         locale = parse_accept_language(request.headers.get("accept-language"))
         await conn.execute(update(t.users).where(t.users.c.id == user_id).values(last_login_at=now, locale=locale))
-        response = await _open_session(conn, ctx, user_id, now)
-    await signup_created(ctx, ip)
-    return response
+        return await _open_session(conn, ctx, user_id, now)
 
 
 async def _open_session(conn: AsyncConnection, ctx: AppContext, user_id: UUID, now: datetime) -> Response:

@@ -17,6 +17,8 @@ from eclume_server_testing.api import audio_bytes, override_quotas, upload_file
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import pytest
+
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
 
@@ -178,7 +180,9 @@ def test_refund_gives_the_quota_back_and_is_idempotent(services: Services, make_
     assert _redis_run(services, work) == [2, 1]
 
 
-def test_enqueue_failure_refunds_the_quota(services: Services, make_user: Callable[..., Account]):
+def test_enqueue_failure_refunds_the_quota(
+    services: Services, make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
     owner = make_user().user_id
 
     async def work(redis: Any) -> tuple[int, int, int]:  # noqa: ANN401
@@ -188,7 +192,7 @@ def test_enqueue_failure_refunds_the_quota(services: Services, make_user: Callab
             msg = "queue is down"
             raise RuntimeError(msg)
 
-        redis.enqueue_job = broken
+        monkeypatch.setattr("eclume_server.previews.open_and_enqueue", broken)
         try:
             await create_preview(redis, owner, "tags", {}, agent_quota=3)
         except RuntimeError:

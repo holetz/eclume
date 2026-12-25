@@ -14,6 +14,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from redis.exceptions import RedisError
 from sqlalchemy import Boolean, Column, MetaData, Table, Text, func, select
 
 from eclume_server import __version__
@@ -301,14 +302,26 @@ async def services_json(ctx: AppContext, beat: dict[str, str] | None) -> list[di
     return list(probes)
 
 
-async def admin_health(ctx: AppContext) -> dict[str, Any]:
-    """Schema `AdminHealth`."""
+async def admin_health(ctx: AppContext, *, partial: bool = False) -> dict[str, Any]:
+    """Schema `AdminHealth`.
+
+    `partial` (the panel) answers without the Redis numbers when Redis fails, instead of raising: the screen
+    that says Redis is down must open. Without it (`saude --json`, which the watchdog reads) no answer is better
+    than zeros.
+    """
     now = datetime.now(UTC)
-    beat = await ctx.queue.gpu_health()
-    queues = []
-    for name in (GPU_QUEUE, DEFAULT_QUEUE, AGENT_QUEUE):
-        queued, running = await ctx.queue.depth(name)
-        queues.append({"name": name, "queued": queued, "running": running})
+    # A Redis that does not answer must not take the screen that says so: no heartbeat, depths or live progress.
+    beat, queues, redis_up = None, [], True
+    try:
+        beat = await ctx.queue.gpu_health()
+        for name in (GPU_QUEUE, DEFAULT_QUEUE, AGENT_QUEUE):
+            queued, running = await ctx.queue.depth(name)
+            queues.append({"name": name, "queued": queued, "running": running})
+    except (RedisError, OSError) as exc:
+        if not partial:
+            raise
+        log.warning("health without the live data, Redis did not answer: %r", exc)
+        queues, redis_up = [], False
 
     jobs = t.transcription_jobs
     # With the connection role: the jobs belong to every user.
@@ -334,7 +347,14 @@ async def admin_health(ctx: AppContext) -> dict[str, Any]:
         steps = await steps_json(conn, now - FAILURE_WINDOW)
         failures = await failures_json(conn, now - FAILURE_WINDOW)
     services = await services_json(ctx, beat)
-    progress = await ctx.queue.raw_progress([row["recording_id"] for row in open_jobs])
+    progress = {}
+    if redis_up:  # one silent wait is enough
+        try:
+            progress = await ctx.queue.raw_progress([row["recording_id"] for row in open_jobs])
+        except (RedisError, OSError) as exc:
+            if not partial:
+                raise
+            log.warning("health without the progress, Redis did not answer: %r", exc)
 
     running_jobs = []
     for row in open_jobs:
@@ -353,7 +373,7 @@ async def admin_health(ctx: AppContext) -> dict[str, Any]:
                 "updated_at": (raw or {}).get("updated_at"),
             }
         )
-    gpu_queue = queues[0]
+    gpu_queue = queues[0] if queues else {"queued": 0, "running": 0}
     return {
         "queue": {"queued": gpu_queue["queued"], "running": gpu_queue["running"], "failed_last_24h": failed_count},
         "gpu": gpu_json(beat),

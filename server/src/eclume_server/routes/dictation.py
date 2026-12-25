@@ -5,6 +5,7 @@ Contract in docs/standards/api/dictation.md.
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any
@@ -12,6 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
@@ -29,6 +31,7 @@ from eclume_server.ratelimit import count_attempt
 if TYPE_CHECKING:
     from eclume_server.serialize import Row
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
 Reader = Annotated[Principal, Depends(requires("recordings:read"))]
@@ -133,8 +136,13 @@ async def create_dictation_transcription(
         try:
             rewritten = await dictation.rewrite(ctx, principal.user_id, instruction, said[: dictation.MAX_TEXT])
         except ApiProblemError as exc:
-            # The raw text is not lost with the rewrite.
-            error = exc.code
+            # The raw text is not lost with the rewrite. A quota counter that Redis did not answer is the same
+            # outage as below, not an error of its own.
+            unanswered = isinstance(exc.__cause__, (RedisError, OSError))
+            error = "rewrite_unavailable" if unanswered else exc.code
+        except (RedisError, OSError) as exc:  # nor with a Redis that stops answering during the rewrite
+            log.warning("rewrite unavailable, Redis did not answer: %r", exc)
+            error = "rewrite_unavailable"
     return {
         "text": said,
         "language": reply["language"],

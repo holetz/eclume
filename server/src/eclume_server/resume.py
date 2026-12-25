@@ -11,7 +11,8 @@ rereads the state in the database and relaunches by the deterministic `_job_id`,
   the fields);
 - summary `queued`/`running` for more than `RESUME_AFTER`: gone from arq → re-enqueued; finished in
   arq with the summary still open → `failed` (`internal_error`). What arq still knows (queued,
-  deferred, running) is never touched.
+  deferred, running) is never touched;
+- recording split `queued` for more than `RESUME_AFTER` and gone from arq → re-enqueued.
 
 Rules in docs/standards/code/processamento-automatico.md `§Retomada`.
 """
@@ -28,7 +29,15 @@ from sqlalchemy import and_, select
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.pipeline import FINISHED
-from eclume_server.queue import AGENT_QUEUE, enqueue_summary, step_job_id, summarize_job_id
+from eclume_server.queue import (
+    AGENT_QUEUE,
+    DEFAULT_QUEUE,
+    enqueue_split,
+    enqueue_summary,
+    split_job_id,
+    step_job_id,
+    summarize_job_id,
+)
 from eclume_server.summaries import INTERNAL_ERROR, fail_summary, start_auto_summary
 
 if TYPE_CHECKING:
@@ -120,6 +129,13 @@ async def _open_summaries(engine: AsyncEngine, cutoff: datetime) -> list[tuple[U
         return [(row.id, row.attempts) for row in await conn.execute(query)]
 
 
+async def _queued_splits(engine: AsyncEngine, cutoff: datetime) -> list[UUID]:
+    s = t.recording_splits.c
+    async with system_tx(engine) as conn:
+        query = select(s.id).where(s.state == "queued", s.created_at <= cutoff).order_by(s.created_at)
+        return list((await conn.execute(query)).scalars())
+
+
 async def resume(
     engine: AsyncEngine, redis: ArqRedis, now: datetime | None = None, limit: int = RESUME_LIMIT
 ) -> list[str]:
@@ -144,4 +160,11 @@ async def resume(
             await fail_summary(engine, summary_id, INTERNAL_ERROR, LOST_SUMMARY_MESSAGE, attempts)
             log.warning("resume: summary %s finished in arq without closing; marked failed", summary_id)
             done.append(f"{summary_id}: failed")
+    for split_id in await _queued_splits(engine, cutoff):
+        if len(done) >= limit:
+            return done
+        if await Job(split_job_id(split_id), redis, _queue_name=DEFAULT_QUEUE).status() == JobStatus.not_found:
+            await enqueue_split(redis, split_id)
+            log.warning("resume: split %s gone from arq re-enqueued", split_id)
+            done.append(f"{split_id}: split")
     return done

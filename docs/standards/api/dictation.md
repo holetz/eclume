@@ -144,6 +144,12 @@ A model kept resident is **not** the answer: the GPU is shared.
     comes in seconds, though the heartbeat never expired;
   - somebody heard and said nothing: it is busy importing, or older than the question, and is waited for.
 
+  A rewrite asks the CPU worker the same question: a lost one is `rewrite_unavailable` in seconds. That worker
+  has no heartbeat, so with nobody hearing the question it is waited for. For a clip and a rewrite alike, a Redis
+  that goes silent does not answer the question, and the request ends within 10 s (holetz/eclume#863): with
+  500 `internal_error`, except a clip already transcribed, which keeps its text with `rewrite_unavailable`,
+  whichever step of its rewrite met the silence (the quota included).
+
 ### Time limits
 
 Each limit is longer than the one inside it, so the one that knows what happened answers first.

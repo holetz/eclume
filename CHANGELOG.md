@@ -42,6 +42,11 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- A Redis that accepts connections and stops answering no longer leaves requests waiting with no end (spec 863).
+  What you had already saved stays saved and runs later: splitting a recording, releasing one that waits for names,
+  changing its agenda type and switching voices off. A preview, a library question, a dictation or a new sign-up is
+  refused with an error to try again; a sign-in with the right password may still succeed. The admin Health page
+  opens and shows Redis as down.
 - Meeting tracks that meet other work on the same account (spec 809). A recording named by the track of another
   one goes on to its fields and summary, where it could stay waiting for names. Changing a recording's date,
   deleting one or splitting it matches the nearby tracks again, and an upload refused for its hash no longer takes

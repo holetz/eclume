@@ -16,6 +16,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, insert, select, update
 
 from eclume_engines import rpc
@@ -234,8 +235,19 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
         raise _dictation_unavailable() from exc
     if not reply.get("ok"):
         raise _asr_problem(reply.get("error_code"))
-    await redis.delete(_unused_warm_up_key(owner_id))
+    try:  # the text is here: a mark left to expire must not lose it
+        await redis.delete(_unused_warm_up_key(owner_id))
+    except (RedisError, OSError) as exc:
+        log.warning("the warm-up mark is left to expire, Redis did not answer: %r", exc)
     return reply
+
+
+async def _no_heartbeat() -> bool:
+    """The CPU worker has none, so it is never found dead; `rpc.call` given a check asks Redis as it waits.
+
+    Without one it only listens, and a silent Redis would be waited out to the deadline.
+    """
+    return True
 
 
 async def _exists(redis: ArqRedis, key: str) -> bool:
@@ -293,7 +305,7 @@ async def rewrite(ctx: AppContext, owner_id: UUID, instruction: str, text: str) 
         wait = rewrite_wait(ctx.settings.dictation_rewrite_timeout_s, text)
         header = {"instruction": instruction, "timeout_s": max(wait - REPLY_MARGIN_S, wait / 2)}
         try:
-            reply = await rpc.call(redis, REWRITE_CHANNEL, header, text.encode(), timeout=wait)
+            reply = await rpc.call(redis, REWRITE_CHANNEL, header, text.encode(), timeout=wait, alive=_no_heartbeat)
         except (rpc.NoListenerError, rpc.ReplyTimeoutError) as exc:
             log.warning("rewrite unavailable: %s", exc)
             raise _rewrite_unavailable() from exc

@@ -459,7 +459,10 @@ async def _completing(ctx: AppContext, upload_id: UUID) -> AsyncIterator[None]:
     async def renew() -> None:
         while True:
             await asyncio.sleep(COMPLETING_RENEW_S)
-            await redis.expire(key, COMPLETING_TTL_S)
+            try:
+                await redis.expire(key, COMPLETING_TTL_S)
+            except (RedisError, OSError) as exc:  # the next round tries again, within the lock's life
+                log.warning("the lock of a complete was not renewed, Redis did not answer: %r", exc)
 
     renewal = asyncio.create_task(renew())
     try:
