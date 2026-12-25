@@ -80,7 +80,7 @@ recordings with new voices stay stopped until the owner says who is who.
   (the outcome notices compare `finished_at`).
 - **The exit is the server's.** The speaker's `PATCH` with `person_id` and the merge call
   `release_if_named`: with nobody missing in the current revision, the step ends `done` and the route enqueues
-  `detect_agenda_type` after the commit (`Queue.enqueue_step`, the same `_job_id`). `POST
+  `detect_agenda_type` after the commit (`Queue.resume_chains`, the same `_job_id`). `POST
   /recordings/{id}/continue` (`recordings:write`) releases with `skipped`/`continued_by_user`; outside the
   wait, 409 `conflict`. Turning the preference off releases every stopped recording of the account
   (`skipped`/`naming_not_required`) in the same transaction and enqueues each one.
