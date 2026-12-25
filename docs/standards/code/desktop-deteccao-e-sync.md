@@ -379,6 +379,10 @@ The app side of the protocol in [server-mcp-e-dispositivos.md](server-mcp-e-disp
   writes the note; `--dictate-stdin` obeys it. An earlier version does not: after going back to
   0.12.0 or older and signing in there, the update asks for one more sign-in. A note that cannot be
   read is one warning in the log, and the first run it leads to says why.
+- **The first run's notice follows the state.** It shows `sync_notice` while `connection` is
+  `first_run`, and drops or replaces it as the state does, with the view still open. The error of an
+  action of the person (sign-in, pairing, address) stays over it. A poll that changes nothing writes
+  nothing to the alert, typed fields or focus.
 - **The app asks for an unlock only for a person.** `load`, which the loops use, never unlocks;
   `Unlock::Ask` may, when there is a sign of a credential, and is used on open, by "Testar conexão"
   and by a dictation from OpenCode. Signing in and out may open it too; the sign-out the app does by
