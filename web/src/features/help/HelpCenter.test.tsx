@@ -5,10 +5,11 @@ import ptBR from '../../i18n/pt-BR/help'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { articlesByTopic, helpCatalog, TOPIC_KEYS } from './catalog'
 
-beforeAll(() => preloadRoute('/pessoas'))
+// The help pages and the `en` catalog too: their first load would count in the first `findBy`.
+beforeAll(() => Promise.all([preloadRoute('/pessoas', '/ajuda', '/ajuda/x'), loadLocale('en')]))
 
 const ptTopics = ptBR.topic
 
@@ -192,6 +193,8 @@ describe('help on pages', () => {
     expect(await within(drawer).findByText('Nesta página · Pessoas')).toBeInTheDocument()
     await userEvent.click(within(drawer).getByRole('link', { name: 'Ligue um locutor a uma pessoa' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Ligue um locutor a uma pessoa' })).toBeInTheDocument()
-    expect(within(drawer).getByText('Nesta página · Central de ajuda')).toBeInTheDocument()
+    // The article's first lazy render in the file goes through Suspense: its heading is on screen before
+    // the effect that tells the drawer which page this is.
+    expect(await within(drawer).findByText('Nesta página · Central de ajuda')).toBeInTheDocument()
   })
 })

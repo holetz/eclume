@@ -236,7 +236,7 @@ In the order of `index.html`:
 
 On GNOME 46 or newer in Wayland an app hears no key release, cannot type into another window and
 cannot place its own, so `desktop/gnome-extension/` (uuid `dictation@eclume.holetz.github.io`,
-`shell-version` 46 to 50, no network) does it inside the Shell. The `.deb` installs it under
+`shell-version` 46 to 51, no network) does it inside the Shell. The `.deb` installs it under
 `/usr/share/gnome-shell/extensions/`; the app runs `gnome-extensions enable` at start while the
 integration is on ([the Integrations tab](#the-integrations-tab)), and Wayland only loads it after one
 log-out and in. The AppImage does not carry it.
@@ -294,7 +294,7 @@ log-out and in. The AppImage does not carry it.
 - **A GNOME version is declared only after the extension ran on it.** The Shell refuses to load an
   extension whose `shell-version` does not name it (`state` 4), and that check stays on: it is what
   keeps untested code out of a person's session. Before adding a number, read the
-  [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-50.html) of that version, add its
+  [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-51.html) of that version, add its
   Fedora release to `desktop/scripts/gnome-shell/prove.sh` and run
   `bash desktop/scripts/gnome-shell/prove.sh <version>`. It loads the real extension in a headless
   Shell, in a container of its own, and uses it: the key grab through Mutter's RemoteDesktop keyboard
@@ -302,11 +302,12 @@ log-out and in. The AppImage does not carry it.
   focus, a changed key, off and on. Loading without an error is not enough: a function the Shell
   removed fails only when it is called. It does not cover a real keyboard, a GPU, several monitors,
   scaling or the lock screen. Each container has 1500 MB of memory with no swap, a scenario that
-  takes more than 300 s (`ECLUME_GNOME_TIMEOUT`) fails, and Ctrl+C removes the container and ends the
-  run with an error; the script does that itself, by force, because the first process of a container
-  may ignore a signal. A test in `desktop/ui-tests/gnome-extension.spec.ts` fails when
-  `metadata.json` and the script name different versions. GNOME has a new version in March and in
-  September; nothing warns about it yet, and a release does not wait for it.
+  takes more than 300 s (`ECLUME_GNOME_TIMEOUT`) fails, a container that cannot be removed ends the
+  run, and Ctrl+C removes the container and ends the run with an error; the script does that itself, by
+  force, because the first process of a container may ignore a signal. A test in
+  `desktop/ui-tests/gnome-extension.spec.ts` fails when `metadata.json` and the script name different
+  versions. GNOME has a new version in March and in September; nothing warns about it yet, and a
+  release does not wait for it.
 
 ### The OpenCode plugin
 

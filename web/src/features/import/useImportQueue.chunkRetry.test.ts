@@ -5,7 +5,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chunkReload from '../../app/chunkReload'
 import { createQueryClient } from '../../app/queryClient'
 import enImport from '../../i18n/en/import'
@@ -20,6 +20,13 @@ const BROWSER_WORDING = [
 ]
 
 let client = createQueryClient({ retry: false })
+// The real conversion, imported once ahead: otherwise its first load counts in a `waitFor` of the test that runs it
+// (the item stays 'converting'). Each test still evaluates its own instance, after `vi.resetModules`.
+beforeAll(async () => {
+  await import('../../lib/media-convert')
+  await import('../../lib/media-convert/ffmpeg')
+})
+
 function wrapper({ children }: { children: ReactNode }) {
   return createElement(QueryClientProvider, { client }, children)
 }

@@ -28,6 +28,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- The first screen no longer keeps asking you to sign in once eclume can read its note about the stored
+  sign-in again, and that notice now ends in "Sign in to connect" (spec 867).
+- On Linux with KeePassXC, one "Test connection" now opens a closed database and asks you to approve eclume,
+  instead of needing a second one. And when eclume cannot read its note about the stored sign-in, the first
+  screen says why it asks you to sign in (spec 864).
 - On Linux, eclume no longer stops uploading when the system keyring restarts: it reads your credential again
   by itself, and the recordings that waited go up. While the keyring is locked or not answering, the window
   and "Test connection" say so, instead of "connected" or "sign in". The uploads never ask for the keyring to
@@ -54,6 +59,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   step (spec 821).
 - Changing the microphone while the computer is stalled no longer loses the audio recorded up to the
   change (spec 843).
+- Hold-to-talk dictation works on GNOME 51: the extension was not loaded there, so the text was not
+  pasted and the indicator was out of place. After the update, log out of your session and back in (spec 860).
 - Hold-to-talk dictation works on GNOME 49 and 50: the extension was not loaded there, so the text was not
   pasted and the indicator was out of place. After the update, log out of your session and back in. On a GNOME
   version the extension does not support, Settings, Integrations now says what you lose (spec 853).
