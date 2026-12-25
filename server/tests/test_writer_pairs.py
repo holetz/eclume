@@ -1,6 +1,6 @@
 """The writers of docs/standards/code/server-nucleo.md `§Meeting tracks`, two by two: no pair may deadlock.
 
-Each one is held after each of its statements that lock, on real Postgres, while the other runs (holetz/eclume#809).
+Each one is held after the first of its statements that makes the other wait, on real Postgres (holetz/eclume#809).
 A new writer of a recording, or of what hangs from it, goes into `_writers`.
 """
 
@@ -35,9 +35,17 @@ from eclume_server.routes import recordings as recording_routes
 from eclume_server.routes import summaries as summary_routes
 from eclume_server.routes import transcripts as transcript_routes
 from eclume_server_testing.api import audio_bytes, upload_file
-from eclume_server_testing.fakes import ENGINE_INFO, FakeAgents, raw_transcript, run_cpu, run_gpu
-from eclume_server_testing.harness import run
-from eclume_server_testing.tracks import RECORDED_AT, captions, execute_sql, send_track, track_url
+from eclume_server_testing.fakes import (
+    DEFAULT_VOICES,
+    EMBEDDING_MODEL,
+    ENGINE_INFO,
+    FakeAgents,
+    raw_transcript,
+    run_cpu,
+    run_gpu,
+)
+from eclume_server_testing.harness import run, store_last
+from eclume_server_testing.tracks import RECORDED_AT, captions, execute_sql, send_track, track_url, transcribed_call
 from eclume_server_testing.writer_pairs import Writer, deadlocks, install, watching
 
 if TYPE_CHECKING:
@@ -48,6 +56,7 @@ if TYPE_CHECKING:
     from eclume_server_testing.harness import Services
 
 CALL_MS = 166_000
+VOICES_KEY = "voices"
 
 
 def _at(seconds: float) -> datetime:
@@ -63,9 +72,12 @@ class Scene:
     low: UUID
     high: UUID
     arriving: UUID
+    # Far from the others in time, transcribed with the voices and asked for again.
+    again: UUID
     transcript: UUID
     ids: dict[str, UUID]
     version: int
+    asked_again: int
     split_parts: list[Path]
 
 
@@ -79,6 +91,8 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         "used_for": ["summaries", "fields", "agenda_detection"],
     }
     assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    voices = {"voice_identification": {"enabled": True}}
+    assert admin.patch("/api/v1/admin/settings", json=voices).status_code == 200
 
     def new(path: str, **body: Any) -> UUID:  # noqa: ANN401
         response = api.post(f"/api/v1/{path}", json=body)
@@ -89,7 +103,9 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         body = {"recorded_at": _at(at).isoformat(), "source": "desktop", "duration_ms": CALL_MS}
         return UUID(upload_file(api, audio_bytes(300, seed), **body)["id"])
 
-    turns = captions(api, services, {"S1": "Alex Example"})
+    names = captions(api, services, {"S1": "Alex Example", "S2": "Sam Sample"})
+    turns = [turn for turn in names if turn["name"] == "Alex Example"]
+    again = UUID(transcribed_call(api, services, seed="again", recorded_at=_at(-864_000).isoformat())["id"])
     assert api.patch("/api/v1/me/speaker-naming", json={"required": True}).status_code == 200
     low, high = sorted((upload(0, "a"), upload(500, "b")))
     # Higher than both: its ingest holds it and then wants the others.
@@ -107,9 +123,12 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         sql = "UPDATE recordings SET recorded_at = :at, created_at = :at WHERE id = :id"
         execute_sql(services, sql, at=_at(at), id=recording)
         send_track(api, turns, title="Project weekly", at=at)
+    # Already applied to `low`, with a name nobody accepted or refused yet.
+    named = UUID(send_track(api, [turn for turn in names if turn not in turns], title=None, at=500).rsplit("/", 1)[1])
     ids = {
         "alex": new("people", name="Alex Example"),
         "person": new("people", name="One"),
+        "sam": new("people", name="Sam Sample"),
         "collection": new("collections", name="one"),
         "collection_2": new("collections", name="two"),
         "type": new("agenda-types", name="one", identify="x", summary_instructions="x", default_tags=["given"]),
@@ -135,10 +154,18 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         # The tracks still have their title and names to give, as after a new transcription.
         execute_sql(
             services,
-            "UPDATE meeting_tracks SET title_applied = false, applied_revision = NULL WHERE recording_id = :id",
+            "UPDATE meeting_tracks SET title_applied = false, applied_revision = NULL "
+            "WHERE recording_id = :id AND id <> :named",
             id=recording,
+            named=named,
         )
     transcript = UUID(api.get(f"/api/v1/recordings/{low}").json()["transcript_id"])
+    # Linked only now: a voice already known would name the speakers of the other recordings.
+    spoken = api.get(f"/api/v1/recordings/{again}").json()["transcript_id"]
+    linked = api.patch(f"/api/v1/transcripts/{spoken}/speakers/S2", json={"person_id": str(ids["person"])})
+    assert linked.status_code == 200, linked.text
+    asked = api.post(f"/api/v1/recordings/{again}/retranscribe", json={})
+    assert asked.status_code in {200, 202}, asked.text
     marker = {"client_id": str(uuid4()), "at_ms": 1000, "note": "x"}
     marked = api.post(f"/api/v1/recordings/{low}/markers", json={"markers": [marker]}).json()
     ids["marker"] = UUID(marked["items"][0]["id"])
@@ -167,10 +194,31 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
     for part in split_parts:
         part.write_bytes(part.name.encode())
 
+    revisions: list[int] = []
+
     async def rest(conn: Any) -> None:  # noqa: ANN401
         queued = text("SELECT id FROM summaries WHERE transcript_id = :id AND status = 'queued'")
         ids["summary"] = (await conn.execute(queued, {"id": transcript})).scalar_one()
-        await _store_last(conn, first=high, last=low)
+        # The voice of the person linked above, and a suggestion of the same person for another speaker.
+        kept = await conn.execute(
+            text(
+                "INSERT INTO voice_samples (transcript_id, speaker_id, owner_id, person_id, model, embedding, talk_ms) "
+                "SELECT e.transcript_id, e.speaker_id, e.owner_id, s.person_id, e.model, e.embedding, s.talk_ms "
+                "FROM speaker_embeddings e JOIN speakers s USING (transcript_id, speaker_id) "
+                "JOIN transcripts t ON t.id = e.transcript_id "
+                "WHERE t.recording_id IN (:low, :high) AND s.person_id = :person"
+            ),
+            {"low": low, "high": high, "person": ids["person"]},
+        )
+        assert kept.rowcount == 2
+        suggested = await conn.execute(
+            text(
+                "INSERT INTO speaker_suggestions (transcript_id, speaker_id, owner_id, person_id, score) "
+                "SELECT id, 'S1', owner_id, :person, 0.6 FROM transcripts WHERE recording_id IN (:low, :high, :again)"
+            ),
+            {"low": low, "high": high, "again": again, "person": ids["person"]},
+        )
+        assert suggested.rowcount == 3
         # What automatic work may still replace, and the mode where it registers tags.
         await conn.execute(
             text("UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id"), {"id": account.user_id}
@@ -193,6 +241,8 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
                 values,
             )
         ).scalar_one()
+        asked = text("SELECT revision FROM transcription_jobs WHERE recording_id = :id AND state = 'queued'")
+        revisions.append((await conn.execute(asked, {"id": again})).scalar_one())
         ids["reply"] = (
             await conn.execute(
                 text(
@@ -204,22 +254,10 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         ).scalar_one()
 
     run(services.sql(rest))
-    return Scene(
-        UUID(str(account.user_id)), low, high, arriving, transcript, ids, edited.json()["version"], split_parts
-    )
-
-
-async def _store_last(conn: Any, *, first: UUID, last: UUID) -> None:  # noqa: ANN401
-    """Store the waiting step of `last` after the one of `first`, for a query that reads them as they are stored."""
-    order = text(
-        "SELECT recording_id FROM pipeline_steps WHERE state = 'waiting' AND recording_id IN (:first, :last) ORDER BY ctid"
-    )
-    move = text("UPDATE pipeline_steps SET detail = detail WHERE state = 'waiting' AND recording_id = :last")
-    for _ in range(200):
-        if (await conn.execute(order, {"first": first, "last": last})).scalars().all() == [first, last]:
-            return
-        await conn.execute(move, {"last": last})
-    pytest.fail("the step did not move")
+    # A query that reads the waiting steps as they are stored takes the higher recording first.
+    store_last(services, "pipeline_steps", "recording_id", low)
+    owner, version = UUID(str(account.user_id)), edited.json()["version"]
+    return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts)
 
 
 def _writers(  # noqa: C901 — one small function per writer
@@ -249,6 +287,12 @@ def _writers(  # noqa: C901 — one small function per writer
     async def fill_new_tag() -> None:
         agents.replies["fields"] = ['{"titulo": "Filled", "tags": ["one", "found"]}']
         await fields.run_fill_fields(worker, low, 1)
+
+    async def ingest_into(recording: UUID, **changes: Any) -> None:  # noqa: ANN401
+        job = {"transcript_key": "t", "embeddings_key": None, "engine_info": dict(ENGINE_INFO), "revision": 1}
+        async with system_tx(engine) as conn:
+            done = await transcripts.ingest(conn, ctx.storage, recording, **job | changes)
+        assert done.persisted, done.message
 
     async def finish_upload() -> None:
         async with user_tx(engine, scene.owner) as conn:
@@ -281,7 +325,8 @@ def _writers(  # noqa: C901 — one small function per writer
             plan = await operations.prepare_regeneration(conn, scene.owner, low)
             await operations.create_regeneration(conn, scene.owner, low, plan)
 
-    ingest = {"transcript_key": "t", "embeddings_key": None, "engine_info": dict(ENGINE_INFO), "revision": 1}
+    sam = meeting_tracks.NameAccept(speaker_id="S2", name="Sam Sample", person_id=ids["sam"])
+    refused = meeting_tracks.NameChoice(speaker_id="S2", name="Sam Sample")
     marker = markers.MarkerBatch(markers=[{"client_id": uuid4(), "at_ms": 5, "note": "y"}])
     start = TrackStart(platform="meet", title="Other", started_at=_at(151))
     part = TrackPart(turns=[{"name": "Kim", "start_ms": 0, "end_ms": 10, "text": "x"}])
@@ -290,7 +335,11 @@ def _writers(  # noqa: C901 — one small function per writer
         # Several recordings, or a match.
         "close a track": lambda: meeting_tracks.complete_meeting_track(ids["track"], end, me, ctx),
         "finish an upload": finish_upload,
-        "ingest": as_worker(transcripts.ingest, ctx.storage, scene.arriving, **ingest),
+        "ingest": lambda: ingest_into(scene.arriving),
+        "ingest again, with voices": lambda: ingest_into(
+            scene.again, embeddings_key=VOICES_KEY, revision=scene.asked_again
+        ),
+        "ingest again, without voices": lambda: ingest_into(scene.again, revision=scene.asked_again),
         "split": commit_split,
         "change the date": patch(recorded_at=_at(30)),
         "delete a recording": lambda: recordings.delete_recording_of(ctx, scene.owner, low),
@@ -315,6 +364,10 @@ def _writers(  # noqa: C901 — one small function per writer
         "stop keeping voices": lambda: voice.patch_voice_assignment(
             voice.VoiceAssignmentPatch(keep_samples=False), me, ctx
         ),
+        "forget a voice": lambda: voice.delete_voiceprint(ids["person"], me, ctx),
+        "change a field's kind": lambda: field_routes.update_field(
+            ids["field"], fields.FieldPatch(kind="list"), me, ctx
+        ),
         "delete a field": lambda: field_routes.delete_field(ids["field"], me, ctx),
         # One recording.
         "new tags": patch(tags=["one", "of the patch"]),
@@ -329,6 +382,10 @@ def _writers(  # noqa: C901 — one small function per writer
         "link a speaker": lambda: transcript_routes.update_speaker(
             transcript, "S1", transcript_routes.SpeakerPatch(person_id=ids["person"]), me, ctx
         ),
+        "accept a meeting name": lambda: meeting_tracks.accept_meeting_name(low, sam, me, ctx),
+        "refuse a meeting name": lambda: meeting_tracks.refuse_meeting_name(low, refused, me, ctx),
+        "decline a voice suggestion": lambda: voice.reject_speaker_suggestion(transcript, "S1", ids["person"], me, ctx),
+        "remove a voice sample": lambda: voice.delete_voice_sample(ids["person"], transcript, "S3", me, ctx),
         "merge speakers": lambda: transcript_routes.merge_speakers(
             transcript, transcript_routes.SpeakerMerge(source_speaker_ids=["S2"], target_speaker_id="S1"), me, ctx
         ),
@@ -357,6 +414,13 @@ def _writers(  # noqa: C901 — one small function per writer
     }
 
 
+async def _stored(key: str) -> dict[str, Any]:
+    """What the bucket holds for the two ingests."""
+    if key == VOICES_KEY:
+        return {"speaker_embeddings": DEFAULT_VOICES, "embedding_model": EMBEDDING_MODEL}
+    return raw_transcript()
+
+
 def segment_of(_scene: Scene) -> str:
     """A segment of the fake transcript."""
     return raw_transcript()["segments"][0]["id"]
@@ -383,7 +447,7 @@ def test_no_two_writers_deadlock(  # noqa: PLR0913, PLR0917
         stored = {"server_settings": {"enable_indexscan": "off", "enable_indexonlyscan": "off"}}
         engine = create_async_engine(services.settings.database_url, connect_args=stored)
         storage = AsyncMock()
-        storage.read_json.return_value = raw_transcript()
+        storage.read_json.side_effect = _stored
         ctx = AppContext(services.settings, engine, storage, AsyncMock())
         watch = await watching(engine)
         try:

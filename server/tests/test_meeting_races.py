@@ -23,7 +23,7 @@ from eclume_server.storage import Storage
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
 from eclume_server_testing.fakes import FakeAgents, run_cpu, run_gpu
-from eclume_server_testing.harness import run
+from eclume_server_testing.harness import run, store_last
 from eclume_server_testing.overlap import Gate, finished_or_blocked, overlapping, writes
 from eclume_server_testing.tracks import (
     RECORDED_AT,
@@ -315,22 +315,6 @@ def _two_calls(
     return low, high, lambda: complete(api, url, 1, _at(620))
 
 
-def _put_last(services: Services, first: str, last: str) -> None:
-    """Move the row of `last` after the one of `first` in the file of the recordings."""
-
-    async def go(conn: Any) -> None:  # noqa: ANN401
-        ids = {"first": UUID(first), "last": UUID(last)}
-        order = text("SELECT id FROM recordings WHERE id IN (:first, :last) ORDER BY ctid")
-        move = text("UPDATE recordings SET id = id WHERE id = :last")
-        for _ in range(200):
-            if (await conn.execute(order, ids)).scalars().all() == [ids["first"], ids["last"]]:
-                return
-            await conn.execute(move, {"last": ids["last"]})
-        pytest.fail("the row did not move")
-
-    run(services.sql(go))
-
-
 def _touch_both(api: Api, services: Services, pair: list[dict[str, Any]], what: str) -> Callable[[], httpx.Response]:
     """One request that updates both recordings, or what hangs from them."""
     action, _, kind = what.partition("-")
@@ -391,7 +375,7 @@ def test_an_update_of_many_recordings_and_a_track_do_not_deadlock(  # noqa: PLR0
         # A title is a new value of the account, which holds its row: only without one does a deletion get past it.
         low, high, close = _two_calls(api, services, None if what == "delete-account" else "Project weekly")
         update_both = _touch_both(api, services, [low, high], what)
-        _put_last(services, high["id"], low["id"])
+        store_last(services, "recordings", "id", low["id"])
         # The track holds the first recording and wants the second.
         wanted = UUID(high["id"])
         gate = Gate(monkeypatch, meeting_tracks, "apply_tracks", lambda _c, _o, rid, _h, wanted=wanted: rid == wanted)

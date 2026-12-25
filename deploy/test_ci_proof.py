@@ -83,19 +83,21 @@ def runs(*listed: dict[str, Any]) -> dict[str, Any]:
     return {"workflow_runs": list(listed)}
 
 
-def ask(tmp_path: Path, github: dict[str, object], *args: str) -> subprocess.CompletedProcess[str]:
-    """Runs `ci_proof.py` on MERGE, with these answers from GitHub."""
+def ask(
+    tmp_path: Path, github: dict[str, object], *args: str, runner: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Runs `ci_proof.py` on MERGE, with these answers from GitHub and these variables of a runner."""
     (tmp_path / "gh").write_text(GH, encoding="utf-8")
     (tmp_path / "gh").chmod(0o755)
     (tmp_path / "answers.json").write_text(json.dumps(github), encoding="utf-8")
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "ANSWERS": str(tmp_path / "answers.json")}
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "ANSWERS": str(tmp_path / "answers.json"), **(runner or {})}
     command = [sys.executable, str(ROOT / "deploy/ci_proof.py"), "--repo", REPO, "--sha", MERGE, "--day", TODAY, *args]
     return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
 
 
-def proved(tmp_path: Path, github: dict[str, object]) -> list[str]:
+def proved(tmp_path: Path, github: dict[str, object], runner: dict[str, str] | None = None) -> list[str]:
     """The jobs `ci_proof.py` says the push does not need to run."""
-    result = ask(tmp_path, github)
+    result = ask(tmp_path, github, runner=runner)
     assert result.returncode == 0, result.stderr
     [line] = result.stdout.splitlines()
     name, _, value = line.partition("=")
@@ -285,6 +287,48 @@ def test_a_list_github_did_not_send_whole_proves_nothing(tmp_path: Path, cut: st
     assert code == SETTLED
     assert verdicts["docs"][0] == "unproved"
     assert "of 101" in verdicts["docs"][3]
+
+
+# --- a newest result that is not known yet ----------------------------------------------------------
+
+# The push run that asks: of the pushed commit itself, listed with the others and not ended.
+ASKING = {"id": 9, "event": "push", "status": "in_progress", "conclusion": None, "html_url": "https://run/9"}
+RUNNER = {"GITHUB_RUN_ID": "9", "GITHUB_RUN_ATTEMPT": "1"}
+
+
+def test_the_run_that_asks_does_not_count_against_itself(tmp_path: Path) -> None:
+    """It is always going while it asks: counted, the push would never prove anything."""
+    github = answers(own_runs=runs(own_run(**ASKING)))
+    assert proved(tmp_path, github, RUNNER) == ["docs", "python"]
+    # Only the run the runner names is left out.
+    assert proved(tmp_path, github, RUNNER | {"GITHUB_RUN_ID": "10"}) == []
+    assert proved(tmp_path, github) == []
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "waiting", "pending", "requested"])
+def test_an_older_green_proves_nothing_while_a_red_is_run_again(tmp_path: Path, status: str) -> None:
+    """The run being run again lists no result yet: neither path may take the older one in its place."""
+    again = own_run(status=status, conclusion=None)
+    github = answers(own_runs=runs(again, own_run(**ASKING)))
+    assert proved(tmp_path, github, RUNNER) == []
+    code, verdicts = asked(tmp_path, github, "python")
+    assert code == ASK_AGAIN
+    assert verdicts["python"][0] == "unproved"
+
+
+def test_an_older_green_does_not_outlive_a_newer_red(tmp_path: Path) -> None:
+    """Once the red has ended, it decides its job on both paths."""
+    github = answers(own_runs=runs(own_run(conclusion="failure")), own_jobs=jobs(at="00:00:08", python="failure"))
+    assert proved(tmp_path, github, RUNNER) == ["docs"]
+    code, verdicts = asked(tmp_path, github, "python")
+    assert code == SETTLED
+    assert verdicts["python"][0] == "failed"
+
+
+def test_a_run_that_is_run_again_proves_nothing_to_itself(tmp_path: Path) -> None:
+    """The red of its earlier attempt is not listed: an older green must not stand in for it."""
+    github = answers(own_runs=runs(own_run(**ASKING)))
+    assert proved(tmp_path, github, RUNNER | {"GITHUB_RUN_ATTEMPT": "2"}) == []
 
 
 # --- ci.yml -----------------------------------------------------------------------------------------
