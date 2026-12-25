@@ -259,14 +259,17 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
     free to be sent twice, and another conversation is never held.
   - A creation that ends moves the whole entry to the new id. The page goes to it only if the router's address at that
     moment (`router.state`, not what is rendered: a page whose code is loading leaves the old one on the screen) is the
-    new-conversation screen; anyone elsewhere stays there.
+    new-conversation screen; anyone elsewhere stays there. That address comes from `UNSAFE_DataRouterContext`, which has
+    no stable public equivalent in react-router 8.5.1; a rename there fails the type check and the build.
   - A question sent clears the text only if it was not edited; a failure keeps the text and the error in its
     conversation, and a failed upload names the files that did not go up. The next question clears both errors, the next
-    attach the file's. With no Agent conversation on the screen, the shell says it too (`postLateNotice`); with another
-    one open, nothing of the first shows there. "Tentar de novo" and the examples never touch the text.
+    attach the file's. The shell says it too, once (`postLateNotice`), when the person is outside the conversation
+    screens or on the new-conversation screen and what failed is another conversation's; with another saved
+    conversation open, nothing of the first shows there. "Tentar de novo" and the examples never touch the text.
   - Files that went up are the session's `pending_files` on the server, never shown or sent in another conversation.
-  - Deleting the conversation drops its entry. A sign-out, an expired session or an account change ends the store: a
-    request that ends later sends nothing more, moves nobody and says nothing. A reload or closing the tab loses it too,
+  - Deleting the conversation drops its entry. A sign-out, an expired session or an account change empties the
+    store at that moment, with the session epoch (`onAccountEpochEnd`, `api/client.ts`), not at the next visit: a
+    request that ends later writes nothing back, sends nothing more, moves nobody and says nothing. A reload or closing the tab loses it too,
     but the app's own reload after a failed chunk waits while there is something in hand (`guardChunkReload`).
 
   The generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
