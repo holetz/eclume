@@ -694,6 +694,61 @@ describe('connecting', () => {
     expect((await h.state()).connection).toMatchObject({ origin: ORIGIN, allowed: true })
   })
 
+  describe('while an attempt is failing', () => {
+    /** Starts an attempt that fails only when told to, after what the test does meanwhile. */
+    const held = (origin: string) => {
+      let fail = () => {}
+      const wait = new Promise<void>((resolve) => (fail = resolve))
+      const server = h.server.fetch.bind(h.server)
+      vi.spyOn(h.server, 'fetch').mockImplementation((origins) => async (url, init) => {
+        if (JSON.stringify(init).includes('eclp_unknown')) await wait
+        return server(origins)(url, init)
+      })
+      const attempt = h.connect('eclp_unknown', origin)
+      return async () => {
+        fail()
+        expect(await attempt).toEqual({ error: 'token' })
+      }
+    }
+    const unreadable = () => vi.spyOn(Database.prototype, 'run').mockRejectedValue(new Error('unreadable'))
+    beforeEach(async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+    })
+
+    test('its address is saved, and the store cannot be read after it: the permission stays', async () => {
+      const fail = held(OTHER)
+      expect(await h.connect('eclp_first', OTHER)).toEqual({ ok: true })
+      const disk = unreadable()
+      await fail()
+      disk.mockRestore()
+      expect(h.granted.has(`${OTHER}/*`)).toBe(true)
+    })
+
+    test('the address in use before it is replaced: it is given back', async () => {
+      const fail = held(ORIGIN)
+      expect(await h.connect('eclp_first', OTHER)).toEqual({ ok: true })
+      // Saving the other address gave it back; the person allows it again before this attempt ends.
+      h.granted.add(`${ORIGIN}/*`)
+      await fail()
+      expect(h.granted.has(`${ORIGIN}/*`)).toBe(false)
+      expect(h.granted.has(`${OTHER}/*`)).toBe(true)
+    })
+  })
+
+  test('the new address counts as saved before the old one is given back', async () => {
+    await connect({ token: 'eclp_first' })
+    h.origins = [ORIGIN, OTHER]
+    let disk: { mockRestore(): void } | undefined
+    vi.spyOn(h.granted, 'delete').mockImplementationOnce(() => {
+      disk = vi.spyOn(Database.prototype, 'run').mockRejectedValue(new Error('unreadable'))
+      throw new Error('not given back')
+    })
+    await expect(h.connect('eclp_first', OTHER)).rejects.toThrow('not given back')
+    disk?.mockRestore()
+    expect(h.granted.has(`${OTHER}/*`)).toBe(true)
+  })
+
   test('a failed attempt keeps no permission for its address', async () => {
     expect(await h.connect('eclp_unknown', OTHER)).toEqual({ error: 'unreachable' })
     expect(h.granted.has(`${OTHER}/*`)).toBe(false)
