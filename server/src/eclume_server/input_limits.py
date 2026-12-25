@@ -5,6 +5,12 @@ rule (docs/standards/api/contrato-v1.md, 2.28.0). Values already stored above a 
 readable; only new writes are limited.
 """
 
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from pydantic import AfterValidator
+
 MAX_SEGMENT_TEXT = 20000
 MAX_PERSON_NOTES = 4000
 MAX_EMAIL = 254
@@ -18,3 +24,17 @@ MAX_METADATA_KEY_LENGTH = 64
 MAX_METADATA_VALUE_LENGTH = 1000
 MAX_ALLOWED_TOOLS = 100
 MAX_TOOL_NAME_LENGTH = 64
+
+
+def _in_range(value: datetime) -> datetime:
+    day = timedelta(days=1)
+    try:
+        value - day, value + day
+    except OverflowError:
+        msg = "is too close to the first or the last date there is"
+        raise ValueError(msg) from None
+    return value
+
+
+# A date whose UTC equivalent, and the one of any offset, exists: Postgres and Python can hold it.
+IN_RANGE = AfterValidator(_in_range)

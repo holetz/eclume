@@ -42,6 +42,17 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Meeting tracks that meet other work on the same account (spec 809). A recording named by the track of another
+  one goes on to its fields and summary, where it could stay waiting for names. Changing a recording's date,
+  deleting one or splitting it matches the nearby tracks again, and an upload refused for its hash no longer takes
+  the track of the call. Closing a track while its recording is being deleted no longer ends in a server error, nor
+  does a date in year 1 or 9999, now refused as invalid. Suggested names follow an edit made while a track is
+  being compared, and automatic filling no longer replaces a title the meeting gave meanwhile. Renaming, merging or
+  deleting a collection, a tag, a person or an agenda type no longer fails when a track or another edit touches the
+  same recordings, nor does turning off the naming of speakers. Deleting a recording or an account no longer fails
+  while a tag, a marker or a summary of it is being saved, nor does changing the agenda type while a summary
+  finishes. A storage that answers slowly while a transcript is saved no longer holds the other changes of the
+  account.
 - Agent: leaving the page while a conversation is being created no longer pulls the person into it; returning before
   it ends shows the question on its way, instead of an empty box that let it be sent twice, in two conversations.
   A question or a file that fails shows its error in its own conversation whenever it is opened, naming the files,

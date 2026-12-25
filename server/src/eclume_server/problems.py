@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 PROBLEM_JSON = "application/problem+json"
 _TYPE_BASE = "https://eclume.dev/problems/"
+# The error of an upload whose content is not the declared one, also of its recording's job.
+HASH_MISMATCH = "hash_mismatch"
 
 # The server's catalog of problem codes, each with its English title. Clients localize by `code`;
 # `title` and `detail` are English and informative only. The contract's `ProblemCode` enum lists
@@ -31,7 +33,7 @@ CODES: dict[str, str] = {
     "method_not_allowed": "Method not allowed",
     "validation_failed": "Invalid request",
     "conflict": "Conflict with the current state",
-    "hash_mismatch": "File hash mismatch",
+    HASH_MISMATCH: "File hash mismatch",
     "upload_expired": "Upload expired",
     "upload_completing": "Upload being completed",
     "rate_limited": "Too many requests",

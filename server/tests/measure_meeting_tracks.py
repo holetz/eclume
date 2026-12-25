@@ -13,16 +13,8 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from eclume_server import meeting_matching, meeting_tracks
-from test_meeting_tracks import (
-    RECORDED_AT,
-    _complete,
-    _finished_or_blocked,
-    _Gate,
-    _sql,
-    _transcribed,
-    _turn,
-    _url,
-)
+from eclume_server_testing.overlap import Gate, finished_or_blocked
+from eclume_server_testing.tracks import RECORDED_AT, complete, execute_sql, track_url, transcribed_call, turn_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,10 +34,10 @@ def test_measure_how_long_an_edit_waits_for_the_largest_track(
 ):
     segments, speakers, names, spoken_ms = 20_000, 30, meeting_matching.MAX_NAMES, 4_000
     api = as_user(make_user())
-    recording = _transcribed(api, services)
+    recording = transcribed_call(api, services)
     ids = {"r": recording["id"], "t": recording["transcript_id"]}
-    _sql(services, "UPDATE recordings SET duration_ms = :ms WHERE id = :r", ms=segments * spoken_ms, r=ids["r"])
-    _sql(
+    execute_sql(services, "UPDATE recordings SET duration_ms = :ms WHERE id = :r", ms=segments * spoken_ms, r=ids["r"])
+    execute_sql(
         services,
         "INSERT INTO speakers (transcript_id, owner_id, speaker_id, position, label) "
         "SELECT transcript_id, owner_id, 'S' || n, n, 'Speaker ' || n "
@@ -53,7 +45,7 @@ def test_measure_how_long_an_edit_waits_for_the_largest_track(
         t=ids["t"],
         count=speakers,
     )
-    _sql(
+    execute_sql(
         services,
         "INSERT INTO segments (transcript_id, owner_id, segment_id, position, speaker_id, start_ms, end_ms, "
         "text) SELECT transcript_id, owner_id, 'm' || n, 100 + n, 'S' || (1 + n % :count), "
@@ -64,10 +56,12 @@ def test_measure_how_long_an_edit_waits_for_the_largest_track(
         ms=spoken_ms,
         last=segments - 1,
     )
-    url = _url()
+    url = track_url()
     start = datetime.fromisoformat(RECORDED_AT)
     api.put(url, json={"platform": "teams", "title": "Long", "started_at": start.isoformat()})
-    turns = [_turn(f"Person {n % names}", n * spoken_ms, n * spoken_ms + 3500) for n in range(meeting_tracks.MAX_TURNS)]
+    turns = [
+        turn_of(f"Person {n % names}", n * spoken_ms, n * spoken_ms + 3500) for n in range(meeting_tracks.MAX_TURNS)
+    ]
     for part in range(meeting_tracks.MAX_TURNS // 1000):
         assert (
             api.put(f"{url}/parts/{part + 1}", json={"turns": turns[part * 1000 : part * 1000 + 1000]}).status_code
@@ -81,22 +75,22 @@ def test_measure_how_long_an_edit_waits_for_the_largest_track(
         return call(), time.monotonic() - began
 
     # Two edits: one sent as the matching starts, one as the apply holds the recording.
-    matching = _Gate(monkeypatch, meeting_tracks, "_hear")
-    locked = _Gate(monkeypatch, meeting_tracks, "_apply_title")
+    matching = Gate(monkeypatch, meeting_tracks, "_hear")
+    locked = Gate(monkeypatch, meeting_tracks, "_apply_title")
     with ThreadPoolExecutor(2) as pool:
-        applied = pool.submit(timed, lambda: _complete(api, url, meeting_tracks.MAX_TURNS // 1000, ended_at))
+        applied = pool.submit(timed, lambda: complete(api, url, meeting_tracks.MAX_TURNS // 1000, ended_at))
         assert matching.reached.wait(60)
         matching.release.set()
         during, during_wait = timed(lambda: api.patch(speaker, json={"label": "First edit"}))
         assert locked.reached.wait(60)
         edited = pool.submit(timed, lambda: api.patch(speaker, json={"label": "The guest"}))
-        _finished_or_blocked(services, edited)
+        finished_or_blocked(services, edited)
         released = time.monotonic()
         locked.release.set()
         response, _ = edited.result(300)
         waited = time.monotonic() - released
-        complete, total = applied.result(300)
-    assert (during.status_code, response.status_code, complete.status_code) == (200, 200, 200), complete.text
+        closed, total = applied.result(300)
+    assert (during.status_code, response.status_code, closed.status_code) == (200, 200, 200), closed.text
     sys.stdout.write(
         f"\n{segments=} {speakers=} {names=} turns={len(turns)} apply={total:.2f}s "
         f"edit_during_matching={during_wait:.2f}s edit_waiting_for_the_lock={waited:.2f}s\n"

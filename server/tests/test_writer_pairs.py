@@ -1,0 +1,404 @@
+"""The writers of docs/standards/code/server-nucleo.md `§Meeting tracks`, two by two: no pair may deadlock.
+
+Each one is held after each of its statements that lock, on real Postgres, while the other runs (holetz/eclume#809).
+A new writer of a recording, or of what hangs from it, goes into `_writers`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from eclume_server import agenda_types, fields, operations, recordings, splits, summaries, summary_chat, transcripts
+from eclume_server.accounts import purge_user
+from eclume_server.agents.base import Completion
+from eclume_server.agents.chat import ChatResult
+from eclume_server.auth import Principal
+from eclume_server.context import AppContext
+from eclume_server.db import tables as t
+from eclume_server.db.session import system_tx, user_tx
+from eclume_server.meeting_tracks import TrackComplete, TrackPart, TrackStart
+from eclume_server.pipeline import lock_account, lock_recording_rows
+from eclume_server.routes import agenda_types as type_routes
+from eclume_server.routes import collections, markers, meeting_tracks, people, speaker_naming, tags, uploads, voice
+from eclume_server.routes import fields as field_routes
+from eclume_server.routes import recordings as recording_routes
+from eclume_server.routes import summaries as summary_routes
+from eclume_server.routes import transcripts as transcript_routes
+from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.fakes import ENGINE_INFO, FakeAgents, raw_transcript, run_cpu, run_gpu
+from eclume_server_testing.harness import run
+from eclume_server_testing.tracks import RECORDED_AT, captions, execute_sql, send_track, track_url
+from eclume_server_testing.writer_pairs import Writer, deadlocks, install, watching
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from eclume_server_testing.api import Account, Api
+    from eclume_server_testing.harness import Services
+
+CALL_MS = 166_000
+
+
+def _at(seconds: float) -> datetime:
+    return datetime.fromisoformat(RECORDED_AT) + timedelta(seconds=seconds)
+
+
+@dataclass
+class Scene:
+    """One account where every writer has something to write, most of it in the same two recordings."""
+
+    owner: UUID
+    # Two transcribed recordings with a track each, waiting for names, and one whose transcript is arriving.
+    low: UUID
+    high: UUID
+    arriving: UUID
+    transcript: UUID
+    ids: dict[str, UUID]
+    version: int
+    split_parts: list[Path]
+
+
+def _scene(  # noqa: PLR0915 — one thing after another, for each writer to write
+    account: Account, api: Api, admin: Api, services: Services, folder: Path
+) -> Scene:
+    provider = {
+        "name": "p",
+        "kind": "claude-cli",
+        "model": "m",
+        "used_for": ["summaries", "fields", "agenda_detection"],
+    }
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+
+    def new(path: str, **body: Any) -> UUID:  # noqa: ANN401
+        response = api.post(f"/api/v1/{path}", json=body)
+        assert response.status_code in {200, 201}, response.text
+        return UUID(response.json()["id"])
+
+    def upload(at: int, seed: str) -> UUID:
+        body = {"recorded_at": _at(at).isoformat(), "source": "desktop", "duration_ms": CALL_MS}
+        return UUID(upload_file(api, audio_bytes(300, seed), **body)["id"])
+
+    turns = captions(api, services, {"S1": "Alex Example"})
+    assert api.patch("/api/v1/me/speaker-naming", json={"required": True}).status_code == 200
+    low, high = sorted((upload(0, "a"), upload(500, "b")))
+    # Higher than both: its ingest holds it and then wants the others.
+    arriving = upload(250, "c")
+    tries = 0
+    while arriving < high:
+        api.delete(f"/api/v1/recordings/{arriving}")
+        tries += 1
+        arriving = upload(250, f"c{tries}")
+    for _ in range(2):  # one at a time per account, so the third one stays in the queue
+        run_gpu(services.settings)
+        run_cpu(services.settings)
+    # In the table and its indexes the higher id comes first: an update that locks as it reads takes it first.
+    for recording, at in ((high, 0), (low, 500)):
+        sql = "UPDATE recordings SET recorded_at = :at, created_at = :at WHERE id = :id"
+        execute_sql(services, sql, at=_at(at), id=recording)
+        send_track(api, turns, title="Project weekly", at=at)
+    ids = {
+        "alex": new("people", name="Alex Example"),
+        "person": new("people", name="One"),
+        "collection": new("collections", name="one"),
+        "collection_2": new("collections", name="two"),
+        "type": new("agenda-types", name="one", identify="x", summary_instructions="x", default_tags=["given"]),
+        "type_2": new("agenda-types", name="two", identify="x", summary_instructions="x"),
+        "tag": new("tags", name="one"),
+        "tag_2": new("tags", name="two"),
+        "field": new("fields", name="Client", kind="text", instructions="x"),
+    }
+    items = api.get("/api/v1/fields").json()["items"]
+    ids |= {f"field_{item['builtin']}": UUID(item["id"]) for item in items if item["builtin"]}
+    for recording in (low, high):
+        body = {"collection_ids": [str(ids["collection"])], "agenda_type_id": str(ids["type"]), "tags": ["one"]}
+        assert api.patch(f"/api/v1/recordings/{recording}", json=body).status_code == 200
+        client = f"/api/v1/recordings/{recording}/fields/{ids['field']}"
+        assert api.put(client, json={"value": "x"}).status_code == 200
+        execute_sql(
+            services,
+            "UPDATE speakers SET person_id = :person WHERE speaker_id = 'S3' "
+            "AND transcript_id = (SELECT id FROM transcripts WHERE recording_id = :id)",
+            person=ids["person"],
+            id=recording,
+        )
+        # The tracks still have their title and names to give, as after a new transcription.
+        execute_sql(
+            services,
+            "UPDATE meeting_tracks SET title_applied = false, applied_revision = NULL WHERE recording_id = :id",
+            id=recording,
+        )
+    transcript = UUID(api.get(f"/api/v1/recordings/{low}").json()["transcript_id"])
+    marker = {"client_id": str(uuid4()), "at_ms": 1000, "note": "x"}
+    marked = api.post(f"/api/v1/recordings/{low}/markers", json={"markers": [marker]}).json()
+    ids["marker"] = UUID(marked["items"][0]["id"])
+    edited = api.put(f"/api/v1/recordings/{low}/summary", json={"content_md": "x", "base_version": 0})
+    ids["edited"] = UUID(edited.json()["id"])
+    ids["track"] = UUID(track_url().rsplit("/", 1)[1])
+    api.put(
+        f"/api/v1/meeting-tracks/{ids['track']}",
+        json={"platform": "teams", "title": None, "started_at": _at(150).isoformat()},
+    )
+    api.put(f"/api/v1/meeting-tracks/{ids['track']}/parts/1", json={"turns": turns[:1]})
+    data = audio_bytes(300, "d")
+    declared = {
+        "filename": "d.ogg",
+        "content_type": "audio/ogg",
+        "size_bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "recorded_at": _at(450).isoformat(),
+        "duration_ms": CALL_MS,
+        "source": "desktop",
+        "tags": ["of the upload"],
+        "agenda_type_id": str(ids["type"]),
+    }
+    ids["upload"] = UUID(api.post("/api/v1/uploads", json=declared).json()["id"])
+    split_parts = [folder / "1.ogg", folder / "2.ogg"]
+    for part in split_parts:
+        part.write_bytes(part.name.encode())
+
+    async def rest(conn: Any) -> None:  # noqa: ANN401
+        queued = text("SELECT id FROM summaries WHERE transcript_id = :id AND status = 'queued'")
+        ids["summary"] = (await conn.execute(queued, {"id": transcript})).scalar_one()
+        await _store_last(conn, first=high, last=low)
+        # What automatic work may still replace, and the mode where it registers tags.
+        await conn.execute(
+            text("UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id"), {"id": account.user_id}
+        )
+        await conn.execute(text("UPDATE field_values SET origin = 'auto' WHERE recording_id = :low"), {"low": low})
+        await conn.execute(text("UPDATE recordings SET agenda_type_origin = 'auto' WHERE id = :low"), {"low": low})
+        values = {
+            "owner": account.user_id,
+            "low": low,
+            "high": high,
+            "transcript": transcript,
+            "parts": [uuid4(), uuid4()],
+        }
+        ids["split"] = (
+            await conn.execute(
+                text(
+                    "INSERT INTO recording_splits (owner_id, recording_id, at_ms, discard_after, part_ids, state) "
+                    "VALUES (:owner, :high, 60000, false, :parts, 'running') RETURNING id"
+                ),
+                values,
+            )
+        ).scalar_one()
+        ids["reply"] = (
+            await conn.execute(
+                text(
+                    "INSERT INTO summary_chat_messages (owner_id, recording_id, transcript_id, role, content, status, "
+                    "created_by) VALUES (:owner, :low, :transcript, 'assistant', '', 'running', :owner) RETURNING id"
+                ),
+                values,
+            )
+        ).scalar_one()
+
+    run(services.sql(rest))
+    return Scene(
+        UUID(str(account.user_id)), low, high, arriving, transcript, ids, edited.json()["version"], split_parts
+    )
+
+
+async def _store_last(conn: Any, *, first: UUID, last: UUID) -> None:  # noqa: ANN401
+    """Store the waiting step of `last` after the one of `first`, for a query that reads them as they are stored."""
+    order = text(
+        "SELECT recording_id FROM pipeline_steps WHERE state = 'waiting' AND recording_id IN (:first, :last) ORDER BY ctid"
+    )
+    move = text("UPDATE pipeline_steps SET detail = detail WHERE state = 'waiting' AND recording_id = :last")
+    for _ in range(200):
+        if (await conn.execute(order, {"first": first, "last": last})).scalars().all() == [first, last]:
+            return
+        await conn.execute(move, {"last": last})
+    pytest.fail("the step did not move")
+
+
+def _writers(  # noqa: C901 — one small function per writer
+    scene: Scene, ctx: AppContext
+) -> dict[str, Writer]:
+    """Each writer by name; the ones of the worker with its connection role."""
+    ids, engine, low, high, transcript = scene.ids, ctx.engine, scene.low, scene.high, scene.transcript
+    me = Principal(scene.owner, "session", ("*",))
+    agents = FakeAgents()
+    worker = {"engine": engine, "settings": ctx.settings, "redis": ctx.queue.pool, "provider_factory": agents}
+    worker |= {"storage": ctx.storage}
+
+    def as_worker(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Writer:  # noqa: ANN401
+        async def go() -> None:
+            async with system_tx(engine) as conn:
+                await function(conn, *args, **kwargs)
+
+        return go
+
+    def patch(**body: Any) -> Writer:  # noqa: ANN401
+        return lambda: recording_routes.update_recording(low, recording_routes.RecordingPatch(**body), me, ctx)
+
+    def put_field(name: str, value: Any) -> Writer:  # noqa: ANN401
+        body = field_routes.FieldValuePut(value=value)
+        return lambda: field_routes.put_recording_field(low, ids[name], body, me, ctx)
+
+    async def fill_new_tag() -> None:
+        agents.replies["fields"] = ['{"titulo": "Filled", "tags": ["one", "found"]}']
+        await fields.run_fill_fields(worker, low, 1)
+
+    async def finish_upload() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            row = await uploads._get_upload(conn, ids["upload"], lock=True)  # noqa: SLF001
+            await uploads._finish(conn, row, me, row["sha256"])  # noqa: SLF001
+
+    async def commit_split() -> None:
+        async with system_tx(engine) as conn:
+            split = (
+                (await conn.execute(select(t.recording_splits).where(t.recording_splits.c.id == ids["split"])))
+                .mappings()
+                .one()
+            )
+            await splits._commit_parts(conn, split, scene.split_parts)  # noqa: SLF001
+
+    async def save_chat() -> None:
+        async with system_tx(engine) as conn:
+            m = t.summary_chat_messages
+            reply = (await conn.execute(select(m).where(m.c.id == ids["reply"]))).mappings().one()
+        base = {**reply, "base_summary_id": ids["edited"]}
+        answer = ChatResult(message="x", summary_md="# new", reads=[], completion=Completion(text="x", model="m"))
+        await summary_chat._save(engine, base, {"id": None, "name": "p", "kind": "k", "model": "m"}, answer)  # noqa: SLF001
+
+    async def agent_tags() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            await operations.edit_tags(conn, scene.owner, low, add=["of the agent"], remove=[])
+
+    async def new_summary() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            plan = await operations.prepare_regeneration(conn, scene.owner, low)
+            await operations.create_regeneration(conn, scene.owner, low, plan)
+
+    ingest = {"transcript_key": "t", "embeddings_key": None, "engine_info": dict(ENGINE_INFO), "revision": 1}
+    marker = markers.MarkerBatch(markers=[{"client_id": uuid4(), "at_ms": 5, "note": "y"}])
+    start = TrackStart(platform="meet", title="Other", started_at=_at(151))
+    part = TrackPart(turns=[{"name": "Kim", "start_ms": 0, "end_ms": 10, "text": "x"}])
+    end = TrackComplete(ended_at=_at(620), parts=1)
+    return {
+        # Several recordings, or a match.
+        "close a track": lambda: meeting_tracks.complete_meeting_track(ids["track"], end, me, ctx),
+        "finish an upload": finish_upload,
+        "ingest": as_worker(transcripts.ingest, ctx.storage, scene.arriving, **ingest),
+        "split": commit_split,
+        "change the date": patch(recorded_at=_at(30)),
+        "delete a recording": lambda: recordings.delete_recording_of(ctx, scene.owner, low),
+        "delete another recording": lambda: recordings.delete_recording_of(ctx, scene.owner, high),
+        "delete the account": as_worker(purge_user, scene.owner),
+        "delete a person": lambda: people.delete_person(ids["person"], me, ctx),
+        "rename a person": lambda: people.update_person(ids["person"], people.PersonPatch(name="Two"), me, ctx),
+        "rename a collection": lambda: collections.update_collection(
+            ids["collection"], collections.CollectionPatch(name="1"), me, ctx
+        ),
+        "merge a collection": lambda: collections.merge_collection(
+            ids["collection"], collections.CollectionMerge(into=ids["collection_2"]), me, ctx
+        ),
+        "delete a collection": lambda: collections.delete_collection(ids["collection"], me, ctx),
+        "rename a tag": lambda: tags.update_tag(ids["tag"], tags.TagPatch(name="1"), me, ctx),
+        "merge a tag": lambda: tags.merge_tag(ids["tag"], tags.TagMerge(into=ids["tag_2"]), me, ctx),
+        "delete a tag": lambda: tags.delete_tag(ids["tag"], me, ctx),
+        "delete an agenda type": lambda: type_routes.delete_agenda_type(ids["type"], me, ctx),
+        "stop asking for names": lambda: speaker_naming.patch_speaker_naming(
+            speaker_naming.SpeakerNamingPatch(required=False), me, ctx
+        ),
+        "stop keeping voices": lambda: voice.patch_voice_assignment(
+            voice.VoiceAssignmentPatch(keep_samples=False), me, ctx
+        ),
+        "delete a field": lambda: field_routes.delete_field(ids["field"], me, ctx),
+        # One recording.
+        "new tags": patch(tags=["one", "of the patch"]),
+        "new title": patch(title="Mine"),
+        "new type": patch(agenda_type_id=ids["type_2"]),
+        "new tags field": put_field("field_tags", ["one", "of the field"]),
+        "new field value": put_field("field", "y"),
+        "accept the fields": lambda: field_routes.accept_recording_fields(low, me, ctx),
+        "agent's tags": agent_tags,
+        "fill the fields": fill_new_tag,
+        "detect the type": lambda: agenda_types.run_detect(worker, low, 1),
+        "link a speaker": lambda: transcript_routes.update_speaker(
+            transcript, "S1", transcript_routes.SpeakerPatch(person_id=ids["person"]), me, ctx
+        ),
+        "merge speakers": lambda: transcript_routes.merge_speakers(
+            transcript, transcript_routes.SpeakerMerge(source_speaker_ids=["S2"], target_speaker_id="S1"), me, ctx
+        ),
+        "edit a segment": lambda: transcript_routes.update_segment(
+            transcript, segment_of(scene), transcript_routes.SegmentPatch(text="y"), me, ctx
+        ),
+        "continue without names": lambda: recording_routes.continue_without_names(low, me, ctx),
+        "transcribe again": lambda: recording_routes.retranscribe(low, me, ctx),
+        "fail the transcription": as_worker(transcripts.fail, scene.arriving, "x", "y", revision=1),
+        "add a marker": lambda: markers.post_markers(low, marker, me, ctx),
+        "edit a marker": lambda: markers.patch_marker(ids["marker"], markers.MarkerPatch(note="z"), me, ctx),
+        "delete a marker": lambda: markers.delete_marker(ids["marker"], me, ctx),
+        "ask for a summary": new_summary,
+        "finish a summary": lambda: summaries.run_summary(worker, ids["summary"]),
+        "fail a summary": lambda: summaries.fail_summary(engine, ids["summary"], "x", "y", 1),
+        "edit the summary": lambda: summary_routes.put_recording_summary(
+            low, summary_routes.SummaryEdit(content_md="y", base_version=scene.version), me, ctx
+        ),
+        "delete a summary": lambda: summary_routes.delete_summary(ids["edited"], me, ctx),
+        "delete the summaries": lambda: summary_routes.delete_recording_summary(low, me, ctx),
+        "adjust the summary": save_chat,
+        # A track, before its close.
+        "change a track": lambda: meeting_tracks.put_meeting_track(ids["track"], start, me, ctx, SimpleNamespace()),
+        "write a part": lambda: meeting_tracks.put_meeting_track_part(ids["track"], 1, part, me, ctx),
+        "delete a track": lambda: meeting_tracks.delete_meeting_track(ids["track"], me, ctx),
+    }
+
+
+def segment_of(_scene: Scene) -> str:
+    """A segment of the fake transcript."""
+    return raw_transcript()["segments"][0]["id"]
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_no_two_writers_deadlock(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    admin: Api,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    half: int,
+):
+    account = make_user()
+    scene = _scene(account, as_user(account), admin, services, tmp_path)
+    install(monkeypatch)
+    monkeypatch.setattr(recordings, "render", AsyncMock(return_value=[{}]))
+    monkeypatch.setattr(recording_routes, "render", AsyncMock(return_value=[{}]))
+
+    async def go() -> list[str]:
+        # Without index scans Postgres reads rows as they are stored, which here is the descending order of their ids.
+        stored = {"server_settings": {"enable_indexscan": "off", "enable_indexonlyscan": "off"}}
+        engine = create_async_engine(services.settings.database_url, connect_args=stored)
+        storage = AsyncMock()
+        storage.read_json.return_value = raw_transcript()
+        ctx = AppContext(services.settings, engine, storage, AsyncMock())
+        watch = await watching(engine)
+        try:
+
+            async def account() -> None:
+                async with system_tx(engine) as conn:
+                    await lock_account(conn, scene.owner)
+
+            async def recording() -> None:
+                async with system_tx(engine) as conn:
+                    await lock_recording_rows(conn, t.recordings.c.id == scene.low)
+
+            return await deadlocks(watch, _writers(scene, ctx), [account, recording], half=half)
+        finally:
+            await watch.close()
+            await engine.dispose()
+
+    assert run(go()) == []

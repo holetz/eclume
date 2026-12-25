@@ -18,6 +18,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.pipeline import lock_account
 from eclume_server.speaker_naming import release_account, waiting_count
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ async def get_speaker_naming(principal: Reader, ctx: Ctx) -> dict[str, Any]:
 async def patch_speaker_naming(body: SpeakerNamingPatch, principal: Member, ctx: Ctx) -> dict[str, Any]:
     """Turn mandatory naming on or off; turning it off releases the held recordings."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_account(conn, principal.user_id)
         await conn.execute(
             update(t.users).where(t.users.c.id == principal.user_id).values(require_speaker_naming=body.required)
         )

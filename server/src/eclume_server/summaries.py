@@ -24,7 +24,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
-from eclume_server.pipeline import UNSUMMARIZED, mark_recording_changed, set_step
+from eclume_server.pipeline import UNSUMMARIZED, lock_recording_rows, mark_recording_changed, set_step
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, not_found, unauthorized
 from eclume_server.queue import GPU_QUEUE
 from eclume_server.settings_admin import ANTHROPIC_API_KEY, secret_encrypted
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+    from sqlalchemy.sql import ColumnElement
 
     from eclume_server.agents import Provider
     from eclume_server.auth import Principal
@@ -140,11 +141,21 @@ async def deletion_first(
 
 
 async def lock_versions(conn: AsyncConnection, transcript_id: UUID) -> None:
-    """Serializes, until the end of the transaction, the new versions of the transcript's summary."""
+    """Serializes, until the end of the transaction, the new versions of the transcript's summary.
+
+    The recording first, as in every write to it and to what hangs from it.
+    """
+    await lock_summarized(conn, t.transcripts.c.id == transcript_id)
     await conn.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"summary:{transcript_id}"},
     )
+
+
+async def lock_summarized(conn: AsyncConnection, transcripts: ColumnElement[bool]) -> None:
+    """`lock_recording_rows` of the recordings of these transcripts, before writing or deleting a summary."""
+    recording_ids = select(t.transcripts.c.recording_id).where(transcripts)
+    await lock_recording_rows(conn, t.recordings.c.id.in_(recording_ids))
 
 
 async def next_version(conn: AsyncConnection, transcript_id: UUID) -> int:
@@ -383,6 +394,7 @@ async def revert_summary(conn: AsyncConnection, transcript: Row, created_by: UUI
 
 async def delete_all(conn: AsyncConnection, transcript: Row) -> None:
     """Deletes every version and the adjustment chat of the recording."""
+    await lock_summarized(conn, t.transcripts.c.id == transcript["id"])
     chat = t.summary_chat_messages.c
     await conn.execute(delete(t.summary_chat_messages).where(chat.recording_id == transcript["recording_id"]))
     await conn.execute(delete(t.summaries).where(t.summaries.c.transcript_id == transcript["id"]))
@@ -406,6 +418,7 @@ async def start_auto_summary(
     `(summary_id, revision)` to promote and calls `promote_done_summaries` once its transaction
     commits. Without `deferred` (the connection role) the promotion is made here.
     """
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
     transcript = (
         (await conn.execute(select(t.transcripts).where(t.transcripts.c.recording_id == recording_id)))
@@ -484,6 +497,7 @@ async def _promote_done(conn: AsyncConnection, recording_id: UUID, revision: int
     it (a later hand edit of the type's summary stays current). Then it
     closes the `summary` step as done and moves `updated_at`, so the clients see the change.
     """
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().first()
     transcript = (
         (await conn.execute(select(t.transcripts).where(t.transcripts.c.recording_id == recording_id)))
@@ -556,12 +570,9 @@ async def _finish_step(
     }
     if reason is not None:
         values["detail"] = ps.detail.op("||")(func.jsonb_build_object("reason", reason))
-    closed = await conn.execute(
-        update(t.pipeline_steps)
-        .where(ps.step == "summary", ps.state == "active", ps.detail["summary_id"].astext == str(summary_id))
-        .values(**values)
-        .returning(ps.recording_id)
-    )
+    mine = (ps.step == "summary", ps.state == "active", ps.detail["summary_id"].astext == str(summary_id))
+    await lock_recording_rows(conn, t.recordings.c.id.in_(select(ps.recording_id).where(*mine)))
+    closed = await conn.execute(update(t.pipeline_steps).where(*mine).values(**values).returning(ps.recording_id))
     recording_id = closed.scalar_one_or_none()
     if recording_id is not None and state in UNSUMMARIZED:
         await mark_recording_changed(conn, recording_id)

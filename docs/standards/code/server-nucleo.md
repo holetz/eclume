@@ -542,27 +542,71 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   the client chooses the id, and `meeting_track_parts`. `recording_id` cascades, so deleting the
   recording or the account deletes the track. A track with no recording is deleted 7 days after its
   last change (`purge_expired`).
-- **One lock per account.** Closing a track, finishing an upload, ingesting a transcript,
-  committing a split and deleting a person take `lock_account` (an advisory lock) before they lock or
-  write a recording row: without it a track closed while its recording is being written would miss it,
-  and the reverse.
-- **One lock order.** Account lock (when taken), then the recording rows in ascending id, then
-  field values, transcript, speakers and segments. Whoever writes any of those, or a recording and its
-  transcript, locks or writes the recording first; what the write depends on (`speakers_edited`,
-  `person_id`, `label`, `applied_revision`) is read after that lock. Edits and track applies take it
-  `FOR NO KEY UPDATE`: they exclude each other, and do not wait for the key-share that matching a
-  track takes on its recording. Deleting a person takes the account lock because it holds several
-  recordings, which an ingest does not lock in ascending order.
+- **One lock per account.** `lock_account` (an advisory lock) is taken before any recording row is
+  locked or written by whoever may match a track or holds several recordings: closing a track,
+  finishing an upload, ingesting a transcript, committing a split, changing a recording's date,
+  deleting a recording, a person or the account, renaming a person, a collection or a tag, merging or
+  deleting a collection or a tag, deleting an agenda type, and turning the naming preference on or off.
+  `adopt` takes it too when it registers a tag: the new tag holds the user row by its foreign key, and the
+  deletion of the account wants that row after the recordings. Without it a track closed while its
+  recording is being written would miss it, and the reverse; a track could be matched to a recording
+  being deleted; and two updates of many recordings could each hold what the other wants.
+- **One lock order** (holetz/eclume#809), for every path that holds a recording with anything else:
+  1. the upload row and the account's upload lock (`lock_owner_uploads`), only in an upload and, for the
+     rows, in the deletion of the account;
+  2. the account lock, when taken;
+  3. the tag catalog (`tags`): `adopt` registers a tag the user writes, and a rename changes its row;
+  4. the recording rows (`lock_recording_rows`), ascending when they are several;
+  5. what hangs from a recording: field values, transcript, speakers, segments, steps, markers, summaries
+     (under `lock_versions`, which locks the recording first) and the adjustment chat;
+  6. the user row, when the account is deleted. An insert holds it too, shared, by its foreign keys, so
+     whoever inserts any of the third or the fifth has the account lock or the recording by then, with two
+     exceptions that take neither: `POST /tags` and the request of the adjustment chat (`open_request`).
+
+  Whoever writes any of the fifth, or a recording and its transcript, locks or writes the recording
+  first; what the write depends on (`speakers_edited`, `person_id`, `label`, `applied_revision`, the
+  fields still open to the agent) is read after that lock. Edits and track applies take it `FOR NO KEY
+  UPDATE`: they exclude each other, and do not wait for the key-share that matching a track takes on its
+  recording. `set_step` locks the recording by itself. `test_writer_pairs.py` runs the writers of an account
+  two by two, one held after each statement that locks, and fails when a pair deadlocks: a new writer goes in
+  its list. The list still lacks a field's change of kind, forgetting a voice and an ingest with embeddings
+  (holetz/eclume#872).
+- **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
+  neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
+  that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,
+  as long as the tag catalog comes first. An upload registers its tags after inserting its recording,
+  which nobody else sees yet, and before locking any other. Merging and deleting a tag write its row last:
+  who registers a tag holds no recording while waiting for that row. An `UPDATE` or a `SELECT` with no order
+  locks rows as it reads them, by index or not, so several recordings are always locked by
+  `lock_recording_rows` first. These stay outside the order, because they ask for no recording after what they
+  lock: deleting a field (its values), editing one without changing its kind, the status of a summary while its
+  job runs (the summary alone), a track before its close (its own rows) and turning the voice samples off (the
+  user row, then the vectors). Two paths outside the order can still deadlock, and Postgres undoes one of the two requests
+  (holetz/eclume#872): changing a field's kind, which takes the values and then the field, against deleting the
+  field or the account, which go the other way; and forgetting a voice against the ingest of a retranscription.
 - **Matching runs before the recording lock.** The captions are compared with the speech first, then
-  the recording is locked and the mark, the speakers and the revision are read. An edit does not wait
-  for the comparison (20,000 turns over 20,000 segments take seconds); made during it, the track only
-  suggests. An ingest holds its own recording for its whole transaction, matching included.
-  Deleting a person waits for the account lock, so for a whole apply.
+  the recording is locked and the mark, the speakers and the revisions are read. An edit does not wait
+  for the comparison; made during it, the track only suggests, and the comparison runs again under the
+  lock, because the edit may have moved the speech to another speaker. An ingest holds its own recording
+  for its whole transaction, matching included. The other paths that take the account lock wait for a
+  whole apply: 0.2 s for a one-hour call, 4 s for the largest track (20,000 turns over 20,000 segments).
+- **No file is read from the storage under a lock.** An ingest reads the transcript, and the embeddings when
+  they may be kept, before the account lock: the bucket has no time limit of its own, and a slow one would stop
+  the account's other writes. Under the lock it asks again whether the job of that revision is still open,
+  which makes what it read current (each revision has its own keys), and whether the voice switches are still on.
+- **Settling (`settle`).** Every event that changes what a track may match runs it for its period: a
+  closed track, an upload, an ingest, a split, a recording deleted, and both the old and the new period
+  of a changed date. It may name the speakers of any recording near the period, not only the one of the
+  event: it raises that transcript's `revision` and releases its chain when it was waiting for names, and
+  the caller enqueues the released chains after the commit (`queue.resume_chains`, bounded; what a silent
+  Redis loses, `resume_pipelines` puts back). Only the ingest answers for the recording it writes. What a
+  track already wrote in a recording it leaves (title, links) stays.
 - **Matching.** A recording qualifies when its interval, widened by 120 s of clock tolerance, shares
   at least half of the shorter interval. The time shared without the widening ranks them (widened
   only when nothing overlaps without it), and a second candidate with at least 80 % of the best makes
   it ambiguous: no match. A recording whose date is the upload time (`recorded_at_source`
-  `upload`) is never matched. Closed tracks around a recording or a new track are matched again each
+  `upload`) is never matched, nor one whose latest job failed with `hash_mismatch`: the client sends that
+  audio again. Closed tracks around a recording or a new track are matched again each
   time, so which arrives first does not matter.
 - **Delay.** Captions lag behind the speech and clocks differ: per track, the shift within ±120 s
   that best explains each name by one speaker is estimated (`delay_ms`) before turns are compared.

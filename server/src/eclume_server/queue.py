@@ -21,7 +21,7 @@ from eclume_server import quotas
 from eclume_server.redis_answers import ask
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Sequence
     from uuid import UUID
 
 log = logging.getLogger(__name__)
@@ -221,6 +221,20 @@ async def enqueue(
 async def enqueue_summary(pool: ArqRedis, summary_id: UUID | str) -> None:
     """Enqueue a summary's `summarize` on the agent worker's queue."""
     await enqueue(pool, "summarize", str(summary_id), job_id=summarize_job_id(summary_id), queue=AGENT_QUEUE)
+
+
+async def resume_chains(redis: ArqRedis, released: Sequence[tuple[UUID, int]]) -> None:
+    """Enqueue the agent chain of each `(recording, revision)` a commit released; never raises.
+
+    The commit is done, so a silent Redis costs one wait and no error: the `resume_pipelines` cron puts back
+    the chains left out.
+    """
+    try:
+        for recording_id, revision in released:
+            job_id = step_job_id("detect_agenda_type", recording_id, revision)
+            await enqueue(redis, "detect_agenda_type", str(recording_id), revision, job_id=job_id, queue=AGENT_QUEUE)
+    except (RedisError, OSError) as exc:
+        log.warning("%d released chain(s) not all enqueued, Redis did not answer: %r", len(released), exc)
 
 
 def job_progress(raw: dict[str, str] | None) -> tuple[str | None, float] | None:

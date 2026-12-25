@@ -462,7 +462,8 @@ def _write_tools(server: MCPServer) -> None:
                 changes = [(field, value) for field, value in changes if value is not None]
                 for field_id, value in (fields or {}).items():
                     changes.append((await get_field(conn, uuid_of(field_id, "field_id")), value))
-                for field, value in changes:
+                # The tag catalog comes before the recording, which the first value locks.
+                for field, value in sorted(changes, key=lambda change: change[0]["builtin"] != "tags"):
                     await set_value(conn, rid, field, validate_value(field, value), "edited")
                 recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == rid))).mappings().one()
                 values = await recording_values(conn, recording)

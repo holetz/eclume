@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select, update
 
 from eclume_server.db import tables as t
-from eclume_server.pipeline import current_revision, get_step, set_step
+from eclume_server.pipeline import current_revision, get_step, lock_recording_rows, set_step
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -143,9 +143,12 @@ async def waiting_count(conn: AsyncConnection) -> int:
 
 
 async def release_account(conn: AsyncConnection, owner_id: UUID) -> list[tuple[UUID, int]]:
-    """Release all of the account's paused recordings (the preference was switched off)."""
+    """Release all of the account's paused recordings (the preference was switched off), under its `lock_account`."""
     ps = t.pipeline_steps.c
-    rows = (await conn.execute(waiting_select().where(ps.owner_id == owner_id))).all()
+    waiting = waiting_select().where(ps.owner_id == owner_id)
+    await lock_recording_rows(conn, t.recordings.c.id.in_(waiting.with_only_columns(ps.recording_id)))
+    # Read under the locks: a person linked meanwhile may have released one.
+    rows = (await conn.execute(waiting.order_by(ps.recording_id))).all()
     released = []
     for recording_id, revision in rows:
         recording = {"id": recording_id, "owner_id": owner_id}

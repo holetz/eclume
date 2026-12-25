@@ -71,6 +71,10 @@ async def _delete(conn: Any, target: _Target, what: str) -> None:  # noqa: ANN40
             await other.execute(delete(t.recordings).where(t.recordings.c.id == UUID(target.recording_id)))
 
 
+VERSION_LOCK = "eclume_server.summaries.lock_versions"  # the last moment a deletion can come before the insert
+CURRENT_VERSION = "eclume_server.summary_chat.current_version"  # before the chat's two inserts
+
+
 def _delete_after_the_read(monkeypatch: pytest.MonkeyPatch, target: _Target, what: str, function: str) -> list[str]:
     """`function` of the save's transaction (it runs before the insert) deletes, on another connection, first.
 
@@ -81,10 +85,11 @@ def _delete_after_the_read(monkeypatch: pytest.MonkeyPatch, target: _Target, wha
     deleted: list[str] = []
 
     async def delete_then(conn: Any, *args: Any) -> Any:  # noqa: ANN401
-        result = await original(conn, *args)
+        # From the version lock on, the request holds the recording and a deletion waits for it.
+        result = None if function == VERSION_LOCK else await original(conn, *args)
         await _delete(conn, target, what)
         deleted.append(what)
-        return result
+        return await original(conn, *args) if function == VERSION_LOCK else result
 
     monkeypatch.setattr(function, delete_then)
     return deleted
@@ -109,10 +114,6 @@ def _saved(services: Services, target: _Target) -> int:
     return int(run(services.sql(count)))
 
 
-NEXT_VERSION = "eclume_server.summaries.next_version"  # after the version lock, right before the insert
-CURRENT_VERSION = "eclume_server.summary_chat.current_version"  # before the chat's two inserts
-
-
 @pytest.mark.parametrize("what", WHAT)
 @pytest.mark.parametrize("path", ["summary", "chat"])
 def test_the_api_answers_as_if_the_deletion_came_first(
@@ -123,7 +124,7 @@ def test_the_api_answers_as_if_the_deletion_came_first(
     what: str,
 ):
     url, body, seam = {
-        "summary": (f"/api/v1/transcripts/{target.transcript_id}/summaries", {}, NEXT_VERSION),
+        "summary": (f"/api/v1/transcripts/{target.transcript_id}/summaries", {}, VERSION_LOCK),
         "chat": (
             f"/api/v1/recordings/{target.recording_id}/summary/chat",
             {"message": "Mais curto."},
@@ -160,7 +161,7 @@ def test_the_mcp_tool_answers_as_if_the_deletion_came_first(
         "params": {"name": "request_summary", "arguments": arguments},
     }
     headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
-    seam = CURRENT_VERSION if instruction else NEXT_VERSION
+    seam = CURRENT_VERSION if instruction else VERSION_LOCK
     deleted = _delete_after_the_read(monkeypatch, target, what, seam)
     client.cookies.clear()
     answer = client.post("/mcp", json=body, headers=headers).json()["result"]
@@ -194,7 +195,7 @@ def test_the_agents_regeneration_ends_as_if_the_deletion_came_first(
     assert api.post(f"/api/v1/agent/actions/{action['id']}/confirm").status_code == 202
     used = _charged(services, target.user_id)  # the turn that proposed the action was charged
 
-    deleted = _delete_after_the_read(monkeypatch, target, what, NEXT_VERSION)
+    deleted = _delete_after_the_read(monkeypatch, target, what, VERSION_LOCK)
     broken: list[str] = []  # the worker's loggers do not reach `caplog`
     monkeypatch.setattr(agent_actions.log, "exception", lambda message, *_: broken.append(message))
     run_cpu(services.settings, FakeAgents())

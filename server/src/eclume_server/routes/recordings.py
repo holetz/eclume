@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
@@ -19,6 +20,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.input_limits import (
+    IN_RANGE,
     MAX_METADATA_ENTRIES,
     MAX_METADATA_KEY_LENGTH,
     MAX_METADATA_VALUE_LENGTH,
@@ -27,10 +29,12 @@ from eclume_server.input_limits import (
     MAX_RECORDING_TAGS,
 )
 from eclume_server.markers import MAX_AT_MS
+from eclume_server.meeting_tracks import recording_period, settle
 from eclume_server.operations import change_agenda_type, check_collections
 from eclume_server.pagination import Cursor, Limit
-from eclume_server.pipeline import lock_recording_rows
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, not_found, unauthorized
+from eclume_server.queue import resume_chains
 from eclume_server.recordings import (
     Awaiting,
     Library,
@@ -50,6 +54,7 @@ from eclume_server.settings_admin import SpeakerCount
 from eclume_server.speaker_naming import CONTINUED, release
 from eclume_server.splits import get_split, request_split
 from eclume_server.summaries import promote_done_summaries
+from eclume_server.tags import adopt
 
 router = APIRouter()
 media_router = APIRouter()
@@ -67,7 +72,7 @@ class RecordingPatch(BaseModel):
     """Schema `RecordingPatch`."""
 
     title: str | None = Field(default=None, min_length=1)
-    recorded_at: datetime | None = None
+    recorded_at: Annotated[datetime, IN_RANGE] | None = None
     kind: Kind | None = None
     language: str | None = Field(default=None, pattern=LANGUAGE)
     tags: list[Annotated[str, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]] | None = Field(
@@ -158,6 +163,25 @@ async def get_recording(recording_id: UUID, principal: Reader, ctx: Ctx) -> dict
     return (await render(ctx, principal.user_id, [row]))[0]
 
 
+async def _write(
+    conn: AsyncConnection, owner_id: UUID, recording_id: UUID, values: dict[str, Any], now: datetime
+) -> list[tuple[UUID, int]]:
+    """Writes the edited columns; with a new date, returns the chains the meeting tracks released (`settle`)."""
+    if "collection_ids" in values:
+        await check_collections(conn, values["collection_ids"])
+        values["collection_ids"] = list(dict.fromkeys(values["collection_ids"]))
+        # The user touched the collections: the agent no longer changes them.
+        values["collections_origin"] = "edited"
+    before = await recording_period(conn, owner_id, recording_id)
+    await conn.execute(update(t.recordings).where(t.recordings.c.id == recording_id).values(**values, updated_at=now))
+    await mark_edited(conn, recording_id, owner_id, values)
+    if "recorded_at" not in values:
+        return []
+    # The tracks of the old date and of the new one, after a title of the same edit: that one stays.
+    after = await recording_period(conn, owner_id, recording_id)
+    return await settle(conn, owner_id, *before, *after)
+
+
 @router.patch("/recordings/{recording_id}")
 async def update_recording(recording_id: UUID, body: RecordingPatch, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Edits the metadata (lists and `metadata` replace the whole value).
@@ -178,20 +202,18 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
         values["recorded_at_source"] = "user"
     summary_id = None
     promotions: list[tuple[UUID, int]] = []
+    released: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # In this order: the account, the tag catalog, the recording.
+        if "recorded_at" in values:
+            await lock_account(conn, principal.user_id)
+        if "tags" in values:
+            values["tags"] = await adopt(conn, principal.user_id, values["tags"], recording_id=recording_id)
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)
         await get_visible(conn, recording_id)
-        if "collection_ids" in values:
-            await check_collections(conn, values["collection_ids"])
-            values["collection_ids"] = list(dict.fromkeys(values["collection_ids"]))
-            # The user touched the collections: the agent no longer changes them.
-            values["collections_origin"] = "edited"
         now = datetime.now(UTC)
         if values:
-            await conn.execute(
-                update(t.recordings).where(t.recordings.c.id == recording_id).values(**values, updated_at=now)
-            )
-            await mark_edited(conn, recording_id, principal.user_id, values)
+            released = await _write(conn, principal.user_id, recording_id, values, now)
         # Title, date and tags appear in the transcript: `?since=` must see the change.
         await conn.execute(
             update(t.transcripts).where(t.transcripts.c.recording_id == recording_id).values(updated_at=now)
@@ -200,6 +222,7 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
             summary_id = await change_agenda_type(conn, recording_id, agenda_type_id, deferred=promotions)
         row = await get_visible(conn, recording_id)
     await promote_done_summaries(ctx.engine, recording_id, promotions)
+    await resume_chains(ctx.queue.pool, released)
     if summary_id is not None:
         await ctx.queue.enqueue_summarize(summary_id)
     return (await render(ctx, principal.user_id, [row]))[0]

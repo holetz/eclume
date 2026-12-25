@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from eclume_server.db import tables as t
@@ -57,8 +57,9 @@ async def set_step(  # noqa: PLR0913 — the step, the state and what it carries
     """Write the step's state; `active` marks the start, and a final state, the end.
 
     `recording` carries `id` and `owner_id`. It serves the routes (under the owner's RLS) and the
-    workers (connection role).
+    workers (connection role). The recording comes first: a new step holds it, and the account, by its foreign keys.
     """
+    await lock_recording_rows(conn, t.recordings.c.id == recording["id"])
     ps = t.pipeline_steps
     now = func.now()
     values: dict[str, Any] = {
@@ -82,6 +83,24 @@ async def set_step(  # noqa: PLR0913 — the step, the state and what it carries
     )
     if step == "summary" and state in UNSUMMARIZED:
         await mark_recording_changed(conn, recording["id"])
+
+
+async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
+    """Serialize, until the commit, everything that matches the account's tracks and recordings or holds several.
+
+    Without it, a track closed while its recording is being written would miss it, and the reverse.
+    Taken before any row lock of the transaction but an upload's (docs/standards/code/server-nucleo.md
+    `§Meeting tracks`).
+    """
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('meeting_tracks:' || :owner, 0))"), {"owner": str(owner_id)}
+    )
+
+
+async def recording_exists(conn: AsyncConnection, recording_id: UUID) -> bool:
+    """Whether the recording is still there. Under `lock_account`, the account's deletion cannot take it meanwhile."""
+    query = select(t.recordings.c.id).where(t.recordings.c.id == recording_id)
+    return (await conn.execute(query)).first() is not None
 
 
 async def lock_recording_rows(conn: AsyncConnection, recordings: ColumnElement[bool]) -> None:

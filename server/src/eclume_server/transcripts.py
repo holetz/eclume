@@ -152,9 +152,48 @@ async def _lock_voice_switches(conn: AsyncConnection, owner_id: UUID, embeddings
         await keeps_samples(conn, owner_id, lock=True)
 
 
+@dataclass(frozen=True)
+class _Artifacts:
+    """What the job left in the bucket: the transcript, the embeddings if they may be kept, or the error."""
+
+    transcript: Any = None
+    embeddings: Any = None
+    error: Exception | None = None
+
+    def opened(self) -> Any:  # noqa: ANN401 — arbitrary JSON from the worker
+        """The transcript; raises the error of the read."""
+        if self.error is not None:
+            raise self.error
+        return self.transcript
+
+
+async def _read_artifacts(
+    conn: AsyncConnection, storage: Storage, recording_id: UUID, transcript_key: str, embeddings_key: str | None
+) -> _Artifacts:
+    """Read the job's files before the ingestion locks anything: a slow bucket must not stop the account's writes.
+
+    A revision has its own keys, so what was read is current while its job is open, which `ingest` asks under the
+    lock. The error waits for that answer too: the files of a deleted recording may be gone.
+    """
+    owner_id = (
+        await conn.execute(select(t.recordings.c.owner_id).where(t.recordings.c.id == recording_id))
+    ).scalar_one_or_none()
+    keep = (
+        embeddings_key is not None
+        and owner_id is not None
+        and (await platform_voice(conn))["enabled"]
+        and await keeps_samples(conn, owner_id)
+    )
+    try:
+        transcript = await storage.read_json(transcript_key)
+        return _Artifacts(transcript, await storage.read_json(embeddings_key) if keep else None)
+    except Exception as error:  # noqa: BLE001 — raised by `ingest`, when the job is still open
+        return _Artifacts(error=error)
+
+
 async def _store_embeddings(  # noqa: PLR0913, PLR0917 — the ingestion state is passed explicitly
     conn: AsyncConnection,
-    storage: Storage,
+    document: Any,  # noqa: ANN401 — the JSON of the worker
     transcript_id: UUID,
     owner_id: UUID,
     embeddings_key: str | None,
@@ -175,9 +214,9 @@ async def _store_embeddings(  # noqa: PLR0913, PLR0917 — the ingestion state i
     # The shares serialize with the opt-out (`purge_account` / `purge_embeddings`): it waits for this
     # transaction, so its purge sees the vectors written below, or the check here reads its committed false.
     platform_on = (await platform_voice(conn, lock=True))["enabled"]
-    if not keep or not platform_on or not await keeps_samples(conn, owner_id, lock=True):
+    if not keep or not platform_on or not await keeps_samples(conn, owner_id, lock=True) or document is None:
         return None, {}
-    model, vectors = _embeddings(await storage.read_json(embeddings_key), mapping)
+    model, vectors = _embeddings(document, mapping)
     for sid, vector in vectors.items():
         await conn.execute(
             text(
@@ -209,6 +248,8 @@ class Ingested:
     revision: int | None = None
     # The `speakers` step stopped the chain: the account requires naming the speakers and someone is missing.
     waiting: bool = False
+    # Chains of other recordings, released by a meeting track that names their speakers.
+    released: tuple[tuple[UUID, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -344,6 +385,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     applies. A job already completed or failed (by the reaper, for example), or from a revision that
     is no longer open, is not written: the message is stale.
     """
+    artifacts = await _read_artifacts(conn, storage, recording_id, transcript_key, embeddings_key)
     await lock_recording_account(conn, recording_id)
     recording, job = await _lock_open_job(conn, recording_id, revision)
     if recording is None:
@@ -354,7 +396,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         return Ingested(_obsolete(revision))
     await _lock_voice_switches(conn, recording["owner_id"], embeddings_key)
 
-    raw = await storage.read_json(transcript_key)
+    raw = artifacts.opened()
     speakers, segments, mapping = normalize_raw(raw)
     engine_info = engine_info or {}
     options = job["options"] or {}
@@ -409,7 +451,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
             [{"transcript_id": transcript_id, "owner_id": owner, "position": i, **s} for i, s in enumerate(segments)],
         )
     model, vectors = await _store_embeddings(
-        conn, storage, transcript_id, owner, embeddings_key, mapping, keep=bool(options.get("embeddings"))
+        conn, artifacts.embeddings, transcript_id, owner, embeddings_key, mapping, keep=bool(options.get("embeddings"))
     )
     # Retranscribing does not undo what someone confirmed: the links come back through speech overlap.
     if old_links:
@@ -439,7 +481,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         .where(t.recordings.c.id == recording_id)
         .values(duration_ms=recording["duration_ms"] or duration_ms)
     )
-    await settle_recording(conn, owner, recording_id)
+    released = await settle_recording(conn, owner, recording_id)
     # After the restored links and the voice attribution: someone is missing, the chain stops here.
     waiting = await gate_speakers(conn, {"id": recording_id, "owner_id": owner}, job["revision"], transcript_id)
     rendition = await _swap_rendition(conn, recording, listening_key(engine_info, recording_id, job["revision"]))
@@ -459,6 +501,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
         persisted=True,
         revision=job["revision"],
         waiting=waiting,
+        released=tuple(released),
     )
 
 

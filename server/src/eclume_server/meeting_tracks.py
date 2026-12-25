@@ -13,12 +13,13 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from eclume_server.agenda_types import refresh_title
 from eclume_server.db import tables as t
 from eclume_server.fields import LOCKED, builtin_fields, set_value
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.meeting_matching import (
     TOLERANCE_MS,
     estimate_delay,
@@ -32,8 +33,8 @@ from eclume_server.meeting_matching import (
 from eclume_server.name_refusals import is_refused
 from eclume_server.pagination import iso
 from eclume_server.people import normalized
-from eclume_server.pipeline import current_revision, mark_recording_changed
-from eclume_server.problems import conflict, invalid_field, not_found
+from eclume_server.pipeline import current_revision, lock_account, mark_recording_changed
+from eclume_server.problems import HASH_MISMATCH, conflict, invalid_field, not_found
 from eclume_server.speaker_naming import release_if_named
 
 if TYPE_CHECKING:
@@ -51,6 +52,8 @@ MAX_TITLE = 300
 MAX_NAME = 200
 MAX_TEXT = 2000
 MAX_CALL_MS = 24 * 3600 * 1000
+# Of a longer recording, only this much looks for tracks.
+LONGEST_MS = 2 * MAX_CALL_MS
 # A split keeps at least this much audio on each side.
 MIN_PART_MS = 30_000
 # Tracks of one account still waiting for a recording.
@@ -68,7 +71,7 @@ class TrackStart(BaseModel):
 
     platform: Literal["teams", "meet"]
     title: str | None = Field(default=None, max_length=MAX_TITLE)
-    started_at: AwareDatetime
+    started_at: Annotated[AwareDatetime, IN_RANGE]
 
     @field_validator("title")
     @classmethod
@@ -101,7 +104,7 @@ class TrackPart(BaseModel):
 class TrackComplete(BaseModel):
     """Schema `MeetingTrackComplete`."""
 
-    ended_at: AwareDatetime
+    ended_at: Annotated[AwareDatetime, IN_RANGE]
     parts: int = Field(ge=0, le=MAX_PARTS)
 
 
@@ -139,8 +142,9 @@ async def _update(conn: AsyncConnection, owner_id: UUID, track_id: UUID, **value
 async def put_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID, body: TrackStart) -> bool:
     """Open the track or update the open one; `True` when it was created."""
     values = body.model_dump()
-    row = await _find(conn, owner_id, track_id, lock=True)
-    if row is None:
+    # The same first call sent twice at once is a resend of the one that opened the track. When that one is gone
+    # again (deleted, or it failed), this call opens the track.
+    while (row := await _find(conn, owner_id, track_id, lock=True)) is None:
         tr = t.meeting_tracks.c
         new = pg_insert(t.meeting_tracks).values(owner_id=owner_id, id=track_id, **values)
         if (await conn.execute(new.on_conflict_do_nothing().returning(tr.id))).first() is not None:
@@ -148,8 +152,6 @@ async def put_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID, body:
             if (await conn.execute(waiting)).scalar_one() > MAX_UNMATCHED:
                 raise conflict(f"At most {MAX_UNMATCHED} tracks may wait for a recording.", "track_limit")
             return True
-        # The same first call, sent twice at once: the other one opened the track, and this is its resend.
-        row = await require_track(conn, owner_id, track_id, lock=True)
     if any(row[key] != value for key, value in values.items()):
         if _closed(row):
             raise _track_closed()
@@ -288,28 +290,25 @@ async def lock_recording_account(conn: AsyncConnection, recording_id: UUID) -> N
         await lock_account(conn, owner_id)
 
 
-async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
-    """Serialize, until the commit, everything that matches the account's tracks and recordings.
-
-    Without it, a track closed while its recording is being written would miss it, and the reverse.
-    Taken before any row lock of the transaction.
-    """
-    await conn.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended('meeting_tracks:' || :owner, 0))"), {"owner": str(owner_id)}
-    )
-
-
 async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | None:
-    """The recording of the track's call; a date that is the upload time says nothing about the call."""
+    """The recording of the track's call.
+
+    A date that is the upload time says nothing about the call, and an upload that failed its hash check is not
+    the audio of one: the client sends it again.
+    """
     r = t.recordings.c
+    jobs = t.transcription_jobs.c
+    error = select(jobs.error_code).where(jobs.recording_id == r.id).order_by(jobs.revision.desc()).limit(1)
     tolerance = timedelta(milliseconds=TOLERANCE_MS)
-    longest = timedelta(milliseconds=2 * MAX_CALL_MS)
+    longest = timedelta(milliseconds=LONGEST_MS)
     query = select(r.id, r.recorded_at, r.duration_ms).where(
         r.owner_id == owner_id,
         r.recorded_at_source != "upload",
         r.duration_ms.is_not(None),
-        r.recorded_at <= track["ended_at"] + tolerance,
-        r.recorded_at >= track["started_at"] - longest,
+        error.scalar_subquery().is_distinct_from(HASH_MISMATCH),
+        # Summed by Postgres, whose dates go further than Python's.
+        r.recorded_at <= literal(track["ended_at"]) + tolerance,
+        r.recorded_at >= literal(track["started_at"]) - longest,
     )
     origin = track["started_at"]
     spans = {
@@ -322,15 +321,14 @@ async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | No
 _UNMATCHED = {"title_applied": False, "applied_revision": None, "speakers": [], "delay_ms": 0}
 
 
-async def release_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> bool:
-    """Take the tracks off a recording about to be replaced by its parts; `True` when there were any."""
+async def release_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> None:
+    """Take the tracks off a recording about to be replaced by its parts."""
     tr = t.meeting_tracks.c
-    result = await conn.execute(
+    await conn.execute(
         update(t.meeting_tracks)
         .where(tr.owner_id == owner_id, tr.recording_id == recording_id)
         .values(recording_id=None, updated_at=datetime.now(UTC), **_UNMATCHED)
     )
-    return result.rowcount > 0
 
 
 async def rematch(conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime) -> list[UUID]:
@@ -340,8 +338,8 @@ async def rematch(conn: AsyncConnection, owner_id: UUID, start: datetime, end: d
     query = select(t.meeting_tracks).where(
         tr.owner_id == owner_id,
         tr.ended_at.is_not(None),
-        tr.started_at <= end + tolerance,
-        tr.ended_at >= start - tolerance,
+        tr.started_at <= literal(end) + tolerance,
+        tr.ended_at >= literal(start) - tolerance,
     )
     matched: dict[UUID, None] = {}
     for track in (await conn.execute(query.order_by(tr.started_at, tr.id))).mappings().all():
@@ -365,9 +363,10 @@ async def _apply_title(conn: AsyncConnection, owner_id: UUID, recording: Row, tr
     titled = [track for track in tracks if track["title"]]
     if not titled:
         return False
-    start = recording["recorded_at"]
-    end = start + timedelta(milliseconds=recording["duration_ms"])
-    chosen = max(titled, key=lambda tr: min(end, tr["ended_at"]) - max(start, tr["started_at"]))
+    start, length = recording["recorded_at"], recording["duration_ms"]
+    chosen = max(
+        titled, key=lambda tr: min(length, _ms(tr["ended_at"] - start)) - max(0, _ms(tr["started_at"] - start))
+    )
     field = (await builtin_fields(conn, owner_id)).get("title")
     if field is None or await title_origin(conn, recording["id"], field["id"]) in LOCKED:
         return False
@@ -404,6 +403,8 @@ class _Heard:
     """What one track says about the speech of one transcription revision."""
 
     revision: int
+    # The transcript's own revision, which goes up with each edit.
+    edits: int
     delay: int
     winners: dict[str, Winner]
 
@@ -419,9 +420,16 @@ async def ready_transcript(conn: AsyncConnection, recording_id: UUID) -> tuple[U
     return (await conn.execute(query)).scalar_one_or_none(), revision
 
 
+async def _edits(conn: AsyncConnection, transcript_id: UUID) -> int:
+    query = select(t.transcripts.c.revision).where(t.transcripts.c.id == transcript_id)
+    return (await conn.execute(query)).scalar_one()
+
+
 async def _hear(conn: AsyncConnection, recording: Row, track: Row, transcript: tuple[UUID, int]) -> _Heard:
     """Match the captions against the speech: the slow part, seconds for the largest track and transcript."""
     transcript_id, revision = transcript
+    # Before the segments: an edit between the two reads makes this one old, never the other way.
+    edits = await _edits(conn, transcript_id)
     turns = await _turns(conn, recording["owner_id"], track, recording["recorded_at"])
     s = t.segments.c
     speech: dict[str, list[tuple[int, int]]] = {}
@@ -433,7 +441,7 @@ async def _hear(conn: AsyncConnection, recording: Row, track: Row, transcript: t
     )
     delay = await asyncio.to_thread(estimate_delay, turns, speech)
     winners = await asyncio.to_thread(name_speakers, turns, speech, window, delay)
-    return _Heard(revision, delay, winners)
+    return _Heard(revision, edits, delay, winners)
 
 
 async def _hear_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> dict[UUID, _Heard]:
@@ -523,11 +531,13 @@ async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
     transcript_id, revision = await ready_transcript(conn, recording_id)
     linked = False
     if transcript_id is not None:
+        edits = await _edits(conn, transcript_id)
         for track in tracks:
             if track["applied_revision"] == revision:
                 continue
             of_track = heard.get(track["id"])
-            if of_track is None or of_track.revision != revision:
+            # Compared before the lock: an edit may have moved the speech to other speakers meanwhile.
+            if of_track is None or (of_track.revision, of_track.edits) != (revision, edits):
                 of_track = await _hear(conn, recording, track, (transcript_id, revision))
             linked |= await _apply_names(conn, recording, track, transcript_id, of_track)
     if changed or linked:
@@ -535,41 +545,61 @@ async def apply_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: UUID
     return linked
 
 
-async def settle(conn: AsyncConnection, owner_id: UUID, start: datetime, end: datetime) -> list[tuple[UUID, bool]]:
-    """Match and use the tracks around `[start, end]`: `(recording_id, linked a speaker)` of each match."""
+async def _publish_names(conn: AsyncConnection, recording_id: UUID) -> int | None:
+    """Show the names just linked to `?since=` clients; the revision of the chain they released, if one waited."""
+    transcripts = t.transcripts.c
+    await conn.execute(
+        update(t.transcripts)
+        .where(transcripts.recording_id == recording_id)
+        .values(revision=transcripts.revision + 1, updated_at=datetime.now(UTC))
+    )
+    return await release_if_named(conn, recording_id)
+
+
+async def settle(
+    conn: AsyncConnection, owner_id: UUID, *periods: tuple[datetime, datetime], writing: UUID | None = None
+) -> list[tuple[UUID, int]]:
+    """Match and use the tracks around the periods; return `(recording_id, revision)` of the released chains.
+
+    A track of a period may name the speakers of any recording near it, so every caller puts the released chains
+    in the queue after the commit (`queue.resume_chains`). `writing` is the recording whose transcript this
+    transaction writes: its revision and its chain are the caller's.
+    """
     await lock_account(conn, owner_id)
     # Ascending, the order every transaction that locks several recordings follows.
-    matched = sorted(await rematch(conn, owner_id, start, end))
+    matched = sorted({match for period in periods for match in await rematch(conn, owner_id, *period)})
     heard = [(recording_id, await _hear_tracks(conn, owner_id, recording_id)) for recording_id in matched]
-    return [
-        (recording_id, await apply_tracks(conn, owner_id, recording_id, of_recording))
-        for recording_id, of_recording in heard
-    ]
-
-
-async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> None:
-    """`settle` around a recording that gained a date and a duration."""
-    r = t.recordings.c
-    query = select(r.recorded_at, r.duration_ms).where(r.owner_id == owner_id, r.id == recording_id)
-    row = (await conn.execute(query)).first()
-    if row is not None and row.duration_ms is not None:
-        await settle(conn, owner_id, row.recorded_at, row.recorded_at + timedelta(milliseconds=row.duration_ms))
-
-
-async def use_closed_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID) -> list[tuple[UUID, int]]:
-    """Match the just-closed track; return `(recording_id, revision)` of the chains its names released."""
-    track = await require_track(conn, owner_id, track_id)
     released = []
-    for recording_id, linked in await settle(conn, owner_id, track["started_at"], track["ended_at"]):
-        if not linked:
+    for recording_id, of_recording in heard:
+        linked = await apply_tracks(conn, owner_id, recording_id, of_recording)
+        if not linked or recording_id == writing:
             continue
-        transcripts = t.transcripts.c
-        await conn.execute(
-            update(t.transcripts)
-            .where(transcripts.recording_id == recording_id)
-            .values(revision=transcripts.revision + 1, updated_at=datetime.now(UTC))
-        )
-        revision = await release_if_named(conn, recording_id)
+        revision = await _publish_names(conn, recording_id)
         if revision is not None:
             released.append((recording_id, revision))
     return released
+
+
+async def recording_period(
+    conn: AsyncConnection, owner_id: UUID, recording_id: UUID
+) -> list[tuple[datetime, datetime]]:
+    """When the recording happened, for `settle`; empty while it has no duration."""
+    r = t.recordings.c
+    query = select(r.recorded_at, r.duration_ms).where(r.owner_id == owner_id, r.id == recording_id)
+    row = (await conn.execute(query)).first()
+    if row is None or row.duration_ms is None:
+        return []
+    # The duration is what the client says: the end stops at the last date there is.
+    length = min(row.duration_ms, LONGEST_MS, _ms(datetime.max.replace(tzinfo=UTC) - row.recorded_at))
+    return [(row.recorded_at, row.recorded_at + timedelta(milliseconds=length))]
+
+
+async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> list[tuple[UUID, int]]:
+    """`settle` around a recording this transaction writes, once it has a date and a duration."""
+    return await settle(conn, owner_id, *await recording_period(conn, owner_id, recording_id), writing=recording_id)
+
+
+async def use_closed_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID) -> list[tuple[UUID, int]]:
+    """`settle` around the just-closed track."""
+    track = await require_track(conn, owner_id, track_id)
+    return await settle(conn, owner_id, (track["started_at"], track["ended_at"]))

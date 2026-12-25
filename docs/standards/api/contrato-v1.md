@@ -359,16 +359,20 @@ this order:
 - **Limits.** Parts are numbered 1 to 200; 1,000 turns a part and 20,000 a track; `name` up to
   200 characters, `text` up to 2,000, `title` up to 300; offsets and the call's length up to 24
   hours; 1 MiB a request (413, so a client sizes its parts by bytes too). At most 100 tracks with
-  no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422.
+  no recording per account (409 `track_limit`, also for the 20,000 turns). Field limits are 422, and so
+  is a date less than a day from the first or the last one there is (years 1 and 9999), here and in a
+  recording's `recorded_at`: its UTC equivalent may not exist.
 - **Resend.** Every call may be repeated after a lost answer. While the track is open, `PUT`
   replaces its platform, title and start, and a part `PUT` replaces that part. Once closed, the
   same content answers 200 and different content 409 `track_closed`. Two first `PUT`s of one track
-  at once open one track: one answers 201, the other is its resend. `complete` with a part
+  at once open one track: one answers 201, the other is its resend. If the first is deleted
+  before the other answers, the other opens the track again (201). `complete` with a part
   missing is 409 `parts_missing`; `parts: 0` closes a track that has a title and limits and no
   captions. A client that finds no captions says so to the user instead of dropping the track.
 - **After closing.** The server matches the track to the account's recording of the same period,
   whichever arrives first, and fills what the person did not write: the title, the speaker names
-  and the split point (`server-nucleo.md` §Meeting tracks). A track with no recording is deleted 7
+  and the split point (`server-nucleo.md` §Meeting tracks). The match is made again when a recording near
+  the call changes its date or is deleted. A track with no recording is deleted 7
   days after its last change; a matched one, with its recording or account.
 
 ## Browsable reference

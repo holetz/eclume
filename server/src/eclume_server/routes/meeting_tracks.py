@@ -24,7 +24,6 @@ from eclume_server.meeting_tracks import (
     TrackStart,
     complete,
     delete_track,
-    lock_account,
     put_part,
     put_track,
     recording_tracks_json,
@@ -32,6 +31,8 @@ from eclume_server.meeting_tracks import (
     track_json,
     use_closed_track,
 )
+from eclume_server.pipeline import lock_account
+from eclume_server.queue import resume_chains
 from eclume_server.recordings import get_visible
 from eclume_server.routes.transcripts import SPEAKER_ID, release_held, resume_chain
 from eclume_server.transcripts import bump_revision, mark_speakers_edited
@@ -101,8 +102,7 @@ async def complete_meeting_track(track_id: UUID, body: TrackComplete, principal:
             released = await use_closed_track(conn, principal.user_id, track_id)
         response = await track_json(conn, await require_track(conn, principal.user_id, track_id))
     # After the commit, the chain that waited for names goes on.
-    for recording_id, revision in released:
-        await ctx.queue.enqueue_step("detect_agenda_type", recording_id, revision)
+    await resume_chains(ctx.queue.pool, released)
     return response
 
 

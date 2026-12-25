@@ -21,6 +21,7 @@ from eclume_server.markers import (
     MAX_NOTE,
     MarkerInput,
     list_markers,
+    lock_marked,
     marker_json,
     touch_recording,
     upsert_markers,
@@ -79,6 +80,7 @@ async def post_markers(recording_id: UUID, body: MarkerBatch, principal: Writer,
 async def patch_marker(marker_id: UUID, body: MarkerPatch, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Replace the marker's note (`null` clears the note)."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_marked(conn, marker_id)
         row = (
             (
                 await conn.execute(
@@ -102,6 +104,7 @@ async def patch_marker(marker_id: UUID, body: MarkerPatch, principal: Writer, ct
 async def delete_marker(marker_id: UUID, principal: Writer, ctx: Ctx) -> Response:
     """Delete the marker."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_marked(conn, marker_id)
         recording_id = (
             await conn.execute(delete(t.markers).where(t.markers.c.id == marker_id).returning(t.markers.c.recording_id))
         ).scalar()

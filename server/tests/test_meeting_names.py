@@ -7,22 +7,21 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-import test_meeting_tracks
 from eclume_server import meeting_names, meeting_tracks
 from eclume_server.routes import meeting_tracks as routes
 from eclume_server.routes import transcripts
+from eclume_server_testing import tracks
 from eclume_server_testing.fakes import run_cpu, run_gpu
-from test_meeting_tracks import (
-    _captions,
-    _Gate,
-    _overlapping,
-    _retranscribe,
-    _send,
-    _speakers,
-    _title_field,
-    _transcribed,
-    _unclosed,
+from eclume_server_testing.overlap import Gate, overlapping
+from eclume_server_testing.tracks import (
+    captions,
+    send_track,
+    speakers_of,
+    title_field,
+    transcribed_call,
+    unclosed_track,
 )
+from test_meeting_tracks import _retranscribe
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,14 +66,14 @@ def _person(api: Api, name: str) -> str:
 
 def _call(api: Api, services: Services) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """A transcribed recording and the captions of its two speakers."""
-    turns = _captions(api, services, NAMES)
-    return turns, _transcribed(api, services)
+    turns = captions(api, services, NAMES)
+    return turns, transcribed_call(api, services)
 
 
 def _named(api: Api, recording: dict[str, Any]) -> list[tuple[str, str | None, bool]]:
     return [
         (s["label"], None if s["person"] is None else s["person"]["id"], s["from_meeting"])
-        for s in _speakers(api, recording)[:2]
+        for s in speakers_of(api, recording)[:2]
     ]
 
 
@@ -109,7 +108,7 @@ def test_accept_links_the_only_person_and_is_safe_to_resend(
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     # Registered after the track: the suggestion offers the people of the name as they are now.
     person = _person(api, "alex  example")
     first = _listing(api, recording)["names"][0]
@@ -122,7 +121,7 @@ def test_accept_links_the_only_person_and_is_safe_to_resend(
         response = _decide(api, recording, "accept", "S1", "Alex Example", person_id=person)
         assert response.status_code == 200, response.text
     assert [name["speaker_id"] for name in response.json()["names"]] == ["S2"]
-    speaker = _speakers(api, recording)[0]
+    speaker = speakers_of(api, recording)[0]
     assert (speaker["person"]["id"], speaker["auto_score"], speaker["from_meeting"]) == (person, None, False)
 
 
@@ -131,7 +130,7 @@ def test_accept_names_a_speaker_nobody_is_called(
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     assert _offered(api, recording) == [("S1", "Alex Example"), ("S2", "Sam Sample")]
     for _ in range(2):
         assert _decide(api, recording, "accept", "S2", "Sam Sample").status_code == 200
@@ -145,7 +144,7 @@ def test_accept_is_gone_once_the_person_named_the_speaker(
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     person = _person(api, "Sam Sample")
     other = _person(api, "Other Person")
     transcript = f"/api/v1/transcripts/{recording['transcript_id']}"
@@ -160,11 +159,11 @@ def test_accept_is_gone_once_the_person_named_the_speaker(
         api.post(f"{transcript}/speakers/merge", json={"source_speaker_ids": ["S2"], "target_speaker_id": "S1"})
     else:  # the same suggestion accepted elsewhere at the same time, for the other choice
         assert _decide(api, recording, "accept", "S2", "Sam Sample", person_id=person).status_code == 200
-    before = _speakers(api, recording)
+    before = speakers_of(api, recording)
     stale = {} if edit == "accept" else {"person_id": person}
     assert _code(_decide(api, recording, "accept", "S2", "Sam Sample", **stale)) == (409, "suggestion_gone")
     assert _code(_decide(api, recording, "refuse", "S2", "Sam Sample")) == (409, "suggestion_gone")
-    assert _speakers(api, recording) == before
+    assert speakers_of(api, recording) == before
 
 
 @pytest.mark.parametrize("how", ["linked", "accepted", "person renamed"])
@@ -174,12 +173,12 @@ def test_unlinking_a_meeting_name_keeps_it_out(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     person = None if how == "accepted" else _person(api, "Alex Example")
-    _send(api, turns)
+    send_track(api, turns)
     if how == "accepted":
         person = _person(api, "Alex Example")
         assert _decide(api, recording, "accept", "S1", "Alex Example", person_id=person).status_code == 200
     speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
-    assert _speakers(api, recording)[0]["from_meeting"] is (how != "accepted")
+    assert speakers_of(api, recording)[0]["from_meeting"] is (how != "accepted")
     if how == "person renamed":  # the name refused is the meeting's, not the one the person has now
         assert api.patch(f"/api/v1/people/{person}", json={"name": "Alexandra Other"}).status_code == 200
     if how == "linked":  # confirming it first changes nothing about where it came from
@@ -187,7 +186,7 @@ def test_unlinking_a_meeting_name_keeps_it_out(
     assert api.patch(speaker, json={"person_id": None}).status_code == 200
     _retranscribe(api, services, recording)
     recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
-    _send(api, turns)  # and a late track of the same call
+    send_track(api, turns)  # and a late track of the same call
     assert _named(api, recording)[0][1] is None
     assert [name for _, name in _offered(api, recording)] == ["Sam Sample"]
 
@@ -200,7 +199,7 @@ def test_unlinking_the_persons_own_link_refuses_nothing(
     turns, recording = _call(api, services)
     if meeting == "linked by the meeting":
         _person(api, "Alex Example")
-    _send(api, turns)
+    send_track(api, turns)
     if meeting != "linked by the meeting":
         assert _decide(api, recording, "accept", "S1", "Alex Example").status_code == 200
     speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
@@ -209,7 +208,7 @@ def test_unlinking_the_persons_own_link_refuses_nothing(
     assert api.patch(speaker, json={"person_id": None}).status_code == 200
     _retranscribe(api, services, recording)
     recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
-    _send(api, turns)
+    send_track(api, turns)
     assert ("S1", "Alex Example") in _offered(api, recording)
 
 
@@ -219,7 +218,7 @@ def test_an_accepted_link_stays_from_the_meeting_after_retranscription(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     linked = _person(api, "Alex Example")
-    _send(api, turns)
+    send_track(api, turns)
     accepted = _person(api, "Sam Sample")
     assert _decide(api, recording, "accept", "S2", "Sam Sample", person_id=accepted).status_code == 200
     _retranscribe(api, services, recording)
@@ -240,17 +239,17 @@ def test_a_refused_name_is_neither_suggested_nor_linked_again(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     # Refused before the person exists, so a later apply would otherwise link them.
-    _send(api, turns)
+    send_track(api, turns)
     for _ in range(2):
         response = _decide(api, recording, "refuse", "S1", "Alex Example")
         assert response.status_code == 200, response.text
         assert [name["name"] for name in response.json()["names"]] == ["Sam Sample"]
     _person(api, "Alex Example")
-    _send(api, turns)  # a new match
+    send_track(api, turns)  # a new match
     assert _offered(api, recording) == [("S2", "Sam Sample")]
     _retranscribe(api, services, recording)
     recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
-    _send(api, turns)  # a late track
+    send_track(api, turns)  # a late track
     assert _unnamed(api, recording)
     assert _offered(api, recording) == [("S2", "Sam Sample")]
 
@@ -263,7 +262,7 @@ def test_the_parts_of_a_split_keep_the_refusal(
     turns, recording = _call(api, services)
     if how == "unlinked":
         _person(api, "Alex Example")
-    _send(api, turns)
+    send_track(api, turns)
     if how == "refused":
         assert _decide(api, recording, "refuse", "S1", "Alex Example").status_code == 200
         _person(api, "Alex Example")
@@ -271,7 +270,7 @@ def test_the_parts_of_a_split_keep_the_refusal(
         speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
         assert api.patch(speaker, json={"person_id": None}).status_code == 200
     parts = _split(api, services, recording)
-    _send(api, turns)
+    send_track(api, turns)
     heard = [part for part in parts if _listing(api, part)["items"]]
     assert heard
     for part in heard:
@@ -287,11 +286,11 @@ def test_the_parts_of_a_split_do_not_keep_an_accepted_name(
     """A part is transcribed anew: the name is offered there again, and the accept stays an edit."""
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     chosen = {"person_id": _person(api, "Alex Example")} if person else {}
     assert _decide(api, recording, "accept", "S1", "Alex Example", **chosen).status_code == 200
     parts = _split(api, services, recording)
-    _send(api, turns)
+    send_track(api, turns)
     heard = [part for part in parts if _listing(api, part)["items"]]
     assert heard
     for part in heard:
@@ -310,20 +309,20 @@ def test_an_accept_and_an_edit_at_the_same_instant_keep_the_edit(
     """The accept is held after reading what is open; the edit waits for its recording lock and lands last."""
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     # The people exist only after the apply, so both names are still suggestions.
     person, other = _person(api, "Alex Example"), _person(api, "Other Person")
     speaker = f"/api/v1/transcripts/{recording['transcript_id']}/speakers/S1"
     body = {"rename": {"label": "The guest"}, "link": {"person_id": other}, "unlink": {"person_id": None}}[edit]
-    gate = _Gate(monkeypatch, meeting_names, "people_named")
-    accepted, edited = _overlapping(
+    gate = Gate(monkeypatch, meeting_names, "people_named")
+    accepted, edited = overlapping(
         services,
         gate,
         lambda: _decide(api, recording, "accept", "S1", "Alex Example", person_id=person),
         lambda: api.patch(speaker, json=body),
     )
     assert (accepted.status_code, edited.status_code) == (200, 200), (accepted.text, edited.text)
-    first = _speakers(api, recording)[0]
+    first = speakers_of(api, recording)[0]
     linked = first["person"] and first["person"]["id"]
     if edit == "rename":
         assert (linked, first["label"]) == (person, "The guest")
@@ -348,16 +347,16 @@ def test_a_deleted_track_leaves_nothing_to_split_or_suggest(
     turns, recording = _call(api, services)
     _person(api, "Alex Example")
     if when == "before the split":
-        assert api.delete(_send(api, turns)).status_code == 204
+        assert api.delete(send_track(api, turns)).status_code == 204
         for part in _split(api, services, recording):
             assert _listing(api, part) == {"items": [], "title_from_meeting": False, "names": []}
             assert _unnamed(api, part)
         return
-    url = test_meeting_tracks._url()  # noqa: SLF001
-    monkeypatch.setattr(test_meeting_tracks, "_url", lambda: url)
-    complete = _unclosed(api, turns, title=None)
-    gate = _Gate(monkeypatch, meeting_tracks, "_hear")
-    applied, deleted = _overlapping(services, gate, complete, lambda: api.delete(url))
+    url = tracks.track_url()
+    monkeypatch.setattr(tracks, "track_url", lambda: url)
+    complete = unclosed_track(api, turns, title=None)
+    gate = Gate(monkeypatch, meeting_tracks, "_hear")
+    applied, deleted = overlapping(services, gate, complete, lambda: api.delete(url))
     assert (applied.status_code, deleted.status_code) == (200, 204), applied.text
     assert _listing(api, recording) == {"items": [], "title_from_meeting": False, "names": []}
     # The delete waited for the apply, so what it linked stays, as with any deleted track.
@@ -372,11 +371,11 @@ def test_a_refusal_made_during_the_matching_is_respected(
 ):
     again = as_user(make_user())
     turns, recording = _call(again, services)
-    _send(again, turns)
+    send_track(again, turns)
     assert _decide(again, recording, "refuse", "S2", "Sam Sample").status_code == 200
     _person(again, "Alex Example")
-    complete = _unclosed(again, turns, title=None)
-    gate = _Gate(monkeypatch, meeting_tracks, "_hear")
+    complete = unclosed_track(again, turns, title=None)
+    gate = Gate(monkeypatch, meeting_tracks, "_hear")
     with ThreadPoolExecutor(1) as pool:
         applied = pool.submit(complete)
         try:
@@ -401,8 +400,8 @@ def test_a_failed_save_changes_nothing(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     person = _person(api, "Alex Example") if what == "unlink" else None
-    _send(api, turns)
-    before = (_speakers(api, recording), _offered(api, recording))
+    send_track(api, turns)
+    before = (speakers_of(api, recording), _offered(api, recording))
 
     async def broken(*_: Any, **__: Any) -> None:  # noqa: ANN401
         msg = "storage is down"
@@ -427,7 +426,7 @@ def test_a_failed_save_changes_nothing(
         status = 500
     assert status == 500
     monkeypatch.undo()
-    assert (_speakers(api, recording), _offered(api, recording)) == before
+    assert (speakers_of(api, recording), _offered(api, recording)) == before
     if what == "unlink":
         _retranscribe(api, services, recording)
         recording = api.get(f"/api/v1/recordings/{recording['id']}").json()
@@ -441,12 +440,12 @@ def test_title_origin_is_said_only_while_it_is_the_meetings(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     assert _listing(api, recording)["title_from_meeting"] is False
-    _send(api, turns)
+    send_track(api, turns)
     assert _listing(api, recording)["title_from_meeting"] is True
     _retranscribe(api, services, recording)
     assert _listing(api, recording)["title_from_meeting"] is True
     title = "Project weekly" if choice == "same words" else "My own title"
-    field = _title_field(api, recording)
+    field = title_field(api, recording)
     response = api.patch(f"/api/v1/recordings/{recording['id']}", json={"title": title})
     assert response.status_code == 200, (response.text, field)
     assert _listing(api, recording)["title_from_meeting"] is False
@@ -458,7 +457,7 @@ def test_a_deleted_track_takes_its_suggestions_and_keeps_what_it_linked(
     api = as_user(make_user())
     turns, recording = _call(api, services)
     person = _person(api, "Alex Example")
-    url = _send(api, turns)
+    url = send_track(api, turns)
     assert _offered(api, recording) == [("S2", "Sam Sample")]
     assert api.delete(url).status_code == 204
     assert _listing(api, recording) == {"items": [], "title_from_meeting": False, "names": []}
@@ -471,7 +470,7 @@ def test_only_the_owner_in_a_session_accepts_or_refuses(
 ):
     api, other = as_user(make_user()), as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     for what in ("accept", "refuse"):
         assert _decide(other, recording, what, "S1", "Alex Example").status_code == 404
     token = api.post("/api/v1/tokens", json={"name": "t", "scopes": ["recordings:write", "transcripts:write"]})
@@ -487,7 +486,7 @@ def test_names_follow_the_current_transcript(
 ):
     api = as_user(make_user())
     turns, recording = _call(api, services)
-    _send(api, turns)
+    send_track(api, turns)
     transcript = f"/api/v1/transcripts/{recording['transcript_id']}"
     api.post(f"{transcript}/speakers/merge", json={"source_speaker_ids": ["S2"], "target_speaker_id": "S1"})
     assert _offered(api, recording) == [("S1", "Alex Example")]

@@ -18,6 +18,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.input_limits import MAX_COLLECTION_DESCRIPTION, MAX_COLLECTION_NAME
 from eclume_server.pagination import Cursor, Limit, decode_named_position, encode_position, iso
+from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.problems import ApiProblemError, invalid_field, not_found
 
 if TYPE_CHECKING:
@@ -91,6 +92,12 @@ async def _get(conn: AsyncConnection, collection_id: UUID) -> Row:
     return row
 
 
+async def _lock_recordings(conn: AsyncConnection, owner_id: UUID, collection_id: UUID) -> None:
+    """The recordings of the collection, before an update of all of them (server-nucleo.md `§Meeting tracks`)."""
+    await lock_account(conn, owner_id)
+    await lock_recording_rows(conn, t.recordings.c.collection_ids.contains([collection_id]))
+
+
 @router.get("/collections")
 async def list_collections(principal: Reader, ctx: Ctx, cursor: Cursor = None, limit: Limit = 50) -> dict[str, Any]:
     """The user's collections, in alphabetical order."""
@@ -130,6 +137,8 @@ async def update_collection(collection_id: UUID, body: CollectionPatch, principa
             raise invalid_field(field, "cannot be null")
     async with user_tx(ctx.engine, principal.user_id) as conn:
         await _get(conn, collection_id)
+        if "name" in values:
+            await _lock_recordings(conn, principal.user_id, collection_id)
         await conn.execute(
             update(t.collections)
             .where(t.collections.c.id == collection_id)
@@ -152,6 +161,7 @@ async def delete_collection(collection_id: UUID, principal: Writer, ctx: Ctx) ->
     """Delete the collection; the recordings stay and only leave it."""
     r = t.recordings.c
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await _lock_recordings(conn, principal.user_id, collection_id)
         result = await conn.execute(delete(t.collections).where(t.collections.c.id == collection_id))
         if result.rowcount == 0:
             raise not_found("Collection does not exist or is not accessible.")
@@ -182,6 +192,7 @@ async def merge_collection(collection_id: UUID, body: CollectionMerge, principal
             await _get(conn, body.into)
         except ApiProblemError as exc:
             raise invalid_field("into", "collection does not exist") from exc
+        await _lock_recordings(conn, principal.user_id, collection_id)
         without = func.array_remove(r.collection_ids, collection_id, type_=r.collection_ids.type)
         # The destination is the agent's only if the source was and the destination is absent or already its
         # own: a collection the user chose makes the merged one the user's, so a later run never drops it.

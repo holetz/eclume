@@ -35,6 +35,7 @@ from eclume_server.summaries import (
     deletion_first,
     edit_summary,
     fail_summary,
+    lock_summarized,
     recording_transcript,
     revert_summary,
     summary_agenda_type,
@@ -155,6 +156,8 @@ async def get_summary(summary_id: UUID, principal: Reader, ctx: Ctx) -> dict[str
 async def delete_summary(summary_id: UUID, principal: Writer, ctx: Ctx) -> Response:
     """Delete a version; a job still in the queue finds the summary deleted and does nothing."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        its_transcript = select(t.summaries.c.transcript_id).where(t.summaries.c.id == summary_id)
+        await lock_summarized(conn, t.transcripts.c.id.in_(its_transcript))
         transcript_id = (
             await conn.execute(
                 delete(t.summaries).where(t.summaries.c.id == summary_id).returning(t.summaries.c.transcript_id)
