@@ -42,6 +42,14 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Meeting tracks that meet other work on the same account (spec 809). A recording named by the track of another
+  one goes on to its fields and summary, where it could stay waiting for names. Changing a recording's date,
+  deleting one or splitting it matches the nearby tracks again, and an upload refused for its hash no longer takes
+  the track of the call. Closing a track while its recording is being deleted no longer ends in a server error, nor
+  does a date in year 1 or 9999, now refused as invalid. Suggested names follow an edit made while a track is
+  being compared, and automatic filling no longer replaces a title the meeting gave meanwhile. Renaming, merging or
+  deleting a collection, a tag, a person or an agenda type, and deleting an account, no longer fail when a track or
+  another edit touches the same recordings.
 - Browser extension 0.1.3: the settings page and the popup keep their texts when the browser returns no
   translations right after the install; a connection made takes away an old "could not save" line, and a
   deletion that was saved is no longer said to have failed; a failed attempt to connect no longer keeps the
