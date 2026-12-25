@@ -80,7 +80,7 @@ uvx --from "$UV_RANGE" uv run pytest
 Every other `uv …` command takes the same prefix, and a `uv` called from inside it is the accepted one.
 
 To have a bare `uv` in range in one shell, install it in directories of its own, which leaves the
-machine's `uv` where it is:
+machine's `uv` where it is. In the same shell as above, which holds `UV_RANGE`:
 
 ```bash
 UV_TOOL_DIR="$HOME/.local/uv-pinned/tools" UV_TOOL_BIN_DIR="$HOME/.local/uv-pinned/bin" \
@@ -88,8 +88,8 @@ UV_TOOL_DIR="$HOME/.local/uv-pinned/tools" UV_TOOL_BIN_DIR="$HOME/.local/uv-pinn
 export PATH="$HOME/.local/uv-pinned/bin:$PATH"  # this shell only
 ```
 
-The install warns that the directory is not on `PATH`; `uv tool update-shell` would make it the default
-of every shell. Removing `~/.local/uv-pinned` undoes the install.
+The install warns that the directory is not on `PATH`: the `export` line is what this page uses, so
+ignore the `uv tool update-shell` it suggests. Removing `~/.local/uv-pinned` undoes the install.
 
 ### Server (`eclume_server`)
 
