@@ -4,7 +4,7 @@ title: Desktop app interface in the Design System
 description: The desktop app's window and tray follow the eclume Design System — HTML and ES modules with no framework or bundler, a faithful eclume.css (the same copy as the web), fonts.css and app.css, tauri.js as the only contact with Tauri, one section per view, a selectable theme (Sistema, Claro or Escuro), a CSP with no inline style, embedded Lucide icons, the global shortcuts by mode (global, Wayland portal or system shortcut) and the window ones, the OpenCode Desktop dictation plugin the app installs and its `--dictate-stdin` mode, the state and commands of the browser extension it installs, the window on Linux, the help menu, the "Atualizado para X" notice, the Recentes panel at the top of the main view and the Playwright tests with a simulated Tauri.
 resource: desktop/ui/**, desktop/ui-tests/**, desktop/gnome-extension/**, desktop/src-tauri/src/gnome_extension.rs, desktop/opencode-plugin/**, desktop/src-tauri/src/opencode_plugin.rs, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/dictate_cli.rs, desktop/scripts/sync_ds.sh, desktop/scripts/cdp.mjs, desktop/scripts/gnome-shell/**, desktop/src-tauri/tests/ui_assets.rs, desktop/src-tauri/src/shortcuts.rs, desktop/src-tauri/tauri.conf.json
 tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, opencode]
-timestamp: 2026-12-24
+timestamp: 2026-12-25
 audience: both
 authority: current
 source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760, holetz/eclume#817, quenching:specs/818.md
@@ -389,13 +389,17 @@ app's pinned transport.
   nothing keeps the clip again (the app has no drop to follow). A second composer pill, hidden unless a clip is kept and no dictation runs, and the
   command "eclume: Send the last dictation again" send the same bytes through the same
   `--dictate-stdin`, with a warm-up, only when asked and never twice at once. What a failure means
-  (`retryKind` in `lib/dictation.js`):
+  (`retryKind` in `lib/dictation.js`) follows the code and, for one the plugin does not list, the
+  HTTP status the binary printed with it (or names in `http_<status>`):
   - **Nothing is kept** where the same clip would be refused again: too long, not audio, empty, no
-    speech, quota used up and any other 4xx but 408 and 429. The toast says so.
+    speech, quota used up, `not_found` (a server with no dictation route), `method_not_allowed`,
+    `validation_failed` and any other 4xx but 401, 403, 408 and 429. The toast says so.
   - **Kept, and offered only after a fix** (`Recording kept`, warning tone): no sign-in, no server,
-    certificate changed, credential or config unreadable, binary missing, 401 and 403.
-  - **Kept** (`Send again`): everything else, an unknown code and a prompt closed before the text
-    arrived included. A failed send keeps it for a new 10 minutes.
+    certificate changed, credential or config unreadable, binary missing, 401 and 403
+    (`quota_exceeded` apart). A code of these with no text of its own reads as its status.
+  - **Kept** (`Send again`): everything else, a code the plugin does not list that came with no
+    status (an app from before it printed one) and a prompt closed before the text arrived
+    included. A failed send keeps it for a new 10 minutes.
   - **Cancelled** (`Send cancelled dictation`): a cancel of 5 s or more, while recording or
     transcribing, and any cancelled re-send.
 - **`--dictate-stdin`.** The plugin spawns `<binary> --dictate-stdin` (no shell, a 400 s timeout),
@@ -413,10 +417,11 @@ app's pinned transport.
   `config.json` and the stored credential as the app does
   (never repairing or rewriting them), sends `POST /api/v1/dictation/transcriptions` as
   `audio/wav` with no template and no retry (`Client::for_dictation`), and prints one JSON line on
-  stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1.
+  stdout: the `DictationTranscription` fields with exit 0, or `{"error": "<code>"}` with exit 1,
+  where `"status": <number>` goes beside the code whenever the server answered.
   The codes: `not_signed_in`, `no_server`, `ca_changed` (a pinned call that never reached the
   server, and the served CA is another), `audio_too_large`, `empty_audio`, `config_unreadable`,
-  `credential_unreadable` (the keyring is locked or not answering), `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
+  `credential_unreadable` (the keyring is locked, not answering, or the person did not allow the read), `no_config_dir`, `stdin_unreadable`, `client_unavailable`,
   `unreachable`, the server problem's own `code` (`rate_limited`, `quota_exceeded`,
   `audio_too_long`, `dictation_unavailable`, …), else `http_<status>`. It starts no logger.
 - **`--dictate-stdin --warm-up`.** The same mode with no clip: it never reads stdin, sends

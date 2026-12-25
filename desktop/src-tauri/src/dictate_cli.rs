@@ -1,7 +1,8 @@
 //! `--dictate-stdin`: one headless dictation, for a caller that holds the audio itself (the
 //! OpenCode plugin, `desktop/opencode-plugin/`). The clip arrives on stdin as `audio/wav`, goes to
 //! `POST /api/v1/dictation/transcriptions` with the app's device credential and pinned trust, and the
-//! transcription is printed as JSON on stdout (exit 0), or `{"error": "<code>"}` (exit 1).
+//! transcription is printed as JSON on stdout (exit 0), or `{"error": "<code>"}` (exit 1), with the
+//! HTTP `status` beside the code when the server answered.
 //!
 //! `--dictate-stdin --warm-up`: no audio at all. The caller runs it when a recording starts, so the
 //! server loads the model meanwhile (`POST /api/v1/dictation/warm-up`), and gets `{"model":
@@ -78,19 +79,28 @@ pub fn main() -> i32 {
     code
 }
 
-/// Why the dictation did not produce a text: a stable `code` the plugin turns into a message.
+/// Why the dictation did not produce a text: a stable `code` the plugin turns into a message and,
+/// when the server answered, the HTTP `status` it judges a code it does not know by.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
     pub code: String,
+    pub status: Option<u16>,
 }
 
 impl Failure {
     fn new(code: impl Into<String>) -> Self {
-        Self { code: code.into() }
+        Self {
+            code: code.into(),
+            status: None,
+        }
     }
 
     fn json(&self) -> String {
-        serde_json::json!({ "error": self.code }).to_string()
+        let mut line = serde_json::json!({ "error": self.code });
+        if let Some(status) = self.status {
+            line["status"] = status.into();
+        }
+        line.to_string()
     }
 }
 
@@ -233,9 +243,7 @@ fn transcribe(
 }
 
 fn warm_up(client: &Client) -> Result<DictationWarmUp, Failure> {
-    client
-        .warm_up_dictation()
-        .map_err(|err| Failure::new(error_code(&err)))
+    client.warm_up_dictation().map_err(|err| refusal(&err))
 }
 
 fn warm_up_json(state: &DictationWarmUp) -> String {
@@ -245,17 +253,18 @@ fn warm_up_json(state: &DictationWarmUp) -> String {
 fn dictate(client: &Client, audio: Vec<u8>) -> Result<DictationTranscription, Failure> {
     client
         .dictate(audio, CONTENT_TYPE, None)
-        .map_err(|err| Failure::new(error_code(&err)))
+        .map_err(|err| refusal(&err))
 }
 
-/// The stable code of a failed call: the server problem's `code` when it answered with one,
-/// `http_<status>` when it answered without, `unreachable` when no answer came back. Reads the
-/// message `eclume_sync::protocol::api_error` builds (`… o servidor respondeu 429 (rate_limited): …`).
-fn error_code(err: &anyhow::Error) -> String {
+/// A failed call: its stable code is the server problem's `code` when it answered with one,
+/// `http_<status>` when it answered without, `unreachable` when no answer came back; the status goes
+/// with it whenever there was an answer. Reads the message `eclume_sync::protocol::api_error` builds
+/// (`… o servidor respondeu 429 (rate_limited): …`).
+fn refusal(err: &anyhow::Error) -> Failure {
     const ANSWERED: &str = "o servidor respondeu ";
     let message = format!("{err:#}");
     let Some(at) = message.find(ANSWERED) else {
-        return "unreachable".into();
+        return Failure::new("unreachable");
     };
     let rest = &message[at + ANSWERED.len()..];
     let status: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -270,10 +279,14 @@ fn error_code(err: &anyhow::Error) -> String {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         });
-    match code {
+    let code = match code {
         Some(code) => code.to_string(),
         None if !status.is_empty() => format!("http_{status}"),
         None => "unreachable".into(),
+    };
+    Failure {
+        code,
+        status: status.parse().ok(),
     }
 }
 
@@ -570,7 +583,7 @@ mod tests {
         ));
         let failure = dictate(&client, b"RIFF".to_vec()).unwrap_err();
         assert_eq!(failure.code, "rate_limited");
-        assert_eq!(failure.json(), r#"{"error":"rate_limited"}"#);
+        assert_eq!(failure.json(), r#"{"error":"rate_limited","status":429}"#);
 
         let (client, _) = scripted_client(answer(413, r#"{"code":"audio_too_long"}"#));
         assert_eq!(
@@ -587,6 +600,30 @@ mod tests {
             dictate(&client, b"RIFF".to_vec()).unwrap_err().code,
             "unreachable"
         );
+    }
+
+    #[test]
+    fn a_server_refusal_carries_its_status() {
+        for (status, body, code) in [
+            (404, r#"{"code":"not_found"}"#, "not_found"),
+            (
+                403,
+                r#"{"code":"insufficient_scope"}"#,
+                "insufficient_scope",
+            ),
+            (422, r#"{"code":"validation_failed"}"#, "validation_failed"),
+            (503, "<html>unavailable</html>", "http_503"),
+        ] {
+            let (client, _) = scripted_client(answer(status, body));
+            let failure = dictate(&client, b"RIFF".to_vec()).unwrap_err();
+            assert_eq!(
+                (failure.code.as_str(), failure.status),
+                (code, Some(status))
+            );
+        }
+        let (client, _) = scripted_client(Err(anyhow::anyhow!("connection refused")));
+        let failure = dictate(&client, b"RIFF".to_vec()).unwrap_err();
+        assert_eq!(failure.json(), r#"{"error":"unreachable"}"#);
     }
 
     #[test]
