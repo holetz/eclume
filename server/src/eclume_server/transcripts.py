@@ -142,7 +142,7 @@ def _embeddings(document: Any, mapping: dict[str, str]) -> tuple[str, dict[str, 
 
 
 async def _lock_voice_switches(conn: AsyncConnection, owner_id: UUID) -> None:
-    """Take the platform and owner voice switches `FOR SHARE`, before any row lock of the ingestion.
+    """Take the platform and owner voice switches `FOR SHARE`, before the ingestion touches a speaker, vector or sample.
 
     The opt-out and the admin switch-off hold these rows and then delete embeddings; a retranscription
     deleting its embeddings first and locking these later would cross them and deadlock. One that brings no

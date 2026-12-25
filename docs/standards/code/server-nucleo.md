@@ -587,8 +587,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   field first), any other edit of a field (its row, after the account lock when the request names a kind), the status of a summary while its
   job runs (the summary alone), a track before its close (its own rows), removing one voice sample (its row
   alone) and turning the voice samples off (the user row, then the vectors, the samples and the pending
-  suggestions). An ingest shares that user row before it touches any of those three, so the two wait for each
-  other there ([identificacao-por-voz.md](identificacao-por-voz.md)).
+  suggestions). An ingest that writes shares that user row, after its recording and job, before it touches any of
+  those three, so the two wait for each other there ([identificacao-por-voz.md](identificacao-por-voz.md)).
 - **Forgetting a voice** takes the account lock, then the recordings where the person speaks or has a sample or
   a suggestion (`voice.heard_in`), then deletes. A retranscription being saved is waited for, and what it wrote
   of that voice is forgotten too.
