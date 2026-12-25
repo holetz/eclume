@@ -280,7 +280,9 @@ only goes in with `eclume/gate` = `success` on its SHA (`bash deploy/gate.sh <re
 
 **Audit.** The `audit` pillar runs `pip-audit` over `uv export --locked --all-extras`
 (with the extras: the `gpu` of `eclume-worker-gpu` is what the GPU worker image installs, and without it
-torch, transformers and nltk stayed out of the audit, holetz/eclume#161),
+torch, transformers and nltk stayed out of the audit, holetz/eclume#161;
+pip-audit reads the export's markers with its own Python, so the pillar also fails when what it audited lacks
+torch, as on 3.14, which those markers exclude),
 `npm audit --omit=dev --audit-level=high` in `web`, `mobile` and `desktop` and
 `cargo deny --locked check advisories` in `desktop` and `mobile`, with tools
 of the same pinned versions in the gate image and in the CI job. The pillar covers production
