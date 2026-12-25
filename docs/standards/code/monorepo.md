@@ -347,8 +347,14 @@ takes longer since they take turns (not measured yet).
   `pull_request` run tests GitHub's test merge, which it names only at the end of its title (`run-name`), and
   that merge must have the head as a parent.
 
-The newest of these runs where the job was not skipped decides the job. It is proved only if the job and the run
-ended in `success`, and `audit` only on the UTC day it ran.
+Of the results of a job in these runs, skips aside, the one that **started** last decides it, and in a tie the
+one that proves nothing. The start of the run does not count: running one job of an older run again restarts the
+run and keeps the start of the others. The job is proved only if it and its run ended in `success`, and `audit`
+only on the UTC day it ran.
+
+The first 100 runs of a head and the first 100 jobs of a run are read. When GitHub says there are more, nothing
+is proved, and the reason says how many it listed: the gate answers `error` without asking again, and the push to
+`main` runs its jobs.
 
 **A fork cannot turn the gate green.** The pull request of a fork runs the `ci.yml` it wants, so nothing such a
 run says about itself is evidence:
@@ -471,7 +477,7 @@ measure):
 
 The other jobs took 6 to 473 s, `python` the longest. The jobs run at once, so a PR that requires all of them
 takes as long as the slowest: 8 minutes with the caches and up to 11 without. One of documentation alone takes
-about 15 s. On the host the short gate is `gpu-e2e` plus `claude`, not measured yet as a pillar of its own.
+about 15 s. On the host the short gate is `gpu-e2e` plus `claude`, which took 30 s on 2026-12-23, on a busy host.
 `gpu-e2e` takes 82 to 89 s with the GPU free and its image in the Docker cache, and 506 s when `uv.lock` changed
 and the GPU image installs its packages again.
 
