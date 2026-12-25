@@ -166,6 +166,28 @@ PY
   rm -f "$1.json"
 }
 
+# Warns about each line of audit-exceptions.txt that matches no finding, id or alias, of a pip-audit
+# run without exceptions. A warning only: nothing here fails the pillar, and an extra run that leaves
+# no readable listing says the check was not made.
+unused_exceptions() {
+  grep -Eq '^[[:space:]]*[^#[:space:]]' deploy/audit-exceptions.txt || return 0
+  # It exits 1 on any finding, so only the listing is read.
+  pip-audit --no-deps --disable-pip -r "$1" --format json --output "$1.all.json" >"$1.all.log" 2>&1 || true
+  python3 - "$1.all.json" <<'PY' || { echo "::warning::could not check for unused audit exceptions"; cat "$1.all.log" || true; }
+import json, sys
+with open(sys.argv[1]) as listing:
+    dependencies = json.load(listing)["dependencies"]
+found = {i for d in dependencies for v in d.get("vulns", []) for i in (v["id"], *v.get("aliases", []))}
+path = "deploy/audit-exceptions.txt"
+with open(path, encoding="utf-8") as exceptions:
+    for number, line in enumerate(exceptions, 1):
+        words = line.split()
+        if words and not words[0].startswith("#") and words[0] not in found:
+            print(f"::warning file={path},line={number}::{words[0]} matches no finding: remove the line")
+PY
+  rm -f "$1.all.json" "$1.all.log"
+}
+
 # Known vulnerabilities in the production dependencies: pip-audit over uv.lock with every extra
 # (`gpu` is what the GPU worker image installs: whisperx, torch, transformers), npm audit (high or
 # critical) in the projects that ship to users and cargo-deny (advisories) in the Rust workspaces.
@@ -199,6 +221,7 @@ pillar_audit() {
   done < deploy/audit-exceptions.txt
   run pip-audit --no-deps --disable-pip -r "$req" "${ignore[@]}"
   run require_torch_audited "$req" "${ignore[@]}"
+  run unused_exceptions "$req"
   rm -f "$req"
   for project in web mobile desktop; do
     run npm --prefix "$project" audit --omit=dev --audit-level=high
