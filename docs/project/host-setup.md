@@ -76,9 +76,10 @@ docker --context gpu-host info --format '{{.ID}}'                # production's 
 docker ps -aq --filter label=com.docker.compose.project=eclume   # production's containers on the first one
 ```
 
-It is **not** the host only when the second command prints an ID different from the first and the third
-prints nothing. Anything else means the host: equal IDs, a container listed, or a second command that
-fails (no such context, host not answering). `gpu-host` is the name [step 9](#9-on-the-development-machine-docker-context)
+It is **not** the host only when all three commands succeed, the first two print different IDs and the
+third prints nothing. Anything else means the host: equal IDs, a container listed, or any of the three
+failing (no such context, host not answering, no permission on the socket). So does a plain `docker` that
+reaches another daemon of the same computer (a rootless one), which passes this test. `gpu-host` is the name [step 9](#9-on-the-development-machine-docker-context)
 gives the context; a clone that uses another has it in `git config eclume.gateContext`. A daemon ID
 identifies the machine: it goes into no commit, PR or spec.
 
@@ -104,7 +105,11 @@ The repository's own commands do not all meet it:
 | `docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait` | `eclume-test` | none |
 | `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | none: plain containers | none |
 | `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-test-*` and a plain container | none |
+| `docker compose -f deploy/docker-compose.mock.yml up -d` (needed by web `test:e2e`) | `eclume-mock` | none |
 | `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers only |
+
+The gate runs on the host by design ([monorepo.md](../standards/code/monorepo.md)): this section neither
+allows nor forbids it anew.
 
 This runs the suite without the three test files that start containers; the server tests run with that
 compose up and skip without it:
