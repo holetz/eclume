@@ -198,21 +198,56 @@ PY
 # critical) in the projects that ship to users and cargo-deny (advisories) in the Rust workspaces.
 # An exception only with a reason and a deadline: deploy/audit-exceptions.txt (Python), `overrides`
 # in package.json (npm) and the [advisories] ignore of desktop/deny.toml and mobile/deny.toml (Rust).
-# cargo-deny does not read the `deadline` in a reason, so rust_deadlines does.
-# It needs the network, and the tools at the versions of deploy/gate.Dockerfile.
+# cargo-deny does not read the `deadline` in a reason, so rust_deadlines does: it reads the files as TOML,
+# and an exception it cannot read fails like a passed one.
 rust_deadlines() {
-  local file line today passed=0
-  today="$(date +%F)"
-  for file in desktop/deny.toml mobile/deny.toml; do
-    while IFS= read -r line; do
-      [[ "$line" =~ ^[[:space:]]*# ]] && continue
-      [[ "$line" =~ deadline\ ([0-9]{4}-[0-9]{2}-[0-9]{2}) ]] || continue
-      [[ "${BASH_REMATCH[1]}" > "$today" ]] && continue
-      echo "$file: the deadline of this exception has passed: $line" >&2
-      passed=1
-    done < "$file"
-  done
-  return "$passed"
+  python3 -I - desktop/deny.toml mobile/deny.toml <<'PY'
+import datetime, re, sys, tomllib
+
+# The entry forms cargo-deny documents for `ignore`: a string, or a table of one of these shapes.
+TABLES = ({"id", "reason", "expiry"}, {"crate", "reason"})
+
+
+def problems(entry):
+    if not isinstance(entry, str):
+        if not (
+            isinstance(entry, dict)
+            and ("id" in entry or "crate" in entry)
+            and any(entry.keys() <= keys for keys in TABLES)
+            and all(isinstance(entry[key], str) for key in entry.keys() - {"expiry"})
+        ):
+            return ["unknown form of exception"]
+    reason = entry.get("reason", "") if isinstance(entry, dict) else ""
+    deadlines = re.findall(r"deadline ([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])", reason)
+    if not deadlines:
+        return ["this exception has no `deadline YYYY-MM-DD` in a reason"]
+    found = []
+    for deadline in deadlines:
+        try:
+            if datetime.date.fromisoformat(deadline) <= datetime.date.today():
+                found.append("the deadline of this exception has passed")
+        except ValueError:
+            found.append("the deadline of this exception is not a date")
+    return found
+
+
+failed = False
+for file in sys.argv[1:]:
+    try:
+        with open(file, "rb") as stream:
+            ignore = tomllib.load(stream).get("advisories", {}).get("ignore", [])
+        if not isinstance(ignore, list):
+            raise TypeError("`ignore` is not an array")
+    except Exception as error:  # whatever stops the reading fails the pillar
+        print(f"{file}: cannot read the exceptions: {type(error).__name__}: {error}", file=sys.stderr)
+        failed = True
+        continue
+    for entry in ignore:
+        for problem in problems(entry):
+            print(f"{file}: {problem}: {entry!r}", file=sys.stderr)
+            failed = True
+sys.exit(failed)
+PY
 }
 
 pillar_audit() {
