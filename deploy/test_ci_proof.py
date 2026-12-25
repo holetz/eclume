@@ -271,6 +271,22 @@ def test_the_gate_asks_again_when_github_does_not_answer(tmp_path: Path, missing
     assert verdicts["docs"] == ["unproved", "-", "-", "GitHub did not answer"]
 
 
+@pytest.mark.parametrize("cut", ["runs", "jobs"])
+def test_a_list_github_did_not_send_whole_proves_nothing(tmp_path: Path, cut: str) -> None:
+    """A newer red may be in what was not listed, and asking again would list the same."""
+    whole = answers()
+    paths = {"runs": f"repos/{REPO}/actions/workflows/ci.yml/runs {HEAD}", "jobs": f"repos/{REPO}/actions/runs/7/jobs"}
+    path = paths[cut]
+    listing = whole[path]
+    assert isinstance(listing, dict)
+    github = whole | {path: listing | {"total_count": 101}}
+    assert proved(tmp_path, github) == []
+    code, verdicts = asked(tmp_path, github, "docs")
+    assert code == SETTLED
+    assert verdicts["docs"][0] == "unproved"
+    assert "of 101" in verdicts["docs"][3]
+
+
 # --- ci.yml -----------------------------------------------------------------------------------------
 
 

@@ -352,6 +352,10 @@ one that proves nothing. The start of the run does not count: running one job of
 run and keeps the start of the others. The job is proved only if it and its run ended in `success`, and `audit`
 only on the UTC day it ran.
 
+The first 100 runs of a head and the first 100 jobs of a run are read. When GitHub says there are more, nothing
+is proved, and the reason says how many it listed: the gate answers `error` without asking again, and the push to
+`main` runs its jobs.
+
 **A fork cannot turn the gate green.** The pull request of a fork runs the `ci.yml` it wants, so nothing such a
 run says about itself is evidence:
 
