@@ -92,24 +92,28 @@ The rule for test containers on the host:
 - no load or out-of-memory experiment without the owner's word;
 - what cannot meet these is not started without the owner's word.
 
-One exception, the owner's, until spec 870 gives it a memory limit: `docker compose -p eclume-test -f
-deploy/docker-compose.test.yml up -d --wait` needs no asking. One session at a time (an `eclume-test`
-already up is someone else's), after looking at the free memory (`free -h`), and the session that
-started it takes it down.
+**Memory limit** here means memory and swap capped to the same value (`memswap_limit` equal to
+`mem_limit`); what a `tmpfs` holds counts toward it.
 
-The repository's own commands do not all meet it:
+With its limit in force, `eclume-test` needs no asking: `docker compose -p eclume-test -f
+deploy/docker-compose.test.yml up -d --wait`. One session at a time (an `eclume-test` already up is someone
+else's), after looking at the free memory (`free -h`), and the session that started it takes it down. The
+other test commands below (`eclume-dev`, `eclume-mock`, the three `deploy/test_*` files) still wait for the
+owner's word on the host, limit or not: their limits were not measured there.
+
+What the repository's own commands start:
 
 | Command | Own compose project | Memory limit |
 |---|---|---|
-| `docker compose -f deploy/docker-compose.dev.yml up -d` | `eclume-dev` | none |
-| `docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait` | `eclume-test` | none |
-| `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | none: plain containers | none |
-| `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-test-*` and a plain container | none |
-| `docker compose -f deploy/docker-compose.mock.yml up -d` (needed by web `test:e2e`) | `eclume-mock` | none |
-| `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers only |
+| `docker compose -f deploy/docker-compose.dev.yml up -d` | `eclume-dev` | every service |
+| `docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait` | `eclume-test` | every service |
+| `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | `eclume-aof-reload-*`, `eclume-body-limits-*` (the Caddy one on the host network) | every container |
+| `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-source-*`, `eclume-rehearsal-test-*` | every container |
+| `docker compose -f deploy/docker-compose.mock.yml up -d` (needed by web `test:e2e`) | `eclume-mock` | every service |
+| `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers and `eclume-gate-<slot>` only: **none** in `eclume-gpu-test` nor in its pytest container |
 
-The gate runs on the host by design ([monorepo.md](../standards/code/monorepo.md)): this section neither
-allows nor forbids it anew.
+`eclume-test` can take 2 GiB (Postgres 1 GiB, MinIO 768 MiB, Valkey 256 MiB). The gate runs on the host by
+design ([monorepo.md](../standards/code/monorepo.md)): this section neither allows nor forbids it anew.
 
 This runs the suite without the three test files that start containers; the server tests run with that
 compose up and skip without it:

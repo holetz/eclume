@@ -5,7 +5,8 @@ The fake `docker` records each call in `calls.jsonl`, answers the `ps`, `inspect
 `eclume` project and plays restic: `backup` and `copy` only record, `restore` writes into the folder
 mounted as target a snapshot with the /eclume layout, and `sh -c` (the sha256 check) prints one line
 per file. `FAKE_FAIL=<subcommand>` makes restic fail in that subcommand. With `FAKE_REAL_DOCKER` (the path of the
-real binary) the calls to staging's Postgres reach the real daemon, in the project `FAKE_REAL_PROJECT`:
+real binary) the calls to staging's Postgres reach the real daemon, in the project `FAKE_REAL_PROJECT`
+and under the override file `FAKE_REAL_LIMITS`:
 test_rehearsal_restore.py.
 """
 
@@ -51,7 +52,7 @@ def real_compose(args):
     """Hands the call to the real daemon under the test's own project; `migrate` becomes the login it needs."""
     real, project = os.environ["FAKE_REAL_DOCKER"], os.environ["FAKE_REAL_PROJECT"]
     files = [x for i, a in enumerate(args) if a == "-f" and "compose" in args[:i] for x in ("-f", args[i + 1]) if args[i + 1].endswith(".yml")]
-    head = [real, "compose", "-p", project, *files]
+    head = [real, "compose", "-p", project, *files, "-f", os.environ["FAKE_REAL_LIMITS"]]
     if "up" in args:
         rest = [a for a in args[args.index("up"):] if a not in ("redis", "minio")]
     elif "down" in args:
