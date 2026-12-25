@@ -288,7 +288,9 @@ dependencies only, on purpose: `--omit=dev` leaves npm development dependencies 
 toolchain, such as vite) out, so an advisory in one does not fail it; Dependabot alerts are what
 reports them. An exception only with a reason and a deadline: `deploy/audit-exceptions.txt` (Python; once expired,
 it stops applying), the `[advisories] ignore` of `desktop/deny.toml` and `mobile/deny.toml` (Rust) and
-`overrides` in `package.json` (npm).
+`overrides` in `package.json` (npm). A Rust exception writes `deadline YYYY-MM-DD` in its `reason`; cargo-deny
+does not read it, so the pillar fails from that day on, by the same date comparison as the Python ones, until
+the exception is removed or the owner renews it.
 
 ## CI and gate — `deploy/pillars.sh`, `.github/workflows/ci.yml` and `deploy/gate.sh`
 
@@ -567,7 +569,8 @@ record. A `failure` deletes the one of its tree, or every record when GitHub doe
 publishes. A record is pruned after 30 days. An empty diff since
 the green base is this same case: without a usable record every pillar is required, instead of none.
 
-`audit` depends on the day besides the tree: the deadlines of `deploy/audit-exceptions.txt` count in days,
+`audit` depends on the day besides the tree: the deadlines of `deploy/audit-exceptions.txt` and of the two
+`deny.toml` count in days,
 and new vulnerabilities are published every day. Its proof holds only on the UTC day it ran. After that the
 gate proves `audit` alone and reuses the others.
 

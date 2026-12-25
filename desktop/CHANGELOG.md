@@ -78,6 +78,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   off on the page reaches the icon and the popup at once; a call left after its start went unanswered ends;
   and a speaker with no name is reported even when the caption leaves quickly (spec 811).
 
+### Security
+
+- The audio buffer library (ringbuf) moves to its fixed release, past RUSTSEC-2026-0293; eclume was not
+  exposed to the flaw. PATCH (spec 786).
+
 ## [0.12.0] - 2026-12-23
 
 ### Alterado

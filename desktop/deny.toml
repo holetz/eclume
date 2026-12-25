@@ -6,13 +6,4 @@
 # An unmaintained crate only fails when it is a direct dependency of a workspace crate; the
 # transitive ones (proc-macro-error, through Tauri's GTK stack) show in the log without blocking.
 unmaintained = "workspace"
-ignore = [
-  # Double free in Consumer::skip/clear only when an element's Drop panics: the ring of
-  # eclume-audio-capture (src/ring.rs) holds f32, which has no Drop. Move to ringbuf 0.5.
-  { id = "RUSTSEC-2026-0293", reason = "f32 elements without Drop; bump ringbuf to 0.5 · deadline 2026-12-31" },
-  # zip 4.x is locked only through tauri-plugin-updater (Windows update unpacking, minisign-verified
-  # before extraction); the fix needs zip >=9 and the latest updater (2.14.0) still pins 4.x.
-  { id = "RUSTSEC-2026-0367", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
-  { id = "RUSTSEC-2026-0368", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
-  { id = "RUSTSEC-2026-0369", reason = "zip 9 unreachable: tauri-plugin-updater pins zip 4.x; archive is signature-verified · deadline 2026-12-31" },
-]
+ignore = []
