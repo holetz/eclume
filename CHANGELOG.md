@@ -137,6 +137,9 @@ v1) has its own line and each entry cites it.
 - `deploy.sh --plan` lists the versions a `--rollback` can reach and warns when there is none or when the images
   of the version in production are not kept. The production runbook has the step for going back across
   Valkey 9.2 (spec 798).
+- `deploy.sh --plan` also marks the version in production when going back to it needs the Valkey data set
+  aside, and the runbook for that stops before the edge and Redis go down on what would refuse the
+  rollback, and says how to bring the service back after a refusal (spec 887).
 
 ## [0.3.0] - 2026-12-16
 
