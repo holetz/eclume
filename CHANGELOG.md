@@ -45,7 +45,7 @@ v1) has its own line and each entry cites it.
 - Agent: leaving the page while a conversation is being created no longer pulls the person into it; returning before
   it ends shows the question on its way, instead of an empty box that let it be sent twice, in two conversations.
   A question or a file that fails shows its error in its own conversation whenever it is opened, naming the files,
-  and a notice says it when the person is on a page outside the conversations. What is typed is kept, with the skill
+  and a notice says it when the person is on a page outside the conversations or on an empty new one. What is typed is kept, with the skill
   picked, on a visit to another page, until the tab is reloaded or the session ends. A skill picked in one
   conversation is no longer picked in the next (spec 749).
 - Browser extension 0.1.4: a failed attempt to connect no longer gives back the permission of the address that
