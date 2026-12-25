@@ -1,7 +1,8 @@
 # ruff: noqa: INP001, S101, S603, D102, D103, D107, SLF001  # loose tests of the deploy docs; runs real bash with stubbed docker and ssh
 """The bash blocks of the Valkey 9.2 rollback runbook, run as written in one shell.
 
-Each block is pasted after the other, so a failure does not end the shell. The `docker` stub of the
+Each block is pasted after the other, so a failure does not end the shell. How far the rollback got is
+a note in the host folder, never a variable the test sets for the way back. The `docker` stub of the
 steps that change the stack keeps a status and a health state per container and behaves as Compose
 does: `up` refuses at once a service whose `depends_on` is unhealthy, and every start resets the
 health state. Step 1 runs the real `deploy.sh --plan` over the throwaway repository of
@@ -59,6 +60,8 @@ if os.environ.get("FAIL") and os.environ["FAIL"] in line:
     save(1, "stub: refused")
 args = sys.argv[1:]
 if "compose" not in args:
+    if args[:2] == ["context", "inspect"]:
+        print("ssh://stubhost")
     save()
 args = args[args.index("--env-file") + 2 :]
 command, rest = args[0], args[1:]
@@ -102,16 +105,21 @@ if "--wait" in rest:
 save()
 """
 
-# `sudo` refuses the commands that contain $REFUSE; `mv` fails on those that contain $MV_FAILS.
+# `sudo` refuses the commands that contain $REFUSE; `mv` fails on those that contain $MV_FAILS; the
+# host does not answer a command that contains $NO_ANSWER.
 SSH = """#!/usr/bin/env bash
+[[ " $*" == *" stubhost "* ]] || { echo "ssh: no host in: $*" >&2; exit 255; }
+if [[ -n "$NO_ANSWER" && "$*" == *"$NO_ANSWER"* ]]; then echo "ssh: no route to host" >&2; exit 255; fi
 sudo() { if [[ -n "$REFUSE" && "$*" == *"$REFUSE"* ]]; then echo "sudo: refused" >&2; return 1; fi; "$@"; }
-eval "${*: -1}"
+while [[ "$1" != stubhost ]]; do shift; done
+shift
+eval "$*"
 """
 MV = """#!/usr/bin/env bash
 if [[ -n "$MV_FAILS" && "$*" == *"$MV_FAILS"* ]]; then echo "mv: failed" >&2; exit 1; fi
 exec /usr/bin/mv "$@"
 """
-DEPLOY = 'echo "$*" >> "$STUB_DIR/deploy.calls"; echo "${DEPLOY_SAYS:-Deploy finished: x}"\n'
+DEPLOY = 'echo "$*" >> "$STUB_DIR/deploy.calls"; exit "${DEPLOY_EXIT:-0}"\n'
 HEALTHY = ["running", "healthy"]
 SERVICES = ("postgres", "redis", "minio", "server", "worker", "worker-gpu", "caddy", "mdns")
 
@@ -149,17 +157,29 @@ class Stack:
         path = self.stubs / f"{name}.calls"
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def paste(self, *blocks: str, stage: str, **faults: str) -> str:
-        """One shell, the blocks one after the other; the last line proves the shell survived them."""
+    def note(self, state: str | None = None) -> str:
+        """What the host keeps about the rollback; with `state`, writes it as step 2 does."""
+        path = self.host / "rollback.state"
+        if state:
+            path.write_text(f"{state} {self.prev} {'b' * 40}\n", encoding="utf-8")
+        return path.read_text(encoding="utf-8").split()[0] if path.exists() else ""
+
+    def paste(self, *blocks: str, checked: bool = False, **faults: str) -> str:
+        """One shell, the blocks one after the other; the last line proves the shell survived them.
+
+        A new terminal, or with `checked` the one where step 1 has just passed.
+        """
         preamble = (
             f"P=(docker compose --env-file deploy/.env.prod)\nPREV={self.prev}\nSHA={'b' * 40}\n"
-            f'STAGE={stage}\nback="{self.stubs}"\n'
+            f"STAGE=checked\nHOST=stubhost\n"
+            if checked
+            else ""
         )
         script = "\n".join([preamble, *blocks, 'echo "shell alive, STAGE=$STAGE"'])
-        script = script.replace("<host>", "stubhost").replace("/srv/eclume", str(self.host))
+        script = script.replace("/srv/eclume", str(self.host))
         script = script.replace("seq 120", "seq 3")  # the queue wait gives up sooner here
         env = {"PATH": f"{self.stubs}:/usr/bin:/bin", "STUB_DIR": str(self.stubs), "HOME": str(self.repo)}
-        env |= {"REFUSE": "", "MV_FAILS": ""} | faults
+        env |= {"REFUSE": "", "MV_FAILS": "", "NO_ANSWER": ""} | faults
         result = subprocess.run(
             [str(BASH), "-c", script], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120, check=False
         )
@@ -186,7 +206,16 @@ def _refused(tmp_path: Path) -> Stack:
     stack = Stack(tmp_path, data="redis.pre-rollback")
     (stack.host / "redis").mkdir()
     stack.state(REFUSED)
+    stack.note("began")
     return stack
+
+
+def _untouched(stack: Stack) -> None:
+    """Every container up, the data in place and no command that changes the stack."""
+    assert all(state == HEALTHY for state in stack.containers().values())
+    assert stack.data() == "by 9.2"
+    assert not re.search(r" (stop|up|run) | tag ", stack.calls())
+    assert not stack.calls("deploy")
 
 
 def _assert_back(stack: Stack, output: str) -> None:
@@ -194,6 +223,7 @@ def _assert_back(stack: Stack, output: str) -> None:
     assert all(state == HEALTHY for state in stack.containers().values()), output
     assert stack.data() == "by 9.2"
     assert not (stack.host / "redis.pre-rollback").exists()
+    assert not stack.note()
     for image in ("server", "worker-gpu"):
         assert f"tag eclume-{image}:{stack.prev} eclume-{image}:prod" in stack.calls()
 
@@ -207,16 +237,18 @@ def test_every_block_is_one_group_that_leaves_the_shell_open() -> None:
 
 
 def test_the_way_back_restores_data_tags_and_services(tmp_path: Path) -> None:
-    """The happy path over unhealthy containers, then pasted a second time."""
+    """The happy path over unhealthy containers, in a new terminal; a second paste changes nothing."""
     stack = _refused(tmp_path)
-    _assert_back(stack, stack.paste(BACK, stage="moving"))
-    _assert_back(stack, stack.paste(BACK, stage="back"))
+    _assert_back(stack, stack.paste(BACK))
+    before = stack.calls().count(" up ")
+    assert "STOP: no rollback is under way" in stack.paste(BACK)
+    assert stack.calls().count(" up ") == before
 
 
 def test_a_refused_sudo_on_the_restore_is_not_nothing_to_restore(tmp_path: Path) -> None:
     """Verifier finding 1: no service starts on the empty folder."""
     stack = _refused(tmp_path)
-    output = stack.paste(BACK, stage="moving", REFUSE="redis.pre-rollback")
+    output = stack.paste(BACK, REFUSE="redis.pre-rollback")
     assert "Way back done" not in output, output
     assert stack.data("redis.pre-rollback") == "by 9.2"
     assert " up " not in stack.calls()
@@ -226,7 +258,7 @@ def test_a_refused_sudo_on_the_restore_is_not_nothing_to_restore(tmp_path: Path)
 def test_a_failed_tag_starts_nothing(tmp_path: Path) -> None:
     """Verifier finding 2: no service starts on the target's images."""
     stack = _refused(tmp_path)
-    output = stack.paste(BACK, stage="moving", FAIL="tag eclume-server")
+    output = stack.paste(BACK, FAIL="tag eclume-server")
     assert "Way back done" not in output, output
     assert " up " not in stack.calls()
 
@@ -235,61 +267,138 @@ def test_a_failed_tag_starts_nothing(tmp_path: Path) -> None:
 def test_the_rollback_does_not_run_when_the_data_was_not_set_aside(tmp_path: Path, fault: dict[str, str]) -> None:
     """Verifier finding 3: `deploy.sh` never meets the data 9.2 wrote."""
     stack = Stack(tmp_path)
-    output = stack.paste(ROLL, stage="checked", **fault)
+    output = stack.paste(ROLL, checked=True, **fault)
     assert "STOP" in output, output
+    assert "Go to step 3 now" in output
     assert not stack.calls("deploy")
     assert stack.data() == "by 9.2"
+    _assert_back(stack, stack.paste(BACK))
 
 
 @pytest.mark.parametrize("fault", [{"QUEUES": "1 0 0 0"}, {"QUEUES": "0 0 0 1"}, {"FAIL": " exec "}])
 def test_nothing_is_stopped_or_moved_until_the_queues_are_empty(tmp_path: Path, fault: dict[str, str]) -> None:
-    """A queue with a job, a job in progress or a Redis that does not answer: only Caddy is down."""
+    """A queue with a job, a job in progress or a Redis that does not answer: only Caddy is down.
+
+    The block may be pasted again in the same terminal, and the way back also works from there.
+    """
     stack = Stack(tmp_path)
-    output = stack.paste(ROLL, stage="checked", **fault)
-    assert "STOP" in output, output
+    output = stack.paste(ROLL, checked=True, **fault)
+    assert "the data was not touched. Paste this block again" in output, output
     assert "STAGE=checked" in output
     assert stack.containers()["server"] == HEALTHY
     assert stack.containers()["redis"] == HEALTHY
     assert not stack.calls("deploy")
     assert not (stack.host / "redis.pre-rollback").exists()
+    assert "Rollback done" in stack.paste(ROLL, checked=True)
+
+
+def test_a_rollback_given_up_in_the_queue_wait_has_its_way_back(tmp_path: Path) -> None:
+    stack = Stack(tmp_path)
+    stack.paste(ROLL, checked=True, QUEUES="1 0 0 0")
+    _assert_back(stack, stack.paste(BACK))
 
 
 def test_a_second_set_aside_never_nests_into_the_first(tmp_path: Path) -> None:
     stack = Stack(tmp_path)
     (stack.host / "redis.pre-rollback").mkdir()
-    output = stack.paste(ROLL, stage="checked")
-    assert "STOP" in output, output
-    assert not stack.calls("deploy")
-    assert stack.data() == "by 9.2"
+    output = stack.paste(ROLL, BACK, checked=True)
+    assert "production was not touched" in output, output
+    assert not stack.note()
+    _untouched(stack)
 
 
 @pytest.mark.parametrize(
     "fault",
-    [{"FAIL": " stop caddy"}, {"DEPLOY_SAYS": "Host disk at 95%: above 90%, deploy refused."}],
+    [{"FAIL": " stop caddy"}, {"FAIL": " stop server"}, {"DEPLOY_EXIT": "3"}],
 )
 def test_a_failed_rollback_keeps_the_data_from_the_delete_block(tmp_path: Path, fault: dict[str, str]) -> None:
     """Pasting the next block after a failure does nothing."""
     stack = Stack(tmp_path)
-    output = stack.paste(ROLL, CLEAN, stage="checked", **fault)
+    output = stack.paste(ROLL, CLEAN, checked=True, **fault)
     assert "Rollback done" not in output, output
     assert "only copy" in output
     assert stack.data() == "by 9.2" or stack.data("redis.pre-rollback") == "by 9.2"
+    _assert_back(stack, stack.paste(BACK))
 
 
 def test_a_finished_rollback_deletes_the_set_aside_data_and_refuses_the_way_back(tmp_path: Path) -> None:
     stack = Stack(tmp_path)
-    output = stack.paste(ROLL, CLEAN, BACK, stage="checked")
+    output = stack.paste(ROLL, CLEAN, BACK, checked=True)
     assert "Rollback done" in output, output
+    assert "Old data deleted" in output
+    assert "STOP: no rollback is under way" in output
     assert not (stack.host / "redis.pre-rollback").exists()
-    assert "Way back done" not in output
+    assert not stack.note()
+
+
+def test_a_finished_rollback_is_not_undone_in_a_new_terminal(tmp_path: Path) -> None:
+    """Before the old data is deleted, too: the note on the host says that it finished."""
+    stack = Stack(tmp_path)
+    stack.paste(ROLL, checked=True)
+    before = stack.calls().count(" stop ")
+    assert "there is nothing to undo" in stack.paste(BACK)
+    assert stack.calls().count(" stop ") == before
+    assert "Old data deleted" in stack.paste(CLEAN)
+
+
+@pytest.mark.parametrize(
+    ("block", "done", "action", "note"),
+    [(ROLL, "Rollback done", "sed -i", "finished"), (BACK, "Way back done", "rm ", "")],
+    ids=["rollback", "way back"],
+)
+def test_a_note_that_cannot_be_updated_is_not_a_failure(
+    tmp_path: Path, block: str, done: str, action: str, note: str
+) -> None:
+    """Production is up, and the line printed corrects the note by itself."""
+    stack = Stack(tmp_path) if block == ROLL else _refused(tmp_path)
+    output = stack.paste(block, checked=block == ROLL, NO_ANSWER=action)
+    assert done in output, output
+    assert "STOP: production is up" in output
+    assert stack.note() == "began"
+    fix = re.search(r"until it succeeds: (.*)", output)
+    assert fix, output
+    stack.paste(fix[1])
+    assert stack.note() == note
 
 
 def test_the_rollback_does_not_run_without_a_passed_check(tmp_path: Path) -> None:
     stack = Stack(tmp_path)
-    output = stack.paste(ROLL, stage="")
+    output = stack.paste(ROLL)
     assert "STOP" in output, output
     assert not stack.calls()
-    assert not stack.calls("deploy")
+    _untouched(stack)
+    # Nor after a way back pasted by mistake, which empties the versions step 1 had read.
+    assert "this block did nothing" in stack.paste(BACK, ROLL, checked=True)
+    _untouched(stack)
+
+
+@pytest.mark.parametrize("fault", [{"MV_FAILS": "rollback.new"}, {"NO_ANSWER": "rollback.new"}])
+def test_step_2_touches_nothing_before_the_host_keeps_its_note(tmp_path: Path, fault: dict[str, str]) -> None:
+    """A full disk or a lost connection: the text says to paste the block again, and that works."""
+    stack = Stack(tmp_path)
+    output = stack.paste(ROLL, checked=True, **fault)
+    assert "STOP: production was not touched" in output, output
+    _untouched(stack)
+    assert "Rollback done" in stack.paste(ROLL, checked=True)
+
+
+def test_the_way_back_changes_nothing_when_the_host_does_not_answer(tmp_path: Path) -> None:
+    stack = _refused(tmp_path)
+    before = stack.containers()
+    output = stack.paste(BACK, NO_ANSWER="rollback.state")
+    assert "the host did not answer and this block changed nothing" in output, output
+    assert stack.containers() == before
+
+
+@pytest.mark.parametrize("missing", ["found eclume-worker-gpu", " pull "])
+def test_the_way_back_stops_nothing_without_the_images_to_return_to(tmp_path: Path, missing: str) -> None:
+    """Case 2 of the second FAIL, after step 2 began: Redis and the server keep running."""
+    stack = Stack(tmp_path)
+    stack.note("began")
+    output = stack.paste(BACK, FAIL=missing)
+    assert "this block changed nothing" in output, output
+    _untouched(stack)
+    _assert_back(stack, stack.paste(BACK))
 
 
 @pytest.mark.parametrize(
@@ -312,12 +421,12 @@ def test_the_rollback_does_not_run_without_a_passed_check(tmp_path: Path) -> Non
 def test_the_way_back_repeats_from_its_start_after_a_failure_at_any_step(tmp_path: Path, fault: dict[str, str]) -> None:
     """The failed run says it did not finish; the same block, the fault gone, finishes."""
     stack = _refused(tmp_path)
-    failed = stack.paste(BACK, stage="moving", **fault)
+    failed = stack.paste(BACK, **fault)
     assert "Way back done" not in failed, failed
     assert "STOP" in failed
     if fault.get("BROKEN") in ("redis", "server", "worker", "worker-gpu"):
         assert stack.containers()["caddy"][0] == "exited"
-    _assert_back(stack, stack.paste(BACK, stage="moving"))
+    _assert_back(stack, stack.paste(BACK))
 
 
 # --- step 1: one refusal each, over the real `deploy.sh --plan` -------------------------------------
@@ -325,7 +434,9 @@ def test_the_way_back_repeats_from_its_start_after_a_failure_at_any_step(tmp_pat
 PLAN_SSH = """#!/usr/bin/env bash
 cmd="${*: -1}"
 case "$cmd" in
-  *sudo*) sudo() { "$@"; }; eval "$cmd"; exit ;;
+  *sudo*|*rollback.state*) sudo() { [[ ! -f "$STUB_DIR/sudo.fails" ]] && "$@"; }
+    [[ ! -f "$STUB_DIR/no.answer" ]] || exit 255
+    eval "$cmd"; exit ;;
   "cat '"*deploys.log*) cat "$STUB_DIR/deploys.log" ;;
   "test -s"*) exit 1 ;;
   "df "*) cat "$STUB_DIR/disk" 2>/dev/null || echo 42 ;;
@@ -337,7 +448,10 @@ PLAN_DOCKER = plan_case.DOCKER.replace(
 ).replace('case "$1 $2" in', '[[ -f "$STUB_DIR/pull.fails" && "$*" == *" pull "* ]] && exit 1\ncase "$1 $2" in')
 
 
-def _checked(tmp_path: Path, fault: str) -> tuple[str, plan_case.Case]:  # noqa: C901 — one branch per refusal
+def _checked(  # noqa: C901, PLR0912 — one branch per refusal
+    tmp_path: Path, fault: str, *then: str
+) -> tuple[str, plan_case.Case]:
+    """Step 1 with one fault on a healthy host, then the blocks of `then` in the same terminal."""
     case = plan_case._case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
     prod = plan_case._git(case.repo, "rev-parse", "HEAD")
     plan_case._git(case.repo, "remote", "add", "origin", str(case.repo))
@@ -347,7 +461,8 @@ def _checked(tmp_path: Path, fault: str) -> tuple[str, plan_case.Case]:  # noqa:
     (case.stubs / "docker").write_text(PLAN_DOCKER, encoding="utf-8")
     (case.stubs / "ssh").write_text(PLAN_SSH, encoding="utf-8")
     host = tmp_path / "host"
-    host.mkdir()
+    (host / "redis").mkdir(parents=True)
+    (host / "redis/data").write_text("by 9.2", encoding="utf-8")
     env, log = case.repo / "deploy/.env.prod", case.stubs / "deploys.log"
     target = case.kept
     if fault == "no commit":
@@ -371,12 +486,17 @@ def _checked(tmp_path: Path, fault: str) -> tuple[str, plan_case.Case]:  # noqa:
         (case.repo / "deploy/.deploy.lock.d").mkdir()
     elif fault == "set aside":
         (host / "redis.pre-rollback").mkdir()
+        (host / "redis.pre-rollback/data").write_text("older", encoding="utf-8")
+    elif fault in ("began", "finished"):
+        (host / "rollback.state").write_text(f"{fault} {prod} {case.kept}\n", encoding="utf-8")
+    elif fault in ("sudo.fails", "no.answer"):
+        (case.stubs / fault).touch()
     elif fault == "compose in production":
         log.write_text(log.read_text().replace(prod, "e" * 40), encoding="utf-8")
     elif fault == "pull":
         (case.stubs / "pull.fails").touch()
-    block = CHECK.replace("<sha>", target).replace("<host>", "stubhost").replace("/srv/eclume", str(host))
-    script = f'{block}\necho "STAGE=$STAGE"\n'
+    blocks = "\n".join([CHECK, *then]).replace("<sha>", target).replace("<host>", "stubhost")
+    script = f'{blocks}\necho "STAGE=$STAGE"\n'.replace("/srv/eclume", str(host))
     result = subprocess.run(
         [str(BASH), "-c", script],
         cwd=case.repo,
@@ -409,7 +529,7 @@ def test_step_1_passes_on_a_healthy_host(tmp_path: Path) -> None:
         ("no env", "deploy/.env.prod is missing"),
         ("placeholder", "has placeholder values"),
         ("lock", "another deploy holds the lock"),
-        ("set aside", "redis.pre-rollback exists"),
+        ("sudo.fails", "sudo failed"),
         ("compose in production", "no compose of the version in production"),
         ("pull", "infrastructure images are not on the host"),
     ],
@@ -417,5 +537,48 @@ def test_step_1_passes_on_a_healthy_host(tmp_path: Path) -> None:
 def test_step_1_stops_on_each_refusal(tmp_path: Path, fault: str, message: str) -> None:
     output, case = _checked(tmp_path, fault)
     assert re.search(f"^STOP: .*{re.escape(message)}", output, re.MULTILINE), output
+    assert "production was not touched. Fix each STOP above and paste this block again" in output
     assert "STAGE=checked" not in output
     assert not any(" stop " in call for call in case.docker())
+
+
+@pytest.mark.parametrize(
+    ("found", "message"),
+    [
+        ("began", "go to step 3"),
+        ("finished", "Paste the delete block of step 2"),
+        ("set aside", "may be the only copy of its data"),
+        ("no.answer", "the host did not answer and this block changed nothing"),
+    ],
+)
+def test_step_1_says_where_a_rollback_stands(tmp_path: Path, found: str, message: str) -> None:
+    """What the host keeps decides the next step, before any check: a lost terminal starts here."""
+    output, _ = _checked(tmp_path, found)
+    assert message in output, output
+    assert output.count("STOP") == 1
+    assert "STAGE=checked" not in output
+
+
+@pytest.mark.parametrize("fault", ["set aside", "images in production", "disk"])
+def test_the_way_back_after_a_failed_step_1_leaves_production_alone(tmp_path: Path, fault: str) -> None:
+    """The three cases of the second FAIL: production is healthy and step 3 is pasted anyway."""
+    output, case = _checked(tmp_path, fault, BACK)
+    changed = [call for call in case.docker() if re.search(r" (stop|up|run) | tag ", call)]
+    assert not changed, output
+    host = tmp_path / "host"
+    assert (host / "redis/data").read_text(encoding="utf-8") == "by 9.2"
+    if fault == "set aside":
+        assert (host / "redis.pre-rollback/data").read_text(encoding="utf-8") == "older"
+    assert "production was not touched" in output
+    assert "do not go to step 3" in output.lower()
+    assert "STOP: no rollback is under way" in output
+
+
+def test_the_rename_step_1_prints_keeps_the_leftover_data(tmp_path: Path) -> None:
+    """The one line it gives moves the folder to another name and nothing else."""
+    output, case = _checked(tmp_path, "set aside")
+    line = next(line for line in output.splitlines() if line.startswith("ssh -t "))
+    subprocess.run([str(BASH), "-c", line], env=case.env, check=True, timeout=30)
+    kept = [path for path in (tmp_path / "host").iterdir() if path.name.startswith("redis.kept-")]
+    assert [(path / "data").read_text(encoding="utf-8") for path in kept] == ["older"]
+    assert not (tmp_path / "host/redis.pre-rollback").exists()
