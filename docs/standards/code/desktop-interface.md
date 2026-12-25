@@ -296,7 +296,8 @@ log-out and in. The AppImage does not carry it.
   keeps untested code out of a person's session. Before adding a number, read the
   [porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-51.html) of that version, add its
   Fedora release to `desktop/scripts/gnome-shell/prove.sh` and run
-  `bash desktop/scripts/gnome-shell/prove.sh <version>`. It loads the real extension in a headless
+  `bash desktop/scripts/gnome-shell/prove.sh <version>` (on the host, only with the owner's word:
+  [host-setup.md](../../project/host-setup.md#a-session-on-the-host-itself)). It loads the real extension in a headless
   Shell, in a container of its own, and uses it: the key grab through Mutter's RemoteDesktop keyboard
   (desktop, overview and open menu), `Paste` into a GTK 3 window, the two windows' placement and the
   focus, a changed key, off and on. Loading without an error is not enough: a function the Shell
