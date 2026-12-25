@@ -5,10 +5,11 @@ import ptBR from '../../i18n/pt-BR/help'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { articlesByTopic, helpCatalog, TOPIC_KEYS } from './catalog'
 
-beforeAll(() => preloadRoute('/pessoas'))
+// The help pages and the `en` catalog too: their first load would count in the first `findBy`.
+beforeAll(() => Promise.all([preloadRoute('/pessoas', '/ajuda', '/ajuda/x'), loadLocale('en')]))
 
 const ptTopics = ptBR.topic
 

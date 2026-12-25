@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, configure, fireEvent, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { fixtures } from '../../test/fixtures'
@@ -6,6 +6,12 @@ import { preloadRoute, renderApp } from '../../test/render'
 import { mockTranscriptApi, RECORDING_ID as RECORDING } from '../../test/transcriptApi'
 
 beforeAll(() => preloadRoute('/gravacoes/x'))
+
+// The 3,000 segments are CPU work: on two cores the first render takes 2.4 s, each role query over the list 0.3 s and the
+// first test about 5 s; with four copies of this file on one core the tests take 21 s and 14 s, past the global limits (15 s a
+// test, 5 s a `findBy`).
+vi.setConfig({ testTimeout: 60_000 })
+configure({ asyncUtilTimeout: 30_000 })
 
 // Counts the renders of each segment and of the markers bar, without changing what they render.
 const renders = vi.hoisted(() => ({ rows: 0, markerBar: 0 }))
