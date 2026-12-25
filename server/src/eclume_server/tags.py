@@ -78,6 +78,8 @@ async def adopt(conn: AsyncConnection, owner_id: UUID, names: list[str], origin:
             missing.append(clean)
         result.append(known[key])
     if missing:
+        # Sorted, as the unique index compares them: two requests that register the same tags do not deadlock.
+        missing.sort(key=_plain)
         await conn.execute(
             text(
                 "INSERT INTO tags (owner_id, name, origin) "

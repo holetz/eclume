@@ -54,6 +54,7 @@ from eclume_server.settings_admin import SpeakerCount
 from eclume_server.speaker_naming import CONTINUED, release
 from eclume_server.splits import get_split, request_split
 from eclume_server.summaries import promote_done_summaries
+from eclume_server.tags import adopt
 
 router = APIRouter()
 media_router = APIRouter()
@@ -203,8 +204,11 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
     promotions: list[tuple[UUID, int]] = []
     released: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # In this order: the account, the tag catalog, the recording.
         if "recorded_at" in values:
             await lock_account(conn, principal.user_id)
+        if "tags" in values:
+            values["tags"] = await adopt(conn, principal.user_id, values["tags"])
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)
         await get_visible(conn, recording_id)
         now = datetime.now(UTC)

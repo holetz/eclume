@@ -6,17 +6,19 @@ deadlock shows as the server error of the request that Postgres ends.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Delete, Insert, text
+from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server import meeting_tracks
 from eclume_server.db.session import make_engine
+from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu
 from eclume_server_testing.harness import run
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import httpx
+    from fastapi.testclient import TestClient
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -393,3 +396,84 @@ def test_an_update_of_many_recordings_and_a_track_do_not_deadlock(  # noqa: PLR0
         closed, updated = overlapping(services, gate, close, update_both)
         assert closed.status_code == 200, closed.text
         assert updated.status_code in {200, 204}, updated.text
+
+
+def _mcp_update(client: TestClient, token: str, **arguments: Any) -> httpx.Response:  # noqa: ANN401
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "update_fields", "arguments": arguments},
+    }
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
+    client.cookies.clear()
+    return client.post("/mcp", json=body, headers=headers)
+
+
+@pytest.mark.parametrize("edit", ["patch", "mcp", "merge", "delete"])
+def test_a_tag_rename_and_an_edit_of_its_recording_do_not_deadlock(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    api = as_user(make_user())
+    token = api.pat("recordings:write").token
+    assert token is not None
+    recording = _upload(api, tags=["one"])
+    url = f"/api/v1/recordings/{recording['id']}"
+    tags = {tag["name"]: tag["id"] for tag in api.get("/api/v1/tags").json()["items"]}
+    into = api.post("/api/v1/tags", json={"name": "other"}).json()["id"]
+    edits = {
+        "patch": lambda: api.patch(url, json={"title": "Mine", "tags": ["new"]}),
+        "mcp": lambda: _mcp_update(client, token, recording_id=recording["id"], title="Mine", tags=["new"]),
+        "merge": lambda: api.post(f"/api/v1/tags/{tags['one']}/merge", json={"into": into}),
+        "delete": lambda: api.delete(f"/api/v1/tags/{tags['one']}"),
+    }
+    gate = Gate(monkeypatch, AsyncConnection, "execute", writes(Update, "tags"), after=True)
+    renamed, edited = overlapping(
+        services, gate, lambda: api.patch(f"/api/v1/tags/{tags['one']}", json={"name": "new"}), edits[edit]
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert edited.status_code in {200, 204}, edited.text
+    if edit == "mcp":
+        assert edited.json()["result"]["isError"] is False, edited.text
+    expected = {"patch": ["new"], "mcp": ["new"], "merge": ["other"], "delete": []}[edit]
+    assert api.get(url).json()["tags"] == expected
+    left = {tag["name"] for tag in api.get("/api/v1/tags").json()["items"]} & {"one", "new", "other"}
+    assert left == ({"new", "other"} if edit in {"patch", "mcp"} else {"other"})
+
+
+def test_two_requests_that_register_the_same_tags_do_not_deadlock(
+    make_user: Callable[..., Account], services: Services
+):
+    owner = make_user().user_id
+
+    async def register(conn: AsyncConnection, names: list[str]) -> None:
+        await adopt(conn, owner, names)
+        await conn.commit()
+
+    async def go() -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            async with engine.connect() as first, engine.connect() as second, engine.connect() as holder:
+                # Both wait at the tag in the middle, each past the one the other wants next.
+                await adopt(holder, owner, ["middle"])
+                pids = [(await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one() for conn in (first, second)]
+                both = asyncio.gather(
+                    register(first, ["one", "middle", "two"]),
+                    register(second, ["two", "middle", "one"]),
+                    return_exceptions=True,
+                )
+                waiting = text("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid = ANY(:pids)")
+                async with engine.connect() as watch, asyncio.timeout(20):
+                    while (await watch.execute(waiting, {"pids": pids})).scalar_one() < len(pids):  # noqa: ASYNC110
+                        await asyncio.sleep(0.01)
+                await holder.rollback()
+                assert await both == [None, None]
+        finally:
+            await engine.dispose()
+
+    run(go())
