@@ -25,10 +25,11 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   Context Protocol JSON-RPC, outside the OpenAPI; see
   [server-mcp-e-dispositivos.md](../code/server-mcp-e-dispositivos.md)). Dates in RFC 3339 UTC, durations in integer
   milliseconds (`*_ms`), ids in UUID; speakers have an id `S<n>` unique within the transcript.
-- **Dates taken (2.42.2).** Every date the API or an MCP tool takes, in a query, a body or a cursor,
-  must be at least a day away from the first and the last one there is (years 1 and 9999), with or
-  without an offset: closer than that, its UTC equivalent may not exist. It is refused with 422 (on
-  `/mcp`, a tool error).
+- **Dates taken (2.42.2).** Every date the API or an MCP tool takes, in a query or a body, must be,
+  as an instant in UTC, at least a day away from the first and the last one there is (years 1 and
+  9999); a date with no offset is read in the server's time zone. Closer than that it is refused with
+  422 (on `/mcp`, a tool error). A cursor is not held to the margin: one the server issued is always
+  accepted, and 422 is only for one whose date cannot be turned into UTC.
 - **One account per user.** There is no organization: each account sees and changes only what is
   its own. The account is born at open sign-up (`POST /auth/signup`), with acceptance of the notice
   in force; an account without the current acceptance gets `notice_required: true` in `GET /me`

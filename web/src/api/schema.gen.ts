@@ -10251,7 +10251,10 @@ export interface operations {
     };
     listAgentProviders: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Opaque cursor returned in `next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10269,6 +10272,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     createAgentProvider: {

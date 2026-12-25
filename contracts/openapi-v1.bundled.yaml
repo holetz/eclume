@@ -5907,6 +5907,8 @@ paths:
       security:
       - adminSessionCookie: []
       summary: Summarization agent providers
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Providers. The API key never comes back; only `api_key_set`.
@@ -5921,6 +5923,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
     post:
       tags:
       - admin
