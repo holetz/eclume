@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from eclume_server import meeting_matching, meeting_tracks
 from eclume_server_testing.overlap import Gate, finished_or_blocked
-from eclume_server_testing.tracks import RECORDED_AT, execute_sql, track_url, transcribed_call, turn_of
+from eclume_server_testing.tracks import RECORDED_AT, complete, execute_sql, track_url, transcribed_call, turn_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -89,8 +89,8 @@ def test_measure_how_long_an_edit_waits_for_the_largest_track(
         locked.release.set()
         response, _ = edited.result(300)
         waited = time.monotonic() - released
-        complete, total = applied.result(300)
-    assert (during.status_code, response.status_code, complete.status_code) == (200, 200, 200), complete.text
+        closed, total = applied.result(300)
+    assert (during.status_code, response.status_code, closed.status_code) == (200, 200, 200), closed.text
     sys.stdout.write(
         f"\n{segments=} {speakers=} {names=} turns={len(turns)} apply={total:.2f}s "
         f"edit_during_matching={during_wait:.2f}s edit_waiting_for_the_lock={waited:.2f}s\n"
