@@ -461,9 +461,6 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
         return outcome
     values, completion = outcome.values, outcome.completion
     async with system_tx(engine) as conn:
-        # The user may have written a value while the agent worked: that one stays.
-        still = {row["id"] for row in await eligible_fields(conn, recording_id, recording["owner_id"])}
-        filled = 0
         if "tags" in values:
             # Only catalog tags (or variations of them); new ones, in self-managed mode and up to the
             # limit, enter the catalog with origin `auto`.
@@ -473,6 +470,11 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             if new:
                 await adopt(conn, recording["owner_id"], new, origin="auto")
             values["tags"] = kept or None
+        # After the catalog, and before reading what is still open: the user, or the meeting's title, may have
+        # filled a field while the agent worked, and that value stays.
+        await lock_recording_rows(conn, t.recordings.c.id == recording_id)
+        still = {row["id"] for row in await eligible_fields(conn, recording_id, recording["owner_id"])}
+        filled = 0
         for row in fields:
             value = values.get(row["key"])
             if row["id"] not in still or (value is None and row["builtin"] == "title"):

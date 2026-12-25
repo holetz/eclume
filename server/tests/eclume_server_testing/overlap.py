@@ -56,7 +56,7 @@ class Gate:
         monkeypatch.setattr(target, name, held)
 
 
-def _finished_or_blocked(services: Services, other: Future[httpx.Response]) -> None:
+def finished_or_blocked(services: Services, other: Future[httpx.Response]) -> None:
     """Return once the second request ended or a lock made it wait."""
     waiting: list[int] = []
 
@@ -87,7 +87,7 @@ def overlapping(
         try:
             assert gate.reached.wait(30)
             second = pool.submit(other)
-            _finished_or_blocked(services, second)
+            finished_or_blocked(services, second)
         finally:
             gate.release.set()
         return first.result(30), second.result(30)

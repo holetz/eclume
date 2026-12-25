@@ -16,11 +16,11 @@ import pytest
 from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import meeting_tracks
+from eclume_server import fields, meeting_tracks
 from eclume_server.db.session import make_engine
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
-from eclume_server_testing.fakes import run_cpu, run_gpu
+from eclume_server_testing.fakes import FakeAgents, run_cpu, run_gpu
 from eclume_server_testing.harness import run
 from eclume_server_testing.overlap import Gate, overlapping, writes
 from eclume_server_testing.tracks import (
@@ -505,3 +505,31 @@ def test_the_suggestions_follow_an_edit_made_during_the_matching(
     fresh = api.get(send_track(api, turns, title=None)).json()["speakers"]
     assert {item["speaker_id"]: item["name"] for item in fresh}[least] == EVERYONE[most]
     assert applied.json()["speakers"] == fresh
+
+
+@pytest.mark.usefixtures("platform")
+def test_the_title_of_a_meeting_applied_while_the_agent_writes_stays(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    api = as_user(make_user())
+    recording = upload_file(api, audio_bytes(900), recorded_at=RECORDED_AT, source="desktop", duration_ms=60_000)
+    run_gpu(services.settings)
+    reads: list[int] = []
+
+    def last_read(*_: Any) -> bool:  # noqa: ANN401
+        reads.append(1)
+        return len(reads) == 2
+
+    gate = Gate(monkeypatch, fields, "eligible_fields", last_read, after=True)
+    agents = FakeAgents(replies={"fields": ['{"titulo": "Written by the agent"}']})
+    close = unclosed_track(api, [turn_of("Nobody Known", 0, 59_000)], title="Project weekly")
+    _, closed = overlapping(services, gate, lambda: run_cpu(services.settings, agents), close)
+    assert closed.status_code == 200, closed.text
+    # The subject in the pattern of the agenda type, which the agent chose too.
+    assert _recording(api, recording)["title"].endswith("Project weekly")
