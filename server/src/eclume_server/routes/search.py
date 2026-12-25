@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.pagination import Cursor, Limit, decode_position, encode_position
 from eclume_server.problems import invalid_field
 from eclume_server.search import SearchFilters, search
@@ -35,8 +36,8 @@ async def search_segments(
     ctx: Ctx,
     q: str | None = None,
     person: UUID | None = None,
-    date_from: Annotated[datetime | None, Query(alias="from")] = None,
-    date_to: Annotated[datetime | None, Query(alias="to")] = None,
+    date_from: Annotated[Annotated[datetime, IN_RANGE] | None, Query(alias="from")] = None,
+    date_to: Annotated[Annotated[datetime, IN_RANGE] | None, Query(alias="to")] = None,
     tag: str | None = None,
     collection: UUID | None = None,
     field: Annotated[list[str] | None, Query()] = None,

@@ -14,6 +14,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.pagination import Cursor, Limit, decode_cursor, iso, page
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.security import new_pat, sha256_hex
@@ -41,7 +42,7 @@ class TokenCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=100)
     scopes: list[Scope] = Field(min_length=1)
-    expires_at: datetime | None = None
+    expires_at: Annotated[datetime, IN_RANGE] | None = None
 
 
 def token_json(row: Row) -> dict[str, Any]:

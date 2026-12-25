@@ -22,6 +22,7 @@ from eclume_server.agenda_types import agenda_type_json
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.fields import builtin_fields, field_json, get_field, recording_values, set_value, validate_value
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_position, encode_position
@@ -172,8 +173,12 @@ def _read_tools(server: MCPServer) -> None:
     async def search_recordings(  # noqa: PLR0913, PLR0917 — the library filters
         ctx: Context,
         query: Annotated[str | None, Field(description="Texto a buscar nas falas (aspas para frase).")] = None,
-        started_from: Annotated[datetime | None, Field(description="Início da gravação a partir de.")] = None,
-        started_to: Annotated[datetime | None, Field(description="Início da gravação antes de.")] = None,
+        started_from: Annotated[
+            Annotated[datetime, IN_RANGE] | None, Field(description="Início da gravação a partir de.")
+        ] = None,
+        started_to: Annotated[
+            Annotated[datetime, IN_RANGE] | None, Field(description="Início da gravação antes de.")
+        ] = None,
         tags: Annotated[list[str] | None, Field(description="Qualquer uma destas tags.")] = None,
         agenda_type: Annotated[list[str] | None, Field(description="Ids de tipos de agenda.")] = None,
         status: Annotated[

@@ -16,7 +16,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.exports import slug
-from eclume_server.input_limits import MAX_SEGMENT_TEXT
+from eclume_server.input_limits import IN_RANGE, MAX_SEGMENT_TEXT
 from eclume_server.name_refusals import refuse_name
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.people import get_person
@@ -85,7 +85,7 @@ async def list_transcripts(
     ctx: Ctx,
     cursor: Cursor = None,
     limit: Limit = 50,
-    since: datetime | None = None,
+    since: Annotated[datetime, IN_RANGE] | None = None,
     person: UUID | None = None,
     recording_id: UUID | None = None,
 ) -> dict[str, Any]:
