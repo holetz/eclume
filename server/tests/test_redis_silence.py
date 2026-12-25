@@ -20,9 +20,10 @@ from arq.connections import ArqRedis
 from redis.exceptions import RedisError
 from sqlalchemy import text
 
+from eclume_engines import rpc
 from eclume_server import agent_actions, dictation, quotas
 from eclume_server.db import session
-from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, Queue
+from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, Queue, _limit_silence
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
 from eclume_server.resume import resume
 from eclume_server.routes import uploads
@@ -533,3 +534,80 @@ def test_an_agent_action_reschedules_itself_once_redis_answers_again(
     assert api.get(f"/api/v1/agent/actions/{action_id}").json()["status"] == "running"
     _redis_run(services, lambda redis: redis.zrem(AGENT_QUEUE, job))
     assert _checked_out(client) == 0
+
+
+def test_a_rewrite_already_sent_ends_when_redis_goes_silent(
+    client: TestClient, dictating: Api, monkeypatch: pytest.MonkeyPatch
+):
+    template = _template(dictating)
+    monkeypatch.setattr(dictation, "rewrite_wait", lambda *_: 30)  # the silence ends it, not this deadline
+    with server_redis(client) as proxy:
+
+        async def heard(*_args: Any) -> None:  # noqa: ANN401 — the request is out, and Redis stops answering
+            proxy.trouble, proxy.troubled = "hangs", True
+
+        monkeypatch.setattr(rpc, "_deliver", heard)
+        body = {"template_id": template, "text": "oi"}
+        response = _ends(client, lambda: dictating.post("/api/v1/dictation/rewrite", json=body), waits=6)
+    assert (response.status_code, response.json()["code"]) == (500, "internal_error"), response.text
+
+
+@pytest.mark.parametrize("cut", ["silence-limit", "cancel"])
+def test_a_write_redis_stops_reading_leaves_no_connection_open(cut: str, monkeypatch: pytest.MonkeyPatch):
+    opened: list[asyncio.StreamWriter] = []
+    real = asyncio.open_connection
+
+    async def opening(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        reader, writer = await real(*args, **kwargs)
+        opened.append(writer)
+        return reader, writer
+
+    async def work() -> list[int]:
+        held: list[asyncio.StreamWriter] = []
+        done = asyncio.Event()
+
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            held.append(writer)
+            await reader.readuntil(b"LIB-VER")  # the handshake, and then nothing more is read
+            writer.write(b"+OK\r\n+OK\r\n")
+            writer.transport.pause_reading()
+            await done.wait()
+            writer.transport.abort()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        redis = ArqRedis(host="127.0.0.1", port=server.sockets[0].getsockname()[1])
+        await _limit_silence(redis, 2.0 if cut == "silence-limit" else 30.0)
+        monkeypatch.setattr(asyncio, "open_connection", opening)
+        with pytest.raises((RedisError, TimeoutError)):
+            async with asyncio.timeout(None if cut == "silence-limit" else 1.0):
+                await redis.publish("c", b"x" * (10 << 20))  # more than the kernel takes unread
+        await asyncio.sleep(0.5)
+        still_open = [w.get_extra_info("socket").fileno() for w in opened]
+        done.set()
+        await redis.connection_pool.disconnect()
+        server.close()
+        return still_open
+
+    assert asyncio.run(work()) == [-1]
+
+
+def test_a_clip_keeps_its_text_when_redis_goes_silent_during_the_rewrite(
+    client: TestClient, dictating: Api, monkeypatch: pytest.MonkeyPatch
+):
+    template = _template(dictating)
+    monkeypatch.setattr(dictation, "rewrite_wait", lambda *_: 30)
+
+    async def transcribed(*_args: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"text": "oi", "language": "pt", "duration_ms": 1000}
+
+    monkeypatch.setattr(dictation, "transcribe", transcribed)
+    with server_redis(client) as proxy:
+
+        async def heard(*_args: Any) -> None:  # noqa: ANN401
+            proxy.trouble, proxy.troubled = "hangs", True
+
+        monkeypatch.setattr(rpc, "_deliver", heard)
+        url = f"/api/v1/dictation/transcriptions?template_id={template}"
+        response = _ends(client, lambda: dictating.post(url, content=b"RIFF", headers=WAV), waits=6)
+    assert response.status_code == 200, response.text
+    assert (response.json()["text"], response.json()["rewrite_error"]) == ("oi", "rewrite_unavailable")
