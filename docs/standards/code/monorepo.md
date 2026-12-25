@@ -433,8 +433,8 @@ stops. When a test fails only in parallel, the fix is the state it shares, never
 **A push does not repeat what the pull request proved.** Most merges bring to `main` exactly the tree the
 PR tested. On `push`, the `changes` job leaves out each job that is proved for the pushed commit by the rule
 above. One that the PR's filter skipped proved nothing, so the push runs it if its own filter asks for it.
-Without an answer from GitHub, or with another run of the tree still going, nothing is proved and the jobs run. The nightly and a run by hand never look for a
-proof.
+Without an answer from GitHub, or with another run of the tree still going, nothing is proved and the jobs run.
+The nightly and a run by hand never look for a proof.
 
 **Caches.** Only runs on `main` save the large ones, and `deploy/test_ci_cache.py` checks that: the rust-cache of
 the cargo jobs (`save-if`) and the Windows SDK. A copy saved by a PR is read by that PR alone, and at up to 1.5 GB
