@@ -4,9 +4,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Schemas } from '../../api/client'
 import { fixtures } from '../../test/fixtures'
 import { empty, json, mockFetch, problem } from '../../test/http'
+import { loadLocale } from '../../i18n'
 import { preloadRoute, renderApp } from '../../test/render'
 
-beforeAll(() => preloadRoute('/tags'))
+// The `en` catalog too: its first load would count in the `findBy` of the English test.
+beforeAll(() => Promise.all([preloadRoute('/tags'), loadLocale('en')]))
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -87,8 +89,9 @@ describe('tags in English', () => {
       'GET /api/v1/me/tag-assignment': () => ({ ...ASSIGNMENT, mode: 'auto', new_limit: 2 }),
     })
     renderApp('/tags')
-    expect(await screen.findByRole('heading', { level: 1, name: 'Tags' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New tag' })).toBeInTheDocument()
+    // The button first: the heading "Tags" reads the same in pt-BR, before the account's locale applies.
+    expect(await screen.findByRole('button', { name: 'New tag' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Tags' })).toBeInTheDocument()
     expect(await screen.findByRole('radio', { name: 'The agent can create tags' })).toBeChecked()
     expect(screen.getByRole('combobox', { name: 'New tags per recording' })).toHaveDisplayValue('Up to 2 new tags')
   })
