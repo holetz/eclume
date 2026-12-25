@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
-from eclume_server.input_limits import IN_RANGE
 from eclume_server.limits import DEFAULT_LIMIT
 from eclume_server.problems import invalid_field
 
@@ -81,8 +80,11 @@ def decode_cursor(cursor: str) -> tuple[datetime, UUID]:
     """Position of a cursor; an invalid one becomes 422 on the `cursor` field."""
     sort_value, row_id = decode_position(cursor, 2)
     try:
-        return IN_RANGE.func(datetime.fromisoformat(sort_value)), UUID(row_id)
-    except ValueError as exc:
+        moment = datetime.fromisoformat(sort_value)
+        # Only what the database driver cannot take: a date the server issued, from any row, is never refused.
+        moment.astimezone(UTC)
+        return moment, UUID(row_id)
+    except (OverflowError, ValueError) as exc:
         raise invalid_field("cursor", "invalid cursor") from exc
 
 
