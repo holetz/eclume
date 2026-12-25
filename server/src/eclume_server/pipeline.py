@@ -57,8 +57,9 @@ async def set_step(  # noqa: PLR0913 — the step, the state and what it carries
     """Write the step's state; `active` marks the start, and a final state, the end.
 
     `recording` carries `id` and `owner_id`. It serves the routes (under the owner's RLS) and the
-    workers (connection role).
+    workers (connection role). The recording comes first: a new step holds it, and the account, by its foreign keys.
     """
+    await lock_recording_rows(conn, t.recordings.c.id == recording["id"])
     ps = t.pipeline_steps
     now = func.now()
     values: dict[str, Any] = {

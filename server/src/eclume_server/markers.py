@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from eclume_server.db import tables as t
 from eclume_server.pagination import iso
+from eclume_server.pipeline import lock_recording_rows
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -74,6 +75,8 @@ async def upsert_markers(  # noqa: PLR0913 — the recording, the batch and who 
         }
         for client_id, marker in unique.items()
     ]
+    # A marker holds the account's row, which its deletion wants after the recordings.
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     statement = insert(t.markers).values(rows)
     await conn.execute(
         statement.on_conflict_do_update(
@@ -83,6 +86,12 @@ async def upsert_markers(  # noqa: PLR0913 — the recording, the batch and who 
         )
     )
     await touch_recording(conn, recording_id)
+
+
+async def lock_marked(conn: AsyncConnection, marker_id: UUID) -> None:
+    """`lock_recording_rows` of the marker's recording, before writing or deleting the marker."""
+    recording_id = select(t.markers.c.recording_id).where(t.markers.c.id == marker_id)
+    await lock_recording_rows(conn, t.recordings.c.id.in_(recording_id))
 
 
 async def touch_recording(conn: AsyncConnection, recording_id: UUID) -> None:
