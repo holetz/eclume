@@ -176,8 +176,13 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   delete embeddings, so taking the shares later would cross them and deadlock (proved by
   `test_retranscription_takes_the_opt_out_locks_before_touching_the_embeddings` and `test_writer_pairs.py`).
   `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a confirmation creates no sample for an
-  account that has opted out; one that is being saved at the very moment of the opt-out can still leave its
-  sample (holetz/eclume#882).
+  account that has opted out. A confirmation being saved at the very moment of the opt-out leaves no sample
+  either (holetz/eclume#882): linking a speaker to a person and accepting a meeting name with a person share the
+  owner's `users` row too, under the owner's RLS (`eclume_app` has `UPDATE` on `users`), after the recording and
+  before they write the speaker. The opt-out waits for the confirmation and deletes its sample, or the confirmation
+  waits for the opt-out and keeps none; the link stays in both cases. Proved by
+  `test_an_opt_out_while_a_speaker_is_linked_leaves_no_voice` and
+  `test_an_opt_out_while_a_meeting_name_is_accepted_leaves_no_voice`.
 - **The embeddings JSON does not stay in the bucket.** Whether the vector is kept or discarded, ingestion puts the
   `speaker_embeddings.json` of the revision that arrived (the key the job carries) on the bucket's
   deletion queue, in the same transaction; the drain deletes it within a minute. Biometrics live only in the database.

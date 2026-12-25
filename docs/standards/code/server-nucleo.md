@@ -563,9 +563,13 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   4. the recording rows (`lock_recording_rows`), ascending when they are several;
   5. what hangs from a recording: field values, transcript, speakers, segments, steps, markers, summaries
      (under `lock_versions`, which locks the recording first) and the adjustment chat;
-  6. the user row, when the account is deleted. An insert holds it too, shared, by its foreign keys, so
+  6. the user row, when the account is deleted and when the naming preference changes, which releases the
+     recordings first. An insert holds it too, shared, by its foreign keys, so
      whoever inserts any of the third or the fifth has the account lock or the recording by then, with two
      exceptions that take neither: `POST /tags` and the request of the adjustment chat (`open_request`).
+     Whoever may keep a voice sample shares it `FOR SHARE`, after the recording and before the speakers: an ingest
+     that writes, linking a speaker to a person and accepting a meeting name with a person. That share waits for any
+     `UPDATE` of the row, unlike the one of a foreign key, so whoever writes the user row locks no recording after it.
 
   Whoever writes any of the fifth, or a recording and its transcript, locks or writes the recording
   first; what the write depends on (`speakers_edited`, `person_id`, `label`, `applied_revision`, the
@@ -587,8 +591,9 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   field first), any other edit of a field (its row, after the account lock when the request names a kind), the status of a summary while its
   job runs (the summary alone), a track before its close (its own rows), removing one voice sample (its row
   alone) and turning the voice samples off (the user row, then the vectors, the samples and the pending
-  suggestions). An ingest that writes shares that user row, after its recording and job, before it touches any of
-  those three, so the two wait for each other there ([identificacao-por-voz.md](identificacao-por-voz.md)).
+  suggestions). An ingest that writes shares that user row, after its recording and job, and a confirmation of who
+  speaks after its recording, before they touch any of those three, so each waits for the opt-out there, or the
+  opt-out for it ([identificacao-por-voz.md](identificacao-por-voz.md)).
 - **Forgetting a voice** takes the account lock, then the recordings where the person speaks or has a sample or
   a suggestion (`voice.heard_in`), then deletes. A retranscription being saved is waited for, and what it wrote
   of that voice is forgotten too.
