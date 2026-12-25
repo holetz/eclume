@@ -83,6 +83,8 @@ export class Service {
   private readonly fetch: Fetch
   private readonly now: () => number
   private queue: Promise<unknown> = Promise.resolve()
+  /** Connections written by this worker: tells an attempt whether what it read before still holds. */
+  private writes = 0
 
   constructor(options: { db: Database; browser: Browser; fetch: Fetch; now?: () => number; beat?: () => void }) {
     this.db = options.db
@@ -331,21 +333,22 @@ export class Service {
     if (!(await this.browser.allowed([`${address.origin}/*`]))) return { error: 'permission' }
     const read = () => this.db.run('readonly', async (tx) => ({ origin: (await tx.setting('connection'))?.origin }))
     let before: { origin: string | undefined } | undefined
-    let saved = false
+    const writes = this.writes
     try {
       before = await read()
-      return await this.pair(address, code, token, () => (saved = true))
+      return await this.pair(address, code, token)
     } finally {
       // A failed attempt keeps no access, also when it failed on saving: not one address stays allowed without
-      // being used. One that was saved, or may be the one saved before, keeps its own.
-      if (!saved && !siteOf(address.origin)) {
-        const now = await read().catch(() => before)
+      // being used. One that is in use, or may be, keeps its own: when the store cannot be read, what was read
+      // before stands only if no connection was written since.
+      if (!siteOf(address.origin)) {
+        const now = await read().catch(() => (writes === this.writes ? before : undefined))
         if (now && now.origin !== address.origin) await this.browser.release(address.origin)
       }
     }
   }
 
-  private async pair(address: { origin: string; code: string | null }, code: string, token: string, saved: () => void): Promise<{ ok: true } | { error: ConnectError }> {
+  private async pair(address: { origin: string; code: string | null }, code: string, token: string): Promise<{ ok: true } | { error: ConnectError }> {
     const { origin } = address
     const ask = (path: string, method: 'GET' | 'POST', extra: { token?: string; body?: unknown } = {}) =>
       request(this.fetch, { origin, path, method, ...extra }, this.now())
@@ -384,15 +387,16 @@ export class Service {
       account: typeof user['email'] === 'string' ? user['email'] : '',
       token: secret,
       rejected: false,
-    }, saved)
+    })
     return { ok: true }
   }
 
-  private async setConnection(connection: Connection | null, saved?: () => void): Promise<void> {
+  private async setConnection(connection: Connection | null): Promise<void> {
     const old = await this.serial(() =>
       this.db.run('readwrite', async (tx) => {
         const before = await tx.setting('connection')
         tx.set('connection', connection)
+        this.writes += 1
         for (const track of await tx.all('tracks')) {
           // What waited for a connection goes now; what a person has to decide on stays stopped.
           if (track.key === connection?.key && !track.stopped) tx.put('tracks', { ...track, problem: null, attempts: 0, nextAt: 0 })
@@ -400,7 +404,6 @@ export class Service {
         return before
       }),
     )
-    saved?.()
     this.outbox.interrupt()
     if (old && old.origin !== connection?.origin) await this.browser.release(old.origin)
     await this.applySites()

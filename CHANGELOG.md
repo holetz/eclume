@@ -42,6 +42,8 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Browser extension 0.1.4: a failed attempt to connect no longer gives back the permission of the address that
+  another attempt saved meanwhile, when the extension cannot read its storage (spec 878).
 - Browser extension 0.1.3: the settings page and the popup keep their texts when the browser returns no
   translations right after the install; a connection made takes away an old "could not save" line, and a
   deletion that was saved is no longer said to have failed; a failed attempt to connect no longer keeps the

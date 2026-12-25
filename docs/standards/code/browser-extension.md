@@ -4,10 +4,10 @@ title: The browser extension that reads meeting pages
 description: How the Chrome, Edge and Firefox extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, how the desktop app signs, installs and updates it in Edge and Chromium on Linux, and what is different in Firefox.
 resource: extension/src/**, extension/test/**, extension/e2e/**, extension/firefox/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
 tags: [code, extension, chrome, edge, firefox, teams, meet, meeting-track, security]
-timestamp: 2026-12-24
+timestamp: 2026-12-25
 audience: both
 authority: current
-source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md
+source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md, quenching:specs/878.md
 maintainer: holetz
 ---
 
@@ -202,6 +202,9 @@ Text alone does not always tell what the page did. The limits:
 server on connecting, the site on turning it on. The permission of a server no longer used is given back, and so is
 the one of an attempt to connect that failed, on saving too, unless that address was already in use. An address
 that was saved, or that may be the one in use because the store cannot be read, keeps its permission.
+With the store unreadable after a failed attempt, what was read before it stands only if this worker wrote no
+connection since, such as by a second settings page. Otherwise the address in use is unknown and the permission
+stays, even if nobody uses it. Attempts do not wait for one another, so one that hangs holds no other back.
 There is no `storage` permission, because `chrome.storage` is open to page scripts of the extension by default and
 IndexedDB is not reachable by them. `extension/test/package.test.ts` compares the manifest with this list: a new permission
 goes in with its reason here.
