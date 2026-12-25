@@ -211,10 +211,9 @@ bash deploy/deploy.sh --context gpu-host              # brings caddy back with t
 
 Once the deploy reports healthy, `sudo rm -rf /srv/eclume/redis.pre-valkey` on the host. If the
 deploy stops with Valkey unhealthy, `"${P[@]}" logs redis` names the cause; a format error means the
-old data is still in place. A `--rollback` to a SHA before holetz/eclume#324 brings Redis 7.4 back on
-data it did not write: drain and set `/srv/eclume/redis` aside the same way first (or move
-`redis.pre-valkey` back while it still exists). The workers and the server need no change: the
-protocol, arq, the ACL users and every key stay the same.
+old data is still in place. Do not run a `--rollback` to a SHA before holetz/eclume#324: it brings Redis
+7.4 back on data it did not write ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)). The
+workers and the server need no change: the protocol, arq, the ACL users and every key stay the same.
 
 ### Tracing, retention and rollback
 
@@ -240,189 +239,33 @@ protocol, arq, the ACL users and every key stay the same.
   not all kept; neither warning stops a deploy. A tag alone does not survive an `image prune -a`, so
   read these lines before counting on a way back.
 - **A version with an older Valkey**, the one in production included, is marked `after setting the
-  Valkey data aside`: follow
-  [Rolling back across Valkey 9.2](#rolling-back-across-valkey-92).
+  Valkey data aside`: do not run `--rollback` to it, even when the line says `reachable`
+  ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)).
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
 
 ### Rolling back across Valkey 9.2
 
+**There is no proved way to do this rollback. Do not run `--rollback` to a version that `--plan` marks
+`after setting the Valkey data aside`.** The script does not refuse it: the mark is the only warning.
+
 Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its first AOF rewrite the
-base file starts with `VALKEY081`, and a `--rollback` to a SHA whose compose runs Valkey 9.1 stops with
-Valkey unhealthy. A rewrite happens on its own as the file grows, so take it as done. The data is
-transient, as in the [cutover from Redis](#one-time-cutover-from-redis-to-valkey): **drain the queues,
-set the data aside, then roll back**. `--plan` marks each such version, the one in production included,
-so the deploy that brings 9.2 already says what going back will need.
+base file starts with `VALKEY081`, and Valkey 9.1 does not start on it. A rewrite happens on its own as
+the file grows, so take it as done. The rollback then stops with Valkey unhealthy, and the server and
+the workers depend on it. Setting the data aside first is the idea behind the mark, but no procedure for
+it has passed its checks, so there is none to follow here.
 
-Run every step from the root of the checkout, in one bash terminal, and paste each block whole. A block
-ends with what it did, or with a `STOP` that says whether production was touched and what to do next:
-follow that line and nothing else. **If a block ends with neither, or the terminal is lost**, make sure
-nothing of it is still running and paste step 1 again, as it is: it reads on the host how far the
-rollback got (`/srv/eclume/rollback.state`, which step 2 writes before it stops anything).
+The version in production is marked too in the plan of the deploy that brings 9.2: after that deploy
+there is no proved way back to it.
 
-**1. Check, with everything still up.** Put the target in place of `<sha>`.
+**Go forward instead.** Revert the faulty change on `main` and run a normal [deploy](#deploy), with its
+gate. Leave the `valkey/valkey` image of `deploy/docker-compose.prod.yml` as it is: the stack keeps the
+Valkey that wrote the data. Leave the migrations already applied too: they have no `down`
+([server-nucleo.md](../standards/code/server-nucleo.md)).
 
-```bash
-{
-  STAGE= failed=
-  stop() { echo "STOP: $*"; failed=1; }
-  HOST="$(docker context inspect gpu-host --format '{{.Endpoints.docker.Host}}')"; HOST="${HOST#ssh://}"
-  found="$(ssh -n "$HOST" 'cd /srv/eclume && if [ -e rollback.state ]; then cat rollback.state; elif [ -e redis.pre-rollback ]; then echo leftover; else echo none; fi')"
-  case "$found" in
-    none)
-      P=(docker --context gpu-host compose -p eclume -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod)
-      SHA="$(git rev-parse --verify --quiet "<sha>^{commit}")" || stop "the target is not a commit of this checkout (git fetch)"
-      plan="$(bash deploy/deploy.sh --plan --context gpu-host --rollback "$SHA" 2>&1)" || stop "the plan failed"
-      printf '%s\n' "$plan"
-      PREV="$(sed -n 's/^In production: \([0-9a-f]\{40\}\) .*/\1/p' <<< "$plan")"
-      read -r used limit <<< "$(sed -n 's/^Host disk: \([0-9]*\)% (limit \([0-9]*\)%)$/\1 \2/p' <<< "$plan")"
-      ! grep -qi 'warning:' <<< "$plan" || stop "the plan has warnings (the lines above)"
-      [ -n "$used" ] && [ "$used" -lt "$limit" ] || stop "host disk at the limit, or unreadable: free space (Operation, Disk), never with image prune -a"
-      grep -q '^GPU: free' <<< "$plan" || stop "the GPU is busy: wait for the job to end"
-      [ -n "$PREV" ] || stop "the plan does not say what is in production"
-      grep -q "^  $PREV (in production): images kept" <<< "$plan" || stop "no way back, the images in production are not all kept: do not roll back, ask the maintainer"
-      grep -q "^  $SHA: reachable" <<< "$plan" || stop "the target is not reachable: choose one the plan calls reachable"
-      [ -f deploy/.env.prod ] || stop "deploy/.env.prod is missing: its copy is /srv/eclume/secrets/env.prod on the host"
-      ! grep -qE '=(change-me|troque)-' deploy/.env.prod || stop "deploy/.env.prod has placeholder values"
-      flock -n deploy/.deploy.lock true && [ ! -e deploy/.deploy.lock.d ] || stop "another deploy holds the lock"
-      ssh -t "$HOST" 'sudo true' || stop "sudo failed on the host"
-      git cat-file -e "$PREV:deploy/docker-compose.prod.yml" || stop "no compose of the version in production (git fetch)"
-      if [ -z "$failed" ]; then
-        old="$(mktemp -d)" && git archive "$SHA" deploy | tar -x -C "$old" &&
-          docker --context gpu-host compose -p eclume -f "$old/deploy/docker-compose.prod.yml" --env-file deploy/.env.prod \
-            pull --policy missing postgres redis minio publish-ca || stop "the target's infrastructure images are not on the host"
-      fi
-      if [ -z "$failed" ]; then STAGE=checked; echo "Checked, nothing was touched: from $PREV to $SHA. Go to step 2"
-      else echo "STOP: production was not touched. Fix each STOP above and paste this block again. Do not go to step 3"; fi ;;
-    began*) echo "STOP: step 2 already began, here or in another terminal, and production may be down. If it is not still running, go to step 3" ;;
-    finished*) echo "STOP: the last rollback finished and production was not touched now. Paste the delete block of step 2, then this one" ;;
-    leftover)
-      echo "STOP: production was not touched. /srv/eclume/redis.pre-rollback is left from another rollback and may be the only copy of its data."
-      echo "Do not delete it and do not go to step 3. Rename it with this line, then paste this block again:"
-      echo "ssh -t $HOST 'sudo mv /srv/eclume/redis.pre-rollback /srv/eclume/redis.kept-\$(date +%s)'" ;;
-    *) echo "STOP: the host did not answer and this block changed nothing. Paste it again when this works: ssh ${HOST:-(no Docker context gpu-host here)}" ;;
-  esac
-}
-```
-
-**2. Drain, set the data aside, roll back.** Users are out from here on. The block waits up to 10
-minutes for the three queues to be empty with nothing in progress (`0 0 0 0`), and only then goes on.
-Stay at the terminal: `sudo` may ask for the password after the wait, with everything stopped.
-
-```bash
-{
-  drained() {
-    local n try
-    for try in $(seq 120); do
-      n="$("${P[@]}" exec -T redis sh -c 'c() { valkey-cli -e --no-auth-warning --user eclume-server --pass "$ECLUME_REDIS_SERVER_PASSWORD" "$@"; };
-        g=$(c zcard eclume:gpu) && d=$(c zcard eclume:default) && a=$(c zcard eclume:agents) &&
-        p=$(c --scan --pattern "arq:in-progress:*") && echo $g $d $a $(printf %s "$p" | grep -c .)')" || return 1
-      echo "queues: $n"
-      [ "$n" = "0 0 0 0" ] && return 0
-      sleep 5
-    done
-    return 1
-  }
-  if [ "$STAGE" != checked ]; then
-    echo "STOP: this block did nothing. Paste step 1: it says where to go from here"
-  elif ! ssh -n "$HOST" "cd /srv/eclume && [ ! -e redis.pre-rollback ] && echo 'began $PREV $SHA' > rollback.new && mv rollback.new rollback.state"; then
-    echo "STOP: production was not touched: the host did not take the note that the rollback began. Paste this block again; on a second STOP here, paste step 1"
-  elif ! "${P[@]}" stop caddy || ! drained; then
-    echo "STOP: users are out (Caddy is stopped) and the data was not touched. Paste this block again. Only to give up the rollback, go to step 3"
-  else
-    STAGE=moving
-    if "${P[@]}" stop server worker worker-gpu redis &&         # left running, they turn unhealthy and fail the start
-      ssh -t "$HOST" 'sudo sh -c "cd /srv/eclume && [ ! -e redis.pre-rollback ] && mv redis redis.pre-rollback && mkdir redis"' &&
-      bash deploy/deploy.sh --context gpu-host --rollback "$SHA"; then      # brings caddy back with the rest
-      STAGE=finished
-      echo "Rollback done: production runs $SHA"
-      ssh -n "$HOST" 'sed -i s/^began/finished/ /srv/eclume/rollback.state' ||
-        echo "STOP: production is up, only the note of it failed. Do not go to step 3. Run this until it succeeds: ssh $HOST sed -i s/^began/finished/ /srv/eclume/rollback.state"
-    else
-      echo "STOP: the rollback failed and production is down or half way. Go to step 3 now"
-    fi
-  fi
-}
-```
-
-After `Rollback done`, once the stack is healthy, delete the data that was set aside. Going forward
-again needs no step: Valkey 9.2 reads what 9.1 wrote.
-
-```bash
-{
-  HOST="$(docker context inspect gpu-host --format '{{.Endpoints.docker.Host}}')"; HOST="${HOST#ssh://}"
-  ssh -t "$HOST" 'sudo sh -c "cd /srv/eclume && grep -q ^finished rollback.state && rm -rf redis.pre-rollback && rm rollback.state"' &&
-    echo "Old data deleted" ||
-    echo "STOP: production was not touched, and the old data was not all deleted: it may be the only copy. Paste step 1: it says where to go from here"
-}
-```
-
-**3. The way back, only when a `STOP` sends you here.** It works in a new terminal too: the version to
-return to comes from the host. It checks that its images exist, puts the data and the image tags back
-and recreates the stack in order: Redis, the server and the workers, then Caddy. It does not use
-`deploy.sh`, which a full disk or a held lock would refuse again. It is safe to paste again.
-
-```bash
-{
-  STAGE= ready=1
-  retag() {
-    local image
-    for image in $images; do
-      docker --context gpu-host tag "eclume-$image:$PREV" "eclume-$image:prod" || return 1
-    done
-  }
-  HOST="$(docker context inspect gpu-host --format '{{.Endpoints.docker.Host}}')"; HOST="${HOST#ssh://}"
-  read -r found PREV SHA <<< "$(ssh -n "$HOST" 'cd /srv/eclume && if [ -e rollback.state ]; then cat rollback.state; else echo none; fi')"
-  case "$found" in
-    began)
-      back="$(mktemp -d)" && git archive "$PREV" deploy | tar -x -C "$back"
-      Q=(docker --context gpu-host compose -p eclume -f "$back/deploy/docker-compose.prod.yml" --env-file deploy/.env.prod)
-      images="$(sed -n 's/^[[:space:]]*image:[[:space:]]*eclume-\([a-z0-9-]*\):prod[[:space:]]*$/\1/p' "$back/deploy/docker-compose.prod.yml" | sort -u)"
-      [ -n "$images" ] || ready=
-      for image in $images; do
-        docker --context gpu-host image inspect --format "found eclume-$image" "eclume-$image:$PREV" || ready=
-      done
-      "${Q[@]}" pull --policy missing postgres redis minio publish-ca || ready=
-      if [ -z "$ready" ]; then
-        echo "STOP: this block changed nothing, and production still needs it. Put back what the lines above miss (a commit: git fetch; deploy/.env.prod: its copy is /srv/eclume/secrets/env.prod on the host; an image: ask the maintainer) and paste it again. Delete no data"
-      elif "${Q[@]}" stop caddy redis &&
-        ssh -t "$HOST" 'sudo sh -c "cd /srv/eclume && if [ -e redis.pre-rollback ]; then if [ -e redis ]; then mv redis redis.rollback-failed.\$(date +%s); fi && mv redis.pre-rollback redis; fi && [ -d redis ]"' &&
-        retag &&
-        "${Q[@]}" up -d --no-build --wait --wait-timeout 120 postgres redis minio &&
-        "${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 180 server worker worker-gpu &&
-        "${Q[@]}" up -d --no-build --force-recreate --remove-orphans --wait --wait-timeout 60 caddy &&
-        "${Q[@]}" run --rm --no-deps publish-ca &&
-        "${Q[@]}" up -d --no-build --force-recreate --wait --wait-timeout 60 mdns; then
-        echo "Way back done: production runs $PREV"
-        ssh -n "$HOST" 'rm /srv/eclume/rollback.state' ||
-          echo "STOP: production is up, only the note of the rollback is left. Do not paste this block again. Run this until it succeeds: ssh $HOST rm /srv/eclume/rollback.state"
-      else
-        echo "STOP: the way back did not finish and users may still be out. Fix what the lines above name and paste this block again"
-      fi ;;
-    none) echo "STOP: no rollback is under way: step 2 did not begin, or its way back is done. This block changed nothing. Go to step 1" ;;
-    finished) echo "STOP: this block changed nothing: the rollback finished and there is nothing to undo. Go to the delete block of step 2" ;;
-    *) echo "STOP: the host did not answer and this block changed nothing. Paste it again when this works: ssh ${HOST:-(no Docker context gpu-host here)}" ;;
-  esac
-}
-```
-
-**If it stops twice at the same line**, look at `"${Q[@]}" ps -a` and `"${Q[@]}" logs --tail 100 <service>`,
-and ask the maintainer. The data is in `/srv/eclume/redis` or still in `redis.pre-rollback`: delete
-neither. Do not start Caddy by hand: it would serve errors from a server that is not ready. When only
-`publish-ca` or `mdns` failed, Caddy already serves the restored version. For a Redis that cannot read
-its own file, see "Redis does not come back after a restart" in [Operation](#operation).
-
-**After `Way back done`**, confirm that `/api/v1/health` reports that version as `commit`. What reached
-the older version while it was up stays in `redis.rollback-failed.<time>` and is not replayed. Once the
-cause is fixed, run `bash deploy/deploy.sh --context gpu-host --rollback "$PREV"` in the same terminal:
-it goes to the version already in place, puts back its host scripts and cron and records it in
-`deploys.log`. If it does not print `Deploy finished:`, fix what its last lines name and run it again;
-before `Starting the infrastructure…` it leaves every service running as it is.
-
-Step 1 cannot foresee a failure of SSH or of a host step, nor a service or a final check that does not
-turn healthy: those stop step 2 half way, and step 3 is for them. None of this procedure has been run
-against production.
+**If that is not possible**, or if such a rollback was already run and Valkey does not start, stop and ask
+the maintainer. Do not delete or move `/srv/eclume/redis`.
 
 ### Gate and waiver
 
