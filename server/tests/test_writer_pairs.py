@@ -351,6 +351,7 @@ def _writers(  # noqa: C901 — one small function per writer
         "ingest again, with voices": lambda: ingest_into(
             scene.again, embeddings_key=VOICES_KEY, revision=scene.asked_again
         ),
+        "ingest again, without voices": lambda: ingest_into(scene.again, revision=scene.asked_again),
         "split": commit_split,
         "change the date": patch(recorded_at=_at(30)),
         "delete a recording": lambda: recordings.delete_recording_of(ctx, scene.owner, low),
