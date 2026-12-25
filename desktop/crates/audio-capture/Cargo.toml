@@ -22,7 +22,7 @@ backends = ["mic", "dep:pipewire", "dep:libpulse-binding", "dep:wasapi", "dep:ci
 [dependencies]
 anyhow = "1"
 log = "0.4"
-ringbuf = "0.4.8"
+ringbuf = "0.5.2"
 cpal = { version = "0.17", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

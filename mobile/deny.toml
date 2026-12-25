@@ -6,8 +6,4 @@
 # An unmaintained crate only fails when it is a direct dependency of a workspace crate; the
 # transitive ones (proc-macro-error, through Tauri's GTK stack) show in the log without blocking.
 unmaintained = "workspace"
-ignore = [
-  # Double free in Consumer::skip/clear only when an element's Drop panics: the ring of
-  # eclume-audio-capture (src/ring.rs) holds f32, which has no Drop. Move to ringbuf 0.5.
-  { id = "RUSTSEC-2026-0293", reason = "f32 elements without Drop; bump ringbuf to 0.5 · deadline 2026-12-31" },
-]
+ignore = []

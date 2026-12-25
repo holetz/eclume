@@ -14,9 +14,10 @@ pillar is proved, and asking again may change it.
 
 A run of `ci.yml` counts when its head is the commit, or one the commit merges, it tested the same git
 tree and the head belongs to this repository. What a run says about itself, its title included, comes
-from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. The newest run where a
-job was not skipped decides that job: proved only if the job and the run ended in `success`, and `audit`
-only on the UTC day it ran.
+from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. Of the results of a job
+that was not skipped, the one that started last decides it: proved only if the job and its run ended in
+`success`, and `audit` only on the UTC day it ran. When GitHub has more runs or jobs than it listed,
+nothing is proved.
 Contract: docs/standards/code/monorepo.md.
 """
 
@@ -41,6 +42,10 @@ NO_ANSWER = (OSError, subprocess.CalledProcessError, ValueError, LookupError, Ty
 ON_THE_HEAD = ("push", "workflow_dispatch", "schedule")
 
 
+class CutListingError(ValueError):
+    """GitHub has more than it listed: no verdict can stand on part of the runs or of the jobs."""
+
+
 class Verdict(NamedTuple):
     """How a job ended on the tree: `proved`, `failed` or `unproved`, when it started, where, and why."""
 
@@ -53,6 +58,16 @@ class Verdict(NamedTuple):
 def _api(path: str) -> Any:  # noqa: ANN401 — any JSON
     command = ["gh", "api", path]
     return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)  # noqa: S603
+
+
+def _listed(path: str, key: str) -> list[dict[str, Any]]:
+    """The list under `key`, only when it is all GitHub has."""
+    answer = _api(path)
+    items = answer[key]
+    if answer.get("total_count", 0) > len(items):
+        msg = f"GitHub listed only {len(items)} of {answer['total_count']} {key}"
+        raise CutListingError(msg)
+    return items
 
 
 def _tested_tree(repo: str, run: dict[str, Any], head: str) -> str | None:
@@ -75,7 +90,7 @@ def runs_of_the_tree(repo: str, sha: str) -> list[dict[str, Any]]:
     runs = [
         run
         for head in [sha, *(parent["sha"] for parent in commit["parents"][1:])]
-        for run in _api(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={head}&per_page=100")["workflow_runs"]
+        for run in _listed(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={head}&per_page=100", "workflow_runs")
         if _tested_tree(repo, run, head) == commit["tree"]["sha"]
     ]
     return sorted(runs, key=lambda run: run["run_started_at"], reverse=True)
@@ -95,14 +110,20 @@ def _verdict(run: dict[str, Any], job: dict[str, Any], day: str) -> Verdict:
 
 
 def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdict]:
-    """The verdict of each job that some completed run did not skip."""
+    """The verdict of each job that some completed run did not skip, by its result that started last."""
     found: dict[str, Verdict] = {}
     for run in runs:
         if run["status"] != "completed":
             continue
-        for job in _api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
-            if job["conclusion"] != "skipped":
-                found.setdefault(job["name"], _verdict(run, job, day))
+        for job in _listed(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100", "jobs"):
+            if job["conclusion"] == "skipped":
+                continue
+            verdict = _verdict(run, job, day)
+            # A run again keeps the start of the jobs it does not run, unlike the start of the run itself.
+            last = found.setdefault(job["name"], verdict)
+            # With no order between two, the doubt wins.
+            if (verdict.at, verdict.state != "proved") > (last.at, last.state != "proved"):
+                found[job["name"]] = verdict
     found.pop("changes", None)
     return found
 
@@ -118,6 +139,10 @@ def _answer_the_gate(repo: str, sha: str, day: str, pillars: list[str]) -> int:
             found = verdicts(repo, runs, day)
         else:
             code, reason = 1, "no CI run tested this tree"
+    except CutListingError as error:
+        # Final: asking again would list the same.
+        sys.stderr.write(f"{error}\n")
+        reason = str(error)
     except NO_ANSWER as error:
         sys.stderr.write(f"{error!r}\n")
         code, reason = ASK_AGAIN, "GitHub did not answer"

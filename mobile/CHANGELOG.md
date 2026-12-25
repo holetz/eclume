@@ -22,6 +22,11 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
 - The marker of audio lost while the phone is stalled stays where the silence is, also when the microphone
   changed during the stall; before, it could land where the audio was already back (spec 857).
 
+### Security
+
+- The audio buffer library (ringbuf) moves to its fixed release, past RUSTSEC-2026-0293; eclume was not
+  exposed to the flaw. PATCH (spec 786).
+
 ## [0.1.1] - 2026-10-01
 
 Ainda não publicada.
