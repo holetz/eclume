@@ -64,6 +64,51 @@ station is prepared by [estacao-windows.md](estacao-windows.md):
   disk at 90% or more.
 - Disk: `docker builder prune -f --filter until=720h` is fine when space gets tight.
 
+## A session on the host itself
+
+A session, of a person or an agent, may be running on this computer and not on a separate development
+machine. The production stack then shares the Docker daemon, the memory and the disk with whatever a
+"local" command starts. Tell before starting, stopping or removing any container:
+
+```bash
+docker info --format '{{.ID}}'                                   # the daemon a plain `docker` reaches
+docker --context gpu-host info --format '{{.ID}}'                # production's daemon
+docker ps -aq --filter label=com.docker.compose.project=eclume   # production's containers on the first one
+```
+
+It is **not** the host only when the second command prints an ID different from the first and the third
+prints nothing. Anything else means the host: equal IDs, a container listed, or a second command that
+fails (no such context, host not answering). `gpu-host` is the name [step 9](#9-on-the-development-machine-docker-context)
+gives the context; a clone that uses another has it in `git config eclume.gateContext`. A daemon ID
+identifies the machine: it goes into no commit, PR or spec.
+
+The rule for test containers on the host:
+
+- a compose project of their own, never `eclume`, with a memory limit on each container;
+- `down` only for a project this session started: one already up belongs to someone else;
+- no `docker ... prune` without the owner's word (the prune commands in this page and in
+  [deploy-producao.md](deploy-producao.md) are the operator's);
+- no load or out-of-memory experiment without the owner's word;
+- what cannot meet these is not started without the owner's word.
+
+The repository's own commands do not all meet it:
+
+| Command | Own compose project | Memory limit |
+|---|---|---|
+| `docker compose -f deploy/docker-compose.dev.yml up -d` | `eclume-dev` | none |
+| `docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait` | `eclume-test` | none |
+| `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | none: plain containers | none |
+| `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-test-*` and a plain container | none |
+| `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers only |
+
+This runs the suite without the three test files that start containers; the server tests skip when the test
+compose is not up, and CI runs them:
+
+```bash
+uv run pytest --ignore=deploy/test_redis_aof_reload.py --ignore=deploy/test_caddy_body_limits.py \
+  --ignore=deploy/test_rehearsal_restore.py
+```
+
 ## 1. Fixed IP and SSH
 
 1. In the router, reserve the IP `192.168.15.199` (DHCP reservation) for the server's network card.
