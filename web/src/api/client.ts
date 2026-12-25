@@ -92,6 +92,14 @@ export function currentAccountEpoch(): number {
 
 export function endAccountEpoch(): void {
   accountEpoch += 1
+  for (const listener of [...epochEndListeners]) listener()
+}
+
+const epochEndListeners = new Set<() => void>()
+
+/** Notifies when the session epoch ends, for what a feature keeps in memory for the session to be emptied with it. */
+export function onAccountEpochEnd(listener: () => void): () => void {
+  return subscribe(epochEndListeners, listener)
 }
 
 /** The answer of a request made under a session that has ended since (another account, sign-out or expiry). */

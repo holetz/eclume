@@ -249,14 +249,30 @@ v1 ([contrato-v1.md](../api/contrato-v1.md)); media conversion comes from the li
   come off with the ×. With no conversation in the route, the first question or the first attachment creates the conversation,
   seeds its cache empty and swaps the route (`replace`). Each answer polls its own message
   every 2 s until `done` or `failed`; the conversation has a `staleTime` of 1 min, because the screen's mutations
-  already update the cache and rereading the conversation in the middle of a question would erase the sent question. The
-  typed text is kept per conversation in the page's memory (`drafts`, keyed by the session id, or the new-conversation
-  screen): a send clears only its own conversation's draft and only if it was not edited, a failure keeps the question
-  and its error in that conversation, "Tentar de novo" and the examples never touch a draft, and a creation started on
-  the new screen moves its text to the created conversation and swaps the route only if the person is on the new-conversation screen when the creation ends (on another conversation the page stays; leaving the Agent page behaves as on main, with two rare differences: after a creation started on the new screen, then another conversation opened, then the page left, the page does not go to the created conversation (main does; the question or file still reaches it); and after leaving and returning to `/agente` and typing before the creation ends, the page goes to the created conversation with an empty box and the new text stays in the new screen's draft (main shows it in the created conversation)). Unsent files stay with their own conversation (they are the session's `pending_files` on the server): nothing is deleted on leaving, and they are never shown or sent in another one. Attach is blocked by Send's own condition
-  (`ask.isPending || create.isPending`), in the button and in `onFiles`; attach-then-Send is not blocked, as on main.
-  The drafts do not survive leaving the Agent screen or a reload, and an upload still running when the person leaves lands in its own conversation (holetz/eclume#744). The
-  generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
+  already update the cache and rereading the conversation in the middle of a question would erase the sent question. What the
+  person **has in hand** in a conversation (the typed text, the skill picked, a question or a file on its way, the last
+  failure) belongs to the conversation, not to the mounted page (`work.ts`, #744 and #749): one store per tab and per
+  session epoch, outside React, with one entry per session id and one for the new-conversation screen, which is the
+  conversation being created. A request writes to the entry it started in, whatever is mounted when it ends:
+  - Leaving the Agent or opening another conversation stops and drops nothing. Send and Attach wait only while *this*
+    conversation is being created or has a question on its way, so returning before the end finds the question held, not
+    free to be sent twice, and another conversation is never held.
+  - A creation that ends moves the whole entry to the new id. The page goes to it only if the router's address at that
+    moment (`router.state`, not what is rendered: a page whose code is loading leaves the old one on the screen) is the
+    new-conversation screen; anyone elsewhere stays there. That address comes from `UNSAFE_DataRouterContext`, which has
+    no stable public equivalent in react-router 8.5.1; a rename there fails the type check and the build.
+  - A question sent clears the text only if it was not edited; a failure keeps the text and the error in its
+    conversation, and a failed upload names the files that did not go up. The next question clears both errors, the next
+    attach the file's. The shell says it too, once (`postLateNotice`), when the person is outside the conversation
+    screens or on the new-conversation screen and what failed is another conversation's; with another saved
+    conversation open, nothing of the first shows there. "Tentar de novo" and the examples never touch the text.
+  - Files that went up are the session's `pending_files` on the server, never shown or sent in another conversation.
+  - Deleting the conversation drops its entry. A sign-out, an expired session or an account change empties the
+    store at that moment, with the session epoch (`onAccountEpochEnd`, `api/client.ts`), not at the next visit: a
+    request that ends later writes nothing back, sends nothing more, moves nobody and says nothing. A reload or closing the tab loses it too,
+    but the app's own reload after a failed chunk waits while there is something in hand (`guardChunkReload`).
+
+  The generated files and the attachments are `download` links to `GET /agent/files/{id}/content` (same
   origin, cookie session). `ConversationsPage` (`/agente/conversas`) lists all of them by page, with
   Rename (dialog) and Delete (confirmation).
 - **Agent skills and actions** (holetz/eclume#145, `features/agent/skills.ts`,
@@ -934,7 +950,9 @@ After a reload, the import starts over from the conversion.
   calls it in `beforeAll`, where `hookTimeout` applies, and not in the time of the first `findBy`. The same
   holds for anything else a test loads on demand: the `en` catalog (`loadLocale('en')`) and a module the code
   `import()`s for real are loaded in that hook, since vitest's transform cache is empty on a new checkout.
-  A test in another language waits on text that differs from pt-BR. A test that
+  A test in another language waits on text that differs from pt-BR. The one exception
+  is `i18n/sync.test.tsx`, which guards that the app loads the catalog: its hook only imports `./en`, never
+  calls `loadLocale`. A test that
   depends on a date fixes the clock only where it matters (`vi.useFakeTimers({ toFake: ['Date',
   'performance'] })` with `vi.setSystemTime`, like the App móvel validity), with real
   timers for React Query and Testing Library. A `findBy` returns when the DOM is committed, which may be

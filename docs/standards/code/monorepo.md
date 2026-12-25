@@ -7,7 +7,7 @@ tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md
 maintainer: holetz
 ---
 
@@ -48,6 +48,10 @@ the host, with the table of equivalents, is in
   WhisperX, faster-whisper) goes in as an **extra** (`eclume-engines[whisperx]`/`[cpu]`,
   `eclume-worker[gpu]`/`[cpu]`): `uv.lock` resolves it, but `uv sync --all-packages` does not
   install it, and CI and the dev machine stay without torch. Only the GPU worker image installs `gpu`.
+- A dependency change writes `uv.lock` with the uv that `required-version` accepts, never with another
+  ([a machine outside it](#a-machine-whose-uv-is-outside-the-range)). The floor is 0.11.25 because older
+  0.11 releases write other environment markers for the same resolution; raising or widening the range
+  starts with `uv lock` compared across the versions it accepts.
 - ruff runs with `select = ["ALL"]`; a new ignore goes in with its reason commented beside it, and the
   generated projection in `.design/build/` is left out.
 - The pytest `testpaths` include `design-system`: `test_sync.py` fails when a copy
@@ -59,6 +63,33 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+### A machine whose `uv` is outside the range
+
+The range is `[tool.uv] required-version` in the root `pyproject.toml`. A `uv` outside it refuses
+`uv run`, `uv sync` and `uv lock`. Do not fix that with `uv self update`: it replaces the
+machine's `uv` and can jump past the ceiling. From the repository root, take the range from the file
+and run an accepted `uv` from uv's cache, prefixing the whole command:
+
+```bash
+UV_RANGE="$(sed -n 's/^required-version = "\(.*\)"/uv\1/p' pyproject.toml)"
+uvx --from "$UV_RANGE" uv sync --all-packages --locked
+uvx --from "$UV_RANGE" uv run pytest
+```
+
+Every other `uv …` command takes the same prefix, and a `uv` called from inside it is the accepted one.
+
+To have a bare `uv` in range in one shell, install it in directories of its own, which leaves the
+machine's `uv` where it is. In the same shell as above, which holds `UV_RANGE`:
+
+```bash
+UV_TOOL_DIR="$HOME/.local/uv-pinned/tools" UV_TOOL_BIN_DIR="$HOME/.local/uv-pinned/bin" \
+  uv tool install "$UV_RANGE"
+export PATH="$HOME/.local/uv-pinned/bin:$PATH"  # this shell only
+```
+
+The install warns that the directory is not on `PATH`: the `export` line is what this page uses, so
+ignore the `uv tool update-shell` it suggests. Removing `~/.local/uv-pinned` undoes the install.
 
 ### Server (`eclume_server`)
 
@@ -565,7 +596,7 @@ CPU. Required by a change in `worker-gpu/**`, `engines/**`, `contracts/transcrip
 the files of `deploy/` that say so in the table above, and whatever runs every pillar. It needs the host's docker and GPU, so
 `gate-host.sh` runs it on the host, outside the other pillars' container: `deploy/gpu-e2e.sh` brings up the
 `eclume-gpu-test` compose (its own ports and volumes; the models of `/srv/eclume/models` are
-shared), runs the 2 tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU_E2E=1` in an
+shared), runs the tests of `worker-gpu/tests/test_gpu_e2e.py` with `ECLUME_GPU_E2E=1` in an
 `eclume-gate` container with `--network host`, checks the skips against an empty list
 (`deploy/expected-skips-gpu-e2e.txt`: a skip is a failure) and tears the compose down with `down -v` on every
 path. Before bringing it up, it waits for the GPU to be free (the production worker's `busy`, `gpu_busy` in

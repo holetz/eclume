@@ -53,6 +53,14 @@ v1) has its own line and each entry cites it.
   while a tag, a marker or a summary of it is being saved, nor does changing the agenda type while a summary
   finishes. A storage that answers slowly while a transcript is saved no longer holds the other changes of the
   account.
+- Agent: leaving the page while a conversation is being created no longer pulls the person into it; returning before
+  it ends shows the question on its way, instead of an empty box that let it be sent twice, in two conversations.
+  A question or a file that fails shows its error in its own conversation whenever it is opened, naming the files,
+  and a notice says it when the person is on a page outside the conversations or on an empty new one. What is typed is kept, with the skill
+  picked, on a visit to another page, until the tab is reloaded or the session ends. A skill picked in one
+  conversation is no longer picked in the next (spec 749).
+- Browser extension 0.1.4: a failed attempt to connect no longer gives back the permission of the address that
+  another attempt saved meanwhile, when the extension cannot read its storage (spec 878).
 - Browser extension 0.1.3: the settings page and the popup keep their texts when the browser returns no
   translations right after the install; a connection made takes away an old "could not save" line, and a
   deletion that was saved is no longer said to have failed; a failed attempt to connect no longer keeps the

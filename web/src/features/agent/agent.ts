@@ -8,6 +8,7 @@ import { api, type Schemas } from '../../api/client'
 import { unwrap } from '../../api/problem'
 import { pollWhile } from '../../app/polling'
 import { activeLocale } from '../../i18n'
+import { workOf } from './work'
 
 export type AgentSession = Schemas['AgentSession']
 export type AgentSessionDetail = Schemas['AgentSessionDetail']
@@ -144,6 +145,7 @@ export function useDeleteSession() {
     },
     onSuccess: (id) => {
       queryClient.removeQueries({ queryKey: sessionKey(id) })
+      workOf(queryClient).drop(id)
       void queryClient.invalidateQueries({ queryKey: sessionsKey })
     },
   })

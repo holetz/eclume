@@ -6,12 +6,16 @@ what it reads. The clip is above the 9 MiB net of the rest of the API, and Caddy
 so a route left out of the ceiling would only show in a long dictation, in production. Staging has the same
 edge: the restore rehearsal runs smoke_prod.py against it, which demands the ceilings and the headers (spec 797).
 
+The container is the only service of a compose project of its own, with memory and swap capped, so that
+it can run on the computer production runs on (docs/project/host-setup.md).
+
 Docker missing or unreachable skips, as in deploy/test_redis_aof_reload.py.
 """
 
 from __future__ import annotations
 
 import http.server
+import json
 import os
 import re
 import shutil
@@ -35,6 +39,7 @@ DEPLOY = Path(__file__).parent
 CLIP = "/api/v1/dictation/transcriptions"
 MIB = 1024 * 1024
 TIMEOUT = 180  # seconds: pulling the pinned image on a cold machine
+MEMORY = 256 * MIB  # production's ECLUME_MEM_CADDY, with no swap on top
 
 
 def _run(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -105,19 +110,31 @@ def edge(request: pytest.FixtureRequest, tmp_path: Path, upstream: int) -> Itera
     shutil.copy(DEPLOY / "web.Caddyfile", folder / "spa.caddy")
     (folder / "Caddyfile").write_text(_caddyfile(request.param, port, upstream), encoding="utf-8")
     # The host's network, for the upstream in this process; the admin port moves off a Caddy already there.
-    options = ("--network", "host", "-e", f"CADDY_ADMIN=127.0.0.1:{_free_port()}")
-    created = _run("docker", "create", "--name", name, *options, image[1])
-    assert created.returncode == 0, created.stderr
+    service = {
+        "image": image[1],
+        "container_name": name,
+        "network_mode": "host",
+        "environment": {"CADDY_ADMIN": f"127.0.0.1:{_free_port()}"},
+        "mem_limit": MEMORY,
+        "memswap_limit": MEMORY,
+    }
+    compose = tmp_path / "compose.json"
+    compose.write_text(json.dumps({"services": {"caddy": service}}), encoding="utf-8")
+    project = ("docker", "compose", "-p", name, "-f", str(compose))
     try:
+        created = _run(*project, "create")
+        assert created.returncode == 0, created.stderr
         assert _run("docker", "cp", f"{folder}/.", f"{name}:/etc/caddy/").returncode == 0
         assert _run("docker", "start", name).returncode == 0
+        limit = _run("docker", "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", name)
+        assert limit.stdout.decode().split() == [str(MEMORY), str(MEMORY)], limit.stderr.decode()
         deadline = time.monotonic() + 30
         while _post(f"https://127.0.0.1:{port}{CLIP}", 1)[0] != 200:  # noqa: PLR2004
             assert time.monotonic() < deadline, _run("docker", "logs", name).stderr.decode()
             time.sleep(0.2)
         yield f"https://127.0.0.1:{port}"
     finally:
-        _run("docker", "rm", "-f", "-v", name)
+        _run(*project, "down", "-v")
 
 
 def _post(url: str, size: int) -> tuple[int, str]:

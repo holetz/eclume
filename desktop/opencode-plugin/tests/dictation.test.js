@@ -897,9 +897,78 @@ test("dropping does not stop a first dictation: nothing of it is kept yet", asyn
   assert.deepEqual(host.inserted, ["hello"])
 })
 
-// `credential_unreadable` gets its text with the keyring work (spec 767).
+// The codes `POST /dictation/transcriptions` can answer a PAT, with their status: the server's
+// routes and `problems.py`, and the `ProblemCode` enum of the contract.
+const SERVER_CODES = [
+  [401, "unauthorized", "after_fix"],
+  [403, "insufficient_scope", "after_fix"],
+  [403, "forbidden", "after_fix"],
+  [403, "session_required", "after_fix"],
+  [403, "notice_required", "after_fix"],
+  [403, "account_mismatch", "after_fix"],
+  [403, "quota_exceeded", "never"],
+  [404, "not_found", "never"],
+  [405, "method_not_allowed", "never"],
+  [413, "payload_too_large", "never"],
+  [415, "unsupported_media_type", "never"],
+  [422, "audio_too_long", "never"],
+  [422, "validation_failed", "never"],
+  [429, "rate_limited", "now"],
+  [500, "internal_error", "now"],
+  [503, "dictation_unavailable", "now"],
+]
+
+test("each code the server answers falls in the kind of its status, with or without it", () => {
+  for (const [status, code, kind] of SERVER_CODES) {
+    assert.equal(dictation.retryKind(code, status), kind, code)
+    // An app from before it printed the status.
+    assert.equal(dictation.retryKind(code), kind, `${code}, no status`)
+  }
+})
+
+test("a code the plugin does not know is judged by its status, and kept without one", () => {
+  const cases = [[400, "never"], [401, "after_fix"], [403, "after_fix"], [404, "never"], [408, "now"], [409, "never"], [429, "now"], [500, "now"], [502, "now"]]
+  for (const [status, kind] of cases) {
+    assert.equal(dictation.retryKind("error", status), kind, `error ${status}`)
+    assert.equal(dictation.retryKind("a_later_code", status), kind, `a_later_code ${status}`)
+  }
+  for (const code of ["error", "a_later_code"]) assert.equal(dictation.retryKind(code), "now", code)
+})
+
+test("the answer's status reaches the failure, and only a number is one", () => {
+  const read = (line) => dictation.parseAnswer(line, { code: 1 })
+  assert.equal(read('{"error":"a_later_code","status":404}').status, 404)
+  assert.equal(read('{"error":"a_later_code","status":"404"}').status, undefined)
+  assert.equal(read('{"error":"unreachable"}').status, undefined)
+  assert.match(dictation.failureMessage("a_later_code", 404), /a_later_code.*was not kept/)
+  assert.match(dictation.failureMessage("a_later_code", 403), /does not allow.*After fixing that/)
+  assert.match(dictation.failureMessage("a_later_code"), /a_later_code.*send it again/)
+  assert.equal(dictation.retryPillView({ code: "a_later_code", status: 403 }).label, "Recording kept")
+  assert.equal(dictation.retryPillView({ code: "a_later_code" }).label, "Send again")
+})
+
+test("a refusal for good by the server's code or status keeps nothing in the window", async () => {
+  for (const line of ['{"error":"not_found","status":404}', '{"error":"validation_failed"}', '{"error":"a_later_code","status":409}']) {
+    const host = openWindow()
+    await dictate(host, line)
+    assert.equal(host.retryPill.show(), null, line)
+    assert.match(host.toasts[0], /was not kept/, line)
+  }
+  const host = openWindow()
+  await dictate(host, '{"error":"a_later_code","status":403}')
+  assert.equal(host.retryPill.show().label, "Recording kept")
+  assert.match(host.retryPill.show().title, /does not allow/)
+})
+
+test("the keyring text covers a locked, a silent and an asking keyring", () => {
+  const message = dictation.messageFor("credential_unreadable")
+  assert.match(message, /unlock/i)
+  assert.match(message, /asks, allow/i)
+  assert.match(message, /does not answer, restart/i)
+})
+
 test("every refusal kept until a fix says what to do, never a bare code", () => {
-  const codes = ["not_signed_in", "no_server", "ca_changed", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "http_401", "http_403"]
+  const codes = ["not_signed_in", "no_server", "ca_changed", "credential_unreadable", "config_unreadable", "no_config_dir", "binary_missing", "unauthorized", "insufficient_scope", "forbidden", "session_required", "notice_required", "account_mismatch", "http_401", "http_403"]
   for (const code of codes) {
     assert.equal(dictation.retryKind(code), "after_fix", code)
     const message = dictation.messageFor(code)

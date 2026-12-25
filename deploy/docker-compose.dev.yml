@@ -1,10 +1,14 @@
 # eclume's support services for local development.
 # Every port is published only on 127.0.0.1: Docker publishes around ufw, so a bind on
 # 0.0.0.0 would expose the database to the network. Credentials are dev ones (deploy/.env.example).
+# Memory and swap are capped (`memswap_limit` equal to `mem_limit`), because this daemon can be
+# production's: the values of docker-compose.test.yml, the same images, not measured under dev use.
 name: eclume-dev
 
 services:
   postgres:
+    mem_limit: 1g
+    memswap_limit: 1g
     image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: ${ECLUME_PG_USER:-eclume}
@@ -23,6 +27,8 @@ services:
       retries: 10
 
   redis:
+    mem_limit: 256m
+    memswap_limit: 256m
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     ports:
       - "127.0.0.1:${ECLUME_REDIS_PORT:-6379}:6379"
@@ -33,6 +39,8 @@ services:
       retries: 10
 
   minio:
+    mem_limit: 768m
+    memswap_limit: 768m
     # MinIO stopped publishing images (Docker Hub and quay); pgsty/minio is the community build of the same server.
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: server /data --console-address ":9001"

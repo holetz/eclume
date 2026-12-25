@@ -1,5 +1,6 @@
-import { render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import { useTranslation } from 'react-i18next'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppProviders } from '../app/providers'
 import { createQueryClient } from '../app/queryClient'
 import { useMe } from '../app/session'
@@ -13,15 +14,28 @@ function SessionReader() {
   return null
 }
 
+/** One text of the `en` catalog on screen: it shows only once the app has loaded that catalog. */
+function LibraryLabel() {
+  const { t } = useTranslation('shell')
+  return <p>{t('nav.item.library')}</p>
+}
+
 function renderSync(readsSession = true) {
   return render(
-    <AppProviders client={createQueryClient({ retry: false })}>{readsSession && <SessionReader />}</AppProviders>,
+    <AppProviders client={createQueryClient({ retry: false })}>
+      {readsSession && <SessionReader />}
+      <LibraryLabel />
+    </AppProviders>,
   )
 }
 
 function withBrowserLanguages(languages: string[]) {
   Object.defineProperty(navigator, 'languages', { configurable: true, get: () => languages })
 }
+
+// Only the module, never `loadLocale`: the first read of the file is not counted in a `waitFor`, and adding
+// the catalog to i18n stays the app's job, which the first test asserts.
+beforeAll(() => import('./en'))
 
 afterEach(() => {
   withBrowserLanguages(['pt-BR'])
@@ -35,6 +49,8 @@ describe('LocaleSync', () => {
     mockFetch({ 'GET /api/v1/me': () => me })
     renderSync()
     await waitFor(() => expect(i18n.language).toBe('en'))
+    // A literal, not read from `./en`: it also catches that catalog serving another language.
+    expect(await screen.findByText('Library')).toBeInTheDocument()
     expect(document.documentElement.lang).toBe('en')
   })
 

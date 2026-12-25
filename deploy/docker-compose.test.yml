@@ -2,10 +2,17 @@
 # Always run it with its own project, so it collides neither with dev nor with lumea on the host:
 #   docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
 # Data in tmpfs (gone on `down`) and ports only on 127.0.0.1, away from the dev ports.
+#
+# This daemon can be production's (docs/project/host-setup.md), so every service has its memory and swap
+# capped (`memswap_limit` equal to `mem_limit`); what a tmpfs holds counts toward it. Peaks of the server
+# suite with 4 workers, page cache and tmpfs included, highest of two runs on 2026-12-25: Postgres
+# 493 MiB, MinIO 409 MiB, Valkey 22 MiB (its limit is production's).
 name: eclume-test
 
 services:
   postgres:
+    mem_limit: 1g
+    memswap_limit: 1g
     image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: eclume
@@ -24,6 +31,8 @@ services:
       retries: 30
 
   redis:
+    mem_limit: 256m
+    memswap_limit: 256m
     image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     ports:
       - "127.0.0.1:${ECLUME_TEST_REDIS_PORT:-56479}:6379"
@@ -34,6 +43,8 @@ services:
       retries: 30
 
   minio:
+    mem_limit: 768m
+    memswap_limit: 768m
     # MinIO stopped publishing images (Docker Hub and quay); pgsty/minio is the community build of the same server.
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: server /data

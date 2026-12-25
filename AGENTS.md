@@ -8,6 +8,7 @@ Self-hosted institutional transcription service; this file is the operational po
 
 Monorepo with one pillar per top-level folder; layout and the reason for each command:
 [docs/standards/code/monorepo.md](docs/standards/code/monorepo.md). Python is `uv`-managed: always `uv run`.
+Where `uv` refuses over `required-version`: [A machine whose `uv` is outside the range](docs/standards/code/monorepo.md#a-machine-whose-uv-is-outside-the-range).
 
 ```bash
 uv sync --all-packages
@@ -43,8 +44,8 @@ cq knowledge validate
 - The gate takes the CI pillars from GitHub and runs only `claude` and `gpu-e2e` on the host; `--host` runs them
   all there.
 - Dependency changes update the pillar's manifest and lock together.
-- This workstation has no GPU. Host, production and `deploy/deploy.sh`:
-  [host-setup.md](docs/project/host-setup.md), [deploy-producao.md](docs/project/deploy-producao.md).
+- You may be on the production host itself: before starting, stopping or removing a container, tell which and follow
+  [its rule](docs/project/host-setup.md#a-session-on-the-host-itself). Deploy: [deploy-producao.md](docs/project/deploy-producao.md).
 - Author every new artifact (doc, comment, identifier, commit, PR, spec) in English; old pt-BR is being translated.
 
 ## Where knowledge lives

@@ -21,4 +21,5 @@ python -m eclume_worker.bench --set /data/noisy-set --settings a.json --settings
   on the host (`ECLUME_GPU_E2E=1`).
 
 Runbook, benchmark and environment variables are in
-[docs/project/worker-gpu.md](../docs/project/worker-gpu.md). This development machine has no GPU.
+[docs/project/worker-gpu.md](../docs/project/worker-gpu.md). A session may be on that host itself:
+[how to tell](../docs/project/host-setup.md#a-session-on-the-host-itself).

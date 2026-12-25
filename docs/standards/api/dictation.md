@@ -4,7 +4,7 @@ title: Dictation (synchronous transcription and rewrite templates)
 description: The synchronous path of push-to-talk dictation — clips of up to 5 minutes, the `/dictation/*` routes, their limits and errors, the warm-up that loads the model while the person speaks, the wait for a cold load or a restarting GPU worker, the order of the time limits and every ceiling a clip crosses, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
 resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs, server/tests/test_dictation_limits.py
 tags: [api, dictation, redis, pubsub, privacy, templates, warm-up, timeouts]
-timestamp: 2026-12-22
+timestamp: 2026-12-25
 audience: both
 authority: current
 source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760
@@ -33,9 +33,9 @@ statuses are in `contracts/openapi-v1.yaml` (since 2.32.0).
 - **The desktop's `--dictate-stdin` mode is a dictation client under the same rule** (spec 760): the
   OpenCode plugin pipes a clip to `eclume-desktop --dictate-stdin`, which sends it with the app's
   device credential and pinned trust and prints the reply as one JSON line on stdout, or
-  `{"error": "<code>"}`. The clip travels over the pipe, never to disk; the mode starts no logger
+  `{"error": "<code>"}` with the HTTP `status` when the server answered. The clip travels over the pipe, never to disk; the mode starts no logger
   and writes nothing of the audio or the text anywhere but that stdout, and its error carries only a
-  code, never the server's `detail`; the plugin reads stdout alone and logs nothing. Its contract is
+  code and a status, never the server's `detail`; the plugin reads stdout alone and logs nothing. Its contract is
   [desktop-interface.md](../code/desktop-interface.md#the-opencode-plugin).
 
 ## Routes
@@ -92,9 +92,10 @@ has to let it through, and an outer ceiling sits above the inner one, which answ
   60 s: one clip, while the GPU worker imports its libraries for a cold load. The clip went with the
   subscription.
 - **The tolerance** is for what the microphone had already delivered when a client stopped at 300 s.
-- A failed dictation can be sent again from the desktop app, which keeps the clip in memory for
-  10 minutes ([desktop-gravacao.md](../code/desktop-gravacao.md#dictation)). The OpenCode plugin keeps
-  none: the person speaks again.
+- A failed dictation can be sent again from the desktop app
+  ([desktop-gravacao.md](../code/desktop-gravacao.md#dictation)) and from the OpenCode plugin
+  ([desktop-interface.md](../code/desktop-interface.md#the-opencode-plugin)), which keep the clip in
+  memory for 10 minutes.
 
 ## The model that is not loaded
 
