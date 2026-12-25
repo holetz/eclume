@@ -28,6 +28,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- Dictation in OpenCode no longer offers to send again a recording the server refuses for good, such as
+  to a server that has no dictation, and when the system keyring cannot be read it says what to do. After
+  the update, OpenCode asks you to approve the plugin again (spec 874).
 - The first screen no longer keeps asking you to sign in once eclume can read its note about the stored
   sign-in again, and that notice now ends in "Sign in to connect" (spec 867).
 - On Linux with KeePassXC, one "Test connection" now opens a closed database and asks you to approve eclume,
