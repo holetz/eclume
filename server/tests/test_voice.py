@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from eclume_server import transcripts
 from eclume_server.voice import DEFAULT_THRESHOLD
 from eclume_server_testing.api import agenda_types, audio_bytes, upload_file
 from eclume_server_testing.fakes import (
@@ -21,6 +22,7 @@ from eclume_server_testing.fakes import (
     voice,
 )
 from eclume_server_testing.harness import run
+from eclume_server_testing.overlap import Gate, overlapping
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -249,6 +251,33 @@ def test_forget_voice_deletes_the_linked_speakers_vectors(account: VoiceAccount,
     account.link(linked, "S2", None)
     account.link(linked, "S2", rafael["id"])
     assert account.samples(rafael["id"]) == 0
+
+
+@pytest.mark.parametrize("name", ["capture_links", "restore_links"])
+def test_forget_voice_waits_for_a_retranscription_and_leaves_nothing(
+    account: VoiceAccount, services: Services, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    """Held before the ingest deletes the old vectors, or once it wrote the new ones: they are forgotten too."""
+    account.voice_on()
+    rafael = account.person("Rafael Lima")
+    recording = transcribed(account.owner, services.settings)
+    tid = recording["transcript_id"]
+    account.link(tid, "S2", rafael["id"])
+    asked = account.owner.post(f"/api/v1/recordings/{recording['id']}/retranscribe", json={})
+    assert asked.status_code in {200, 202}, asked.text
+    run_gpu(services.settings)
+
+    gate = Gate(monkeypatch, transcripts, name)
+    _, forgotten = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings),
+        lambda: account.owner.delete(f"/api/v1/people/{rafael['id']}/voiceprint"),
+    )
+    assert forgotten.status_code == 204, forgotten.text
+    assert account.speakers(tid)["S2"]["person"]["id"] == rafael["id"]
+    assert account.samples(rafael["id"]) == 0
+    assert _embeddings(services, tid) == 2
 
 
 def test_remove_one_sample_and_play_the_excerpt(new_account: Callable[[], VoiceAccount]):

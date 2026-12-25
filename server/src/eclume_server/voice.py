@@ -13,13 +13,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, distinct, func, insert, literal, select, text, update
+from sqlalchemy import and_, delete, distinct, func, insert, literal, select, text, union, update
 
 from eclume_server.db import tables as t
 
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from sqlalchemy import CompoundSelect
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.auth import Principal
@@ -464,8 +465,16 @@ async def purge_embeddings(conn: AsyncConnection) -> tuple[int, int]:
     return embeddings.rowcount, suggestions.rowcount
 
 
+def heard_in(person_id: UUID) -> CompoundSelect:
+    """The transcripts with anything `forget` deletes: the person speaks there, or has a sample or a suggestion."""
+    tables = (t.speakers, t.voice_samples, t.speaker_suggestions)
+    return union(*(select(table.c.transcript_id).where(table.c.person_id == person_id) for table in tables))
+
+
 async def forget(conn: AsyncConnection, person_id: UUID) -> tuple[int, int]:
     """Delete the samples, pending suggestions and vectors of the person's speakers, under the owner's RLS.
+
+    The caller holds the account lock and the recordings of `heard_in`: an ingest writes the same rows.
 
     The speaker ↔ person link stays; without the vector, relinking one of those speakers does not
     recreate the sample, and only a retranscription recreates it (holetz/eclume#97, the spec's

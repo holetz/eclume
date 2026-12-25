@@ -20,6 +20,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.pagination import iso
 from eclume_server.people import get_person
+from eclume_server.pipeline import lock_account
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.routes.transcripts import SPEAKER_ID, speaker_response
 from eclume_server.serialize import user_ref
@@ -31,6 +32,7 @@ from eclume_server.voice import (
     auto_prefs,
     forget,
     forget_sample,
+    heard_in,
     keeps_samples,
     platform_voice,
     purge_account,
@@ -129,6 +131,8 @@ async def delete_voiceprint(person_id: UUID, principal: Member, ctx: Ctx) -> Res
     """Forget the person's voice: delete their samples and pending suggestions."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
         await get_person(conn, person_id)
+        await lock_account(conn, principal.user_id)
+        await lock_recordings(conn, t.transcripts.c.id.in_(heard_in(person_id)))
         await forget(conn, person_id)
     return Response(status_code=204)
 
