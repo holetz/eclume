@@ -4,7 +4,7 @@ title: Production deploy on the GPU host
 description: How eclume runs in production on the host 192.168.15.199 — the eclume compose project with Caddy on 8443, build on the host daemon through the Docker context, secrets in deploy/.env.prod, a separate admin account and open signup, an internal CA on the clients, a daily cron backup with a tested restore, operation and coexistence with lumea.
 resource: deploy/docker-compose.prod.yml, deploy/deploy.sh, deploy/deploy_lib.py, deploy/.env.prod.example, deploy/server.Dockerfile, deploy/web.Dockerfile, deploy/web.Caddyfile, deploy/bootstrap-admin.sh, deploy/backup.sh, deploy/restore-backup.sh, deploy/staging.sh, deploy/docker-compose.staging.yml, deploy/smoke_prod.py, deploy/smoke_mcp.py, deploy/prove-web-prod.sh, deploy/release-desktop.sh, deploy/test_compose_prod.py, deploy/prove-restricted-ca.sh, deploy/test_redis_aof_reload.py, deploy/test_restore_runbook.py, deploy/test_rehearsal_restore.py
 tags: [deploy, producao, host, caddy, backup, runbook]
-timestamp: 2026-12-24
+timestamp: 2026-12-25
 audience: both
 authority: current
 source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451, holetz/eclume#797
@@ -41,7 +41,7 @@ long-running services (there were ten before holetz/eclume#151, with `web` and t
 | `worker` | `eclume-server:prod` | `eclume-server worker`: the queues `eclume:default` (ingestion, purges, reaper, resume and upload expiry) and `eclume:agents` (agenda type, fields, summaries, chats and previews, with `ECLUME_AGENT_MAX_JOBS` slots, default 2, and `claude -p`) in a single process |
 | `worker-gpu` | `eclume-worker-gpu:prod` (`worker-gpu/Dockerfile`, ~8 GB) | ASR and diarization, `max_jobs=1`; exits on its own (code 0) after the idle unload and `restart` brings it back ([worker-gpu.md](worker-gpu.md)) |
 | `postgres` | `pgvector/pgvector:pg16` | database; server and CPU worker connect as `eclume_server` (no superuser, DML only) and requests drop to `eclume_app`; the `eclume` superuser is left for `migrate`, the bootstrap and the backup ([server-nucleo.md](../standards/code/server-nucleo.md#database-roles)) |
-| `redis` | `valkey/valkey:9.1.3-alpine` | Valkey (BSD-3-Clause), which speaks the Redis protocol: queues and progress, with `appendonly`. The service keeps the `redis` name and the `redis://` URLs; it replaced `redis:7-alpine` in holetz/eclume#324 ([cutover](#one-time-cutover-from-redis-to-valkey)) |
+| `redis` | `valkey/valkey:9.2.2-alpine` | Valkey (BSD-3-Clause), which speaks the Redis protocol: queues and progress, with `appendonly`. The service keeps the `redis` name and the `redis://` URLs; it replaced `redis:7-alpine` in holetz/eclume#324 ([cutover](#one-time-cutover-from-redis-to-valkey)) |
 | `minio` | `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` | audio and artifacts (MinIO stopped publishing images); `MINIO_API_STALE_UPLOADS_EXPIRY=192h` keeps an incomplete multipart for 8 days, above the upload's 7, so resumption really works |
 
 One-shots of the `tools` profile, run by `compose run --rm`: `minio-init` (bucket, users and per-service policies), `migrate`
@@ -227,15 +227,46 @@ protocol, arq, the ACL users and every key stay the same.
   (`web`), and `image prune` only takes what is left without a tag (label `org.eclume.image`: `server`,
   `edge`, `web`, `worker-gpu`).
 - **`bash deploy/deploy.sh --context gpu-host --rollback <sha>`** brings up the retained trio of that deploy,
-  without build and without migrate (`deploy_lib.py voltar` decides), with the compose of that SHA: going back
+  without build and without migrate (`deploy_lib.py rollback` decides), with the compose of that SHA: going back
   to a SHA before holetz/eclume#151 brings `web`, `worker-cpu` and `worker-agents` up again, with
   plain Caddy, and `--remove-orphans` removes the single `worker`. One step back works even with a new
   migration, by the expand/contract rule
   ([server-nucleo.md](../standards/code/server-nucleo.md)); more than one step with migrations the
   target does not know refuses and points to the pre-deploy dump to restore the database first.
+- **What a rollback can reach** is in `--plan`, and in the plan a real deploy prints, under
+  `Rollback reach`: each kept deploy of `deploys.log` with `reachable` or `not reachable` and why
+  (an image missing on the host, migrations the target does not know, a commit this checkout does not
+  have). It warns when no version is within reach and when the images of the version in production are
+  not all kept; neither warning stops a deploy. A tag alone does not survive an `image prune -a`, so
+  read these lines before counting on a way back.
+- **A version with an older Valkey** is marked `after setting the Valkey data aside`: follow
+  [Rolling back across Valkey 9.2](#rolling-back-across-valkey-92).
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
+
+### Rolling back across Valkey 9.2
+
+Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its first AOF rewrite the
+base file starts with `VALKEY081`, and a `--rollback` to a SHA whose compose runs Valkey 9.1 stops with
+Valkey unhealthy. A rewrite happens on its own as the file grows, so take it as done. The data is
+transient, as in the [cutover from Redis](#one-time-cutover-from-redis-to-valkey): **drain the queues,
+set the data aside, then roll back**.
+
+```bash
+P=(docker --context gpu-host compose -p eclume -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod)
+bash deploy/deploy.sh --plan --context gpu-host --rollback <sha>   # stop here if it says refused or an image is missing
+"${P[@]}" stop caddy                                              # no new uploads or agent requests
+# Wait until the three queues are empty and nothing is in progress (repeat until it prints 0 0 0 0):
+"${P[@]}" exec redis sh -c 'c() { valkey-cli --no-auth-warning --user eclume-server --pass "$ECLUME_REDIS_SERVER_PASSWORD" "$@"; };
+  echo $(c zcard eclume:gpu) $(c zcard eclume:default) $(c zcard eclume:agents) $(c --scan --pattern "arq:in-progress:*" | wc -l)'
+"${P[@]}" stop redis
+ssh <host> 'sudo mv /srv/eclume/redis /srv/eclume/redis.pre-rollback && sudo mkdir /srv/eclume/redis'
+bash deploy/deploy.sh --context gpu-host --rollback <sha>          # brings caddy back with the rest
+```
+
+Once healthy, `sudo rm -rf /srv/eclume/redis.pre-rollback` on the host. Going forward again needs no
+step: Valkey 9.2 reads what 9.1 wrote. This procedure has not been run against production.
 
 ### Gate and waiver
 
