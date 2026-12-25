@@ -129,7 +129,9 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   under the owner's RLS (`voice.forget`): every sample of the person is in the owner's own recordings. The
   speaker ↔ person link stays; without the vector, relinking one of those speakers does not recreate the sample, and
   only a retranscription recreates it (holetz/eclume#97 followed the spec's recommendation; the final decision on the
-  scope belongs to the owner). **Deleting the person** takes everything in cascade.
+  scope belongs to the owner). A retranscription being saved is waited for, and the vector and the sample it wrote go
+  too: forgetting takes the account lock and the recordings first ([server-nucleo.md](server-nucleo.md)
+  §Meeting tracks). **Deleting the person** takes everything in cascade.
 - **Removing a single sample** (`DELETE /people/{id}/voice-samples/{transcript_id}/{speaker_id}`)
   deletes only that sample, under the owner's RLS (`voice.forget_sample`); 404 if it does not exist or belongs to
   another account. **The speaker stays linked to the person**: the sample leaves the voiceprint, not the link. Only a
@@ -168,11 +170,14 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   the owner's preference and does not write the vector. The reread takes the owner's `users` row and the
   `platform_settings` row `FOR SHARE` (connection role, no extra grant), so it is serialized with the
   opt-out: a switch-off committing meanwhile waits for ingestion to commit and its purge sees the vectors, or
-  ingestion waits for it and reads false. Ingestion takes both shares (platform, then owner) right after the
-  recording lock, **before any row lock of its own** (a retranscription's embeddings delete): the opt-out and the
-  admin switch-off hold those rows and then delete embeddings, so taking the shares later would cross them and
-  deadlock (proved by `test_retranscription_takes_the_opt_out_locks_before_touching_the_embeddings`). `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a
-  confirmation never creates a sample for an account that opted out.
+  ingestion waits for it and reads false. Every ingestion, with embeddings or not, takes both shares
+  (platform, then owner) right after the recording lock, **before any row lock of its own** (a retranscription
+  deletes the vectors and samples kept before): the opt-out and the admin switch-off hold those rows and then
+  delete embeddings, so taking the shares later would cross them and deadlock (proved by
+  `test_retranscription_takes_the_opt_out_locks_before_touching_the_embeddings` and `test_writer_pairs.py`).
+  `add_sample` also requires `voice_keep_samples IS NOT FALSE`, so a confirmation creates no sample for an
+  account that has opted out; one that is being saved at the very moment of the opt-out can still leave its
+  sample (holetz/eclume#882).
 - **The embeddings JSON does not stay in the bucket.** Whether the vector is kept or discarded, ingestion puts the
   `speaker_embeddings.json` of the revision that arrived (the key the job carries) on the bucket's
   deletion queue, in the same transaction; the drain deletes it within a minute. Biometrics live only in the database.
