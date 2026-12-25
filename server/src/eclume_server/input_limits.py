@@ -7,7 +7,7 @@ readable; only new writes are limited.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from pydantic import AfterValidator
 
@@ -38,3 +38,5 @@ def _in_range(value: datetime) -> datetime:
 
 # A date whose UTC equivalent, and the one of any offset, exists: Postgres and Python can hold it.
 IN_RANGE = AfterValidator(_in_range)
+# The last date `IN_RANGE` accepts, for a date the server works out from one it took.
+LATEST = datetime.max.replace(tzinfo=UTC) - timedelta(days=1)

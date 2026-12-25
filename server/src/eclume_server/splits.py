@@ -25,6 +25,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
 from eclume_server.fields import LOCKED, builtin_fields, set_value
+from eclume_server.input_limits import LATEST
 from eclume_server.meeting_tracks import MIN_PART_MS, recording_period, release_tracks, settle
 from eclume_server.pagination import iso
 from eclume_server.pipeline import lock_account
@@ -216,6 +217,11 @@ def _digest(path: Path) -> str:
     return f"sha256:{sha.hexdigest()}"
 
 
+def _later(moment: datetime, ms: int) -> datetime:
+    """`moment` plus `ms`, no later than the last date the API takes."""
+    return moment + min(timedelta(milliseconds=ms), max(LATEST - moment, timedelta(0)))
+
+
 def _part_values(original: Row, split: Row, index: int, path: Path) -> dict[str, Any]:
     at_ms = split["at_ms"]
     first = index == 0
@@ -226,7 +232,7 @@ def _part_values(original: Row, split: Row, index: int, path: Path) -> dict[str,
         **{column: original[column] for column in (*_COPIED, *_COPIED_TOO)},
         "title": original["title"] if alone else f"{original['title']} ({index + 1}/2)",
         "status": "queued",
-        "recorded_at": original["recorded_at"] if first else original["recorded_at"] + timedelta(milliseconds=at_ms),
+        "recorded_at": original["recorded_at"] if first else _later(original["recorded_at"], at_ms),
         "duration_ms": at_ms if first else original["duration_ms"] - at_ms,
         "size_bytes": path.stat().st_size,
         "content_type": PART_CONTENT_TYPE,
