@@ -7,7 +7,7 @@ tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md
 maintainer: holetz
 ---
 
@@ -48,6 +48,10 @@ the host, with the table of equivalents, is in
   WhisperX, faster-whisper) goes in as an **extra** (`eclume-engines[whisperx]`/`[cpu]`,
   `eclume-worker[gpu]`/`[cpu]`): `uv.lock` resolves it, but `uv sync --all-packages` does not
   install it, and CI and the dev machine stay without torch. Only the GPU worker image installs `gpu`.
+- A dependency change writes `uv.lock` with the uv that `required-version` accepts, never with another:
+  where the machine's `uv` is outside it, `uvx --from 'uv>=0.11.25,<0.12' uv lock`. The floor is 0.11.25
+  because older 0.11 releases write other environment markers for the same resolution; raising or
+  widening the range starts with `uv lock` compared across the versions it accepts.
 - ruff runs with `select = ["ALL"]`; a new ignore goes in with its reason commented beside it, and the
   generated projection in `.design/build/` is left out.
 - The pytest `testpaths` include `design-system`: `test_sync.py` fails when a copy
