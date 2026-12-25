@@ -294,7 +294,9 @@ reports them. An exception only with a reason and a deadline: `deploy/audit-exce
 it stops applying), the `[advisories] ignore` of `desktop/deny.toml` and `mobile/deny.toml` (Rust) and
 `overrides` in `package.json` (npm). A Rust exception writes `deadline YYYY-MM-DD` in its `reason`; cargo-deny
 does not read it, so the pillar fails from that day on, by the same date comparison as the Python ones, until
-the exception is removed or the owner renews it. Each line of
+the exception is removed or the owner renews it. It reads both files as TOML and also fails on an exception
+whose deadline it cannot read (no `deadline YYYY-MM-DD` in a `reason`, an impossible date, an entry form
+cargo-deny does not document) and on a file it cannot read. Each line of
 `audit-exceptions.txt` that matches no finding (id or alias) of a second pip-audit run without exceptions is
 warned about; the warning, or a crash of that run, never changes the pillar's result.
 

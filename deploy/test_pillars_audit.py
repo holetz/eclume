@@ -1,5 +1,5 @@
 # ruff: noqa: INP001, S101, S603, S607, D103  # loose tests of the deploy scripts; deploy/ is not a Python package
-"""`pillar_audit` fails on a passed deadline or a torch not audited, and only warns about an unused exception."""
+"""`pillar_audit` fails on a passed or unreadable deadline or a torch not audited, and only warns about an unused exception."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -26,9 +27,11 @@ def audit(  # noqa: PLR0913  # one knob per thing a test fakes
     findings: str = "",
     exceptions: str = "",
     unignored: tuple[dict, ...] | None = None,
+    files: dict[str, str | None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the real pillar over a fake tree, with every audit tool stubbed.
 
+    `files` replaces the whole deny.toml of a workspace, and None leaves it out.
     pip-audit writes `audited` to its `--output` file and, given `findings`, prints them and exits 1.
     The run without exceptions (`*.all.json`) writes `unignored` and exits 1, or crashes when it is None.
     """
@@ -37,7 +40,9 @@ def audit(  # noqa: PLR0913  # one knob per thing a test fakes
     (root / "deploy" / "audit-exceptions.txt").write_text(exceptions, encoding="utf-8")
     for workspace, text in (("desktop", desktop), ("mobile", mobile)):
         (root / workspace).mkdir()
-        (root / workspace / "deny.toml").write_text(f"[advisories]\n{text}\n", encoding="utf-8")
+        content = (files or {}).get(workspace, f"[advisories]\n{text}\n")
+        if content is not None:
+            (root / workspace / "deny.toml").write_text(content, encoding="utf-8")
     stubs = root / "bin"
     stubs.mkdir()
     for tool in ("uv", "pip-audit", "npm", "cargo"):
@@ -72,6 +77,83 @@ def test_a_passed_deadline_fails_the_pillar(tmp_path: Path, workspace: str, days
     result = audit(tmp_path, **{workspace: exception(TODAY + datetime.timedelta(days=days))})
     assert result.returncode == 1, result.stderr
     assert f"{workspace}/deny.toml: the deadline of this exception has passed" in result.stderr
+
+
+FUTURE = f"deadline {TODAY + datetime.timedelta(days=30)}"
+ID = "RUSTSEC-2000-0001"
+
+
+def entries(*items: str) -> str:
+    return f"ignore = [ {', '.join(items)} ]"
+
+
+def table(reason: str, rest: str = "") -> str:
+    return f'{{ id = "{ID}", reason = "{reason}"{rest} }}'
+
+
+NO_DEADLINE = "this exception has no `deadline YYYY-MM-DD` in a reason"
+PASSED = "the deadline of this exception has passed"
+UNKNOWN = "unknown form of exception"
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        pytest.param(entries(table("x · deadline 2020-01-01")), PASSED, id="control"),
+        pytest.param(entries(f'"{ID}"'), NO_DEADLINE, id="id alone"),
+        pytest.param(entries(f'{{ id = "{ID}" }}'), NO_DEADLINE, id="table without reason"),
+        pytest.param(entries(table("no date")), NO_DEADLINE, id="reason without deadline"),
+        pytest.param(entries(table(FUTURE), table("deadline 2020-01-01")), PASSED, id="two on a line"),
+        pytest.param(entries(table("deadline: 2020-01-01")), NO_DEADLINE, id="colon"),
+        pytest.param(entries(table(f"{FUTURE}1")), NO_DEADLINE, id="extra digit"),
+        pytest.param(entries(table(f"{FUTURE}, was deadline 2020-01-01")), PASSED, id="second deadline"),
+        pytest.param(
+            f'ignore = [\n  {{ id = "{ID}", reason = """\nx\ndeadline 2020-01-01""" }},\n]', PASSED, id="several lines"
+        ),
+        pytest.param(
+            entries(table("deadline 2026-13-45")), "the deadline of this exception is not a date", id="impossible date"
+        ),
+        pytest.param(entries('"yanked@0.1.1"'), NO_DEADLINE, id="crate string"),
+        pytest.param(entries('{ crate = "yanked@0.1.1" }'), NO_DEADLINE, id="crate table"),
+        pytest.param(entries(table(FUTURE, ', until = "x"')), UNKNOWN, id="unknown key"),
+        pytest.param(entries(f'{{ reason = "{FUTURE}" }}'), UNKNOWN, id="no id"),
+        pytest.param(entries(f'{{ id = "{ID}", crate = "a@1", reason = "{FUTURE}" }}'), UNKNOWN, id="id and crate"),
+        pytest.param(entries("1"), UNKNOWN, id="number"),
+    ],
+)
+def test_an_exception_without_a_readable_future_deadline_fails(tmp_path: Path, text: str, problem: str) -> None:
+    result = audit(tmp_path, desktop=text)
+    assert result.returncode == 1, result.stderr
+    named = tomllib.loads(text)["ignore"][-1]
+    assert "desktop/deny.toml: " in result.stderr
+    assert f"{problem}: {named!r}" in result.stderr
+
+
+def test_the_last_line_without_a_newline_is_read(tmp_path: Path) -> None:
+    text = f"[advisories]\n{entries(table('deadline 2020-01-01'))}"
+    result = audit(tmp_path, files={"mobile": text})
+    assert result.returncode == 1, result.stderr
+    assert f"mobile/deny.toml: {PASSED}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        pytest.param("[advisories\n", "TOMLDecodeError", id="not TOML"),
+        pytest.param(None, "FileNotFoundError", id="missing"),
+        pytest.param('[advisories]\nignore = "x"\n', "TypeError", id="not an array"),
+    ],
+)
+def test_a_file_that_cannot_be_read_fails(tmp_path: Path, content: str | None, error: str) -> None:
+    result = audit(tmp_path, files={"desktop": content})
+    assert result.returncode == 1, result.stderr
+    assert f"desktop/deny.toml: cannot read the exceptions: {error}" in result.stderr
+
+
+def test_the_forms_cargo_deny_documents_pass_with_a_future_deadline(tmp_path: Path) -> None:
+    text = entries(table(FUTURE, ', expiry = "2999-01-01"'), f'{{ crate = "yanked@0.1.1", reason = "{FUTURE}" }}')
+    result = audit(tmp_path, desktop=text, mobile="ignore = []")
+    assert result.returncode == 0, result.stderr
 
 
 def test_a_future_deadline_and_a_commented_line_pass(tmp_path: Path) -> None:
