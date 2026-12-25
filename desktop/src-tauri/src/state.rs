@@ -4342,6 +4342,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_unreadable_note_says_why_the_first_run_shows() {
+        let keyring = FakeKeyring::with("eclp_a");
+        let (state, dir) = opened_over("nota-ilegivel", &keyring, true);
+        assert_eq!(state.view().unwrap().sync_notice, None);
+        drop(state);
+        std::fs::write(dir.join("pat-keyring"), "from a later version").unwrap();
+        let state = reopened_over(&dir, &keyring);
+        assert_eq!(connection_of(&state), "first_run");
+        let notice = state.view().unwrap().sync_notice.unwrap();
+        assert!(notice.contains("could not read"), "{notice}");
+        // A loop with recordings to send does not take its place.
+        state
+            .set_sync_notice(Some("sign in to send".into()))
+            .unwrap();
+        assert_eq!(state.view().unwrap().sync_notice, Some(notice));
+        assert_eq!(keyring.lock().secret.as_deref(), Some("eclp_a"));
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn with_nobody_signed_in_the_keyring_asks_nothing_and_the_first_run_shows() {
         for problem in KEYRING_PROBLEMS {
             let keyring = FakeKeyring::default();
