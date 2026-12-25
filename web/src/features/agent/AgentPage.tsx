@@ -1,10 +1,13 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useContext, useEffect, useId, useRef, type ChangeEvent, type FormEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { FileText, Paperclip, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, UNSAFE_DataRouterContext as DataRouterContext, useParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { StaleSessionError } from '../../api/client'
 import { ApiError, errorMessage } from '../../api/problem'
 import { useHelpTopic } from '../../app/help'
+import { postLateNotice } from '../../app/lateNotice'
 import { SAFE_MARKDOWN } from '../../app/markdown'
 import { isTransient } from '../../app/polling'
 import { i18n } from '../../i18n'
@@ -16,6 +19,7 @@ import {
   MAX_ATTACHMENTS,
   MAX_FILE_BYTES,
   MAX_QUESTION,
+  sessionKey,
   sizeLabel,
   useAgentMessage,
   useAgentSession,
@@ -26,15 +30,14 @@ import {
   useRemoveFile,
   type AgentFile,
   type AgentMessage,
+  type AgentSessionDetail,
 } from './agent'
 import { ActionCard } from './ActionCard'
 import styles from './AgentPage.module.css'
 import { useSkills } from './skills'
+import { NEW, useAgentWork, type Work } from './work'
 
 const EXAMPLES = ['page.example1', 'page.example2', 'page.example3'] as const
-
-/** The key of the draft of the new-conversation screen, which has no session id yet. */
-const NEW = ''
 
 function queriesNote(message: AgentMessage): string {
   return i18n.t('agent:answer.queries', { count: message.queries })
@@ -172,7 +175,8 @@ export function AgentPage() {
   useHelpTopic('agente')
   const { t } = useTranslation('agent')
   const { sessionId } = useParams()
-  const navigate = useNavigate()
+  const { router } = useContext(DataRouterContext)!
+  const queryClient = useQueryClient()
   const session = useAgentSession(sessionId)
   const create = useCreateSession()
   const ask = useAskAgent()
@@ -180,11 +184,9 @@ export function AgentPage() {
   const remove = useRemoveFile()
   const skills = useSkills()
   const enabledSkills = (skills.data?.items ?? []).filter((skill) => skill.enabled)
-  const [skill, setSkill] = useState('')
-  // The typed text of each conversation, in the tab's memory: leaving the Agent screen or signing out drops it.
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [sendFailure, setSendFailure] = useState<{ key: string; error: unknown } | null>(null)
-  const [uploadError, setUploadError] = useState<string | null>(null)
+  const key = sessionId ?? NEW
+  const [inHand, work] = useAgentWork(key)
+  const { text, skill, creating, sending, uploading, sendError, uploadError } = inHand
   const logRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
@@ -192,13 +194,7 @@ export function AgentPage() {
   const detail = session.data
   const messages = detail?.messages ?? []
   const pending = detail?.pending_files ?? []
-  const busy = ask.isPending || create.isPending
-  const key = sessionId ?? NEW
-  const text = drafts[key] ?? ''
-  const setDraft = (at: string, value: string) => setDrafts((current) => ({ ...current, [at]: value }))
-  // The conversation on show (undefined on the new screen): a creation that ends moves the person only if they are
-  // on the new screen.
-  const onShow = useRef<string | undefined>(sessionId)
+  const busy = creating || sending
   const missing = session.error instanceof ApiError && session.error.status === 404
 
   useEffect(() => {
@@ -206,57 +202,101 @@ export function AgentPage() {
     if (log) log.scrollTop = log.scrollHeight
   }, [messages.length])
 
-  useEffect(() => {
-    onShow.current = sessionId
-    setUploadError(null)
-  }, [sessionId])
+  // A request below can end with this page gone or showing another conversation. It writes to the entry it started in
+  // and asks the router where the person is now: what is rendered lags behind while the code of a page loads.
 
+  /** The conversation the address names now: its id, `NEW`, or null outside the conversation screens. */
+  function onShow(): string | null {
+    const match = router.state.matches.at(-1)
+    return match?.route.path === '/agente/:sessionId?' ? (match.params.sessionId ?? NEW) : null
+  }
+
+  /** The id of this screen's conversation, created first when it has none. */
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId
-    const created = await create.mutateAsync('')
-    // The text typed before the first question belongs to the conversation it creates, wherever the person is now.
-    setDrafts(({ [NEW]: typed = '', ...rest }) => (typed ? { ...rest, [created.id]: typed } : rest))
-    if (onShow.current === undefined) navigate(`/agente/${created.id}`, { replace: true, flushSync: true })
-    return created.id
+    work.set(NEW, { creating: true })
+    try {
+      const { id } = await create.mutateAsync('')
+      if (!work.live()) throw new StaleSessionError()
+      work.created(id, () => {
+        if (onShow() === NEW) void router.navigate(`/agente/${id}`, { replace: true, flushSync: true })
+      })
+      return id
+    } catch (error) {
+      work.set(NEW, { creating: false })
+      throw error
+    }
+  }
+
+  /** What failed stays with its conversation; with no conversation on the screen, the shell says it too. */
+  function fail(at: string, change: Partial<Work>, error: unknown, notice: (title: string) => string) {
+    // The conversation was deleted meanwhile, or the session ended.
+    if (!work.has(at) || !work.live()) return
+    work.set(at, change)
+    if (onShow() !== null || error instanceof StaleSessionError) return
+    const title = queryClient.getQueryData<AgentSessionDetail>(sessionKey(at))?.title
+    postLateNotice(notice(title || i18n.t(at === NEW ? 'agent:newConversation' : 'agent:untitled')))
   }
 
   async function submit(message: string, attachments: string[] = pending.map((file) => file.id), typed = false) {
     const question = message.trim()
-    if (!question || busy) return
-    setSendFailure(null)
+    const current = work.get(key)
+    if (!question || current.creating || current.sending) return
+    work.set(key, { sending: true, sendError: null, uploadError: null })
     let at = key
     try {
       at = await ensureSession()
       // A typed `/name` wins over the picker: the server reads the prefix.
       const chosen = question.startsWith('/') ? undefined : skill || undefined
       await ask.mutateAsync({ sessionId: at, message: question, attachments, skill: chosen })
-      // Only the draft that was sent goes, and only if it was not edited meanwhile.
-      if (typed) setDrafts((current) => (current[at]?.trim() === question ? { ...current, [at]: '' } : current))
+      if (!work.has(at)) return
+      // Only the text that was sent goes, and only if it was not edited meanwhile.
+      const sent = typed && work.get(at).text.trim() === question
+      work.set(at, { sending: false, ...(sent && { text: '' }) })
     } catch (error) {
-      setSendFailure({ key: at, error })
+      fail(at, { sending: false, sendError: () => errorMessage(error) }, error, (title) =>
+        i18n.t('agent:late.question', { title }),
+      )
     }
   }
 
   async function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? [])
     event.target.value = ''
-    // The same condition as Send: attaching while a conversation is created or a question is sent would open a second one.
-    if (busy) return
-    setUploadError(null)
+    const current = work.get(key)
+    // The same condition as the button: a file picked while the conversation is created would open a second one.
+    if (chosen.length === 0 || current.creating || current.sending || current.uploading) return
     if (pending.length + chosen.length > MAX_ATTACHMENTS) {
-      setUploadError(t('page.maxAttachments', { max: MAX_ATTACHMENTS }))
+      work.set(key, { uploadError: () => i18n.t('agent:page.maxAttachments', { max: MAX_ATTACHMENTS }) })
       return
     }
     const tooBig = chosen.find((file) => file.size > MAX_FILE_BYTES)
     if (tooBig) {
-      setUploadError(t('page.tooBig', { name: tooBig.name }))
+      work.set(key, { uploadError: () => i18n.t('agent:page.tooBig', { name: tooBig.name }) })
       return
     }
+    work.set(key, { uploading: true, uploadError: null })
+    let at = key
+    const left = [...chosen]
     try {
-      const id = await ensureSession()
-      for (const file of chosen) await attach.mutateAsync({ sessionId: id, file })
+      at = await ensureSession()
+      for (const file of chosen) {
+        if (!work.live()) return
+        await attach.mutateAsync({ sessionId: at, file })
+        left.shift()
+      }
+      if (work.has(at)) work.set(at, { uploading: false })
     } catch (error) {
-      setUploadError(errorMessage(error))
+      const names = left.map((file) => file.name).join(', ')
+      fail(
+        at,
+        {
+          uploading: false,
+          uploadError: () => i18n.t('agent:page.notAttached', { names, reason: errorMessage(error) }),
+        },
+        error,
+        (title) => i18n.t('agent:late.file', { names, title }),
+      )
     }
   }
 
@@ -272,7 +312,7 @@ export function AgentPage() {
   }
 
   const title = sessionId ? detail?.title || t('untitled') : t('newConversation')
-  const askError = sendFailure?.key === key ? sendFailure.error : null
+  const errors = [uploadError, sendError].flatMap((error) => (error ? [error()] : []))
 
   return (
     <div className={styles.layout}>
@@ -326,7 +366,7 @@ export function AgentPage() {
                 placeholder={t('page.placeholder')}
                 maxLength={MAX_QUESTION}
                 value={text}
-                onChange={(event) => setDraft(key, event.target.value)}
+                onChange={(event) => work.set(key, { text: event.target.value })}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
@@ -341,11 +381,11 @@ export function AgentPage() {
                   ))}
                 </ul>
               )}
-              {(askError || uploadError) && (
-                <p className="alert alert-error" role="alert">
-                  {uploadError ?? errorMessage(askError)}
+              {errors.map((error) => (
+                <p key={error} className="alert alert-error" role="alert">
+                  {error}
                 </p>
-              )}
+              ))}
               <div className="composer-row">
                 <span>{t('page.shortcut')}</span>
                 {enabledSkills.length > 0 && (
@@ -353,7 +393,7 @@ export function AgentPage() {
                     className={`input ${styles.skillPicker}`}
                     aria-label={t('page.skill')}
                     value={skill}
-                    onChange={(event) => setSkill(event.target.value)}
+                    onChange={(event) => work.set(key, { skill: event.target.value })}
                   >
                     <option value="">{t('page.noSkill')}</option>
                     {enabledSkills.map((item) => (
@@ -375,10 +415,10 @@ export function AgentPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  disabled={busy || attach.isPending || pending.length >= MAX_ATTACHMENTS}
+                  disabled={busy || uploading || pending.length >= MAX_ATTACHMENTS}
                   onClick={() => fileRef.current?.click()}
                 >
-                  <Paperclip aria-hidden="true" size={14} /> {attach.isPending ? t('page.attaching') : t('page.attach')}
+                  <Paperclip aria-hidden="true" size={14} /> {uploading ? t('page.attaching') : t('page.attach')}
                 </button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !text.trim()}>
                   {t('page.send')}

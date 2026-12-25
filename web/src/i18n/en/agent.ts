@@ -27,6 +27,11 @@ const agent = {
     hint: 'Attachments: .txt, .md, .csv, .pdf or .docx, up to 10 MB each. Start with /name to use a <skill>skill</skill>.',
     maxAttachments: 'Attach up to {{max}} files per question.',
     tooBig: '{{name}} is over 10 MB.',
+    notAttached: 'Could not attach {{names}}. {{reason}}',
+  },
+  late: {
+    question: 'A question to the Agent was not sent, in “{{title}}”.',
+    file: 'Could not attach {{names}} to the Agent conversation “{{title}}”.',
   },
   answer: {
     who: 'Agent',
