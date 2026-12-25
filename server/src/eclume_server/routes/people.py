@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, exists, insert, select, tuple_, update
+from sqlalchemy import Select, delete, exists, insert, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from eclume_server.auth import Principal, requires
@@ -144,6 +144,11 @@ async def read_person(person_id: UUID, principal: Reader, ctx: Ctx) -> dict[str,
         return person_json(await get_person(conn, person_id))
 
 
+def _spoke_in(person_id: UUID) -> Select:
+    """The transcripts where the person speaks."""
+    return select(t.speakers.c.transcript_id).where(t.speakers.c.person_id == person_id)
+
+
 @router.patch("/people/{person_id}")
 async def update_person(person_id: UUID, body: PersonPatch, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Edit name, e-mail, notes and attributes; renaming bumps the `updated_at` of the transcripts they speak in."""
@@ -156,6 +161,10 @@ async def update_person(person_id: UUID, body: PersonPatch, principal: Writer, c
     try:
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await get_person(conn, person_id)
+            if "name" in values:
+                # The trigger of a new name writes every transcript where the person speaks.
+                await lock_account(conn, principal.user_id)
+                await lock_recordings(conn, t.transcripts.c.id.in_(_spoke_in(person_id)))
             await conn.execute(
                 update(t.people).where(t.people.c.id == person_id).values(**values, updated_at=datetime.now(UTC))
             )
@@ -173,7 +182,7 @@ async def delete_person(person_id: UUID, principal: Writer, ctx: Ctx) -> Respons
         # The FK's `SET NULL (person_id)` leaves `auto_score`, which `speakers_auto_score_check` ties to a
         # person: clear it first (the touch trigger still reads the links, which stay until the delete).
         # Taking the person off their speakers is a person's edit of who speaks there.
-        spoke_in = select(t.speakers.c.transcript_id).where(t.speakers.c.person_id == person_id)
+        spoke_in = _spoke_in(person_id)
         # The account lock first: no track is matched or applied while several recordings are held here.
         await lock_account(conn, principal.user_id)
         await lock_recordings(conn, t.transcripts.c.id.in_(spoke_in))

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import func, select, text
 
 from eclume_server.db import tables as t
+from eclume_server.pipeline import lock_recording_rows
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -165,10 +166,12 @@ _REPLACE_IN_TYPES = text(
 async def replace_everywhere(conn: AsyncConnection, old: str, new: str | None) -> int:
     """Replace the tag `old` with `new` (or remove it) in the recordings and in the account's types' default tags.
 
-    Runs under the owner's RLS. The transcripts of the touched recordings bump their `updated_at`:
+    Runs under the owner's RLS, with the account lock (`lock_account`) taken by the caller: it holds several
+    recordings. The transcripts of the touched recordings bump their `updated_at`:
     title and tags show in them, and the clients' `?since=` must see the change. Return how many
     recordings changed.
     """
+    await lock_recording_rows(conn, t.recordings.c.tags.contains([old]))
     moved = list((await conn.execute(_REPLACE_IN_RECORDINGS, {"old": old, "new": new})).scalars())
     await conn.execute(_REPLACE_IN_TYPES, {"old": old, "new": new})
     if moved:

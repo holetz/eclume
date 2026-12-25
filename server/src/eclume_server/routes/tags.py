@@ -22,6 +22,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.fields import builtin_fields
+from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.tags import MAX_CATALOG, MAX_NEW_LIMIT, replace_everywhere
@@ -148,6 +149,7 @@ async def update_tag(tag_id: UUID, body: TagPatch, principal: Writer, ctx: Ctx) 
         raise invalid_field("name", "cannot be empty")
     try:
         async with user_tx(ctx.engine, principal.user_id) as conn:
+            await lock_account(conn, principal.user_id)
             current = await _get(conn, tag_id)
             await conn.execute(
                 update(t.tags).where(t.tags.c.id == tag_id).values(**values, updated_at=datetime.now(UTC))
@@ -165,6 +167,7 @@ async def merge_tag(tag_id: UUID, body: TagMerge, principal: Writer, ctx: Ctx) -
     if body.into == tag_id:
         raise invalid_field("into", "choose another tag")
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_account(conn, principal.user_id)
         source = await _get(conn, tag_id)
         target = (await conn.execute(select(t.tags).where(t.tags.c.id == body.into))).mappings().first()
         if target is None:
@@ -178,6 +181,7 @@ async def merge_tag(tag_id: UUID, body: TagMerge, principal: Writer, ctx: Ctx) -
 async def delete_tag(tag_id: UUID, principal: Writer, ctx: Ctx) -> Response:
     """Deletes the tag from the registry, from the recordings and from the types' default tags."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        await lock_account(conn, principal.user_id)
         current = await _get(conn, tag_id)
         await replace_everywhere(conn, current["name"], None)
         await conn.execute(delete(t.tags).where(t.tags.c.id == tag_id))

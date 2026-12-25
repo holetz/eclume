@@ -15,9 +15,11 @@ import pytest
 from sqlalchemy import Delete, Insert, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from eclume_server import meeting_tracks
 from eclume_server.db.session import make_engine
-from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu
+from eclume_server_testing.harness import run
 from eclume_server_testing.overlap import Gate, overlapping, writes
 from eclume_server_testing.tracks import (
     RECORDED_AT,
@@ -35,6 +37,8 @@ from eclume_server_testing.tracks import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import httpx
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -266,3 +270,126 @@ def test_a_first_put_that_meets_a_deletion_opens_the_track(
     opened = api.put(url, json={"platform": "meet", "title": "Mine", "started_at": RECORDED_AT})
     assert (opened.status_code, opened.json().get("title")) == (201, "Mine"), opened.text
     assert seen
+
+
+# --- one lock order ------------------------------------------------------------------------------------
+
+
+def _two_calls(
+    api: Api, services: Services, title: str | None
+) -> tuple[dict[str, Any], dict[str, Any], Callable[[], httpx.Response]]:
+    """Two transcribed recordings with a track each, in ascending id, and a close that names people in both.
+
+    In the table and in its indexes the higher id comes first, so an update that locks in the order it reads takes
+    them the other way.
+    """
+    turns = captions(api, services, {"S1": "Alex Example"})
+    pair = [transcribed_call(api, services, seed=f"{at}", recorded_at=_at(at), duration_ms=CALL_MS) for at in (0, 600)]
+    low, high = sorted(pair, key=lambda recording: UUID(recording["id"]))
+    for recording, at in ((high, 0), (low, 600)):
+        execute_sql(
+            services,
+            "UPDATE recordings SET recorded_at = :at, created_at = CAST(:at AS timestamptz) - make_interval(secs => 2 * :s) "
+            "WHERE id = :id",
+            at=datetime.fromisoformat(_at(at)),
+            s=at,
+            id=recording["id"],
+        )
+        send_track(api, turns, title=title, at=at)
+    api.post("/api/v1/people", json={"name": "Alex Example"})
+    # The close below applies both tracks again, as the tracks of a new transcription.
+    for recording in (low, high):
+        execute_sql(
+            services,
+            "UPDATE meeting_tracks SET title_applied = false, applied_revision = NULL WHERE recording_id = :id",
+            id=recording["id"],
+        )
+    url = track_url()
+    api.put(url, json={"platform": "teams", "title": None, "started_at": _at(150)})
+    api.put(f"{url}/parts/1", json={"turns": []})
+    return low, high, lambda: complete(api, url, 1, _at(620))
+
+
+def _put_last(services: Services, first: str, last: str) -> None:
+    """Move the row of `last` after the one of `first` in the file of the recordings."""
+
+    async def go(conn: Any) -> None:  # noqa: ANN401
+        ids = {"first": UUID(first), "last": UUID(last)}
+        order = text("SELECT id FROM recordings WHERE id IN (:first, :last) ORDER BY ctid")
+        move = text("UPDATE recordings SET id = id WHERE id = :last")
+        for _ in range(200):
+            if (await conn.execute(order, ids)).scalars().all() == [ids["first"], ids["last"]]:
+                return
+            await conn.execute(move, {"last": ids["last"]})
+        pytest.fail("the row did not move")
+
+    run(services.sql(go))
+
+
+def _touch_both(api: Api, services: Services, pair: list[dict[str, Any]], what: str) -> Callable[[], httpx.Response]:
+    """One request that updates both recordings, or what hangs from them."""
+    action, _, kind = what.partition("-")
+    if kind == "account":
+        return lambda: api.post("/api/v1/me/delete", json={"password": PASSWORD})
+    if kind == "person":
+        person = api.post("/api/v1/people", json={"name": "One"}).json()["id"]
+        for recording in pair:  # not through the API: a track only suggests where a person linked someone
+            execute_sql(
+                services,
+                "UPDATE speakers SET person_id = :person WHERE transcript_id = :id AND speaker_id = 'S3'",
+                person=person,
+                id=recording["transcript_id"],
+            )
+        return lambda: api.patch(f"/api/v1/people/{person}", json={"name": "Renamed"})
+    body = {"identify": "x", "summary_instructions": "x"} if kind == "agenda-type" else {}
+    first, second = (api.post(f"/api/v1/{kind}s", json={"name": name, **body}).json()["id"] for name in ("one", "two"))
+    used = {
+        "collection": {"collection_ids": [first]},
+        "agenda-type": {"agenda_type_id": first},
+        "tag": {"tags": ["one"]},
+    }
+    for recording in pair:
+        assert api.patch(f"/api/v1/recordings/{recording['id']}", json=used[kind]).status_code == 200
+    address = f"/api/v1/{kind}s/{first}"
+    return {
+        "rename": lambda: api.patch(address, json={"name": "Renamed"}),
+        "merge": lambda: api.post(f"{address}/merge", json={"into": second}),
+        "delete": lambda: api.delete(address),
+    }[action]
+
+
+@pytest.mark.parametrize(
+    ("what", "times"),
+    [
+        ("rename-collection", 1),
+        ("delete-collection", 1),
+        ("merge-collection", 1),
+        ("delete-agenda-type", 1),
+        ("rename-tag", 1),
+        ("merge-tag", 1),
+        ("delete-tag", 1),
+        # Its transcripts come in the order of a hash of their ids: each time is an even chance of the wrong one.
+        ("rename-person", 6),
+        ("delete-account", 1),
+    ],
+)
+def test_an_update_of_many_recordings_and_a_track_do_not_deadlock(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    times: int,
+):
+    for _ in range(times):
+        api = as_user(make_user())
+        # A title is a new value of the account, which holds its row: only without one does a deletion get past it.
+        low, high, close = _two_calls(api, services, None if what == "delete-account" else "Project weekly")
+        update_both = _touch_both(api, services, [low, high], what)
+        _put_last(services, high["id"], low["id"])
+        # The track holds the first recording and wants the second.
+        wanted = UUID(high["id"])
+        gate = Gate(monkeypatch, meeting_tracks, "apply_tracks", lambda _c, _o, rid, _h, wanted=wanted: rid == wanted)
+        closed, updated = overlapping(services, gate, close, update_both)
+        assert closed.status_code == 200, closed.text
+        assert updated.status_code in {200, 204}, updated.text

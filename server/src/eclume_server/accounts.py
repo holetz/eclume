@@ -11,7 +11,9 @@ from sqlalchemy.exc import IntegrityError
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.meeting_tracks import lock_account
 from eclume_server.pagination import iso
+from eclume_server.pipeline import lock_recording_rows
 from eclume_server.security import (
     hash_password_async,
     needs_rehash,
@@ -253,7 +255,14 @@ async def purge_user(conn: AsyncConnection, user_id: UUID) -> bool:
     When the person deletes their own account, check the password first with `confirm_password`; the
     admin deletes without it. The triggers of recordings and of uploads in progress put the objects
     in the bucket deletion queue in the same transaction.
+
+    Every path that holds one of these rows may still insert one of the account, which waits for the user: they are
+    locked before the user, in the order of docs/standards/code/server-nucleo.md `§Meeting tracks`.
     """
+    u = t.uploads.c
+    await conn.execute(select(u.id).where(u.owner_id == user_id).order_by(u.id).with_for_update())
+    await lock_account(conn, user_id)
+    await lock_recording_rows(conn, t.recordings.c.owner_id == user_id)
     return (await conn.execute(delete(t.users).where(t.users.c.id == user_id))).rowcount > 0
 
 
