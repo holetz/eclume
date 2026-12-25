@@ -16,6 +16,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, insert, select, update
 
 from eclume_engines import rpc
@@ -234,7 +235,10 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
         raise _dictation_unavailable() from exc
     if not reply.get("ok"):
         raise _asr_problem(reply.get("error_code"))
-    await redis.delete(_unused_warm_up_key(owner_id))
+    try:  # the text is here: a mark left to expire must not lose it
+        await redis.delete(_unused_warm_up_key(owner_id))
+    except (RedisError, OSError) as exc:
+        log.warning("the warm-up mark is left to expire, Redis did not answer: %r", exc)
     return reply
 
 

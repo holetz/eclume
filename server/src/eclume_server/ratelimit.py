@@ -6,7 +6,7 @@ the device: per (account, IP) pair, plus a global account ceiling that does not 
 logged into it. So the attempts of an arbitrary IP do not lock out the account owner. The pairing
 code exchange also has a global ceiling (`PAIR_GLOBAL_FACTOR`): switching IPs does not multiply the
 guesses. Signup has, besides the per-minute ceiling, a daily ceiling of accounts created per IP
-(`check_signups`). The two public password-reset routes (check and reset) add their attempts to the
+(`check_signups`, `counting_signup`). The two public password-reset routes (check and reset) add their attempts to the
 same per-IP key. The IP comes from uvicorn, which with `--proxy-headers` trusts Caddy's `X-Forwarded-For`.
 """
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
@@ -26,7 +27,7 @@ from eclume_server.problems import internal_error, rate_limited
 from eclume_server.redis_answers import ask
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +64,16 @@ async def count_attempt(ctx: AppContext, key: str, limit: int) -> None:
         raise rate_limited("Too many attempts; wait for the one-minute window to reopen.", max(ttl, 1))
 
 
+@contextmanager
+def _counting() -> Iterator[None]:
+    """Refuse with 500 `internal_error` when a counter in Redis fails or goes silent (the pool's limit)."""
+    try:
+        yield
+    except (RedisError, OSError) as exc:
+        log.warning("refused: its counter in Redis did not answer: %r", exc)
+        raise internal_error() from exc
+
+
 def client_ip(request: Request) -> str:
     """The client IP (with `--proxy-headers`, the one Caddy passed on)."""
     return request.client.host if request.client else "desconhecido"
@@ -81,36 +92,48 @@ async def check_login(ctx: AppContext, scope: str, email: str, ip: str) -> None:
     """
     redis = ctx.queue.pool
     pair, account, known = _keys(scope, email, ip)
-    if int(await redis.get(pair) or 0) >= ctx.settings.login_failures_per_pair:
-        raise rate_limited(
-            "Too many failed attempts on this account; wait for the window to reopen.", await _ttl(ctx, pair)
-        )
-    if int(await redis.get(account) or 0) >= ctx.settings.login_failures_per_account:
-        last_ok = await redis.zscore(known, ip)
-        if last_ok is None or last_ok < time.time() - KNOWN_IP_SECONDS:
+    with _counting():
+        if int(await redis.get(pair) or 0) >= ctx.settings.login_failures_per_pair:
             raise rate_limited(
-                "Too many failed attempts on this account; wait for the window to reopen.", await _ttl(ctx, account)
+                "Too many failed attempts on this account; wait for the window to reopen.", await _ttl(ctx, pair)
             )
+        if int(await redis.get(account) or 0) >= ctx.settings.login_failures_per_account:
+            last_ok = await redis.zscore(known, ip)
+            if last_ok is None or last_ok < time.time() - KNOWN_IP_SECONDS:
+                raise rate_limited(
+                    "Too many failed attempts on this account; wait for the window to reopen.", await _ttl(ctx, account)
+                )
 
 
 async def login_failed(ctx: AppContext, scope: str, email: str, ip: str) -> None:
-    """Add the failure to the (account, IP) pair, 15 min window, and to the account, 1 h window."""
+    """Add the failure to the (account, IP) pair, 15 min window, and to the account, 1 h window.
+
+    500 `internal_error` if it cannot be counted: a failed attempt is never answered as if it had been.
+    """
     redis = ctx.queue.pool
     pair, account, _ = _keys(scope, email, ip)
-    for key, window in ((pair, FAILURE_WINDOW_SECONDS), (account, ACCOUNT_WINDOW_SECONDS)):
-        await redis.incr(key)
-        await redis.expire(key, window, nx=True)
+    with _counting():
+        for key, window in ((pair, FAILURE_WINDOW_SECONDS), (account, ACCOUNT_WINDOW_SECONDS)):
+            await redis.incr(key)
+            await redis.expire(key, window, nx=True)
 
 
 async def login_succeeded(ctx: AppContext, scope: str, email: str, ip: str) -> None:
-    """Reset the pair's failures and keep the IP as known to the account for 30 days."""
+    """Reset the pair's failures and keep the IP as known to the account for 30 days; never raises.
+
+    The password was right: a Redis that does not answer leaves the pair's failures to expire and the IP unknown
+    until the next sign-in.
+    """
     redis = ctx.queue.pool
     pair, _, known = _keys(scope, email, ip)
     now = time.time()
-    await redis.delete(pair)
-    await redis.zadd(known, {ip: now})
-    await redis.zremrangebyscore(known, "-inf", now - KNOWN_IP_SECONDS)
-    await redis.expire(known, KNOWN_IP_SECONDS)
+    try:
+        await redis.delete(pair)
+        await redis.zadd(known, {ip: now})
+        await redis.zremrangebyscore(known, "-inf", now - KNOWN_IP_SECONDS)
+        await redis.expire(known, KNOWN_IP_SECONDS)
+    except (RedisError, OSError) as exc:
+        log.warning("a sign-in was not noted, Redis did not answer: %r", exc)
 
 
 def _signup_key(ip: str) -> str:
@@ -122,19 +145,33 @@ async def check_signups(ctx: AppContext, ip: str) -> None:
     redis = ctx.queue.pool
     key = _signup_key(ip)
     now = time.time()
-    await redis.zremrangebyscore(key, "-inf", now - SIGNUP_WINDOW_SECONDS)
-    if await redis.zcard(key) >= ctx.settings.signups_per_ip_per_day:
-        [(_, oldest)] = await redis.zrange(key, 0, 0, withscores=True)
-        retry_after = max(int(oldest + SIGNUP_WINDOW_SECONDS - now), 1)
-        raise rate_limited("Too many signups from this address today; try tomorrow.", retry_after)
+    with _counting():
+        await redis.zremrangebyscore(key, "-inf", now - SIGNUP_WINDOW_SECONDS)
+        if await redis.zcard(key) >= ctx.settings.signups_per_ip_per_day:
+            [(_, oldest)] = await redis.zrange(key, 0, 0, withscores=True)
+            retry_after = max(int(oldest + SIGNUP_WINDOW_SECONDS - now), 1)
+            raise rate_limited("Too many signups from this address today; try tomorrow.", retry_after)
 
 
-async def signup_created(ctx: AppContext, ip: str) -> None:
-    """Count the created signup against the IP's daily ceiling."""
+@asynccontextmanager
+async def counting_signup(ctx: AppContext, ip: str) -> AsyncIterator[None]:
+    """Count the account the block creates against the IP's daily ceiling, before it is created.
+
+    500 `internal_error`, with no account, if it cannot be counted: nothing is left to count after the commit. A
+    block that fails gives the count back; if Redis does not answer then, it stays for the 24 h window.
+    """
     redis = ctx.queue.pool
     key = _signup_key(ip)
-    await redis.zadd(key, {str(uuid4()): time.time()})
-    await redis.expire(key, SIGNUP_WINDOW_SECONDS)
+    member = str(uuid4())
+    with _counting():
+        await redis.zadd(key, {member: time.time()})
+        await redis.expire(key, SIGNUP_WINDOW_SECONDS)
+    try:
+        yield
+    except BaseException:
+        with suppress(RedisError, OSError):
+            await redis.zrem(key, member)
+        raise
 
 
 async def _ttl(ctx: AppContext, key: str) -> int:
