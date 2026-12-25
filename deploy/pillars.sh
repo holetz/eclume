@@ -157,7 +157,23 @@ pillar_windows() {
 # critical) in the projects that ship to users and cargo-deny (advisories) in the Rust workspaces.
 # An exception only with a reason and a deadline: deploy/audit-exceptions.txt (Python), `overrides`
 # in package.json (npm) and the [advisories] ignore of desktop/deny.toml and mobile/deny.toml (Rust).
+# cargo-deny does not read the `deadline` in a reason, so rust_deadlines does.
 # It needs the network, and the tools at the versions of deploy/gate.Dockerfile.
+rust_deadlines() {
+  local file line today passed=0
+  today="$(date +%F)"
+  for file in desktop/deny.toml mobile/deny.toml; do
+    while IFS= read -r line; do
+      [[ "$line" =~ ^[[:space:]]*# ]] && continue
+      [[ "$line" =~ deadline\ ([0-9]{4}-[0-9]{2}-[0-9]{2}) ]] || continue
+      [[ "${BASH_REMATCH[1]}" > "$today" ]] && continue
+      echo "$file: the deadline of this exception has passed: $line" >&2
+      passed=1
+    done < "$file"
+  done
+  return "$passed"
+}
+
 pillar_audit() {
   local req ignore=() id deadline
   req="$(mktemp)"
@@ -172,6 +188,7 @@ pillar_audit() {
   for project in web mobile desktop; do
     run npm --prefix "$project" audit --omit=dev --audit-level=high
   done
+  run rust_deadlines
   for ws in desktop mobile; do
     (cd "$ROOT/$ws" && run cargo deny --locked check advisories)
   done
