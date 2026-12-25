@@ -620,6 +620,80 @@ describe('connecting', () => {
     })
   })
 
+  describe('the store cannot be read', () => {
+    const { run } = Database.prototype
+    /** The disk takes nothing and answers only the reads `answers` names, counted from the first. */
+    const unreadable = (answers: (read: number) => boolean) => {
+      let reads = 0
+      return vi.spyOn(Database.prototype, 'run').mockImplementation(function (this: Database, mode, work) {
+        return mode === 'readonly' && answers((reads += 1)) ? (run.call(this, mode, work as never) as never) : Promise.reject(new Error('unreadable'))
+      })
+    }
+
+    test('neither before the attempt nor after it: the address may be the one in use, and keeps its permission', async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+      for (const address of [ORIGIN, OTHER]) {
+        const disk = unreadable(() => false)
+        await expect(h.connect('eclp_first', address)).rejects.toThrow('unreadable')
+        disk.mockRestore()
+        expect(h.granted.has(`${address}/*`)).toBe(true)
+      }
+    })
+
+    test('before the attempt only: the read after it tells whether the address is in use', async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+      for (const [address, kept] of [[ORIGIN, true], [OTHER, false]] as const) {
+        const disk = unreadable((read) => read > 1)
+        await expect(h.connect('eclp_first', address)).rejects.toThrow('unreadable')
+        disk.mockRestore()
+        expect(h.granted.has(`${address}/*`)).toBe(kept)
+      }
+    })
+
+    test('after the attempt only: an address not in use before it gives its permission back', async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+      const disk = unreadable((read) => read === 1)
+      await expect(h.connect('eclp_first', OTHER)).rejects.toThrow('unreadable')
+      disk.mockRestore()
+      expect(h.granted.has(`${OTHER}/*`)).toBe(false)
+      expect(h.granted.has(`${ORIGIN}/*`)).toBe(true)
+    })
+
+    test('once the new address is saved: it keeps its permission', async () => {
+      await connect({ token: 'eclp_first' })
+      h.origins = [ORIGIN, OTHER]
+      let saved = false
+      const disk = vi.spyOn(Database.prototype, 'run').mockImplementation(async function (this: Database, mode, work) {
+        if (saved) throw new Error('unreadable')
+        const result = await run.call(this, mode, work as never)
+        saved = mode === 'readwrite'
+        return result as never
+      })
+      await expect(h.connect('eclp_first', OTHER)).rejects.toThrow('unreadable')
+      disk.mockRestore()
+      expect(h.granted.has(`${OTHER}/*`)).toBe(true)
+      expect((await h.state()).connection).toMatchObject({ origin: OTHER })
+    })
+  })
+
+  test('an address saved while an attempt on it was failing keeps its permission', async () => {
+    let fail = () => {}
+    const held = new Promise<void>((resolve) => (fail = resolve))
+    const server = h.server.fetch.bind(h.server)
+    vi.spyOn(h.server, 'fetch').mockImplementation((origins) => async (url, init) => {
+      if (JSON.stringify(init).includes('eclp_unknown')) await held
+      return server(origins)(url, init)
+    })
+    const failing = h.connect('eclp_unknown')
+    expect(await h.connect()).toEqual({ ok: true })
+    fail()
+    expect(await failing).toEqual({ error: 'token' })
+    expect((await h.state()).connection).toMatchObject({ origin: ORIGIN, allowed: true })
+  })
+
   test('a failed attempt keeps no permission for its address', async () => {
     expect(await h.connect('eclp_unknown', OTHER)).toEqual({ error: 'unreachable' })
     expect(h.granted.has(`${OTHER}/*`)).toBe(false)
