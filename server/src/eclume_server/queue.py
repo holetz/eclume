@@ -314,6 +314,21 @@ class RedisBudget:
             self._left = max(0.0, self._left - (time.monotonic() - started))
 
 
+class _AbortsCutWrite:
+    """Drop the socket of a write that was cut short, by the silence limit or by a cancellation.
+
+    redis-py only closes it, and a close waits for the buffered bytes to leave: a Redis that stopped reading would
+    keep the socket open, outside the pool's count.
+    """
+
+    async def _send_packed_command(self, command: Any) -> None:  # noqa: ANN401
+        try:
+            await super()._send_packed_command(command)  # type: ignore[misc]
+        except asyncio.CancelledError:
+            self._writer.transport.abort()  # type: ignore[attr-defined]
+            raise
+
+
 class _ApiPool(ConnectionPool):
     """redis-py's pool, connecting outside its lock: behind it, every request would queue behind a silent handshake."""
 
@@ -334,9 +349,8 @@ async def _limit_silence(redis: ArqRedis, limit_s: float) -> None:
     """
     old = redis.connection_pool
     options = old.connection_kwargs | {"socket_timeout": limit_s, "socket_connect_timeout": limit_s}
-    redis.connection_pool = _ApiPool(
-        connection_class=old.connection_class, max_connections=old.max_connections, **options
-    )
+    connection_class = type("_ApiConnection", (_AbortsCutWrite, old.connection_class), {})
+    redis.connection_pool = _ApiPool(connection_class=connection_class, max_connections=old.max_connections, **options)
     await old.disconnect()
 
 
