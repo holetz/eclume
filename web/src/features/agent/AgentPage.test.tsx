@@ -1,13 +1,13 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { empty, mockFetch, problem } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 import { AGENT_POLL_MS } from './agent'
 
-beforeAll(() => preloadRoute('/agente'))
+beforeAll(() => Promise.all([preloadRoute('/agente'), loadLocale('en')]))
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(async () => {

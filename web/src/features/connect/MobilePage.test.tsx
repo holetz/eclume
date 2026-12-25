@@ -1,12 +1,12 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { empty, json, mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 
-beforeAll(() => preloadRoute('/app-movel', '/parear'))
+beforeAll(() => Promise.all([preloadRoute('/app-movel', '/parear'), loadLocale('en')]))
 
 const SERVER_DATE = 'Sun, 27 Sep 2026 14:02:18 GMT'
 

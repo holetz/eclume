@@ -1,11 +1,11 @@
 import { screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '../../i18n'
+import { loadLocale, setLocale } from '../../i18n'
 import { fixtures } from '../../test/fixtures'
 import { mockFetch } from '../../test/http'
 import { preloadRoute, renderApp } from '../../test/render'
 
-beforeAll(() => preloadRoute('/agente'))
+beforeAll(() => Promise.all([preloadRoute('/agente'), loadLocale('en')]))
 afterEach(async () => {
   vi.unstubAllGlobals()
   await setLocale('pt-BR')
