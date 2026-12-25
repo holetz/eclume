@@ -32,6 +32,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import lock_account, settle_recording
 from eclume_server.operations import check_collections
@@ -96,7 +97,7 @@ class UploadCreate(BaseModel):
     size_bytes: int = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: str | None = Field(default=None, min_length=1)
-    recorded_at: datetime | None = None
+    recorded_at: Annotated[datetime, IN_RANGE] | None = None
     recorded_at_source: RecordedAtSource | None = None
     kind: Kind | None = None
     agenda_type_id: UUID | None = None

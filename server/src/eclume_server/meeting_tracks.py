@@ -13,12 +13,13 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from eclume_server.agenda_types import refresh_title
 from eclume_server.db import tables as t
 from eclume_server.fields import LOCKED, builtin_fields, set_value
+from eclume_server.input_limits import IN_RANGE
 from eclume_server.meeting_matching import (
     TOLERANCE_MS,
     estimate_delay,
@@ -51,6 +52,8 @@ MAX_TITLE = 300
 MAX_NAME = 200
 MAX_TEXT = 2000
 MAX_CALL_MS = 24 * 3600 * 1000
+# Of a longer recording, only this much looks for tracks.
+LONGEST_MS = 2 * MAX_CALL_MS
 # A split keeps at least this much audio on each side.
 MIN_PART_MS = 30_000
 # Tracks of one account still waiting for a recording.
@@ -68,7 +71,7 @@ class TrackStart(BaseModel):
 
     platform: Literal["teams", "meet"]
     title: str | None = Field(default=None, max_length=MAX_TITLE)
-    started_at: AwareDatetime
+    started_at: Annotated[AwareDatetime, IN_RANGE]
 
     @field_validator("title")
     @classmethod
@@ -101,7 +104,7 @@ class TrackPart(BaseModel):
 class TrackComplete(BaseModel):
     """Schema `MeetingTrackComplete`."""
 
-    ended_at: AwareDatetime
+    ended_at: Annotated[AwareDatetime, IN_RANGE]
     parts: int = Field(ge=0, le=MAX_PARTS)
 
 
@@ -309,14 +312,15 @@ async def _match(conn: AsyncConnection, owner_id: UUID, track: Row) -> UUID | No
     jobs = t.transcription_jobs.c
     error = select(jobs.error_code).where(jobs.recording_id == r.id).order_by(jobs.revision.desc()).limit(1)
     tolerance = timedelta(milliseconds=TOLERANCE_MS)
-    longest = timedelta(milliseconds=2 * MAX_CALL_MS)
+    longest = timedelta(milliseconds=LONGEST_MS)
     query = select(r.id, r.recorded_at, r.duration_ms).where(
         r.owner_id == owner_id,
         r.recorded_at_source != "upload",
         r.duration_ms.is_not(None),
         error.scalar_subquery().is_distinct_from(HASH_MISMATCH),
-        r.recorded_at <= track["ended_at"] + tolerance,
-        r.recorded_at >= track["started_at"] - longest,
+        # Summed by Postgres, whose dates go further than Python's.
+        r.recorded_at <= literal(track["ended_at"]) + tolerance,
+        r.recorded_at >= literal(track["started_at"]) - longest,
     )
     origin = track["started_at"]
     spans = {
@@ -346,8 +350,8 @@ async def rematch(conn: AsyncConnection, owner_id: UUID, start: datetime, end: d
     query = select(t.meeting_tracks).where(
         tr.owner_id == owner_id,
         tr.ended_at.is_not(None),
-        tr.started_at <= end + tolerance,
-        tr.ended_at >= start - tolerance,
+        tr.started_at <= literal(end) + tolerance,
+        tr.ended_at >= literal(start) - tolerance,
     )
     matched: dict[UUID, None] = {}
     for track in (await conn.execute(query.order_by(tr.started_at, tr.id))).mappings().all():
@@ -371,9 +375,10 @@ async def _apply_title(conn: AsyncConnection, owner_id: UUID, recording: Row, tr
     titled = [track for track in tracks if track["title"]]
     if not titled:
         return False
-    start = recording["recorded_at"]
-    end = start + timedelta(milliseconds=recording["duration_ms"])
-    chosen = max(titled, key=lambda tr: min(end, tr["ended_at"]) - max(start, tr["started_at"]))
+    start, length = recording["recorded_at"], recording["duration_ms"]
+    chosen = max(
+        titled, key=lambda tr: min(length, _ms(tr["ended_at"] - start)) - max(0, _ms(tr["started_at"] - start))
+    )
     field = (await builtin_fields(conn, owner_id)).get("title")
     if field is None or await title_origin(conn, recording["id"], field["id"]) in LOCKED:
         return False
@@ -585,7 +590,9 @@ async def recording_period(
     row = (await conn.execute(query)).first()
     if row is None or row.duration_ms is None:
         return []
-    return [(row.recorded_at, row.recorded_at + timedelta(milliseconds=row.duration_ms))]
+    # The duration is what the client says: the end stops at the last date there is.
+    length = min(row.duration_ms, LONGEST_MS, _ms(datetime.max.replace(tzinfo=UTC) - row.recorded_at))
+    return [(row.recorded_at, row.recorded_at + timedelta(milliseconds=length))]
 
 
 async def settle_recording(conn: AsyncConnection, owner_id: UUID, recording_id: UUID) -> list[tuple[UUID, int]]:

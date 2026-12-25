@@ -20,6 +20,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.input_limits import (
+    IN_RANGE,
     MAX_METADATA_ENTRIES,
     MAX_METADATA_KEY_LENGTH,
     MAX_METADATA_VALUE_LENGTH,
@@ -70,7 +71,7 @@ class RecordingPatch(BaseModel):
     """Schema `RecordingPatch`."""
 
     title: str | None = Field(default=None, min_length=1)
-    recorded_at: datetime | None = None
+    recorded_at: Annotated[datetime, IN_RANGE] | None = None
     kind: Kind | None = None
     language: str | None = Field(default=None, pattern=LANGUAGE)
     tags: list[Annotated[str, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]] | None = Field(

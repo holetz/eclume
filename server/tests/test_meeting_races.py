@@ -20,9 +20,11 @@ from eclume_server_testing.overlap import Gate, overlapping, writes
 from eclume_server_testing.tracks import (
     RECORDED_AT,
     captions,
+    complete,
     execute_sql,
     send_track,
     speakers_of,
+    track_url,
     transcribed_call,
     turn_of,
     two_known_people,
@@ -189,3 +191,36 @@ def test_a_track_that_meets_a_recording_being_deleted(
     deleted, closed = overlapping(services, gate, lambda: api.delete(f"/api/v1/recordings/{leaving['id']}"), close)
     assert (deleted.status_code, closed.status_code) == (204, 200), closed.text
     assert closed.json()["recording_id"] is None
+
+
+@pytest.mark.parametrize(
+    ("date", "accepted"),
+    [
+        ("0001-01-01T00:00:00Z", False),
+        ("0001-01-01T00:00:00+14:00", False),  # in UTC, before the first date there is
+        ("0001-01-02T12:00:00Z", True),
+        ("9999-12-30T11:00:00Z", True),
+        ("9999-12-31T23:50:00Z", False),
+        ("9999-12-31T23:50:00-12:00", False),
+    ],
+)
+def test_extreme_dates_are_no_server_error(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], date: str, *, accepted: bool
+):
+    api = as_user(make_user())
+    url = track_url()
+    opened = api.put(url, json={"platform": "teams", "title": "Project weekly", "started_at": date})
+    assert opened.status_code == (201 if accepted else 422), opened.text
+    recording = _upload(api)
+    changed = api.patch(f"/api/v1/recordings/{recording['id']}", json={"recorded_at": date})
+    assert changed.status_code == (200 if accepted else 422), changed.text
+    data = audio_bytes(300, "extreme")
+    # A duration is what the client says: this one ends after the last date there is.
+    fields = {"recorded_at": date, "source": "desktop", "duration_ms": 10**15}
+    if not accepted:
+        body = {"filename": "a.ogg", "content_type": "audio/ogg", "size_bytes": 300, "sha256": "0" * 64, **fields}
+        assert api.post("/api/v1/uploads", json=body).status_code == 422
+        return
+    ended_at = (datetime.fromisoformat(date) + timedelta(minutes=9)).isoformat()
+    assert complete(api, url, 0, ended_at).status_code == 200
+    assert upload_file(api, data, **fields)["title"] == "Project weekly"
