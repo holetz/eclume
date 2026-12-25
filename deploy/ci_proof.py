@@ -5,7 +5,9 @@ Usage: python3 deploy/ci_proof.py --repo <owner/name> --sha <commit> [--day <UTC
 
 For a push to `main`: prints `jobs=<JSON list>` for $GITHUB_OUTPUT, the jobs it does not need to run
 because they already passed on its tree, and, on stderr, what each one rests on. Without an answer from
-GitHub, nothing is proved.
+GitHub, nothing is proved. Nothing is proved either while another run of the tree has not ended (GITHUB_RUN_ID
+names the asking one, which does not count against itself), nor when the asking run is being run again
+(GITHUB_RUN_ATTEMPT): in both, the newest result of a job may not be known yet.
 
 For the host gate (`--pillars`): prints `<pillar> <state> <start> <run> <reason>` for each one, with the
 state `proved`, `failed` or `unproved` and `-` for what there is not. Exits 0 when the answer is final, 1
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +131,22 @@ def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdi
     return found
 
 
+def _proof_for_the_push(repo: str, sha: str, day: str) -> dict[str, Verdict]:
+    """The verdicts the push may skip jobs on: none while a newest result may not be known yet."""
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if attempt != "1":
+        # The jobs of an earlier attempt are not listed, and one of them may be the newest red.
+        sys.stderr.write(f"Attempt {attempt} of this run, nothing is proved: every job the filter asks for runs\n")
+        return {}
+    runs = runs_of_the_tree(repo, sha)
+    asking = os.environ.get("GITHUB_RUN_ID", "")
+    going = [run["html_url"] for run in runs if run["status"] != "completed" and str(run["id"]) != asking]
+    if going:
+        sys.stderr.write(f"{going[0]} has not ended, nothing is proved: every job the filter asks for runs\n")
+        return {}
+    return verdicts(repo, runs, day)
+
+
 def _answer_the_gate(repo: str, sha: str, day: str, pillars: list[str]) -> int:
     code, reason, found = 0, "no run of this tree ran the job", {}
     try:
@@ -162,7 +181,7 @@ def main() -> int:
     if args.pillars:
         return _answer_the_gate(args.repo, args.sha, args.day, args.pillars.split(","))
     try:
-        found = verdicts(args.repo, runs_of_the_tree(args.repo, args.sha), args.day)
+        found = _proof_for_the_push(args.repo, args.sha, args.day)
     except NO_ANSWER as error:
         sys.stderr.write(f"No proof looked up, every job the filter asks for runs: {error!r}\n")
         found = {}
