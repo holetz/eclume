@@ -217,8 +217,9 @@ each one into its owner's type, with the same id. The types, the admin's default
   request is marked failed (the summary, or the chat reply) and the charge is refunded once. The refund of a take
   that failed (error or timeout) is also taken through a cancellation, and a cancellation that arrives during any
   refund is re-raised after it. A refund that has not reached Redis within `REFUND_TIMEOUT_S` goes on in the
-  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`, tried again every
-  `LATE_REFUND_PAUSE_S`, 1 s, while Redis does not answer), so a slow Redis or a short silence
+  background for up to `LATE_REFUND_TIMEOUT_S` (a held task, no database connection, one `zrem`; a try that fails,
+  as a silent one does after 2 s on the requests' pool, is repeated after `LATE_REFUND_PAUSE_S`, 1 s), so a slow Redis
+  or a short silence
   does not keep a charge while the answer stays bounded; the app's shutdown ends those tasks (`cancel_late_refunds`).
   The Agent's `post_message` uses the same path: a failed or timed-out enqueue marks the answer failed
   (`abandon_answer`, only while it is open, which frees the conversation) and refunds once; the job of a failed
@@ -427,7 +428,8 @@ registry.
   `quota_exceeded`) and respects the 3 open summaries: on the 429, the job reschedules itself in 30 s
   (`agent_action:{id}:{n}`, up to 120 times) and continues from where it stopped. The open summaries are
   enqueued after each target's commit. With Redis silent nobody is waiting on this job, so (holetz/eclume#863): a
-  summary that cannot be enqueued is left `queued` for `resume_pipelines` and the action goes on; a reschedule is
+  summary that cannot be enqueued is left `queued` for `resume_pipelines` and the action goes on (a later target
+  whose quota cannot be counted meanwhile fails with `internal_error`); a reschedule is
   tried again every `RESCHEDULE_RETRY_S` (5 s), with the same job id, until Redis takes it or the job's own
   10 minutes end.
 - **An action whose job dies:** a confirmed action still `queued` or `running` 100 minutes after

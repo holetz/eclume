@@ -118,14 +118,17 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   command with arq's own keys and rule (nothing if the job or its result exists); a preview and a library
   question use `queue.open_and_enqueue`, which writes their state, their open place and their job in one command.
   Check `_ENQUEUE` and `_OPEN_AND_ENQUEUE` against `ArqRedis.enqueue_job` when arq is updated.
-- **What a request answers when Redis fails or goes silent.** After a committed change it answers what the
-  database holds: a split stays `queued`, a released recording stops waiting, a changed agenda type leaves its
-  summary `queued`, and `resume_pipelines` enqueues each one later; voices switched off stay switched off and
-  `reconcile_storage` removes the files. Before any change it is refused with 500 `internal_error` (previews,
-  library questions, dictation, the attempt counters), with nothing saved. The quota it had taken is given back
-  at once or by the background refund, which tries for 30 s: after a longer outage the request stays counted
-  until it leaves the 24 h window. A dictated
-  text already transcribed is answered all the same.
+- **What a request answers when Redis fails or goes silent.** A change the person made is kept and answered as
+  stored: a split stays `queued`, a released recording stops waiting, a changed agenda type leaves its summary
+  `queued`, and `resume_pipelines` enqueues each of them later; voices switched off stay switched off and
+  `reconcile_storage` queues the files for deletion. Work asked of the agent by name (a summary, a chat reply, a
+  confirmed Agent action) is marked failed instead ([server-agentes.md](server-agentes.md)). Where nothing was
+  changed yet, the request is refused with 500 `internal_error`: a preview and a library question are written
+  whole or not at all (one whose reply alone was lost still runs), a dictation stores no text (a warm-up may
+  leave its mark, which skips the next ones until it expires), and the attempt counters refuse. The quota a
+  refused request had taken is given back at once or by the background refund, which tries for 30 s: after a
+  longer outage the request stays counted until it leaves the 24 h window. A clip already transcribed is
+  answered all the same.
 - **Image.** `deploy/server.Dockerfile` pins `MALLOC_ARENA_MAX=2` (fewer glibc arenas in
   threaded processes) and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (the `claude` CLI does no
   telemetry, update or other traffic beyond what is needed).
