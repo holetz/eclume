@@ -91,6 +91,11 @@ The rule for test containers on the host:
 - no load or out-of-memory experiment without the owner's word;
 - what cannot meet these is not started without the owner's word.
 
+One exception, the owner's, until spec 870 gives it a memory limit: `docker compose -p eclume-test -f
+deploy/docker-compose.test.yml up -d --wait` needs no asking. One session at a time (an `eclume-test`
+already up is someone else's), after looking at the free memory (`free -h`), and the session that
+started it takes it down.
+
 The repository's own commands do not all meet it:
 
 | Command | Own compose project | Memory limit |
@@ -101,8 +106,8 @@ The repository's own commands do not all meet it:
 | `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-test-*` and a plain container | none |
 | `bash deploy/gate.sh` | `eclume-gate-<slot>`, `eclume-gpu-test` | pillar containers only |
 
-This runs the suite without the three test files that start containers; the server tests skip when the test
-compose is not up, and CI runs them:
+This runs the suite without the three test files that start containers; the server tests run with that
+compose up and skip without it:
 
 ```bash
 uv run pytest --ignore=deploy/test_redis_aof_reload.py --ignore=deploy/test_caddy_body_limits.py \
