@@ -92,7 +92,7 @@ No GNOME 46 ou mais novo em Wayland, o sistema não avisa o app quando você sol
 
 O Wayland só carrega uma extensão nova depois de **sair da sessão e entrar de novo** (uma vez, após instalar, e de novo após uma atualização que mude a extensão: até lá continua rodando a versão anterior). O app tenta ativá-la sozinho; se não ficar ativa, rode `gnome-extensions enable dictation@eclume.holetz.github.io`. As combinações mudam em Configurações · Ditado e a extensão acompanha sem nova sessão. Sem a extensão, o mesmo atalho liga e desliga a gravação e o texto fica na área de transferência.
 
-A extensão funciona do GNOME 46 ao 50. Em outra versão o GNOME não a carrega, e Configurações · Integrações avisa. Depois de uma atualização do eclume que inclua a sua versão do GNOME, saia da sessão e entre de novo.
+A extensão funciona do GNOME 46 ao 51. Em outra versão o GNOME não a carrega, e Configurações · Integrações avisa. Depois de uma atualização do eclume que inclua a sua versão do GNOME, saia da sessão e entre de novo.
 
 ## Integrações
 
