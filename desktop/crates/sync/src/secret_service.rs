@@ -81,7 +81,8 @@ impl<S: Service> Vault<S> {
     /// Runs `access` on the kept session, or on a new one when there is none or the service failed
     /// on it: a daemon that restarts takes the session with it. A new one that fails is tried once
     /// more. A person is asked about a locked entry on a new session too, because their answer to
-    /// a session of a daemon that is gone would be lost.
+    /// a session of a daemon that is gone would be lost. Only an access that asked the person
+    /// replaces a session kept meanwhile, which may have their approval.
     fn on_session<T>(
         &self,
         unlock: Unlock,
@@ -96,7 +97,7 @@ impl<S: Service> Vault<S> {
                 match problem_of(&answer) {
                     Some(KeyringProblem::Failed) => {
                         self.forget(&session);
-                        return self.on_new_session(&access);
+                        return self.on_new_session(unlock, &access);
                     }
                     Some(KeyringProblem::NoService) => self.forget(&session),
                     _ => {}
@@ -104,28 +105,26 @@ impl<S: Service> Vault<S> {
                 return answer;
             }
         }
-        let answer = self.on_new_session(&access);
+        let answer = self.on_new_session(unlock, &access);
         match problem_of(&answer) {
-            Some(KeyringProblem::Failed) => self.on_new_session(&access),
+            Some(KeyringProblem::Failed) => self.on_new_session(unlock, &access),
             _ => answer,
         }
     }
 
     fn on_new_session<T>(
         &self,
+        unlock: Unlock,
         access: impl Fn(&S::Session) -> KeyringResult<T>,
     ) -> KeyringResult<T> {
         let session = Arc::new(self.service.connect()?);
         let answer = access(&session);
         let problem = problem_of(&answer);
-        if problem.is_none() {
+        if problem.is_none() && unlock == Unlock::Ask {
             let _old = self.kept().replace(session);
-        } else if is_locked(problem) {
+        } else if problem.is_none() || is_locked(problem) {
             // The kept one, if any, may have an approval.
-            let mut kept = self.kept();
-            if kept.is_none() {
-                *kept = Some(session);
-            }
+            self.kept().get_or_insert(session);
         }
         answer
     }
@@ -195,6 +194,12 @@ fn find(session: &impl Session, unlock: Unlock) -> KeyringResult<Option<String>>
             err
         })?;
         found = session.search()?;
+        // KeePassXC with its database closed lists nothing: once open, the entry still wants its
+        // own approval.
+        if !listed && found.unlocked.is_empty() && !found.locked.is_empty() {
+            session.unlock(&found.locked)?;
+            found = session.search()?;
+        }
         if found.unlocked.is_empty() && !found.locked.is_empty() {
             return Err(locked("the keyring is still locked"));
         }
