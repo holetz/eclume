@@ -934,7 +934,9 @@ After a reload, the import starts over from the conversion.
   calls it in `beforeAll`, where `hookTimeout` applies, and not in the time of the first `findBy`. The same
   holds for anything else a test loads on demand: the `en` catalog (`loadLocale('en')`) and a module the code
   `import()`s for real are loaded in that hook, since vitest's transform cache is empty on a new checkout.
-  A test in another language waits on text that differs from pt-BR. A test that
+  A test in another language waits on text that differs from pt-BR. The one exception
+  is `i18n/sync.test.tsx`, which guards that the app loads the catalog: its hook only imports `./en`, never
+  calls `loadLocale`. A test that
   depends on a date fixes the clock only where it matters (`vi.useFakeTimers({ toFake: ['Date',
   'performance'] })` with `vi.setSystemTime`, like the App móvel validity), with real
   timers for React Query and Testing Library. A `findBy` returns when the DOM is committed, which may be
