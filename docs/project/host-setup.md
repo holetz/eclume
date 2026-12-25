@@ -93,8 +93,13 @@ The rule for test containers on the host:
 - what cannot meet these is not started without the owner's word.
 
 **Memory limit** here means memory and swap capped to the same value (`memswap_limit` equal to
-`mem_limit`); what a `tmpfs` holds counts toward it. A command that meets the rule needs no asking: look at
-the free memory first (`free -h`), and leave alone a project that is already up.
+`mem_limit`); what a `tmpfs` holds counts toward it.
+
+With its limit in force, `eclume-test` needs no asking: `docker compose -p eclume-test -f
+deploy/docker-compose.test.yml up -d --wait`. One session at a time (an `eclume-test` already up is someone
+else's), after looking at the free memory (`free -h`), and the session that started it takes it down. The
+other test commands below (`eclume-dev`, `eclume-mock`, the three `deploy/test_*` files) still wait for the
+owner's word on the host, limit or not: their limits were not measured there.
 
 What the repository's own commands start:
 
@@ -110,8 +115,13 @@ What the repository's own commands start:
 `eclume-test` can take 2 GiB (Postgres 1 GiB, MinIO 768 MiB, Valkey 256 MiB). The gate runs on the host by
 design ([monorepo.md](../standards/code/monorepo.md)): this section neither allows nor forbids it anew.
 
-The server tests run with the `eclume-test` compose up and skip without it. The three test files above start
-their own containers and remove them.
+This runs the suite without the three test files that start containers; the server tests run with that
+compose up and skip without it:
+
+```bash
+uv run pytest --ignore=deploy/test_redis_aof_reload.py --ignore=deploy/test_caddy_body_limits.py \
+  --ignore=deploy/test_rehearsal_restore.py
+```
 
 ## 1. Fixed IP and SSH
 
