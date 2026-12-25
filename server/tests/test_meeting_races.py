@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import pytest
-from sqlalchemy import Delete
+from sqlalchemy import Delete, Insert, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from eclume_server.db.session import make_engine
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu
 from eclume_server_testing.overlap import Gate, overlapping, writes
@@ -224,3 +226,43 @@ def test_extreme_dates_are_no_server_error(
     ended_at = (datetime.fromisoformat(date) + timedelta(minutes=9)).isoformat()
     assert complete(api, url, 0, ended_at).status_code == 200
     assert upload_file(api, data, **fields)["title"] == "Project weekly"
+
+
+def test_a_first_put_that_meets_a_deletion_opens_the_track(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Another first `PUT` lands just before this one's insert, and its track is deleted right after it."""
+    account = make_user()
+    api = as_user(account)
+    url = track_url()
+    track = {"owner": account.user_id, "id": UUID(url.rsplit("/", 1)[1])}
+    original, inserts = AsyncConnection.execute, writes(Insert, "meeting_tracks")
+    seen: list[bool] = []
+
+    async def elsewhere(sql: str) -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            async with engine.connect() as conn:
+                await original(conn, text(sql), track)
+                await conn.commit()
+        finally:
+            await engine.dispose()
+
+    async def execute(conn: AsyncConnection, statement: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if seen or not inserts(conn, statement):
+            return await original(conn, statement, *args, **kwargs)
+        seen.append(True)
+        await elsewhere(
+            "INSERT INTO meeting_tracks (owner_id, id, platform, started_at) VALUES (:owner, :id, 'teams', now())"
+        )
+        result = await original(conn, statement, *args, **kwargs)
+        await elsewhere("DELETE FROM meeting_tracks WHERE owner_id = :owner AND id = :id")
+        return result
+
+    monkeypatch.setattr(AsyncConnection, "execute", execute)
+    opened = api.put(url, json={"platform": "meet", "title": "Mine", "started_at": RECORDED_AT})
+    assert (opened.status_code, opened.json().get("title")) == (201, "Mine"), opened.text
+    assert seen

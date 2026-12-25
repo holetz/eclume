@@ -142,8 +142,9 @@ async def _update(conn: AsyncConnection, owner_id: UUID, track_id: UUID, **value
 async def put_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID, body: TrackStart) -> bool:
     """Open the track or update the open one; `True` when it was created."""
     values = body.model_dump()
-    row = await _find(conn, owner_id, track_id, lock=True)
-    if row is None:
+    # The same first call sent twice at once is a resend of the one that opened the track. When that one is gone
+    # again (deleted, or it failed), this call opens the track.
+    while (row := await _find(conn, owner_id, track_id, lock=True)) is None:
         tr = t.meeting_tracks.c
         new = pg_insert(t.meeting_tracks).values(owner_id=owner_id, id=track_id, **values)
         if (await conn.execute(new.on_conflict_do_nothing().returning(tr.id))).first() is not None:
@@ -151,8 +152,6 @@ async def put_track(conn: AsyncConnection, owner_id: UUID, track_id: UUID, body:
             if (await conn.execute(waiting)).scalar_one() > MAX_UNMATCHED:
                 raise conflict(f"At most {MAX_UNMATCHED} tracks may wait for a recording.", "track_limit")
             return True
-        # The same first call, sent twice at once: the other one opened the track, and this is its resend.
-        row = await require_track(conn, owner_id, track_id, lock=True)
     if any(row[key] != value for key, value in values.items()):
         if _closed(row):
             raise _track_closed()
