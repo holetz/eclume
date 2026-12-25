@@ -14,9 +14,9 @@ pillar is proved, and asking again may change it.
 
 A run of `ci.yml` counts when its head is the commit, or one the commit merges, it tested the same git
 tree and the head belongs to this repository. What a run says about itself, its title included, comes
-from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. The newest run where a
-job was not skipped decides that job: proved only if the job and the run ended in `success`, and `audit`
-only on the UTC day it ran.
+from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. Of the results of a job
+that was not skipped, the one that started last decides it: proved only if the job and its run ended in
+`success`, and `audit` only on the UTC day it ran.
 Contract: docs/standards/code/monorepo.md.
 """
 
@@ -95,14 +95,20 @@ def _verdict(run: dict[str, Any], job: dict[str, Any], day: str) -> Verdict:
 
 
 def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdict]:
-    """The verdict of each job that some completed run did not skip."""
+    """The verdict of each job that some completed run did not skip, by its result that started last."""
     found: dict[str, Verdict] = {}
     for run in runs:
         if run["status"] != "completed":
             continue
         for job in _api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
-            if job["conclusion"] != "skipped":
-                found.setdefault(job["name"], _verdict(run, job, day))
+            if job["conclusion"] == "skipped":
+                continue
+            verdict = _verdict(run, job, day)
+            # A run again keeps the start of the jobs it does not run, unlike the start of the run itself.
+            last = found.setdefault(job["name"], verdict)
+            # With no order between two, the doubt wins.
+            if (verdict.at, verdict.state != "proved") > (last.at, last.state != "proved"):
+                found[job["name"]] = verdict
     found.pop("changes", None)
     return found
 

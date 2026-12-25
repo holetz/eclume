@@ -54,10 +54,10 @@ def own_run(**changes: object) -> dict[str, Any]:
     return pr_run(**run) | {"run_started_at": f"{TODAY}T00:00:08Z"} | changes
 
 
-def jobs(*, day: str = TODAY, **conclusions: str) -> dict[str, Any]:
-    """The jobs of a run, with how each one ended."""
+def jobs(*, day: str = TODAY, at: str = "00:00:01", **conclusions: str) -> dict[str, Any]:
+    """The jobs of a run, with when each one started and how it ended."""
     names = {name.replace("_", "-"): conclusion for name, conclusion in conclusions.items()}
-    return {"jobs": [{"name": n, "conclusion": c, "started_at": f"{day}T00:00:01Z"} for n, c in names.items()]}
+    return {"jobs": [{"name": n, "conclusion": c, "started_at": f"{day}T{at}Z"} for n, c in names.items()]}
 
 
 def answers(**changes: object) -> dict[str, object]:
@@ -165,12 +165,35 @@ def test_a_run_by_hand_of_the_merged_head_proves_the_same_tree(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
-def test_the_newest_run_of_a_job_decides(tmp_path: Path, conclusion: str) -> None:
-    """A later run that did not end well takes the proof back, for the jobs it ran and no other."""
-    later = {"own_runs": runs(own_run(conclusion=conclusion)), "own_jobs": jobs(python=conclusion, docs="skipped")}
+def test_the_newest_result_of_a_job_decides(tmp_path: Path, conclusion: str) -> None:
+    """A later result that did not end well takes the proof back, for the jobs that have it and no other."""
+    own = {"own_runs": runs(own_run(conclusion=conclusion))}
+    later = own | {"own_jobs": jobs(at="00:00:08", python=conclusion, docs="skipped")}
     assert proved(tmp_path, answers(**later)) == ["docs"]
-    earlier = later | {"own_runs": runs(own_run(conclusion=conclusion, run_started_at=f"{YESTERDAY}T00:00:00Z"))}
+    earlier = own | {"own_jobs": jobs(day=YESTERDAY, python=conclusion, docs="skipped")}
     assert proved(tmp_path, answers(**earlier)) == ["docs", "python"]
+
+
+def test_a_green_run_again_does_not_hide_a_newer_red(tmp_path: Path) -> None:
+    """Running one job of an older green run again restarts the run, not the jobs it did not run."""
+    partly = jobs(python="success", docs="success")
+    partly["jobs"] += jobs(at="00:00:09", web="success")["jobs"]
+    github = answers(
+        runs=runs(pr_run(run_started_at=f"{TODAY}T00:00:09Z")),
+        jobs=partly,
+        own_runs=runs(own_run(conclusion="failure", run_started_at=f"{TODAY}T00:00:05Z")),
+        own_jobs=jobs(at="00:00:05", python="failure"),
+    )
+    assert proved(tmp_path, github) == ["docs", "web"]
+    code, verdicts = asked(tmp_path, github, "python")
+    assert code == SETTLED
+    assert verdicts["python"][:3] == ["failed", f"{TODAY}T00:00:05Z", "https://run/8"]
+
+
+def test_of_two_results_that_started_together_the_doubt_wins(tmp_path: Path) -> None:
+    """GitHub counts in seconds: with no order between them, nothing is proved."""
+    tie = {"own_runs": runs(own_run(conclusion="failure")), "own_jobs": jobs(python="failure")}
+    assert proved(tmp_path, answers(**tie)) == ["docs"]
 
 
 def test_a_green_job_of_a_red_run_proves_nothing(tmp_path: Path) -> None:
@@ -205,12 +228,12 @@ def test_the_gate_gets_a_verdict_for_each_pillar_it_asks_about(tmp_path: Path) -
         "runs": runs(pr_run(conclusion="failure")),
         "jobs": jobs(python="failure", docs="success", desktop="timed_out", web="skipped"),
         "own_runs": runs(own_run()),
-        "own_jobs": jobs(docs="success", mobile="cancelled"),
+        "own_jobs": jobs(at="00:00:08", docs="success", mobile="cancelled"),
     }
     code, verdicts = asked(tmp_path, answers(**red), "python", "docs", "desktop", "mobile", "web", "android")
     assert code == SETTLED
     start = f"{TODAY}T00:00:01Z"
-    assert verdicts["docs"][:3] == ["proved", start, "https://run/8"]
+    assert verdicts["docs"][:3] == ["proved", f"{TODAY}T00:00:08Z", "https://run/8"]
     assert verdicts["python"][:3] == ["failed", start, "https://run/7"]
     assert verdicts["desktop"] == ["unproved", start, "https://run/7", "the job ended in timed_out, the run in failure"]
     assert verdicts["mobile"][0] == "unproved"
