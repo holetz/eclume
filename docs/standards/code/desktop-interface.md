@@ -305,8 +305,9 @@ log-out and in. The AppImage does not carry it.
   takes more than 300 s (`ECLUME_GNOME_TIMEOUT`) fails, a container that cannot be removed ends the
   run, and Ctrl+C removes the container and ends the run with an error; the script does that itself, by
   force, because the first process of a container may ignore a signal. A test in
-  `desktop/ui-tests/gnome-extension.spec.ts` fails when `metadata.json` and the script name different versions. GNOME has a new version in March and in
-  September; nothing warns about it yet, and a release does not wait for it.
+  `desktop/ui-tests/gnome-extension.spec.ts` fails when `metadata.json` and the script name different
+  versions. GNOME has a new version in March and in September; nothing warns about it yet, and a
+  release does not wait for it.
 
 ### The OpenCode plugin
 
