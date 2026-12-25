@@ -8,6 +8,7 @@ Self-hosted institutional transcription service; this file is the operational po
 
 Monorepo with one pillar per top-level folder; layout and the reason for each command:
 [docs/standards/code/monorepo.md](docs/standards/code/monorepo.md). Python is `uv`-managed: always `uv run`.
+Where `uv` refuses over `required-version`: [A machine whose `uv` is outside the range](docs/standards/code/monorepo.md#a-machine-whose-uv-is-outside-the-range).
 
 ```bash
 uv sync --all-packages
