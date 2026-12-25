@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.1
+  version: 2.42.2
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -10,6 +10,8 @@ info:
     **Conventions** (detail in `docs/standards/api/contrato-v1.md`):
 
     - Everything under `/api/v1`. Dates in RFC 3339 (UTC), durations in milliseconds, ids in UUID.
+    - Since 2.42.2, a date taken (query, body or cursor) less than a day from the first or the
+      last one there is answers 422.
     - Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;
       `next_cursor: null` is the last page.
     - Errors in `application/problem+json` (RFC 9457) with the stable `code` field. Since 2.14.0,
@@ -821,6 +823,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
     post:
       tags: [tokens]
       operationId: createToken
@@ -1523,6 +1527,8 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/v1/recordings/{recording_id}:
     parameters:
       - $ref: "#/components/parameters/RecordingId"
@@ -3727,6 +3733,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
     post:
       tags: [agent]
       operationId: createAgentSession
@@ -4240,6 +4248,8 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/v1/agent/actions/{action_id}:
     parameters:
       - $ref: "#/components/parameters/AgentActionId"
@@ -4525,6 +4535,8 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/v1/people/{person_id}/voiceprint:
     parameters:
       - $ref: "#/components/parameters/PersonId"
@@ -5690,6 +5702,8 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/v1/admin/users/{user_id}:
     parameters:
       - $ref: "#/components/parameters/UserId"

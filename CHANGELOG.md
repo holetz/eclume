@@ -103,6 +103,9 @@ v1) has its own line and each entry cites it.
 - While Redis does not answer, the library and the page of a recording open again within about 2 s when a
   recording is being transcribed, instead of never: the recordings appear without live progress until Redis
   is back (contract 2.42.1, spec 738).
+- A date less than a day from year 1 or year 9999, in a filter, a token's expiry or a cursor, is refused with
+  a message naming the field instead of ending in a server error; the same on MCP. Such a filter that was
+  answered before is now refused too (contract 2.42.2, spec 866).
 - The limit of 3 summaries in progress per account now holds for requests sent at the same moment, from the
   web, the MCP or the Agent; the refused ones are not charged (spec 738).
 - Asking for a summary, or for an adjustment to it, while the recording or the account is being deleted no
