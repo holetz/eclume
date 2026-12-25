@@ -5,8 +5,8 @@
 #
 # This daemon can be production's (docs/project/host-setup.md), so every service has its memory and swap
 # capped (`memswap_limit` equal to `mem_limit`); what a tmpfs holds counts toward it. Peaks of the server
-# suite with 4 workers, page cache and tmpfs included, 2026-12-25: Postgres 493 MiB, MinIO 377 MiB,
-# Valkey 20 MiB (production's own limit).
+# suite with 4 workers, page cache and tmpfs included, highest of two runs on 2026-12-25: Postgres
+# 493 MiB, MinIO 409 MiB, Valkey 22 MiB (its limit is production's).
 name: eclume-test
 
 services:
