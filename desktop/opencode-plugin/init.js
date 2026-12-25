@@ -67,10 +67,10 @@ module.exports = plugin.defineWindow((ctx) => {
     refresh()
   }
 
-  const keep = (wav, code) => {
-    if (disposed || dictation.retryKind(code) === "never") return
+  const keep = (wav, code, status) => {
+    if (disposed || dictation.retryKind(code, status) === "never") return
     forget()
-    kept.keep(wav, { code }, Date.now())
+    kept.keep(wav, { code, status }, Date.now())
     expiry = delay(dictation.KEEP_SECONDS, () => {
       expiry = null // this one is running: there is nothing left to cancel
       forget()
@@ -300,14 +300,14 @@ module.exports = plugin.defineWindow((ctx) => {
   // clip, when sending it again could work.
   async function send(wav, mine, resent) {
     sending = { wav, resent }
-    const notDelivered = (code) => {
-      keep(wav, code)
-      Toast.Error(TITLE, dictation.failureMessage(code))
+    const notDelivered = (code, status) => {
+      keep(wav, code, status)
+      Toast.Error(TITLE, dictation.failureMessage(code, status))
     }
     try {
       const answer = await transcribe(wav, () => mine === run)
       if (mine !== run) return
-      if (!answer.ok) notDelivered(answer.code)
+      if (!answer.ok) notDelivered(answer.code, answer.status)
       else if (!Composer.Active()) notDelivered("prompt_closed")
       else {
         Composer.InsertText(answer.text)

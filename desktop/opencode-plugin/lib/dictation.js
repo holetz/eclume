@@ -93,7 +93,8 @@ function tooShort(wav) {
 
 const MESSAGES = {
   not_signed_in: "Sign in to the eclume app to dictate.",
-  credential_unreadable: "The system keyring is locked or not answering, so eclume cannot read its credential.",
+  credential_unreadable:
+    "eclume could not read its credential from the system keyring: unlock it; if it asks, allow eclume; if it does not answer, restart it or log out and in.",
   no_server: "Choose a server in the eclume app to dictate.",
   ca_changed: "The eclume server's certificate changed: sign in to the eclume app again.",
   quota_exceeded: "The eclume account's transcription quota is used up.",
@@ -118,18 +119,26 @@ const MESSAGES = {
   http_401: "The eclume server refused the app's sign-in: sign in to the eclume app again.",
   insufficient_scope: "The eclume app's sign-in does not allow dictation: sign in to the eclume app again.",
   http_403: "The eclume server does not allow this dictation: sign in to the eclume app again, or ask your administrator.",
+  forbidden: "The eclume server does not allow this dictation: sign in to the eclume app again, or ask your administrator.",
+  session_required: "The eclume server does not allow this dictation: sign in to the eclume app again, or ask your administrator.",
+  account_mismatch: "The eclume server does not allow this dictation: sign in to the eclume app again, or ask your administrator.",
+  notice_required: "The eclume account has a notice to accept: open eclume in the browser and accept it.",
   config_unreadable: "The eclume app's settings could not be read: open the eclume app again and check its server.",
   no_config_dir: "The eclume app found no settings folder: restart OpenCode from your own user session.",
 }
 
-/** The message shown for an error code; an unknown code is named as it came. */
-function messageFor(code) {
-  return MESSAGES[code] || `Dictation failed (${code}).`
+/**
+ * The message shown for an error code. An unknown one gets the text of its `status` where the status
+ * has one, else it is named as it came.
+ */
+function messageFor(code, status) {
+  return MESSAGES[code] || MESSAGES[`http_${status}`] || `Dictation failed (${code}).`
 }
 
-// What sending the same clip again would meet. Refused for what the clip is or for a limit that
-// outlasts it: nothing is kept. Refused until the person fixes something: kept, and offered as that.
-// Anything else, a code this plugin does not know included, may pass the next time.
+// What sending the same clip again would meet. Refused for what the clip is, for a route the server
+// does not have or for a limit that outlasts the clip: nothing is kept. Refused until the person fixes
+// something: kept, and offered as that. A code in neither list is judged by the HTTP status it came
+// with; with none, or with any other status, it may pass the next time.
 const NEVER_AGAIN = new Set([
   "audio_too_long",
   "audio_too_large",
@@ -139,6 +148,9 @@ const NEVER_AGAIN = new Set([
   "too_short",
   "unsupported_media_type",
   "quota_exceeded",
+  "not_found",
+  "method_not_allowed",
+  "validation_failed",
 ])
 const AFTER_A_FIX = new Set([
   "not_signed_in",
@@ -150,17 +162,20 @@ const AFTER_A_FIX = new Set([
   "binary_missing",
   "unauthorized",
   "insufficient_scope",
-  "http_401",
-  "http_403",
+  "forbidden",
+  "session_required",
+  "notice_required",
+  "account_mismatch",
 ])
 
-/** `never`, `after_fix` or `now`. */
-function retryKind(code) {
+/** `never`, `after_fix` or `now`. `status` is the answer's, where it has one; `http_<n>` names its own. */
+function retryKind(code, status) {
   if (AFTER_A_FIX.has(code)) return "after_fix"
-  // A 4xx that is not about time answers the same to the same request.
-  if (NEVER_AGAIN.has(code) || (/^http_4\d\d$/.test(code) && code !== "http_408" && code !== "http_429")) {
-    return "never"
-  }
+  if (NEVER_AGAIN.has(code)) return "never"
+  const answered = status || Number((/^http_(\d{3})$/.exec(code) || [])[1])
+  if (answered === 401 || answered === 403) return "after_fix"
+  // Any other 4xx that is not about time answers the same to the same request.
+  if (answered >= 400 && answered < 500 && answered !== 408 && answered !== 429) return "never"
   return "now"
 }
 
@@ -171,12 +186,12 @@ const AGAIN = {
 }
 
 /** A failure's message followed by what it means for the recording. */
-function failureMessage(code) {
-  return `${messageFor(code)} ${AGAIN[retryKind(code)]}`
+function failureMessage(code, status) {
+  return `${messageFor(code, status)} ${AGAIN[retryKind(code, status)]}`
 }
 
 /**
- * Holds at most one clip that was not delivered, in memory only: `{ wav, code }`. The clock is the
+ * Holds at most one clip that was not delivered, in memory only: `{ wav, code, status }`. The clock is the
  * caller's; an expired clip is dropped as soon as it is asked for.
  */
 function keeper() {
@@ -186,8 +201,8 @@ function keeper() {
     return entry
   }
   return {
-    keep(wav, { code }, now) {
-      entry = { wav, code, keptAt: now }
+    keep(wav, { code, status }, now) {
+      entry = { wav, code, status, keptAt: now }
     },
     peek,
     has: (now) => peek(now) !== null,
@@ -212,29 +227,30 @@ function retryPillView(entry) {
       title: "Click to send the recording you cancelled; kept in memory for 10 minutes",
     }
   }
-  if (retryKind(entry.code) === "after_fix") {
+  if (retryKind(entry.code, entry.status) === "after_fix") {
     return {
       label: "Recording kept",
       icon: "warning",
       tone: "warning",
-      title: `${messageFor(entry.code)} After fixing that, click to send the same recording`,
+      title: `${messageFor(entry.code, entry.status)} After fixing that, click to send the same recording`,
     }
   }
   return {
     label: "Send again",
     icon: "refresh",
-    title: `${messageFor(entry.code)} Click to send the same recording; kept in memory for 10 minutes`,
+    title: `${messageFor(entry.code, entry.status)} Click to send the same recording; kept in memory for 10 minutes`,
   }
 }
 
-function failure(code) {
-  return { ok: false, code, message: messageFor(code) }
+function failure(code, status) {
+  return { ok: false, code, status, message: messageFor(code, status) }
 }
 
 /**
  * Reads the binary's answer: its last stdout line is the transcription JSON, or
- * `{"error": "<code>"}`. Returns `{ ok: true, text }` with the raw `text` (never `rewritten_text`;
- * a `rewrite_error` is ignored), or `{ ok: false, code, message }`. `exit` is `Process`'s
+ * `{"error": "<code>"}`, with the HTTP `status` where the server answered and the app prints it.
+ * Returns `{ ok: true, text }` with the raw `text` (never `rewritten_text`; a `rewrite_error` is
+ * ignored), or `{ ok: false, code, status, message }`. `exit` is `Process`'s
  * `ProcessExit`: a program that could not start or was timed out fails before its stdout is read.
  */
 function parseAnswer(stdout, exit) {
@@ -252,7 +268,9 @@ function parseAnswer(stdout, exit) {
     return failure("bad_answer")
   }
   if (!answer || typeof answer !== "object") return failure("bad_answer")
-  if (typeof answer.error === "string" && answer.error !== "") return failure(answer.error)
+  if (typeof answer.error === "string" && answer.error !== "") {
+    return failure(answer.error, Number.isInteger(answer.status) ? answer.status : undefined)
+  }
   if (typeof answer.text !== "string") return failure("bad_answer")
   const text = answer.text.trim()
   if (text === "") return failure("empty_text")
