@@ -407,7 +407,7 @@ valkey_of() {
   echo "${found:-0}"
 }
 rollback_reach() {
-  local sha image reason missing names newest="0" valkey reached=0 note
+  local sha image reason missing names newest="0" valkey reached=0
   local -a window=()
   mapfile -t window < <("$PYTHON" deploy/deploy_lib.py kept "$work/deploys.log" "$KEPT" | sed -n 's/^keep\t//p')
   # The data on the host was written by the newest Valkey that ran: production's, then the target's.
@@ -417,6 +417,12 @@ rollback_reach() {
   done
   echo "Rollback reach (kept deploys, newest first):" >&2
   [[ -n "$pg" ]] || echo "  (database down: migrations not checked)" >&2
+  # The note of a version whose Valkey cannot read that data; empty when it can.
+  set_aside() {
+    valkey="$(valkey_of "$1")"
+    [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" == "$valkey" ]] \
+      || echo ", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
+  }
   for sha in "${window[@]}"; do
     names="$(images_of "$sha")"
     missing=""
@@ -425,7 +431,7 @@ rollback_reach() {
     done
     if [[ "$sha" == "$PROD_SHA" ]]; then
       if [[ -z "$names" ]]; then echo "  $sha (in production): images unknown (commit or compose not in this checkout)" >&2
-      elif [[ -z "$missing" ]]; then echo "  $sha (in production): images kept" >&2
+      elif [[ -z "$missing" ]]; then echo "  $sha (in production): images kept$(set_aside "$sha")" >&2
       else
         echo "  $sha (in production): missing$missing" >&2
         echo "  warning: the images of the version in production are not all kept: after the next deploy there is no --rollback to it" >&2
@@ -439,12 +445,7 @@ rollback_reach() {
         | sed -n 's|.*/\([0-9][0-9][0-9]_.*\)\.sql$|\1|p' | sort > "$work/migrations.kept"
       if reason="$("$PYTHON" deploy/deploy_lib.py rollback "$work/deploys.log" "$sha" "$work/migrations.database" "$work/migrations.kept" --kept "$KEPT")"; then
         reached=1
-        note=""
-        valkey="$(valkey_of "$sha")"
-        if [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" != "$valkey" ]]; then
-          note=", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
-        fi
-        echo "  $sha: reachable$note" >&2
+        echo "  $sha: reachable$(set_aside "$sha")" >&2
       else
         echo "  $sha: not reachable: $reason" >&2
       fi
