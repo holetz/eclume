@@ -57,6 +57,20 @@ def _storable(value: Any) -> Any:  # noqa: ANN401 — a text, or any value of a 
 STORABLE = AfterValidator(_storable)
 
 
+def drop_unstorable[T](value: T) -> T:
+    """`value`, a text or any JSON value, without the characters of `NOT_IN_POSTGRES`; the rest stays as it came.
+
+    For a text a machine wrote, which nobody can correct; what a person sends is refused instead (`StoredText`).
+    """
+    if isinstance(value, str):
+        return NOT_IN_POSTGRES.sub("", value)
+    if isinstance(value, list):
+        return [drop_unstorable(item) for item in value]
+    if isinstance(value, dict):
+        return {drop_unstorable(key): drop_unstorable(item) for key, item in value.items()}
+    return value
+
+
 def _in_range(value: datetime) -> datetime:
     day = timedelta(days=1)
     try:

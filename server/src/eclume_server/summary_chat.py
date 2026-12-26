@@ -256,10 +256,12 @@ async def _context(conn: AsyncConnection, reply: Row) -> tuple[ChatContext, dict
 
 
 async def _fail(engine: AsyncEngine, message_id: UUID, code: str, message: str) -> str:
+    """Marks the reply as failed, only while it is open: one already stored stays as it is."""
+    m = t.summary_chat_messages.c
     async with system_tx(engine) as conn:
         await conn.execute(
             update(t.summary_chat_messages)
-            .where(t.summary_chat_messages.c.id == message_id)
+            .where(m.id == message_id, m.status.in_(["queued", "running"]))
             .values(status="failed", error_code=code, error_message=message, completed_at=func.now())
         )
     log.warning("chat %s failed: %s — %s", message_id, code, message)
@@ -418,4 +420,8 @@ async def run_summary_chat(ctx: dict[str, Any], message_id: UUID) -> str:  # noq
     except Exception:
         log.exception("chat %s: unexpected failure", message_id)
         return await _fail(engine, message_id, INTERNAL_ERROR, "Falha inesperada no ajuste do resumo.")
-    return await _save(engine, claim.reply, claim.provider, result)
+    try:
+        return await _save(engine, claim.reply, claim.provider, result)
+    except Exception:
+        log.exception("chat %s: answered and not stored", message_id)
+        return await _fail(engine, message_id, INTERNAL_ERROR, "Falha inesperada ao gravar o ajuste do resumo.")

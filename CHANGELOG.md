@@ -15,6 +15,9 @@ v1) has its own line and each entry cites it.
 - Deleting a tag while a recording that has it is being edited, or while the agent fills its fields, no longer brings
   the tag back or leaves it only on the recording. Deleting the recording at that same moment no longer ends in a
   server error with the recording still there (spec 911).
+- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
+  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
+  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
 - Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
   the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
   of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).

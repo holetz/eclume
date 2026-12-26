@@ -25,6 +25,7 @@ from eclume_server.agents.prompting import (
     split_sections,
     transcript_block,
 )
+from eclume_server.input_limits import drop_unstorable
 from eclume_server.locale import DEFAULT as DEFAULT_LOCALE
 
 if TYPE_CHECKING:
@@ -186,7 +187,10 @@ def fields_prompt(
 
 
 def parse_object(text: str) -> dict[str, Any]:
-    """The JSON object of the answer (tolerates code fences); anything else is `provider_bad_output`."""
+    """The JSON object of the answer (tolerates code fences); anything else is `provider_bad_output`.
+
+    Cleaned: reading an escape can bring back what `Completion` took out.
+    """
     body = _FENCE.sub("", text.strip())
     start, end = body.find("{"), body.rfind("}")
     try:
@@ -195,7 +199,7 @@ def parse_object(text: str) -> dict[str, Any]:
         value = None
     if not isinstance(value, dict):
         raise ProviderError(PROVIDER_BAD_OUTPUT, "The agent did not answer with a JSON object.")
-    return value
+    return drop_unstorable(value)
 
 
 def clean(field: FieldSpec, value: Any) -> Any:  # noqa: ANN401 — the shape depends on the field kind
