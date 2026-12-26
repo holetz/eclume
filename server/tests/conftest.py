@@ -14,7 +14,7 @@ import redis
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
-from eclume_server import dictation
+from eclume_server import dictation, quotas
 from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.app import create_app
 from eclume_server.db import tables as t
@@ -72,6 +72,17 @@ def _clean_queues(request: pytest.FixtureRequest) -> None:
         redis_client.delete(*keys)
     finally:
         redis_client.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_late_refunds(request: pytest.FixtureRequest) -> None:
+    """Ends the quota refunds an earlier test left going on in the background of the session's app.
+
+    A refund tries for up to 30 s, so one left by a test whose Redis proxy is gone would be counted, and
+    waited for, by the tests that settle their own refunds.
+    """
+    if "client" in request.fixturenames:
+        request.getfixturevalue("client").portal.call(quotas.cancel_late_refunds)
 
 
 @pytest.fixture(scope="session")

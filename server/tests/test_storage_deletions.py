@@ -121,9 +121,12 @@ class _BrokenStorage:
 
 
 def test_failure_postpones_with_growing_backoff_and_never_gives_up(services: Services):
+    now = datetime.now(UTC) + timedelta(days=1)
+    # A drain takes a batch, oldest first: what other tests left queued would keep this row out of it.
+    while _run_with_engine(services, drain, Storage(services.settings), now=now):
+        pass
     key = f"users/{uuid4()}/quebrado"
     _sql(services, "INSERT INTO storage_deletions (key) VALUES (:k)", k=key)
-    now = datetime.now(UTC) + timedelta(days=1)
     for attempt, delay in ((1, timedelta(minutes=1)), (2, timedelta(minutes=2)), (3, timedelta(minutes=4))):
         _run_with_engine(services, drain, _BrokenStorage(), now=now)
         row = _sql(
