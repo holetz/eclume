@@ -17,9 +17,9 @@ pillar is proved, and asking again may change it.
 A run of `ci.yml` counts when its head is the commit, or one the commit merges, it tested the same git
 tree and the head belongs to this repository. What a run says about itself, its title included, comes
 from the `ci.yml` of the head, so one whose head is in a fork counts for nothing. Of the results of a job
-that was not skipped, the one that started last decides it: proved only if the job and its run ended in
-`success`, and `audit` only on the UTC day it ran. When GitHub has more runs or jobs than it listed,
-nothing is proved.
+that was not skipped, in every attempt of these runs, the one that started last decides it: proved only if
+the job and its run ended in `success`, and `audit` only on the UTC day it ran. When GitHub has more runs or
+jobs than it listed, nothing is proved.
 Contract: docs/standards/code/monorepo.md.
 """
 
@@ -118,11 +118,12 @@ def verdicts(repo: str, runs: list[dict[str, Any]], day: str) -> dict[str, Verdi
     for run in runs:
         if run["status"] != "completed":
             continue
-        for job in _listed(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100", "jobs"):
+        # Without the filter GitHub lists only the latest attempt, and a red of an earlier one would be gone.
+        for job in _listed(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=all&per_page=100", "jobs"):
             if job["conclusion"] == "skipped":
                 continue
             verdict = _verdict(run, job, day)
-            # A run again keeps the start of the jobs it does not run, unlike the start of the run itself.
+            # A run again lists the jobs it does not run once more, with the start they had: the same verdict.
             last = found.setdefault(job["name"], verdict)
             # With no order between two, the doubt wins.
             if (verdict.at, verdict.state != "proved") > (last.at, last.state != "proved"):
@@ -135,7 +136,7 @@ def _proof_for_the_push(repo: str, sha: str, day: str) -> dict[str, Verdict]:
     """The verdicts the push may skip jobs on: none while a newest result may not be known yet."""
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     if attempt != "1":
-        # The jobs of an earlier attempt are not listed, and one of them may be the newest red.
+        # Only runs that ended are read, and this one did not: its earlier attempt may hold the newest red.
         sys.stderr.write(f"Attempt {attempt} of this run, nothing is proved: every job the filter asks for runs\n")
         return {}
     runs = runs_of_the_tree(repo, sha)
