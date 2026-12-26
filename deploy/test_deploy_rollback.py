@@ -61,6 +61,8 @@ case "$1 $2" in
   "compose version") echo "2.30.0" ;;
   "image inspect") grep -qxF "${3#eclume-}" "$STUB_DIR/images" || exit 1 ;;
   "ps -q") echo cid ;;
+  "ps -aq") [[ ! -e "$STUB_DIR/ps.fails" ]] || exit 1; sed 's/.*/cid/' "$STUB_DIR/redis.containers" ;;
+  "inspect --format") [[ ! -e "$STUB_DIR/inspect.fails" ]] || exit 1; cat "$STUB_DIR/redis.containers" ;;
   "exec cid")
     if [[ "$*" == *psql* ]]; then cat "$STUB_DIR/database"; else echo 0; fi ;;
   *) [[ "$*" == *"config --format json"* ]] && cat "$STUB_DIR/compose.json" ;;
@@ -109,6 +111,10 @@ class Case:
         calls_file = self.stubs / "docker.calls"
         return calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
 
+    def redis_containers(self, *containers: str) -> None:
+        """The redis containers of the host, each as `<state> <image>`."""
+        (self.stubs / "redis.containers").write_text("".join(f"{c}\n" for c in containers), encoding="utf-8")
+
     def wrote(self) -> bool:
         """Some docker call that builds or starts (`build`, `compose ... up`)."""
         return any(
@@ -128,12 +134,14 @@ def _git(repo: Path, *args: str) -> str:
 BEFORE_VALKEY = "redis"
 
 
+def _redis_image(valkey: str) -> str:
+    return "redis:7-alpine" if valkey == BEFORE_VALKEY else f"valkey/valkey:{valkey}-alpine@sha256:0"
+
+
 def _compose_text(valkey: str) -> str:
     """The lines of the production compose that the rollback reach reads."""
     lines = [f"  image: eclume-{name}:prod" for name in IMAGES]
-    lines.append(
-        "  image: redis:7-alpine" if valkey == BEFORE_VALKEY else f"  image: valkey/valkey:{valkey}-alpine@sha256:0"
-    )
+    lines.append(f"  image: {_redis_image(valkey)}")
     return "services:\n" + "\n".join(lines) + "\n"
 
 
@@ -187,7 +195,10 @@ def _case(
         "HOME": str(tmp_path),
         "STUB_DIR": str(stubs),
     }
-    return Case(repo=repo, stubs=stubs, kept=kept, env=env)
+    case = Case(repo=repo, stubs=stubs, kept=kept, env=env)
+    # The container of a deploy that finished runs what the log calls production.
+    case.redis_containers(f"running {_redis_image(valkey[1])}")
+    return case
 
 
 def test_plan_rollback_one_step_back_neither_queries_the_gate_nor_writes(tmp_path: Path) -> None:
@@ -322,6 +333,8 @@ def _commit_without_compose(repo: Path) -> str:
 def test_plan_says_valkey_was_not_checked_against_a_production_it_cannot_read(tmp_path: Path, missing: str) -> None:
     """The rollback target is on 9.1 and production, on 9.2, is not in this checkout: not plainly reachable."""
     case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
+    # A container that shows no newer Valkey leaves the unread production as the only doubt.
+    case.redis_containers(f"running {_redis_image('9.1')}")
     production = ELSEWHERE if missing == "commit" else _commit_without_compose(case.repo)
     _put_in_production(case, production)
     plan = _reach(case, "--rollback", case.kept)
@@ -378,4 +391,93 @@ def test_plan_of_a_first_deploy_has_no_valkey_to_check(tmp_path: Path) -> None:
     (case.stubs / "deploys.log").write_text("", encoding="utf-8")
     plan = _reach(case)
     assert "In production: no record" in plan
+    assert NOT_CHECKED not in plan
+
+
+NOT_CHECKED_CONTAINER = f"{NOT_CHECKED} the redis container on the host: "
+
+
+def _production_on_9_1(tmp_path: Path) -> tuple[Case, str]:
+    """The log names a 9.1 version as production, with its images kept; a deploy of 9.2 leaves no line there."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.1"))
+    running = _git(case.repo, "rev-parse", "HEAD")
+    with (case.stubs / "images").open("a", encoding="utf-8") as images:
+        images.write("".join(f"{i}:{running}\n" for i in IMAGES))
+    return case, running
+
+
+@pytest.mark.parametrize(
+    "containers",
+    [
+        ("running 9.2",),
+        ("exited 9.2",),
+        ("exited 9.1", "running 9.2"),
+        ("running 9.2", "exited 9.1"),
+    ],
+)
+def test_plan_marks_the_older_versions_after_a_deploy_that_stopped_halfway(
+    tmp_path: Path, containers: tuple[str, ...]
+) -> None:
+    """The log still says 9.1, and the container of the unfinished deploy ran 9.2 over the data."""
+    case, running = _production_on_9_1(tmp_path)
+    case.redis_containers(*(f"{state} {_redis_image(v)}" for state, v in (c.split() for c in containers)))
+    plan = _reach(case, "--rollback", case.kept)
+    assert f"{case.kept}: reachable, {SET_ASIDE} (it runs an older Valkey than 9.2" in plan
+    assert f"{running} (in production): images kept, {SET_ASIDE} (it runs an older Valkey than 9.2" in plan
+    assert NOT_CHECKED not in plan
+
+
+@pytest.mark.parametrize("valkey", ["9.1", BEFORE_VALKEY])
+def test_plan_has_no_text_when_the_container_ran_nothing_newer(tmp_path: Path, valkey: str) -> None:
+    """A container on production's Valkey, or on a Redis from before it, marks nothing."""
+    case, running = _production_on_9_1(tmp_path)
+    # The 9.2 one was created and never started: it wrote nothing.
+    case.redis_containers(f"exited {_redis_image(valkey)}", f"created {_redis_image('9.2')}")
+    plan = _reach(case, "--rollback", case.kept)
+    assert f"{case.kept}: reachable\n" in plan
+    assert f"{running} (in production): images kept\n" in plan
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("ps", "docker did not list it"),
+        ("inspect", "docker did not inspect it"),
+        ("none", "there is none"),
+        ("created", "it never started"),
+        ("image", "its image is sha256:abc"),
+    ],
+)
+def test_plan_says_why_it_could_not_read_the_container(tmp_path: Path, failure: str, reason: str) -> None:
+    """Without the container's Valkey the plan still exits 0, and each version says that it was not checked."""
+    case, running = _production_on_9_1(tmp_path)
+    if failure in {"ps", "inspect"}:
+        (case.stubs / f"{failure}.fails").touch()
+    elif failure == "none":
+        case.redis_containers()
+    else:
+        case.redis_containers(f"created {_redis_image('9.2')}" if failure == "created" else "running sha256:abc")
+    plan = _reach(case, "--rollback", case.kept)
+    assert f"{case.kept}: reachable, {NOT_CHECKED_CONTAINER}{reason}\n" in plan
+    assert f"{running} (in production): images kept, {NOT_CHECKED_CONTAINER}{reason}\n" in plan
+    assert SET_ASIDE not in plan
+
+
+def test_plan_says_both_the_commit_and_the_container_it_could_not_read(tmp_path: Path) -> None:
+    """Fetching the commit clears one of them only, so each has its own text."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True)
+    _put_in_production(case, ELSEWHERE)
+    case.redis_containers()
+    plan = _reach(case)
+    line = next(text for text in plan.splitlines() if f"{case.kept}: reachable" in text)
+    assert f", {NOT_CHECKED} {ELSEWHERE}: " in line
+    assert f", {NOT_CHECKED_CONTAINER}there is none" in line
+
+
+def test_plan_keeps_the_mark_when_it_could_not_read_the_container(tmp_path: Path) -> None:
+    """Production's 9.2 is enough to mark the 9.1 version."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
+    case.redis_containers()
+    plan = _reach(case)
+    assert f"{case.kept}: reachable, {SET_ASIDE} (it runs an older Valkey than 9.2" in plan
     assert NOT_CHECKED not in plan
