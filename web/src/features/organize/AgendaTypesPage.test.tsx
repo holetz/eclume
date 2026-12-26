@@ -190,7 +190,10 @@ describe('agenda types', () => {
     await userEvent.click(within(markers).getByRole('button', { name: 'Inserir {data}' }))
     expect(title).toHaveValue('1:1 · {cliente} · {data}')
 
-    await userEvent.type(within(panel).getByRole('textbox', { name: 'Tags padrão' }), 'equipe{Enter}')
+    const tags = within(panel).getByRole('textbox', { name: 'Tags padrão' })
+    // The server refuses a longer tag.
+    expect(tags).toHaveAttribute('maxLength', '64')
+    await userEvent.type(tags, 'equipe{Enter}')
     await userEvent.click(within(panel).getByRole('button', { name: 'Salvar' }))
     await waitFor(() => expect(http.requests('PATCH /api/v1/agenda-types/:id')).toHaveLength(1))
     expect(await http.requests('PATCH /api/v1/agenda-types/:id')[0].json()).toEqual({
