@@ -126,6 +126,10 @@ of the types it gets.
 - **A tag written by the user is registered on its own** (`tags.adopt`): the `edited`/`accepted` value of the
   built-in Tags (edit, upload, field) and a type's default tags (create and edit) take the registry's
   spelling, and what is missing is registered with origin `user`.
+- **A tag that leaves the registry meanwhile does not come back.** Deleting, renaming or merging a tag waits for the
+  request that is adopting it, and then changes the recording it wrote. The agent's tags are matched again with the
+  registry before they are written: one deleted or renamed while the agent worked is left out. The bulk action of the
+  Agent registers only the tags it adds, never the ones the recording already had.
 - **Rename, merge and delete** (`PATCH /tags/{id}`, `POST /tags/{id}/merge`, `DELETE`) also change
   `recordings.tags` and `agenda_types.default_tags`, without repeats and in the same order
   (`tags.replace_everywhere`), and bump the `updated_at` of the recordings and the transcripts. A name already
