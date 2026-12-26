@@ -4,10 +4,10 @@ title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates), the browser extension in extension/ (npm) — and these are the build, lint and test commands that CI, the host gate and the specs use.
 resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py, .quenching-version
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md
 maintainer: holetz
 ---
 
@@ -661,3 +661,53 @@ demand (`gh workflow run desktop-platforms.yml`). The reason written here until 
 cost 2 and 10 times more, was of a private repository. This one is public and they are free, so using them is an
 open decision and no longer a cost. The desktop installers come out of the host, through `deploy/release-desktop.sh`; `.github/workflows/desktop-release.yml` is the alternative, by hand only. The process is in
 [desktop-distribuicao.md](desktop-distribuicao.md).
+
+### The proof of a spec task before the pull request
+
+The closing gate of a spec is the green CI of the head of its pull request, and `## Validation` names it. The full
+`bash deploy/gate.sh` is never the `verify:` of a task: until the pull request exists, the commit is not on GitHub or
+no CI run has tested it.
+
+A task names the narrowest command that covers its files and runs in the worktree. Two kinds do not run there:
+
+- **Rust and the APK**, built in CI by rule (`AGENTS.md`): push the branch, run CI on it by hand and read the job.
+- **`claude` and `gpu-e2e`**, which no pull request runs: `bash deploy/gate.sh --pillars <pillar>`, which also takes a
+  commit that is only local.
+
+### A Rust test shown failing without its fix
+
+The failure is shown in CI, on a throwaway branch: `origin/main` plus the tests, without the fix. Only for Rust, this
+replaces the RED proof in a local base worktree, and the spec that uses it declares the push of `red/<id>`.
+
+```bash
+git worktree add --detach .quenching/red origin/main
+# copy in only the tests: a `mod tests` goes into the file as it is on main
+test -f .quenching/red/.git &&                         # a worktree, not a folder of the spec's branch
+  git -C .quenching/red add -A &&
+  git -C .quenching/red commit -m "RED proof of <id>, never merged" &&
+  git -C .quenching/red push origin HEAD:refs/heads/red/<id> &&
+  gh workflow run ci.yml --ref red/<id>
+gh run list -w ci.yml -b red/<id> -L 1                 # the run
+gh run view <run> --json jobs --jq '.jobs[] | select(.name == "desktop") | "\(.databaseId) \(.conclusion)"'
+gh run cancel <run>                                    # once that job ended
+gh run view --job <job> --log-failed
+```
+
+The job is `desktop`, or `mobile` for a test in `mobile/`. It can fail without having run the test:
+
+- `cargo fmt --check` and `clippy -D warnings` come before `cargo test`, which itself ends on a test that does not
+  compile. A name the test needs from the fix goes in the throwaway commit with the behaviour of `main` and
+  `#[allow(dead_code)]`, or clippy may refuse it as unused.
+- `cargo test` stops at the first test binary that fails (spec 640). With tests in more than one, only the
+  throwaway commit adds `--no-fail-fast` to the `cargo test` of the pillar in `deploy/pillars.sh`.
+
+**Evidence** is each failed test by name, its assertion or panic, and the exit code of the job, with only the new tests
+failing. GitHub deletes the log after 90 days, so the spec keeps it in `## Discoveries`:
+`RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
+
+**Afterwards** (`rmdir` leaves a folder that holds something else):
+
+```bash
+git push origin --delete red/<id>
+git worktree remove .quenching/red && rmdir .quenching
+```
