@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -29,7 +30,7 @@ from uuid import UUID
 from arq import Retry, cron
 from arq.connections import RedisSettings
 from arq.worker import Worker, func
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, union, update
 
 from eclume_engines.fila import desserializar
 from eclume_engines.registro import configurar_logs, contexto_do_job
@@ -46,8 +47,8 @@ from eclume_server.dictation import RewriteListener
 from eclume_server.dispatch import dispatch_waiting, next_for_recording
 from eclume_server.fields import run_fill_fields
 from eclume_server.glossary import correct_recording, record_correction
-from eclume_server.meeting_tracks import purge_unmatched
-from eclume_server.pipeline import GONE, STALE, current_revision, set_step
+from eclume_server.meeting_tracks import unmatched_before
+from eclume_server.pipeline import GONE, STALE, current_revision, lock_account, set_step
 from eclume_server.previews import run_preview
 from eclume_server.queue import (
     AGENT_QUEUE,
@@ -72,7 +73,8 @@ from eclume_server.voice import keeps_samples, platform_voice
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from sqlalchemy.ext.asyncio import AsyncConnection
+    from sqlalchemy import Column, ColumnElement
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 log = logging.getLogger("eclume_server.worker")
 AGENT_ACTION_TIMEOUT_S = 600
@@ -476,28 +478,67 @@ async def expire_pairing_codes(ctx: dict[str, Any]) -> int:
         return await purge_pairing_codes(conn)
 
 
-async def purge_stale_rows(conn: AsyncConnection, now: datetime | None = None) -> dict[str, int]:
-    """Delete sessions expired for longer than `SESSION_RETENTION` and terminal uploads older than `UPLOAD_RETENTION`."""
-    now = now or datetime.now(UTC)
-    removed = {}
-    for table in (t.sessions, t.admin_sessions):
-        result = await conn.execute(delete(table).where(table.c.expires_at < now - SESSION_RETENTION))
-        removed[table.name] = result.rowcount
-    uploads = t.uploads.c
-    result = await conn.execute(
-        delete(t.uploads).where(uploads.status.in_(TERMINAL_UPLOADS), uploads.created_at < now - UPLOAD_RETENTION)
-    )
-    removed["uploads"] = result.rowcount
-    removed["meeting_tracks"] = await purge_unmatched(conn, now)
+def _stale(now: datetime) -> list[tuple[Column[UUID], ColumnElement[bool]]]:
+    """What `purge_expired` removes from an account: the owner column of each table, in lock order, and the rows."""
+    uploads, tracks, sessions = t.uploads.c, t.meeting_tracks.c, t.sessions.c
+    return [
+        (uploads.owner_id, uploads.status.in_(TERMINAL_UPLOADS) & (uploads.created_at < now - UPLOAD_RETENTION)),
+        (tracks.owner_id, unmatched_before(now)),
+        (sessions.user_id, sessions.expires_at < now - SESSION_RETENTION),
+    ]
+
+
+async def _purge_account(conn: AsyncConnection, owner_id: UUID, now: datetime) -> dict[str, int]:
+    """Delete the stale rows of one account, in the order of docs/standards/code/server-nucleo.md `§Meeting tracks`.
+
+    Like the deletion of the account, it locks the uploads by id and then takes the account lock, before any other row.
+    """
+    (upload_owner, old), *others = _stale(now)
+    u = t.uploads.c.id
+    by_id = select(u).where(upload_owner == owner_id, old).order_by(u).with_for_update()
+    removed = {"uploads": (await conn.execute(delete(t.uploads).where(u.in_(by_id)))).rowcount}
+    await lock_account(conn, owner_id)
+    for owner, stale in others:
+        removed[owner.table.name] = (await conn.execute(delete(owner.table).where(owner == owner_id, stale))).rowcount
     return removed
+
+
+async def purge_stale_rows(engine: AsyncEngine, now: datetime | None = None) -> dict[str, int]:
+    """Delete the expired sessions, the old terminal uploads and the unmatched tracks; the counts are of the commits.
+
+    One short transaction per account: it never holds rows of one while it waits for another. An account that fails
+    keeps its rows for the next run and does not stop the others; the first failure is raised at the end.
+    """
+    now = now or datetime.now(UTC)
+    accounts = union(*(select(owner).where(stale) for owner, stale in _stale(now)))
+    removed = Counter({owner.table.name: 0 for owner, _ in _stale(now)})
+    failures = []
+    try:
+        async with system_tx(engine) as conn:
+            owners = (await conn.execute(accounts)).scalars().all()
+        for owner_id in owners:
+            try:
+                async with system_tx(engine) as conn:
+                    counts = await _purge_account(conn, owner_id, now)
+            except Exception as exc:
+                log.exception("purge_expired: account %s left for the next run", owner_id)
+                failures.append(exc)
+            else:
+                removed.update(counts)
+        async with system_tx(engine) as conn:
+            expired = t.admin_sessions.c.expires_at < now - SESSION_RETENTION
+            result = await conn.execute(delete(t.admin_sessions).where(expired))
+        removed["admin_sessions"] = result.rowcount
+    finally:
+        log.info("purge_expired: %s", dict(removed))
+    if failures:
+        raise failures[0]
+    return dict(removed)
 
 
 async def purge_expired(ctx: dict[str, Any]) -> int:
     """Daily cron: minimum retention of sessions and uploads; `api_tokens` stay (the user sees the revoked ones)."""
-    async with system_tx(ctx["engine"]) as conn:
-        removed = await purge_stale_rows(conn)
-    log.info("purge_expired: %s", removed)
-    return sum(removed.values())
+    return sum((await purge_stale_rows(ctx["engine"])).values())
 
 
 async def purge_audio(ctx: dict[str, Any]) -> int:

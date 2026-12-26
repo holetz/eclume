@@ -40,6 +40,7 @@ from eclume_server.speaker_naming import release_if_named
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server.meeting_matching import Winner
@@ -267,13 +268,10 @@ async def recording_tracks(conn: AsyncConnection, owner_id: UUID, recording_id: 
     return list((await conn.execute(query)).mappings().all())
 
 
-async def purge_unmatched(conn: AsyncConnection, now: datetime) -> int:
-    """Delete the tracks that found no recording within `UNMATCHED_RETENTION`."""
+def unmatched_before(now: datetime) -> ColumnElement[bool]:
+    """The tracks that found no recording within `UNMATCHED_RETENTION`."""
     tr = t.meeting_tracks.c
-    result = await conn.execute(
-        delete(t.meeting_tracks).where(tr.recording_id.is_(None), tr.updated_at < now - UNMATCHED_RETENTION)
-    )
-    return result.rowcount
+    return tr.recording_id.is_(None) & (tr.updated_at < now - UNMATCHED_RETENTION)
 
 
 # --- matching and use ---------------------------------------------------------------------------------
