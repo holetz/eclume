@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test'
 // @ts-expect-error the extension is plain ESM JavaScript with no declarations
 import { parseCombo, toAccelerator } from '../gnome-extension/lib/accel.js'
 // @ts-expect-error see above
-import { ACTIONS, configPath, parseBindings, pressArguments } from '../gnome-extension/lib/config.js'
+import { START_ARGUMENTS, configPath, parseBindings } from '../gnome-extension/lib/config.js'
 // @ts-expect-error see above
 import { HoldTracker, WATCHDOG_MS } from '../gnome-extension/lib/hold.js'
 // @ts-expect-error see above
@@ -34,73 +34,61 @@ test('combinations become Shell accelerators', () => {
   expect(toAccelerator(undefined)).toBeNull()
 })
 
-test('an absent or broken config is every default, with dictation on', () => {
+test('an absent or broken config is the one default key, with dictation on', () => {
   for (const text of ['', '{ quebrado', '{}', '{"dictation": 3}', 'null']) {
     const { enabled, bindings } = parseBindings(text)
     expect(enabled).toBe(true)
-    expect(bindings).toHaveLength(ACTIONS.length)
-    expect(bindings.find((b: any) => b.id === 'dictate-raw').accelerator).toBe('<Control><Alt>1')
-    expect(bindings.find((b: any) => b.id === 'dictate-9').accelerator).toBe('<Control><Alt>9')
-    expect(bindings.find((b: any) => b.id === 'dictate-window').accelerator).toBe('<Control><Alt>0')
+    expect(bindings.map((b: any) => [b.id, b.accelerator])).toEqual([['dictate-raw', '<Control><Alt>1']])
   }
 })
 
-test('the app config overrides one combination and turns dictation off', () => {
-  const text = JSON.stringify({
-    meeting: { ignored: true },
-    dictation: { shortcuts: { 'dictate-2': 'Ctrl+Alt+F2', 'dictate-3': 'oops', unknown: 'Ctrl+Alt+Q' } },
-  })
-  const { bindings } = parseBindings(text)
-  expect(bindings.find((b: any) => b.id === 'dictate-2').accelerator).toBe('<Control><Alt>F2')
+test('the app config changes the key and turns dictation off', () => {
+  const read = (shortcuts: object) =>
+    parseBindings(JSON.stringify({ meeting: { ignored: true }, dictation: { shortcuts } })).bindings
+  expect(read({ 'dictate-raw': 'Ctrl+Alt+F2' }).map((b: any) => b.accelerator)).toEqual(['<Control><Alt>F2'])
   // An invalid combination is left out, never swapped for another key.
-  expect(bindings.find((b: any) => b.id === 'dictate-3')).toBeUndefined()
-  expect(bindings.find((b: any) => b.id === 'unknown')).toBeUndefined()
+  expect(read({ 'dictate-raw': 'oops' })).toEqual([])
 
   const off = parseBindings('{"dictation": {"enabled": false}}')
   expect(off.enabled).toBe(false)
   expect(off.bindings).toEqual([])
 })
 
-test('two actions on one key keep the first', () => {
-  const { bindings } = parseBindings('{"dictation": {"shortcuts": {"dictate-2": "Ctrl+Alt+1"}}}')
-  expect(bindings.map((b: any) => b.id)).not.toContain('dictate-2')
-  expect(bindings.map((b: any) => b.id)).toContain('dictate-raw')
+test('the shortcuts of the templates and of the window take no key', () => {
+  const { bindings } = parseBindings(
+    '{"dictation": {"shortcuts": {"dictate-2": "Ctrl+Alt+F2", "dictate-9": "Ctrl+Alt+1", "dictate-window": "Ctrl+Alt+W"}}}',
+  )
+  expect(bindings.map((b: any) => [b.id, b.accelerator])).toEqual([['dictate-raw', '<Control><Alt>1']])
 })
 
 test('the control surface arguments and the config path', () => {
-  const by = (id: string) => parseBindings('{}').bindings.find((b: any) => b.id === id)
-  expect(pressArguments(by('dictate-raw'))).toEqual(['--dictate-start', '1'])
-  expect(pressArguments(by('dictate-7'))).toEqual(['--dictate-start', '7'])
-  expect(pressArguments(by('dictate-window'))).toEqual(['--dictate-window'])
+  expect(START_ARGUMENTS).toEqual(['--dictate-start'])
   expect(configPath({ HOME: '/home/a' })).toBe('/home/a/.config/io.github.holetz.eclume/config.json')
   expect(configPath({ HOME: '/home/a', XDG_CONFIG_HOME: '/x' })).toBe('/x/io.github.holetz.eclume/config.json')
 })
 
-function binding(id: string) {
-  return parseBindings('{}').bindings.find((b: any) => b.id === id)
-}
+const binding = () => parseBindings('{}').bindings[0]
 
 test('holding starts on press and stops on release of the key', () => {
   const hold = new HoldTracker()
-  expect(hold.press(binding('dictate-2'), 0)).toEqual([{ type: 'start', binding: binding('dictate-2') }])
+  expect(hold.press(binding(), 0)).toEqual([{ type: 'start' }])
   expect(hold.holding).toBe(true)
-  // Key repeat and other bindings do not start a second dictation.
-  expect(hold.press(binding('dictate-2'), 10)).toEqual([])
-  expect(hold.press(binding('dictate-3'), 20)).toEqual([])
+  // Key repeat does not start a second dictation.
+  expect(hold.press(binding(), 10)).toEqual([])
   expect(hold.keyRelease('x')).toEqual([])
-  expect(hold.keyRelease('2')).toEqual([{ type: 'stop' }])
+  expect(hold.keyRelease('1')).toEqual([{ type: 'stop' }])
   expect(hold.holding).toBe(false)
-  expect(hold.keyRelease('2')).toEqual([])
+  expect(hold.keyRelease('1')).toEqual([])
 })
 
 test('releasing a modifier of the binding stops, an unrelated one does not', () => {
   const hold = new HoldTracker()
-  hold.press(binding('dictate-raw'), 0)
+  hold.press(binding(), 0)
   expect(hold.keyRelease('Shift_L')).toEqual([])
   expect(hold.modifiers({ ctrl: true, alt: true })).toEqual([])
   expect(hold.keyRelease('Control_R')).toEqual([{ type: 'stop' }])
 
-  hold.press(binding('dictate-raw'), 0)
+  hold.press(binding(), 0)
   expect(hold.modifiers({ ctrl: true, alt: false })).toEqual([{ type: 'stop' }])
   expect(hold.holding).toBe(false)
 })
@@ -108,7 +96,7 @@ test('releasing a modifier of the binding stops, an unrelated one does not', () 
 test('Esc cancels, and nothing else on the keyboard does', () => {
   const hold = new HoldTracker()
   expect(hold.keyPress('Escape')).toEqual([])
-  hold.press(binding('dictate-4'), 0)
+  hold.press(binding(), 0)
   expect(hold.keyPress('a')).toEqual([])
   expect(hold.keyPress('Escape')).toEqual([{ type: 'cancel' }])
   expect(hold.holding).toBe(false)
@@ -116,7 +104,7 @@ test('Esc cancels, and nothing else on the keyboard does', () => {
 
 test('the watchdog ends a hold that never saw a release', () => {
   const hold = new HoldTracker()
-  hold.press(binding('dictate-5'), 1000)
+  hold.press(binding(), 1000)
   // The app ends a dictation at 300 s: the watchdog never cuts one short.
   expect(hold.tick(1000 + 300_000)).toEqual([])
   expect(hold.tick(1000 + WATCHDOG_MS - 1)).toEqual([])
@@ -124,19 +112,10 @@ test('the watchdog ends a hold that never saw a release', () => {
   expect(hold.tick(1000 + WATCHDOG_MS + 1)).toEqual([])
 })
 
-test('the window binding is a one-shot and never holds', () => {
-  const hold = new HoldTracker()
-  expect(hold.press(binding('dictate-window'), 0)).toEqual([{ type: 'window' }])
-  expect(hold.holding).toBe(false)
-  hold.press(binding('dictate-2'), 5)
-  expect(hold.press(binding('dictate-window'), 6)).toEqual([{ type: 'window' }])
-  expect(hold.holding).toBe(true)
-})
-
 test('an abort stops a hold in progress once', () => {
   const hold = new HoldTracker()
   expect(hold.abort()).toEqual([])
-  hold.press(binding('dictate-2'), 0)
+  hold.press(binding(), 0)
   expect(hold.abort()).toEqual([{ type: 'stop' }])
   expect(hold.abort()).toEqual([])
 })

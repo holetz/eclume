@@ -270,37 +270,38 @@ def work_area(bus: Bus) -> dict:
 
 
 def holds(bus: Bus, keyboard: Keyboard, windows: Windows) -> None:
-    """The key grab: hold, let go, cancel, the window key, and where it works."""
+    """The key grab: hold, let go, cancel, the keys that are free, and where it works."""
     print(" the keys", flush=True)
     before, seen = len(calls()), len(windows.events())
     keyboard.down(CTRL, ALT, ONE)
-    expect_calls("Ctrl+Alt+1 down starts a dictation", before, ["--dictate-start 1"])
+    expect_calls("Ctrl+Alt+1 down starts a dictation", before, ["--dictate-start"])
     check("the hold takes the keyboard", modals(bus) == 1, modals(bus))
     mask = bus.read("global.get_pointer()[2]")
     check("the polled mask has Ctrl and Alt", mask & CTRL_ALT_MASK == CTRL_ALT_MASK, mask)
     keyboard.up(ONE)
-    expect_calls("letting go of 1 stops it", before, ["--dictate-start 1", "--dictate-stop"])
+    expect_calls("letting go of 1 stops it", before, ["--dictate-start", "--dictate-stop"])
     keyboard.up(ALT, CTRL)
     check("the keyboard is given back", modals(bus) == 0, modals(bus))
     typed = [key for key, _ in windows.keys(seen) if key == "1"]
     check("the focused window never gets the 1", typed == [], typed)
 
     before = len(calls())
-    keyboard.down(CTRL, ALT, TWO)
+    keyboard.down(CTRL, ALT, ONE)
     keyboard.up(ALT)
-    expect_calls("letting go of Alt first stops slot 2", before, ["--dictate-start 2", "--dictate-stop"])
-    keyboard.up(TWO, CTRL)
+    expect_calls("letting go of Alt first stops it too", before, ["--dictate-start", "--dictate-stop"])
+    keyboard.up(ONE, CTRL)
 
     before = len(calls())
     keyboard.down(CTRL, ALT, ONE)
     keyboard.tap(ESC)
     keyboard.up(ONE, ALT, CTRL)
-    expect_calls("Esc cancels, and nothing stops after it", before, ["--dictate-start 1", "--dictate-cancel"])
+    expect_calls("Esc cancels, and nothing stops after it", before, ["--dictate-start", "--dictate-cancel"])
     check("the keyboard is given back after Esc", modals(bus) == 0, modals(bus))
 
     before = len(calls())
+    keyboard.tap(CTRL, ALT, TWO)
     keyboard.tap(CTRL, ALT, ZERO)
-    expect_calls("Ctrl+Alt+0 asks for the window", before, ["--dictate-window"])
+    expect_calls("Ctrl+Alt+2 and Ctrl+Alt+0 are free for other apps", before, [])
 
     menu = "Main.panel.statusArea.dateMenu.menu"
     for place, show, shown, hide in (
@@ -314,7 +315,7 @@ def holds(bus: Bus, keyboard: Keyboard, windows: Windows) -> None:
         keyboard.down(CTRL, ALT, ONE)
         time.sleep(0.2)
         keyboard.up(ONE, ALT, CTRL)
-        expect_calls(f"a hold works in {place}", before, ["--dictate-start 1", "--dictate-stop"])
+        expect_calls(f"a hold works in {place}", before, ["--dictate-start", "--dictate-stop"])
         bus.read(hide)
         time.sleep(1)
 
@@ -402,7 +403,7 @@ def changes(bus: Bus, keyboard: Keyboard, windows: Windows) -> None:
     before = len(calls())
     keyboard.tap(CTRL, ALT, ONE)
     keyboard.tap(CTRL, SHIFT, NINE)
-    expect_calls("a changed key replaces the old one", before, ["--dictate-start 1", "--dictate-stop"])
+    expect_calls("a changed key replaces the old one", before, ["--dictate-start", "--dictate-stop"])
 
     bus.extensions("DisableExtension")
     check("off, its bus name goes", until(lambda: bus.owned(NAME), lambda owned: not owned) is False)
@@ -422,7 +423,7 @@ def changes(bus: Bus, keyboard: Keyboard, windows: Windows) -> None:
     check("on again, its bus name is back", until(lambda: bus.owned(NAME), bool) is True)
     before = len(calls())
     keyboard.tap(CTRL, SHIFT, NINE)
-    expect_calls("on again, its keys work", before, ["--dictate-start 1", "--dictate-stop"])
+    expect_calls("on again, its keys work", before, ["--dictate-start", "--dictate-stop"])
 
 
 def supported(bus: Bus) -> None:
