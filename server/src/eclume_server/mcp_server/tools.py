@@ -25,7 +25,7 @@ from eclume_server.fields import builtin_fields, field_json, get_field, recordin
 from eclume_server.input_limits import IN_RANGE
 from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
-from eclume_server.pagination import decode_position, encode_position
+from eclume_server.pagination import decode_offset, encode_position
 from eclume_server.problems import ApiProblemError
 from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
 from eclume_server.recordings import Library, delete_recording_of, get_visible, list_library, render
@@ -141,10 +141,7 @@ async def _search(  # noqa: PLR0913 — the search filters
     limit: int,
     cursor: str | None,
 ) -> dict[str, Any]:
-    offset = 0
-    if cursor:
-        (value,) = decode_position(cursor, 1)
-        offset = int(value) if value.isdigit() else 0
+    offset = decode_offset(cursor) if cursor else 0
     filters = SearchFilters(query, None, started_from, started_to, tags[0] if tags else None, None)
     async with user_tx(app.engine, principal.user_id) as conn:
         hits = await search(conn, filters, offset, limit)
