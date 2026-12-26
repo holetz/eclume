@@ -331,8 +331,9 @@ said**.
   `chat` version (`chat_message_id` = the reply) under the transcript lock **if the current one is still the
   base one**; if it changed, the reply ends `done` with `error.code = summary_changed` and no version. A transient
   failure (`provider_timeout`, `provider_rate_limited`, `provider_unavailable`) gets **one** new
-  attempt after 10 s; an answer whose write fails ends the reply `failed` (`internal_error`) at once; `gpu_busy` fails at once ("A GPU está transcrevendo; tente em instantes"),
-  because a chat does not wait hours. A deleted message (summary or recording deleted) → the job ends
+  attempt after 10 s; `gpu_busy` fails at once ("A GPU está transcrevendo; tente em instantes"),
+  because a chat does not wait hours. An answer whose write fails ends the reply `failed` (`internal_error`),
+  with no new attempt. A deleted message (summary or recording deleted) → the job ends
   without calling the agent.
 - **A reply nobody will finish:** if enqueuing fails, the route moves the reply to
   `failed` (`internal_error`) before returning the error; if the worker dies, the
