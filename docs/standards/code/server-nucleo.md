@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md
 maintainer: holetz
 ---
 
@@ -597,8 +597,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   locked or written by whoever may match a track or holds several recordings: closing a track,
   finishing an upload, ingesting a transcript, committing a split, changing a recording's date,
   deleting a recording, a person or the account, forgetting a person's voice, renaming a person, a
-  collection or a tag, merging or deleting a collection or a tag, deleting an agenda type, and turning the
-  naming preference on or off.
+  collection or a tag, merging or deleting a collection or a tag, deleting an agenda type, turning the
+  naming preference on or off, and the nightly purge of the account's stale rows.
   `adopt` takes it too when it registers a tag: the new tag holds the user row by its foreign key, and the
   deletion of the account wants that row after the recordings. Without it a track closed while its
   recording is being written would miss it, and the reverse; a track could be matched to a recording
@@ -608,7 +608,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   its own triggers, so no other path can count on it.
 - **One lock order** (holetz/eclume#809), for every path that holds a recording with anything else:
   1. the upload row and the account's upload lock (`lock_owner_uploads`), only in an upload and, for the
-     rows, in the deletion of the account;
+     rows, ascending by id, in the deletion of the account and in the nightly purge;
   2. the account lock, when taken;
   3. the tag catalog (`tags`): `adopt` registers a tag the user writes, and a rename changes its row;
   4. the recording rows (`lock_recording_rows`), ascending when they are several;
@@ -634,6 +634,16 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   write that locks one of those (a conversation, a pairing code, a reset link, a field with the tag preferences) and
   then inserts another or writes the user row takes the user row first, shared as a foreign key shares it
   (`hold_user`); the reverse order deadlocks with the deletion.
+- **The crons follow the same order** (spec 909). `purge_stale_rows` takes one account at a time, each in its
+  own transaction: the terminal uploads, ascending by id, the account lock, then the tracks and the sessions. It
+  excludes the deletion of the account at the first upload both want or at the account lock, before either holds a
+  row the other still needs, and never holds rows of one account while it waits for another. `purge_audio` locks one
+  recording per transaction and asks for nothing after it. The reaper and the resume go through the writers of a
+  recording (`fail`, `start_auto_summary`, `fail_summary`). The others write a single table: the
+  dispatch updates one job, the expiry of uploads and the drain never wait (`SKIP LOCKED`), and the reconciliation only
+  inserts. The purge of pairing codes and the sweep of abandoned chat replies are one statement each over rows of many
+  accounts, locked in the order they are read, which `test_writer_pairs.py` does not see. A cron that comes to write a
+  second table goes in its list.
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,
@@ -760,7 +770,9 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Minimum retention** (`purge_expired`, daily): user and admin sessions expired for more than
   1 day and terminal uploads (`completed`, `deduplicated`, `aborted`, `expired`) older than 30
   days. An app that resumes after that gets 404, opens another upload and falls into dedup by hash.
-  `api_tokens` stay: the user sees the revoked ones.
+  `api_tokens` stay: the user sees the revoked ones. One transaction per account, and one more for the admin
+  sessions: an account whose purge fails keeps its rows for the next night and does not stop the others, the log
+  counts only what was committed, and the job ends as failed. The unmatched tracks go in the same pass.
 
 - **Audio retention** (`audio_retention.py`, cron `purge_audio` daily at 03:50, `unique`). Each
   account sets `users.audio_retention_days` (1 to 3650; `NULL` is off, the default) through
