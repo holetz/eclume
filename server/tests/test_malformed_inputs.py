@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
+
+from eclume_server_testing.api import audio_bytes, upload_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,3 +46,41 @@ def test_a_csrf_token_outside_ascii_is_a_wrong_one(request: pytest.FixtureReques
     ]
     assert wrong.status_code == 401
     assert [(answer.status_code, answer.json()["detail"]) for answer in odd] == [(401, wrong.json()["detail"])] * 2
+
+
+# --- the media type of an upload -----------------------------------------------------------------
+
+
+def _refused(response: Any, field: str) -> None:  # noqa: ANN401
+    assert response.status_code == 422, response.text
+    assert [error["field"] for error in response.json()["errors"]] == [field]
+
+
+def test_a_media_type_the_storage_refuses(api: Api):
+    controls = [chr(code) for code in (*range(0x20), 0x7F) if chr(code) != "\t"]
+    refused = [f"audio/ogg; a={control}b" for control in controls]
+    refused += ["audio/ogg; \x01é", "audio/ogg\n;a=b", "audio/ogg\r;a=b", "audio/ogg; a=" + "b" * 1012]
+    for content_type in refused:
+        body = {"filename": "a.ogg", "content_type": content_type, "size_bytes": 100, "sha256": "0" * 64}
+        _refused(api.post("/api/v1/uploads", json=body), "content_type")
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        # What the web and the desktop send.
+        "audio/ogg; codecs=opus",
+        "audio/ogg",
+        "audio/x-ms-wma",
+        "video/x-msvideo",
+        "video/3gpp",
+        # What an integration may send.
+        "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+        'audio/webm ;\tcodecs="opus"; name="a (b) \\" ç €"',
+        "audio/ogg;",
+        "audio/ogg; a=" + "\U0001f600" * 1011,
+    ],
+)
+def test_a_media_type_that_is_taken(api: Api, content_type: str):
+    recording = upload_file(api, audio_bytes(300), content_type=content_type)
+    assert recording["content_type"] == content_type
