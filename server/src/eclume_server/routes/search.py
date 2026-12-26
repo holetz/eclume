@@ -12,22 +12,13 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
 from eclume_server.input_limits import IN_RANGE
-from eclume_server.pagination import Cursor, Limit, decode_position, encode_position
+from eclume_server.pagination import Cursor, Limit, decode_offset, encode_position
 from eclume_server.problems import invalid_field
 from eclume_server.search import SearchFilters, search
 
 router = APIRouter()
 Ctx = Annotated[AppContext, Depends(get_ctx)]
 Reader = Annotated[Principal, Depends(requires("transcripts:read"))]
-
-
-def _offset(cursor: str | None) -> int:
-    if not cursor:
-        return 0
-    (value,) = decode_position(cursor, 1)
-    if not value.isdigit():
-        raise invalid_field("cursor", "invalid cursor")
-    return int(value)
 
 
 @router.get("/search")
@@ -48,7 +39,7 @@ async def search_segments(
     q = q.strip() if q else None
     if not q and person is None:
         raise invalid_field("q", "send q or person")
-    offset = _offset(cursor)
+    offset = decode_offset(cursor) if cursor else 0
     filters = SearchFilters(q, person, date_from, date_to, tag, collection, tuple(field or ()))
     async with user_tx(ctx.engine, principal.user_id) as conn:
         items = await search(conn, filters, offset, limit)
