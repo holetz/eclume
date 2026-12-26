@@ -37,6 +37,7 @@ use crate::indicator::{self, Notice};
 use crate::notify;
 use crate::shortcuts::{self, DictationEvent};
 use crate::state::AppState;
+use crate::tray::{self, Level, Meter};
 
 /// The label of the small dictation window.
 pub const WINDOW: &str = "dictation";
@@ -208,6 +209,8 @@ struct Inner {
     started: Option<Instant>,
     stage: Option<Stage>,
     listening_since_ms: Option<u64>,
+    /// The step of the microphone level the tray icon shows.
+    level: Level,
     /// Set by this session's [`warm_up`] when the server says the model is loading. One per
     /// session: an answer that arrives late reaches the session it was asked for, never the next.
     model_loading: Arc<AtomicBool>,
@@ -745,11 +748,34 @@ pub fn phase(app: &AppHandle) -> Phase {
         .map_or(Phase::Idle, |dictation| locked(&dictation.inner).phase)
 }
 
+/// What the tray draws of the session. `Default` is an idle one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Live {
+    pub phase: Phase,
+    pub stage: Option<Stage>,
+    pub listening_since_ms: Option<u64>,
+    pub level: Level,
+}
+
+/// The session as the tray draws it; idle before the session is registered.
+pub fn live(app: &AppHandle) -> Live {
+    app.try_state::<Dictation>()
+        .map_or_else(Live::default, |dictation| {
+            let inner = locked(&dictation.inner);
+            Live {
+                phase: inner.phase,
+                stage: inner.stage,
+                listening_since_ms: inner.listening_since_ms,
+                level: inner.level,
+            }
+        })
+}
+
 fn emit_status(app: &AppHandle) {
     let status = status(app);
     let phase = status.phase;
     let _ = app.emit(CHANGED, status);
-    crate::tray::refresh(app);
+    tray::refresh(app);
     indicator::follow(app, phase);
 }
 
@@ -792,8 +818,8 @@ fn play_cue(app: &AppHandle, cue: Cue) -> Option<u64> {
     Some(cue::duration_ms(cue))
 }
 
-/// The first audio arrived: the microphone is really listening from now on.
-fn mark_listening(app: &AppHandle) {
+/// The first audio arrived: the microphone is really listening since `since_ms`.
+fn mark_listening(app: &AppHandle, since_ms: u64) {
     {
         let dictation = app.state::<Dictation>();
         let mut inner = locked(&dictation.inner);
@@ -801,9 +827,27 @@ fn mark_listening(app: &AppHandle) {
             return;
         }
         inner.stage = Some(Stage::Listening);
-        inner.listening_since_ms = Some(now_ms());
+        inner.listening_since_ms = Some(since_ms);
     }
     emit_status(app);
+}
+
+/// Hands the tray a new step or a new second. Going silent, or hearing again, also changes the
+/// status line, so that one is a whole refresh.
+fn show_level(app: &AppHandle, level: Level) {
+    let was = {
+        let dictation = app.state::<Dictation>();
+        let mut inner = locked(&dictation.inner);
+        if inner.phase != Phase::Recording {
+            return;
+        }
+        std::mem::replace(&mut inner.level, level)
+    };
+    if (was == Level::Silent) == (level == Level::Silent) {
+        tray::tick(app);
+    } else {
+        tray::refresh(app);
+    }
 }
 
 fn emit_level(app: &AppHandle, level: f32) {
@@ -1001,15 +1045,24 @@ fn capture(app: &AppHandle, hold: bool, control: &Control) {
         );
     }
     let mut throttle = Throttle::new(LEVEL_GAP_MS);
+    let mut meter: Option<Meter> = None;
     // The start cue is heard by the microphone: what was captured while it played is zeroed.
     let mut muted: Option<(u64, u64)> = None;
     let mut clip = clip::record(&mut *source, control, MAX_CLIP, &mut |reading: Reading| {
         if reading.first {
-            mark_listening(app);
+            let since_ms = now_ms();
+            mark_listening(app, since_ms);
+            meter = Some(Meter::new(since_ms));
             muted = play_cue(app, Cue::Start).map(|cue_ms| (reading.captured_ms, cue_ms));
         }
         if throttle.allow(now_ms()) {
             emit_level(app, reading.level);
+        }
+        if let Some(level) = meter
+            .as_mut()
+            .and_then(|meter| meter.feed(reading.level, now_ms()))
+        {
+            show_level(app, level);
         }
     });
     drop(source);

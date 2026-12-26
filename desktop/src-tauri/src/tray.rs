@@ -6,18 +6,23 @@
 //! here too: the icon, its label and the status line follow a dictation in progress, and the menu
 //! opens the dictation window or cancels the dictation (the dictation indicator window, where the
 //! system allows it, is `indicator.rs`).
+//!
+//! The tray updates in two ways. [`refresh`] reads the whole state and rebuilds the menu when it
+//! changed. [`tick`] is the light one, for the level and the time of a dictation that listens: it
+//! only touches the icon, the label and the tooltip, and never the menu, which closes when rebuilt.
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eclume_detect::AppKey;
+use eclume_dictation::clip::MAX_CLIP;
 use eclume_recorder::Kind;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::dictation::Phase;
+use crate::dictation::{Live, Phase, Stage};
 use crate::i18n::{fill, Locale};
 use crate::recent::{TrayAction, TraySection};
 use crate::shortcuts::Shortcuts;
@@ -66,8 +71,6 @@ struct MenuHandles {
     meeting: Option<SplitLines>,
     /// The shortcuts shown as accelerators.
     shortcuts: Shortcuts,
-    /// The current icon: replacing it writes a PNG on Linux, so only replace it when it changes.
-    icon: Option<TrayIconState>,
     /// The current menu's Recent section (`None`: hidden). Rebuilding closes the menu in
     /// AppIndicator, so rebuild only when it changes.
     recent: Option<TraySection>,
@@ -75,9 +78,21 @@ struct MenuHandles {
     dictation: Option<DictationLines>,
 }
 
+/// What the tray shows now beside its menu, so each part is only replaced when it changes: a new
+/// icon writes a PNG on Linux.
+#[derive(Default)]
+struct Drawn {
+    icon: Option<TrayIconState>,
+    title: Option<Option<String>>,
+    tooltip: Option<String>,
+    /// The state [`apply`] last read, for [`tick`] to draw over.
+    view: Option<StatusView>,
+}
+
 struct TrayHandles {
     tray: TrayIcon<Wry>,
     menu: Mutex<MenuHandles>,
+    drawn: Mutex<Drawn>,
 }
 
 /// The tray is running: it provides the visible indicator required for automatic recording.
@@ -359,7 +374,6 @@ fn build_menu(
             recording,
             meeting,
             shortcuts: shortcuts.clone(),
-            icon: None,
             recent,
             dictation,
         },
@@ -392,6 +406,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayHandles {
         tray,
         menu: Mutex::new(handles),
+        drawn: Mutex::default(),
     });
     refresh(app);
     spawn_note_clock(app.clone());
@@ -516,6 +531,57 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
+/// Draws the level and the time of the dictation that listens, with the state [`apply`] last read:
+/// no database, no queue, no menu. Same dispatch rule as [`refresh`].
+pub fn tick(app: &AppHandle) {
+    let handle = app.clone();
+    let drawing = app.run_on_main_thread(move || {
+        let Some(handles) = handle.try_state::<TrayHandles>() else {
+            return;
+        };
+        let Ok(mut drawn) = handles.drawn.lock() else {
+            return;
+        };
+        let Some(view) = drawn.view.clone() else {
+            return;
+        };
+        let live = crate::dictation::live(&handle);
+        if let Err(err) = draw(&handles.tray, &mut drawn, &view, live, now_ms()) {
+            log::error!("failed to draw the dictation level in the tray: {err}");
+        }
+    });
+    if let Err(err) = drawing {
+        log::debug!("tray not updated (event loop ended): {err}");
+    }
+}
+
+/// Replaces the icon, the label and the tooltip, each only when it changes. The label exists on
+/// macOS and Linux AppIndicator; on Windows the time only appears in the tooltip.
+fn draw(
+    tray: &TrayIcon<Wry>,
+    drawn: &mut Drawn,
+    view: &StatusView,
+    live: Live,
+    now_ms: i64,
+) -> tauri::Result<()> {
+    let state = TrayIconState::with_dictation(view, live);
+    if drawn.icon != Some(state) {
+        tray.set_icon(Some(icon(state)?))?;
+        drawn.icon = Some(state);
+    }
+    let title = title(view, live, now_ms);
+    if drawn.title.as_ref() != Some(&title) {
+        tray.set_title(title.as_deref())?;
+        drawn.title = Some(title);
+    }
+    let tooltip = tooltip(view, live, now_ms);
+    if drawn.tooltip.as_ref() != Some(&tooltip) {
+        tray.set_tooltip(Some(&tooltip))?;
+        drawn.tooltip = Some(tooltip);
+    }
+    Ok(())
+}
+
 /// The dictation items, or `None` when dictation is off.
 fn dictation_lines(app: &AppHandle) -> Option<DictationLines> {
     let config = app.state::<AppState>().dictation_shortcuts().ok()?;
@@ -543,9 +609,9 @@ fn apply(app: &AppHandle) {
         return;
     };
     let now = now_ms();
-    let phase = crate::dictation::phase(app);
+    let live = crate::dictation::live(app);
     let dictation = dictation_lines(app);
-    let line = dictation_status_line(&view, phase, now);
+    let line = dictation_status_line(&view, live, now);
     let ask = view.pending_ask.map(|a| a.app);
     let recording = view.status == AppStatus::Recording;
     let guard = view.pending_guard.is_some();
@@ -583,18 +649,10 @@ fn apply(app: &AppHandle) {
         menu.status.set_text(&line)?;
         menu.toggle
             .set_text(toggle_label(view.status, view.locale))?;
-        let state = TrayIconState::with_dictation(&view, phase);
-        if menu.icon != Some(state) {
-            handles.tray.set_icon(Some(icon(state)?))?;
-            menu.icon = Some(state);
+        if let Ok(mut drawn) = handles.drawn.lock() {
+            draw(&handles.tray, &mut drawn, &view, live, now)?;
+            drawn.view = Some(view);
         }
-        // The icon label exists on macOS and Linux AppIndicator; on Windows, the voice note
-        // time only appears in the tooltip, which already includes the status line.
-        handles.tray.set_title(title(&view, phase, now))?;
-        handles.tray.set_tooltip(Some(fill(
-            view.locale.texts().tooltip,
-            &[("app", crate::APP_NAME), ("status", &line)],
-        )))?;
         Ok(())
     })();
     if let Err(err) = result {
@@ -634,25 +692,185 @@ pub fn note_title(view: &StatusView, now_ms: i64) -> Option<String> {
     ))
 }
 
-/// The label beside the icon: the voice note time, or "Ditado" while a dictation is in progress.
-pub fn title(view: &StatusView, dictation: Phase, now_ms: i64) -> Option<String> {
-    note_title(view, now_ms).or_else(|| {
-        (dictation != Phase::Idle).then(|| view.locale.texts().dictation_title.to_string())
-    })
+/// The time left is shown in place of the elapsed one from here on, as the indicator does.
+const LAST_MS: i64 = 15_000;
+
+/// The time of a dictation that has listened for `listened_ms`: what elapsed ("0:42"), then what is
+/// left of the longest clip.
+fn dictation_clock(listened_ms: i64) -> String {
+    let left = MAX_CLIP.as_millis() as i64 - listened_ms;
+    elapsed(if left <= LAST_MS { left } else { listened_ms })
 }
 
-/// The status line with what a dictation in progress is doing right after the app's state.
-pub fn dictation_status_line(view: &StatusView, dictation: Phase, now_ms: i64) -> String {
-    let line = status_line(view, now_ms);
+/// The time of the dictation in progress, while it listens.
+fn dictation_time(live: Live, now_ms: i64) -> Option<String> {
+    let since = live
+        .listening_since_ms
+        .filter(|_| live.phase == Phase::Recording)?;
+    Some(dictation_clock(
+        now_ms - i64::try_from(since).unwrap_or(now_ms),
+    ))
+}
+
+/// The label beside the icon. A voice note shows its time and a meeting nothing, as without a
+/// dictation; otherwise it is the time of the dictation, or what it waits for.
+pub fn title(view: &StatusView, live: Live, now_ms: i64) -> Option<String> {
+    if view.status == AppStatus::Recording {
+        return note_title(view, now_ms);
+    }
     let texts = view.locale.texts();
-    let doing = match dictation {
-        Phase::Idle => return line,
-        Phase::Recording => texts.dictation_recording,
-        Phase::Working => texts.dictation_working,
-    };
+    match live.phase {
+        Phase::Idle => None,
+        Phase::Recording => {
+            Some(dictation_time(live, now_ms).unwrap_or_else(|| texts.dictation_title.into()))
+        }
+        Phase::Working => Some(working(live, view.locale).into()),
+    }
+}
+
+/// What a dictation that no longer listens waits for.
+fn working(live: Live, locale: Locale) -> &'static str {
+    match live.stage {
+        Some(Stage::LoadingModel) => locale.texts().dictation_loading_model,
+        _ => locale.texts().dictation_transcribing,
+    }
+}
+
+/// `line` with what a dictation is doing right after the app's state.
+fn with_doing(line: &str, doing: &str) -> String {
     match line.split_once(" · ") {
         Some((state, rest)) => format!("{state} · {doing} · {rest}"),
         None => format!("{line} · {doing}"),
+    }
+}
+
+/// The status line with what a dictation in progress is doing right after the app's state. It
+/// carries no time: it is a menu item, and [`tick`] never touches the menu.
+pub fn dictation_status_line(view: &StatusView, live: Live, now_ms: i64) -> String {
+    let line = status_line(view, now_ms);
+    let texts = view.locale.texts();
+    match live.phase {
+        Phase::Idle => line,
+        Phase::Recording if live.level == Level::Silent => {
+            with_doing(&line, texts.dictation_silent)
+        }
+        Phase::Recording => with_doing(&line, texts.dictation_recording),
+        Phase::Working => with_doing(&line, working(live, view.locale)),
+    }
+}
+
+/// The tooltip: the status line, with the time of a dictation that listens.
+fn tooltip(view: &StatusView, live: Live, now_ms: i64) -> String {
+    let status = match dictation_time(live, now_ms) {
+        Some(time) => {
+            let texts = view.locale.texts();
+            let doing = if live.level == Level::Silent {
+                texts.dictation_silent
+            } else {
+                texts.dictation_recording
+            };
+            with_doing(&status_line(view, now_ms), &format!("{doing} {time}"))
+        }
+        None => dictation_status_line(view, live, now_ms),
+    };
+    fill(
+        view.locale.texts().tooltip,
+        &[("app", crate::APP_NAME), ("status", &status)],
+    )
+}
+
+/// The microphone level as the tray icon shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    /// Nothing was heard for [`SILENCE_MS`].
+    Silent,
+    #[default]
+    One,
+    Two,
+    Three,
+    Four,
+}
+
+/// The level (0 to 1) where steps Two, Three and Four start.
+const STEPS: [f32; 3] = [0.25, 0.45, 0.65];
+/// How far past the edge of a step the level goes before the icon changes, so a level that stays
+/// on an edge does not alternate between two icons.
+const STEP_MARGIN: f32 = 0.04;
+/// A level under this is no sound, for [`SILENCE_MS`]: the indicator's rule.
+const QUIET: f32 = 0.05;
+const SILENCE_MS: u64 = 3_000;
+/// The tray is drawn at most 4 times a second.
+const TICK_MS: u64 = 250;
+
+impl Level {
+    /// The step for `level`, coming from this one.
+    fn follow(self, level: f32) -> Self {
+        let mut step = match self {
+            Self::Silent | Self::One => 0,
+            Self::Two => 1,
+            Self::Three => 2,
+            Self::Four => 3,
+        };
+        while step < STEPS.len() && level >= STEPS[step] + STEP_MARGIN {
+            step += 1;
+        }
+        while step > 0 && level < STEPS[step - 1] - STEP_MARGIN {
+            step -= 1;
+        }
+        [Self::One, Self::Two, Self::Three, Self::Four][step]
+    }
+}
+
+/// Turns the capture's readings into what the tray draws: at most one change each [`TICK_MS`], and
+/// only when the step or the shown time changed. The clock is the caller's.
+#[derive(Debug)]
+pub struct Meter {
+    since_ms: u64,
+    last_loud_ms: u64,
+    window_ms: u64,
+    /// The loudest reading since the last window closed.
+    peak: f32,
+    shown: Level,
+    time: String,
+}
+
+impl Meter {
+    /// A meter for a dictation that listens since `since_ms`, already drawn at 0:00.
+    pub fn new(since_ms: u64) -> Self {
+        Self {
+            since_ms,
+            last_loud_ms: since_ms,
+            window_ms: since_ms,
+            peak: 0.0,
+            shown: Level::default(),
+            time: dictation_clock(0),
+        }
+    }
+
+    /// Takes one reading; the step to draw, when there is something new to draw.
+    pub fn feed(&mut self, level: f32, now_ms: u64) -> Option<Level> {
+        self.peak = self.peak.max(level);
+        if level >= QUIET {
+            self.last_loud_ms = now_ms;
+        }
+        if now_ms.saturating_sub(self.window_ms) < TICK_MS {
+            return None;
+        }
+        self.window_ms = now_ms;
+        let peak = std::mem::take(&mut self.peak);
+        let next = if now_ms.saturating_sub(self.last_loud_ms) >= SILENCE_MS {
+            Level::Silent
+        } else {
+            self.shown.follow(peak)
+        };
+        let listened = now_ms.saturating_sub(self.since_ms);
+        let time = dictation_clock(i64::try_from(listened).unwrap_or(i64::MAX));
+        if next == self.shown && time == self.time {
+            return None;
+        }
+        self.shown = next;
+        self.time = time;
+        Some(next)
     }
 }
 
@@ -715,11 +933,23 @@ enum TrayIconState {
     Meeting,
     Note,
     Syncing,
+    /// A dictation that listens, with the microphone level.
+    Dictation(Level),
 }
 
 impl TrayIconState {
     #[cfg(test)]
-    const ALL: [Self; 4] = [Self::Idle, Self::Meeting, Self::Note, Self::Syncing];
+    const ALL: [Self; 9] = [
+        Self::Idle,
+        Self::Meeting,
+        Self::Note,
+        Self::Syncing,
+        Self::Dictation(Level::Silent),
+        Self::Dictation(Level::One),
+        Self::Dictation(Level::Two),
+        Self::Dictation(Level::Three),
+        Self::Dictation(Level::Four),
+    ];
 
     fn of(view: &StatusView) -> Self {
         match view.status {
@@ -730,11 +960,12 @@ impl TrayIconState {
         }
     }
 
-    /// A dictation recording shows the recording icon, one with the server the syncing icon; a
-    /// meeting or voice note being recorded keeps its own.
-    fn with_dictation(view: &StatusView, dictation: Phase) -> Self {
-        match dictation {
+    /// A dictation shows the level while it listens, the recording icon while the microphone opens
+    /// and the syncing one with the server; a meeting or voice note being recorded keeps its own.
+    fn with_dictation(view: &StatusView, live: Live) -> Self {
+        match live.phase {
             _ if view.status == AppStatus::Recording => Self::of(view),
+            Phase::Recording if live.listening_since_ms.is_some() => Self::Dictation(live.level),
             Phase::Recording => Self::Meeting,
             Phase::Working => Self::Syncing,
             Phase::Idle => Self::of(view),
@@ -749,6 +980,13 @@ fn icon(state: TrayIconState) -> tauri::Result<Image<'static>> {
         TrayIconState::Meeting => include_bytes!("../icons/tray-recording.png"),
         TrayIconState::Note => include_bytes!("../icons/tray-note.png"),
         TrayIconState::Syncing => include_bytes!("../icons/tray-syncing.png"),
+        TrayIconState::Dictation(Level::Silent) => {
+            include_bytes!("../icons/tray-dictation-silent.png")
+        }
+        TrayIconState::Dictation(Level::One) => include_bytes!("../icons/tray-dictation-1.png"),
+        TrayIconState::Dictation(Level::Two) => include_bytes!("../icons/tray-dictation-2.png"),
+        TrayIconState::Dictation(Level::Three) => include_bytes!("../icons/tray-dictation-3.png"),
+        TrayIconState::Dictation(Level::Four) => include_bytes!("../icons/tray-dictation-4.png"),
     })
 }
 
@@ -1173,50 +1411,234 @@ mod tests {
         assert!(!off.iter().any(|label| label.contains("ditado")));
     }
 
+    /// A dictation that listens since 1 s.
+    fn listening(level: Level) -> Live {
+        Live {
+            phase: Phase::Recording,
+            stage: Some(Stage::Listening),
+            listening_since_ms: Some(1_000),
+            level,
+        }
+    }
+
+    fn opening() -> Live {
+        Live {
+            phase: Phase::Recording,
+            stage: Some(Stage::Opening),
+            ..Live::default()
+        }
+    }
+
+    fn working_on(stage: Stage) -> Live {
+        Live {
+            phase: Phase::Working,
+            stage: Some(stage),
+            ..Live::default()
+        }
+    }
+
     #[test]
-    fn tray_status_and_title_follow_a_dictation() {
+    fn tray_label_counts_a_dictation_then_what_is_left_of_it() {
         let idle = view(AppStatus::Idle, 0);
-        assert_eq!(dictation_status_line(&idle, Phase::Idle, 0), "Ocioso");
+        let at = |listened_ms: i64| title(&idle, listening(Level::Two), 1_000 + listened_ms);
+        assert_eq!(at(0).as_deref(), Some("0:00"));
+        assert_eq!(at(3_999).as_deref(), Some("0:03"));
+        assert_eq!(at(4_000).as_deref(), Some("0:04"));
+        assert_eq!(at(284_999).as_deref(), Some("4:44"));
+        // The last 15 s of the 300 s count down, and never below zero.
+        assert_eq!(at(285_000).as_deref(), Some("0:15"));
+        assert_eq!(at(298_500).as_deref(), Some("0:01"));
+        assert_eq!(at(301_000).as_deref(), Some("0:00"));
+    }
+
+    #[test]
+    fn tray_label_says_what_a_dictation_waits_for() {
+        let mut idle = view(AppStatus::Idle, 0);
+        assert_eq!(title(&idle, Live::default(), 0), None);
+        for (live, pt, en) in [
+            (opening(), "Ditado", "Dictation"),
+            (
+                working_on(Stage::Transcribing),
+                "Transcrevendo…",
+                "Transcribing…",
+            ),
+            (
+                working_on(Stage::LoadingModel),
+                "Carregando o modelo…",
+                "Loading the model…",
+            ),
+            (
+                working_on(Stage::Pasting),
+                "Transcrevendo…",
+                "Transcribing…",
+            ),
+        ] {
+            idle.locale = Locale::PtBr;
+            assert_eq!(title(&idle, live, 0).as_deref(), Some(pt));
+            idle.locale = Locale::En;
+            assert_eq!(title(&idle, live, 0).as_deref(), Some(en));
+        }
+    }
+
+    #[test]
+    fn a_meeting_and_a_voice_note_keep_their_icon_and_label() {
+        let mut recording = view(AppStatus::Recording, 0);
+        recording.recording_kind = Some(Kind::Meeting);
+        recording.recording_started_at = Some(1_000);
+        for live in [
+            opening(),
+            listening(Level::Four),
+            working_on(Stage::Transcribing),
+        ] {
+            recording.recording_kind = Some(Kind::Meeting);
+            assert_eq!(title(&recording, live, 43_500), None);
+            assert_eq!(
+                TrayIconState::with_dictation(&recording, live),
+                TrayIconState::Meeting
+            );
+            recording.recording_kind = Some(Kind::Note);
+            assert_eq!(
+                title(&recording, live, 43_500).as_deref(),
+                Some("Nota 0:42")
+            );
+            assert_eq!(
+                TrayIconState::with_dictation(&recording, live),
+                TrayIconState::Note
+            );
+        }
+    }
+
+    #[test]
+    fn tray_status_line_follows_a_dictation_without_its_time() {
+        let idle = view(AppStatus::Idle, 0);
+        assert_eq!(dictation_status_line(&idle, Live::default(), 0), "Ocioso");
         assert_eq!(
-            dictation_status_line(&idle, Phase::Recording, 0),
+            dictation_status_line(&idle, listening(Level::Two), 43_500),
             "Ocioso · Ditando…"
         );
         assert_eq!(
-            dictation_status_line(&view(AppStatus::Syncing, 2), Phase::Working, 0),
-            "Sincronizando · Processando o ditado… · 2 gravações a sincronizar"
+            dictation_status_line(&idle, listening(Level::Silent), 43_500),
+            "Ocioso · Nada ouvido: confira o microfone"
         );
-        assert_eq!(title(&idle, Phase::Idle, 0), None);
-        assert_eq!(title(&idle, Phase::Working, 0).as_deref(), Some("Ditado"));
-        let mut note = view(AppStatus::Recording, 0);
-        note.recording_kind = Some(Kind::Note);
-        note.recording_started_at = Some(1_000);
         assert_eq!(
-            title(&note, Phase::Recording, 43_500).as_deref(),
-            Some("Nota 0:42")
+            dictation_status_line(
+                &view(AppStatus::Syncing, 2),
+                working_on(Stage::LoadingModel),
+                0
+            ),
+            "Sincronizando · Carregando o modelo… · 2 gravações a sincronizar"
         );
     }
 
     #[test]
-    fn icon_shows_a_dictation_unless_a_recording_is_running() {
+    fn tray_tooltip_carries_the_time_of_a_dictation() {
+        // Windows has no label beside the icon.
+        let waiting = view(AppStatus::Idle, 2);
+        let status = |live| tooltip(&waiting, live, 43_500);
+        assert!(status(listening(Level::Two))
+            .ends_with("— Ocioso · Ditando… 0:42 · 2 gravações a sincronizar"));
+        assert!(status(listening(Level::Silent))
+            .ends_with("Nada ouvido: confira o microfone 0:42 · 2 gravações a sincronizar"));
+        assert!(status(working_on(Stage::Transcribing))
+            .ends_with("— Ocioso · Transcrevendo… · 2 gravações a sincronizar"));
+        assert!(status(Live::default()).ends_with("— Ocioso · 2 gravações a sincronizar"));
+    }
+
+    #[test]
+    fn icon_shows_the_level_of_a_dictation() {
         let idle = view(AppStatus::Idle, 0);
+        let icon_of = |live| TrayIconState::with_dictation(&idle, live);
+        assert_eq!(icon_of(opening()), TrayIconState::Meeting);
+        for level in [Level::Silent, Level::One, Level::Four] {
+            assert_eq!(icon_of(listening(level)), TrayIconState::Dictation(level));
+        }
         assert_eq!(
-            TrayIconState::with_dictation(&idle, Phase::Recording),
-            TrayIconState::Meeting
-        );
-        assert_eq!(
-            TrayIconState::with_dictation(&idle, Phase::Working),
+            icon_of(working_on(Stage::Transcribing)),
             TrayIconState::Syncing
         );
-        assert_eq!(
-            TrayIconState::with_dictation(&idle, Phase::Idle),
-            TrayIconState::Idle
-        );
-        let mut note = view(AppStatus::Recording, 0);
-        note.recording_kind = Some(Kind::Note);
-        assert_eq!(
-            TrayIconState::with_dictation(&note, Phase::Working),
-            TrayIconState::Note
-        );
+        assert_eq!(icon_of(Live::default()), TrayIconState::Idle);
+    }
+
+    #[test]
+    fn level_changes_step_only_past_the_margin() {
+        assert_eq!(Level::One.follow(0.10), Level::One);
+        assert_eq!(Level::One.follow(0.35), Level::Two);
+        assert_eq!(Level::One.follow(0.55), Level::Three);
+        assert_eq!(Level::One.follow(0.90), Level::Four);
+        assert_eq!(Level::Four.follow(0.10), Level::One);
+        assert_eq!(Level::Silent.follow(0.55), Level::Three);
+        // On the edge of two steps, each keeps itself.
+        for level in [0.42, 0.45, 0.48] {
+            assert_eq!(Level::Two.follow(level), Level::Two, "{level}");
+            assert_eq!(Level::Three.follow(level), Level::Three, "{level}");
+        }
+    }
+
+    /// Feeds one reading each 20 ms from `from` to `to`; what the meter asked to draw, and when.
+    fn feed(
+        meter: &mut Meter,
+        from: u64,
+        to: u64,
+        level: impl Fn(u64) -> f32,
+    ) -> Vec<(u64, Level)> {
+        (from..to)
+            .step_by(20)
+            .filter_map(|now| meter.feed(level(now), now).map(|step| (now, step)))
+            .collect()
+    }
+
+    #[test]
+    fn meter_draws_at_most_four_times_a_second() {
+        let mut meter = Meter::new(1_000);
+        // The worst case: the level jumps between the ends from one window to the next.
+        let drawn = feed(&mut meter, 1_000, 11_000, |now| {
+            ((now + 20) / 260 % 2) as f32
+        });
+        assert!(drawn.len() > 30, "{drawn:?}");
+        for pair in drawn.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= TICK_MS, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn meter_with_a_steady_level_draws_only_the_seconds() {
+        let mut meter = Meter::new(1_000);
+        let drawn = feed(&mut meter, 1_000, 6_000, |_| 0.35);
+        let steps: Vec<Level> = drawn.iter().map(|(_, step)| *step).collect();
+        // Step Two once, then the seconds 0:01 to 0:04.
+        assert_eq!(steps, [Level::Two; 5], "{drawn:?}");
+    }
+
+    #[test]
+    fn meter_shows_the_loudest_of_the_window() {
+        let mut meter = Meter::new(0);
+        assert_eq!(meter.feed(0.9, 100), None);
+        assert_eq!(meter.feed(0.1, 250), Some(Level::Four));
+        assert_eq!(meter.feed(0.1, 500), Some(Level::One));
+    }
+
+    #[test]
+    fn meter_goes_silent_after_three_seconds_and_hears_again() {
+        let mut meter = Meter::new(0);
+        let quiet = feed(&mut meter, 0, 5_000, |_| 0.04);
+        let silent = quiet
+            .iter()
+            .find(|(_, step)| *step == Level::Silent)
+            .expect("the silence is shown");
+        assert!((3_000..3_300).contains(&silent.0), "{quiet:?}");
+        // One sound is enough to leave it.
+        let heard = feed(&mut meter, 5_000, 5_600, |_| 0.35);
+        assert_eq!(heard.first().map(|(_, step)| *step), Some(Level::Two));
+        // Sounds less than 3 s apart never look like silence.
+        let mut meter = Meter::new(0);
+        let pauses = feed(&mut meter, 0, 20_000, |now| {
+            if now % 2_500 < 100 {
+                0.3
+            } else {
+                0.0
+            }
+        });
+        assert!(pauses.iter().all(|(_, step)| *step != Level::Silent));
     }
 
     #[test]
