@@ -10,6 +10,8 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Added
 
 - Browser extension page: download the extension for Chrome and Edge from your own server, follow the steps
