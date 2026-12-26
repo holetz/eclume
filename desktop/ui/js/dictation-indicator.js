@@ -20,13 +20,12 @@ export const LINGER_MS = {
   pasted: 1500,
   copied: 5000,
   no_speech: 3000,
-  rewrite_failed: 3000,
   failed: 6000,
   cancelled: 0,
   undo: 5000,
 };
 
-let status = { phase: "idle", stage: null, listening_since_ms: null, max_ms: null, template: null };
+let status = { phase: "idle", stage: null, listening_since_ms: null, max_ms: null };
 /** The result on screen once the session went idle, or null while it runs. */
 let outcome = null;
 let lastLoud = 0;
@@ -51,10 +50,7 @@ function clock(ms) {
 
 /** The session's state as one word: the page's CSS and the tests read `data-state`. */
 function stateOf() {
-  if (outcome) {
-    if (outcome.kind === "pasted" && outcome.rewrite_failed) return "rewrite_failed";
-    return outcome.kind;
-  }
+  if (outcome) return outcome.kind;
   if (status.phase === "idle") return "opening";
   if (status.stage) return status.stage;
   return status.phase === "recording" ? "listening" : "transcribing";
@@ -65,14 +61,9 @@ function outcomeText(state) {
     case "pasted":
       return [t("dictation.indicator.pasted"), outcome.max_duration ? t("dictation.indicator.maxDuration") : ""];
     case "copied":
-      return [
-        outcome.paste_key ? t("dictation.indicator.copiedKey", { key: outcome.paste_key }) : t("dictation.indicator.copied"),
-        outcome.rewrite_failed ? t("dictation.indicator.rewriteFailed") : "",
-      ];
+      return [outcome.paste_key ? t("dictation.indicator.copiedKey", { key: outcome.paste_key }) : t("dictation.indicator.copied"), ""];
     case "no_speech":
       return [t("dictation.indicator.noSpeech"), ""];
-    case "rewrite_failed":
-      return [t("dictation.indicator.pasted"), t("dictation.indicator.rewriteFailed")];
     case "failed":
       return [t("dictation.indicator.failed"), outcome.message ?? ""];
     case "cancelled":
@@ -84,20 +75,17 @@ function outcomeText(state) {
 
 function texts(state) {
   if (outcome) return outcomeText(state);
-  const template = status.template ?? t("dictation.window.raw");
   switch (state) {
     case "opening":
-      return [t("dictation.window.opening"), template];
+      return [t("dictation.window.opening"), ""];
     case "listening":
-      return [t("dictation.window.recording"), root.hasAttribute("data-silent") ? t("dictation.indicator.silent") : template];
+      return [t("dictation.window.recording"), root.hasAttribute("data-silent") ? t("dictation.indicator.silent") : ""];
     case "loading_model":
-      return [t("dictation.window.loadingModel"), template];
-    case "rewriting":
-      return [t("dictation.window.rewriting", { name: status.template ?? "" }), ""];
+      return [t("dictation.window.loadingModel"), ""];
     case "pasting":
       return [t("dictation.window.pasting"), ""];
     default:
-      return [t("dictation.window.transcribing"), template];
+      return [t("dictation.window.transcribing"), ""];
   }
 }
 

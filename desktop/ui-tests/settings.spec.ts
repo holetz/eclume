@@ -577,12 +577,14 @@ test("Audio: shortcut labels and registration codes follow locale changes while 
   await expect(rows.nth(1).locator('.list-row-sub')).toHaveText('Backend detail')
 })
 
-test("Dictation tab shows the shortcuts and saves the paste key, history size and switches", async ({ open }) => {
+test("Dictation tab shows the one shortcut and saves the paste key, history size and switches", async ({ open }) => {
   const page = await open()
   await page.keyboard.press('Control+,')
   await page.locator('[data-tab="dictation"]').click()
   await expect(page.locator('#dictation-enabled')).toBeChecked()
-  await expect(page.locator('#dictation-shortcuts .list-row')).toHaveCount(10)
+  await expect(page.locator('#dictation-shortcuts .list-row')).toHaveCount(1)
+  await expect(page.locator('#dictation-shortcuts .list-row-title')).toHaveText('Ditar')
+  await expect(page.locator('[data-panel="dictation"]')).not.toContainText(/modelo de texto|template|slot|do 2 ao 9/i)
   await expect(page.locator('#dictation-paste-key')).toHaveValue('shift-insert')
   await page.locator('#dictation-paste-key').selectOption('ctrl-shift-v')
   await expect.poll(async () => (await lastInput(page)).dictation).toEqual({ paste_key: 'ctrl-shift-v' })
@@ -609,11 +611,12 @@ test("Dictation tab shows the shortcuts and saves the paste key, history size an
   await expect(page.locator('#dictation-sound-volume')).toBeDisabled()
 })
 
-test("Dictation tab captures a new combination for a slot", async ({ open }) => {
+test("Dictation tab captures a new combination", async ({ open }) => {
   const page = await open()
   await page.keyboard.press('Control+,')
   await page.locator('[data-tab="dictation"]').click()
   await page.locator('[data-shortcut="dictate-raw"] button').click()
   await page.keyboard.press('Control+Alt+KeyJ')
   await expect(page.locator('[data-shortcut="dictate-raw"] kbd')).toHaveText('Ctrl+Alt+J')
+  expect((await lastInput(page)).dictation).toEqual({ shortcuts: { 'dictate-raw': 'Ctrl+Alt+J' } })
 })

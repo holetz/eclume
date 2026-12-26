@@ -2,8 +2,8 @@ import { test, expect, calls } from './fixtures'
 import type { Page } from '@playwright/test'
 
 const MAX_MS = 300000
-const idle = { phase: 'idle', slot: null, hold: false, stage: null, listening_since_ms: null, max_ms: MAX_MS, template: null }
-const recording = { phase: 'recording', slot: 2, hold: true, listening_since_ms: null, max_ms: MAX_MS, template: 'E-mail' }
+const idle = { phase: 'idle', hold: false, stage: null, listening_since_ms: null, max_ms: MAX_MS }
+const recording = { phase: 'recording', hold: true, listening_since_ms: null, max_ms: MAX_MS }
 
 async function openIndicator(page: Page) {
   await page.goto('http://eclume.test/dictation-indicator.html')
@@ -24,7 +24,6 @@ const emit = (page: Page, event: string, payload: unknown) =>
 const outcome = (kind: string, extra: object = {}) => ({
   kind,
   max_duration: false,
-  rewrite_failed: false,
   paste_key: null,
   message: null,
   retry: false,
@@ -50,7 +49,7 @@ test('the indicator follows the stages from the microphone to the paste', async 
   await expect(root).toHaveAttribute('data-state', 'listening')
   await expect(page.locator('#indicator-timer')).toHaveText(/^1:0[5-6]$/)
   await emit(page, 'dictation-level', 0.5)
-  await expect(page.locator('#indicator-sub')).toHaveText('E-mail')
+  await expect(page.locator('#indicator-sub')).toBeHidden()
   await expect(page.locator('.dictation-indicator-bar[data-lit]')).toHaveCount(6)
   await emit(page, 'dictation-level', 1)
   await expect(page.locator('.dictation-indicator-bar[data-lit]')).toHaveCount(12)
@@ -61,8 +60,6 @@ test('the indicator follows the stages from the microphone to the paste', async 
   await expect(root).toHaveAttribute('data-state', 'loading_model')
   await expect(page.locator('#indicator-text')).toHaveText(/^(Carregando o modelo|Loading the model)…$/)
   await expect(page.locator('#indicator-cancel')).toBeVisible()
-  await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'rewriting' })
-  await expect(page.locator('#indicator-text')).toContainText(/Aplicando «E-mail»|Applying “E-mail”/)
   await emit(page, 'dictation-changed', { ...recording, phase: 'working', stage: 'pasting' })
   await expect(root).toHaveAttribute('data-state', 'pasting')
   await expect(page.locator('#indicator-cancel')).toBeVisible()
@@ -80,7 +77,7 @@ test('the last seconds count down and a quiet microphone is hinted', async ({ op
   await expect(page.locator('#indicator-sub')).toContainText(/microfone|microphone/)
   await emit(page, 'dictation-level', 0.4)
   await expect(root).not.toHaveAttribute('data-silent', '')
-  await expect(page.locator('#indicator-sub')).toHaveText('E-mail')
+  await expect(page.locator('#indicator-sub')).toBeHidden()
 })
 
 test('a fresh listening is neither silent nor counting down', async ({ open }) => {
@@ -111,7 +108,6 @@ test('each result is shown and the indicator hides after its linger', async ({ o
   const root = page.locator('#indicator')
   const cases: [string, object, string, RegExp, number][] = [
     ['pasted', {}, 'pasted', /Colado|Pasted/, 1500],
-    ['pasted', { rewrite_failed: true }, 'rewrite_failed', /Colado|Pasted/, 3000],
     ['copied', { paste_key: 'Ctrl+V' }, 'copied', /Ctrl\+V/, 5000],
     ['no_speech', {}, 'no_speech', /Nenhuma fala|No speech/, 3000],
     ['failed', { message: 'the server is offline' }, 'failed', /falhou|failed/, 6000],

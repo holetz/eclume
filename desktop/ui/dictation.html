@@ -28,29 +28,6 @@
         <div class="list" id="dictation-history"></div>
         <p class="text-muted small" id="dictation-empty" data-i18n="dictation.window.empty">Nothing dictated yet.</p>
       </div>
-      <div class="tray-section">
-        <div class="row row-between">
-          <span class="kicker" data-i18n="dictation.window.templates">Templates</span>
-          <button type="button" class="btn btn-ghost btn-sm" id="template-new" data-i18n="dictation.window.new">New template</button>
-        </div>
-        <div class="list" id="dictation-templates"></div>
-        <p class="text-muted small" id="templates-empty" data-i18n="dictation.window.noTemplates" hidden>No templates yet.</p>
-        <form id="template-form" hidden>
-          <div class="field">
-            <label for="template-name" data-i18n="dictation.window.name">Name</label>
-            <input class="input" id="template-name" required maxlength="80" />
-          </div>
-          <div class="field">
-            <label for="template-instruction" data-i18n="dictation.window.instruction">Instruction</label>
-            <textarea class="input" id="template-instruction" rows="3" required maxlength="4000"></textarea>
-          </div>
-          <div class="field">
-            <label for="template-slot" data-i18n="dictation.window.slotNone">No slot</label>
-            <select class="input" id="template-slot"></select>
-          </div>
-          <button type="submit" class="btn btn-primary btn-sm" data-i18n="dictation.window.save">Save</button>
-        </form>
-      </div>
     </main>
   </body>
 </html>

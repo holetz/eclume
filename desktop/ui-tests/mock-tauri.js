@@ -152,19 +152,13 @@
           sounds: true,
           sound_volume: "low",
           shortcuts: [
-            ["dictate-raw", "Ctrl+Alt+1"],
-            ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`dictate-${n}`, `Ctrl+Alt+${n}`]),
-            ["dictate-window", "Ctrl+Alt+0"],
-          ].map(([action, keys]) => ({ action, label: action, keys, registration: "registered", problem: null })),
+            { action: "dictate-raw", label: "Ditar", keys: "Ctrl+Alt+1", registration: "registered", problem: null },
+          ],
         },
-        dictation_status: { phase: "idle", slot: null, hold: false },
+        dictation_status: { phase: "idle", hold: false },
         dictation_history: [
-          { id: 2, raw: "oi tudo bem", rewritten: "Oi, tudo bem?", template_id: "t1", template_name: "Mensagem" },
-          { id: 1, raw: "lembrar de ligar", rewritten: null, template_id: null, template_name: null },
-        ],
-        dictation_templates: [
-          { id: "t1", name: "Mensagem", instruction: "Reescreva como mensagem", shortcut: 2, position: 0 },
-          { id: "t2", name: "E-mail", instruction: "Reescreva como e-mail", shortcut: null, position: 1 },
+          { id: 2, raw: "oi tudo bem", rewritten: "Oi, tudo bem?" },
+          { id: 1, raw: "lembrar de ligar" },
         ],
         mic: null,
         system_source: "follow",
@@ -595,26 +589,8 @@
     },
     dictation_status: (e) => e.settings.dictation_status,
     dictation_history: (e) => e.settings.dictation_history,
-    dictation_templates: (e) => e.settings.dictation_templates,
     dictation_clear_history(e) {
       e.settings.dictation_history = [];
-      return null;
-    },
-    dictation_apply(e, { entry, templateId }) {
-      const found = e.settings.dictation_history.find((item) => item.id === entry);
-      const template = e.settings.dictation_templates.find((item) => item.id === templateId);
-      Object.assign(found, { rewritten: `[${template.name}] ${found.raw}`, template_id: templateId, template_name: template.name });
-      return found;
-    },
-    dictation_save_template(e, { id, name, instruction, shortcut }) {
-      const list = e.settings.dictation_templates;
-      const found = list.find((item) => item.id === id);
-      if (found) Object.assign(found, { name, instruction, shortcut });
-      else list.push({ id: `t${list.length + 1}`, name, instruction, shortcut, position: list.length });
-      return found ?? list.at(-1);
-    },
-    dictation_delete_template(e, { id }) {
-      e.settings.dictation_templates = e.settings.dictation_templates.filter((item) => item.id !== id);
       return null;
     },
     dictation_copy: () => null,
