@@ -4,10 +4,10 @@ title: Server core — persistence, isolation, authentication, upload, people an
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
 resource: server/**, engines/src/eclume_engines/registro.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md
 maintainer: holetz
 ---
 
@@ -870,11 +870,12 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 ## Tests
 
 - Real Postgres, Redis and MinIO, from `deploy/docker-compose.test.yml` (project `eclume-test`,
-  ports `127.0.0.1:25532/26479/29100`, data in `tmpfs`). Each test session creates a migrated
-  database and a bucket and clears a Redis database. Without the services, the server tests **skip**;
-  with `ECLUME_TEST_REQUIRE_SERVICES=1` (CI), their absence **fails**.
-- **Several sessions share the services**: the workers of pytest-xdist in the `python` pillar and the runs
-  of two worktrees. `eclume_server_testing/harness.py` keeps them apart, and `test_harness.py` proves it:
+  ports `127.0.0.1:25532/26479/29100`, data in `tmpfs`), which `server/tools/with_test_services.py` brings up for one
+  command and takes down ([monorepo.md](monorepo.md#support-services--deploydocker-composedevyml)). Each test
+  session creates a migrated database and a bucket and clears a Redis database. Without the services, the server
+  tests **skip**; with `ECLUME_TEST_REQUIRE_SERVICES=1` (CI), their absence **fails**.
+- **Several test sessions share the services**: the workers of pytest-xdist in the `python` pillar and any other
+  run that reaches the same ports. `eclume_server_testing/harness.py` keeps them apart, and `test_harness.py` proves it:
   - Redis: worker `gwN` takes database N+1, and a run without xdist takes 1. The session claims it with a
     key in database 0 while its connection is open; if another live session has it, it takes the next free
     one. The claim of a killed run is void.
@@ -906,8 +907,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   worker. An `arq.Worker` keeps the current loop when it is born: create it inside the loop that runs it.
 
 ```bash
-docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
-ECLUME_TEST_REQUIRE_SERVICES=1 uv run pytest server/tests
+ECLUME_TEST_REQUIRE_SERVICES=1 python3 server/tools/with_test_services.py uv run pytest server/tests
 uv run eclume-server migrate
 uv run eclume-server admin create --email admin@exemplo.com.br --name "Admin" --password-stdin
 uv run uvicorn eclume_server.app:create_app --factory

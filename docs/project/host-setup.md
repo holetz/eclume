@@ -4,10 +4,10 @@ title: GPU host runbook
 description: "How to prepare the server 192.168.15.199 (Ubuntu 26.04, GTX 1660 Super) to receive the eclume and lumea containers: fixed IP, NVIDIA driver, Docker, NVIDIA Container Toolkit, firewall and docker context."
 resource: deploy/**
 tags: [host, deploy, gpu, runbook]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41
+source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41, quenching:specs/903.md
 maintainer: holetz
 ---
 
@@ -95,18 +95,18 @@ The rule for test containers on the host:
 **Memory limit** here means memory and swap capped to the same value (`memswap_limit` equal to
 `mem_limit`); what a `tmpfs` holds counts toward it.
 
-With its limit in force, `eclume-test` needs no asking: `docker compose -p eclume-test -f
-deploy/docker-compose.test.yml up -d --wait`. One session at a time (an `eclume-test` already up is someone
-else's), after looking at the free memory (`free -h`), and the session that started it takes it down. The
-other test commands below (`eclume-dev`, `eclume-mock`, the three `deploy/test_*` files) still wait for the
-owner's word on the host, limit or not: their limits were not measured there.
+With its limit in force, `eclume-test` needs no asking, after looking at the free memory (`free -h`):
+`python3 server/tools/with_test_services.py <command>`, never the bare `docker compose`. The script lets one session
+at a time use the services, takes down what it started and refuses an `eclume-test` that is already up, which is
+someone else's. The other test commands below (`eclume-dev`, `eclume-mock`, the three `deploy/test_*` files) still
+wait for the owner's word on the host, limit or not: their limits were not measured there.
 
 What the repository's own commands start:
 
 | Command | Own compose project | Memory limit |
 |---|---|---|
 | `docker compose -f deploy/docker-compose.dev.yml up -d` | `eclume-dev` | every service |
-| `docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait` | `eclume-test` | every service |
+| `python3 server/tools/with_test_services.py <command>` | `eclume-test` | every service |
 | `uv run pytest` (`deploy/test_redis_aof_reload.py`, `deploy/test_caddy_body_limits.py`) | `eclume-aof-reload-*`, `eclume-body-limits-*` (the Caddy one on the host network) | every container |
 | `uv run pytest` (`deploy/test_rehearsal_restore.py`) | `eclume-rehearsal-source-*`, `eclume-rehearsal-test-*` | every container |
 | `docker compose -f deploy/docker-compose.mock.yml up -d` (needed by web `test:e2e`) | `eclume-mock` | every service |
@@ -119,8 +119,8 @@ design ([monorepo.md](../standards/code/monorepo.md)): this section neither allo
 `prove.sh` has no compose project and builds its images with no memory limit, so on the host it waits for
 the owner's word. Each image takes about 1.3 GB and stays after the run.
 
-This runs the suite without the three test files that start containers; the server tests run with that
-compose up and skip without it:
+This runs the suite without the three test files that start containers; the server tests skip unless the
+command runs through `with_test_services.py`:
 
 ```bash
 uv run pytest --ignore=deploy/test_redis_aof_reload.py --ignore=deploy/test_caddy_body_limits.py \
