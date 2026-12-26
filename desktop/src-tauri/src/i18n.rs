@@ -221,12 +221,12 @@ pub struct Texts {
     pub dictation_pasted_kept: &'static str,
     pub dictation_failed: &'static str,
     pub dictation_no_speech: &'static str,
-    pub dictation_rewrite_failed: &'static str,
-    pub dictation_no_template: &'static str,
     pub dictation_sign_in: &'static str,
     pub dictation_busy: &'static str,
-    pub dictation_working: &'static str,
     pub dictation_title: &'static str,
+    pub dictation_transcribing: &'static str,
+    pub dictation_loading_model: &'static str,
+    pub dictation_silent: &'static str,
     pub dictation_open_window: &'static str,
     pub dictation_cancel: &'static str,
     pub dictation_retry_last: &'static str,
@@ -430,12 +430,12 @@ pub const EN: Texts = Texts {
     dictation_pasted_kept: "The text is also on the clipboard.",
     dictation_failed: "Could not dictate",
     dictation_no_speech: "No speech heard",
-    dictation_rewrite_failed: "Template not applied; the raw text was used",
-    dictation_no_template: "No template on slot {slot}; the raw text was used",
     dictation_sign_in: "Sign in to eclume to dictate",
     dictation_busy: "Another dictation is still in progress",
-    dictation_working: "Processing the dictation…",
     dictation_title: "Dictation",
+    dictation_transcribing: "Transcribing…",
+    dictation_loading_model: "Loading the model…",
+    dictation_silent: "Nothing heard: check the microphone",
     dictation_open_window: "Open the dictation window",
     dictation_cancel: "Cancel the dictation",
     dictation_retry_last: "Retry the last dictation",
@@ -639,12 +639,12 @@ pub const PT_BR: Texts = Texts {
     dictation_pasted_kept: "O texto também ficou na área de transferência.",
     dictation_failed: "Não deu para ditar",
     dictation_no_speech: "Não ouvi fala",
-    dictation_rewrite_failed: "Não deu para aplicar o modelo; usei o texto bruto",
-    dictation_no_template: "Nenhum modelo no atalho {slot}; usei o texto bruto",
     dictation_sign_in: "Entre na conta do eclume para ditar",
     dictation_busy: "Outro ditado ainda está em andamento",
-    dictation_working: "Processando o ditado…",
     dictation_title: "Ditado",
+    dictation_transcribing: "Transcrevendo…",
+    dictation_loading_model: "Carregando o modelo…",
+    dictation_silent: "Nada ouvido: confira o microfone",
     dictation_open_window: "Abrir a janela de ditado",
     dictation_cancel: "Cancelar o ditado",
     dictation_retry_last: "Tentar o último ditado de novo",
@@ -1235,18 +1235,18 @@ mod catalog_tests {
             );
             assert!(!texts.dictation_failed.is_empty(), "dictation_failed");
             assert!(!texts.dictation_no_speech.is_empty(), "dictation_no_speech");
-            assert!(
-                !texts.dictation_rewrite_failed.is_empty(),
-                "dictation_rewrite_failed"
-            );
-            assert!(
-                texts.dictation_no_template.contains("{slot}"),
-                "dictation_no_template"
-            );
             assert!(!texts.dictation_sign_in.is_empty(), "dictation_sign_in");
             assert!(!texts.dictation_busy.is_empty(), "dictation_busy");
-            assert!(!texts.dictation_working.is_empty(), "dictation_working");
             assert!(!texts.dictation_title.is_empty(), "dictation_title");
+            assert!(
+                !texts.dictation_transcribing.is_empty(),
+                "dictation_transcribing"
+            );
+            assert!(
+                !texts.dictation_loading_model.is_empty(),
+                "dictation_loading_model"
+            );
+            assert!(!texts.dictation_silent.is_empty(), "dictation_silent");
             assert!(
                 !texts.dictation_open_window.is_empty(),
                 "dictation_open_window"

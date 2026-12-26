@@ -28,8 +28,8 @@ pub const PAT_PREFIX: &str = "eclp_";
 /// The contract limits URL requests to 1000 parts.
 const MAX_PART_URLS: usize = 1000;
 /// The dictation client's total timeout: the server waits up to 300 s for a transcription whose
-/// model is still loading, and the rest sends the clip (9.6 MB at most) over a slow link. The rewrite,
-/// a call of its own here, takes up to 240 s. `server/tests/test_dictation_limits.py` pins the order.
+/// model is still loading, and the rest sends the clip (9.6 MB at most) over a slow link.
+/// `server/tests/test_dictation_limits.py` pins the order.
 const DICTATION_TIMEOUT: Duration = Duration::from_secs(390);
 /// The warm-up's total timeout: the server answers at once, and a late answer helps nobody.
 const WARM_UP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -290,77 +290,17 @@ impl Client {
         self.call_json("falha ao preparar o ditado", request)
     }
 
-    /// Sends a short clip: `POST /api/v1/dictation/transcriptions[?template_id]`, the audio as the
-    /// body (never multipart). With a template, the server rewrites in the same request.
+    /// Sends a short clip: `POST /api/v1/dictation/transcriptions`, the audio as the body (never
+    /// multipart).
     pub fn dictate(
         &self,
         audio: Vec<u8>,
         content_type: &str,
-        template_id: Option<&str>,
     ) -> Result<api::DictationTranscription> {
-        let mut url = Url::parse(&self.endpoint("/dictation/transcriptions"))
-            .context("endereço da API inválido")?;
-        if let Some(id) = template_id {
-            url.query_pairs_mut().append_pair("template_id", id);
-        }
-        let request = HttpRequest::new("POST", url.to_string())
+        let request = HttpRequest::new("POST", self.endpoint("/dictation/transcriptions"))
             .header("Content-Type", content_type)
             .body(audio);
         self.call_json("falha ao transcrever o ditado", request)
-    }
-
-    /// Rewrites a text with a template: `POST /api/v1/dictation/rewrite`.
-    pub fn rewrite(&self, template_id: &str, text: &str) -> Result<String> {
-        let request = HttpRequest::new("POST", self.endpoint("/dictation/rewrite"))
-            .json(&api::DictationRewriteRequest { template_id, text })?;
-        let rewrite: api::DictationRewrite =
-            self.call_json("falha ao reescrever o texto", request)?;
-        Ok(rewrite.text)
-    }
-
-    /// The account's templates, in `position` order: `GET /api/v1/dictation/templates`.
-    pub fn dictation_templates(&self) -> Result<Vec<api::DictationTemplate>> {
-        self.paged(
-            "falha ao listar os modelos de ditado",
-            "/dictation/templates",
-            &[],
-            |page: api::DictationTemplatePage| (page.items, page.next_cursor),
-        )
-    }
-
-    /// `POST /api/v1/dictation/templates`.
-    pub fn create_dictation_template(
-        &self,
-        input: &api::DictationTemplateInput,
-    ) -> Result<api::DictationTemplate> {
-        let request =
-            HttpRequest::new("POST", self.endpoint("/dictation/templates")).json(input)?;
-        self.call_json("falha ao criar o modelo de ditado", request)
-    }
-
-    /// `PATCH /api/v1/dictation/templates/{id}`.
-    pub fn update_dictation_template(
-        &self,
-        id: &str,
-        input: &api::DictationTemplateInput,
-    ) -> Result<api::DictationTemplate> {
-        let request = HttpRequest::new(
-            "PATCH",
-            self.endpoint(&format!("/dictation/templates/{id}")),
-        )
-        .json(input)?;
-        self.call_json("falha ao salvar o modelo de ditado", request)
-    }
-
-    /// `DELETE /api/v1/dictation/templates/{id}`.
-    pub fn delete_dictation_template(&self, id: &str) -> Result<()> {
-        let url = self.endpoint(&format!("/dictation/templates/{id}"));
-        let response = self.send(&self.authorize(HttpRequest::new("DELETE", url)))?;
-        if response.is_success() || response.status == 404 {
-            Ok(())
-        } else {
-            Err(api_error("falha ao apagar o modelo de ditado", &response))
-        }
     }
 
     /// An uploaded recording's queue wait (`GET /recordings/{id}`, `job.queue` since contract
@@ -1728,24 +1668,21 @@ mod tests {
         );
     }
     #[test]
-    fn dictation_sends_the_audio_as_the_body_with_the_template() {
+    fn dictation_sends_the_audio_as_the_body_and_asks_for_no_template() {
         let script = Script::default().expect(
-            "POST /api/v1/dictation/transcriptions?template_id=t1",
+            "POST /api/v1/dictation/transcriptions",
             json(
                 200,
                 serde_json::json!({
                     "text": "oi", "language": "pt", "duration_ms": 900, "processing_ms": 400,
-                    "template_id": "t1", "rewritten_text": "Olá", "rewrite_error": null
+                    "template_id": null, "rewritten_text": null, "rewrite_error": null
                 }),
             ),
         );
         let script = Arc::new(script);
         let client = Client::new(script.clone(), BASE, PAT, RetryPolicy::default()).unwrap();
-        let reply = client
-            .dictate(vec![1, 2, 3], "audio/wav", Some("t1"))
-            .unwrap();
+        let reply = client.dictate(vec![1, 2, 3], "audio/wav").unwrap();
         assert_eq!(reply.text, "oi");
-        assert_eq!(reply.rewritten_text.as_deref(), Some("Olá"));
         let seen = script.seen();
         assert_eq!(seen[0].body, vec![1, 2, 3]);
         assert!(seen[0]
@@ -1787,22 +1724,6 @@ mod tests {
     }
 
     #[test]
-    fn dictation_keeps_the_raw_text_when_the_rewrite_failed() {
-        let script = Script::default().expect(
-            "POST /api/v1/dictation/transcriptions",
-            json(
-                200,
-                serde_json::json!({"text": "oi", "rewritten_text": null,
-                                   "rewrite_error": "rewrite_unavailable"}),
-            ),
-        );
-        let client = Client::new(Arc::new(script), BASE, PAT, RetryPolicy::default()).unwrap();
-        let reply = client.dictate(vec![0], "audio/wav", None).unwrap();
-        assert_eq!(reply.rewrite_error.as_deref(), Some("rewrite_unavailable"));
-        assert_eq!(reply.rewritten_text, None);
-    }
-
-    #[test]
     fn dictation_503_is_one_attempt_for_the_dictation_client() {
         let script = Script::default().expect(
             "POST /api/v1/dictation/transcriptions",
@@ -1816,70 +1737,10 @@ mod tests {
             ..RetryPolicy::default()
         };
         let client = Client::new(Arc::new(script), BASE, PAT, retry).unwrap();
-        let err = client.dictate(vec![0], "audio/wav", None).unwrap_err();
+        let err = client.dictate(vec![0], "audio/wav").unwrap_err();
         assert!(
             format!("{err:#}").contains("dictation_unavailable"),
             "{err:#}"
         );
-    }
-
-    #[test]
-    fn dictation_templates_list_create_update_delete_and_rewrite() {
-        let template = |shortcut: serde_json::Value| {
-            serde_json::json!({"id": "t1", "name": "E-mail", "instruction": "Reescreva",
-                               "shortcut": shortcut, "position": 0})
-        };
-        let script = Script::default()
-            .expect(
-                "GET /api/v1/dictation/templates?limit=200",
-                json(
-                    200,
-                    serde_json::json!({"items": [template(2.into())], "next_cursor": null}),
-                ),
-            )
-            .expect(
-                "POST /api/v1/dictation/templates",
-                json(201, template(4.into())),
-            )
-            .expect(
-                "PATCH /api/v1/dictation/templates/t1",
-                json(200, template(serde_json::Value::Null)),
-            )
-            .expect("DELETE /api/v1/dictation/templates/t1", status(204))
-            .expect(
-                "POST /api/v1/dictation/rewrite",
-                json(
-                    200,
-                    serde_json::json!({"template_id": "t1", "text": "Prezados"}),
-                ),
-            );
-        let script = Arc::new(script);
-        let client = Client::new(script.clone(), BASE, PAT, RetryPolicy::default()).unwrap();
-        let listed = client.dictation_templates().unwrap();
-        assert_eq!(listed[0].shortcut, Some(2));
-        let input = api::DictationTemplateInput {
-            name: "E-mail".into(),
-            instruction: "Reescreva".into(),
-            shortcut: Some(4),
-        };
-        assert_eq!(
-            client.create_dictation_template(&input).unwrap().shortcut,
-            Some(4)
-        );
-        let none = api::DictationTemplateInput {
-            shortcut: None,
-            ..input
-        };
-        assert_eq!(
-            client
-                .update_dictation_template("t1", &none)
-                .unwrap()
-                .shortcut,
-            None
-        );
-        client.delete_dictation_template("t1").unwrap();
-        assert_eq!(client.rewrite("t1", "oi").unwrap(), "Prezados");
-        let body: serde_json::Value = serde_json::from_slice(&script.seen()[2].body).unwrap();
-        assert_eq!(body["shortcut"], serde_json::Value::Null);
     }
 }

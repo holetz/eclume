@@ -316,7 +316,7 @@ pub struct ShortcutView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DictationShortcutView {
     pub action: DictationAction,
-    pub label: String,
+    pub label: &'static str,
     pub keys: String,
     pub registration: Option<Registration>,
     pub problem: Option<&'static str>,
@@ -1917,14 +1917,14 @@ impl AppState {
                 indicator: config.dictation.indicator,
                 sounds: config.dictation.sounds,
                 sound_volume: config.dictation.sound_volume,
-                shortcuts: DictationAction::all()
+                shortcuts: DictationAction::ALL
                     .into_iter()
                     .map(|action| {
-                        let registration = inner.dictation_registrations.get(&action.id()).copied();
+                        let registration = inner.dictation_registrations.get(action.id()).copied();
                         DictationShortcutView {
                             action,
                             label: action.label(),
-                            keys: config.dictation.shortcuts.get(action),
+                            keys: config.dictation.shortcuts.get(action).to_string(),
                             registration,
                             problem: registration.and_then(Registration::label),
                         }
@@ -3526,7 +3526,7 @@ pub(crate) mod tests {
         assert!(view.dictation.indicator);
         assert!(view.dictation.sounds);
         assert_eq!(view.dictation.sound_volume, SoundVolume::Low);
-        assert_eq!(view.dictation.shortcuts.len(), 10);
+        assert_eq!(view.dictation.shortcuts.len(), 1);
         assert_eq!(view.dictation.shortcuts[0].keys, "Ctrl+Alt+1");
         assert_eq!(view.dictation.shortcuts[0].registration, None);
         state
@@ -3570,17 +3570,16 @@ pub(crate) mod tests {
             state.dictation_shortcuts().unwrap().shortcuts
         );
 
-        let mut repeated = settings_input(&state);
-        repeated.dictation = Some(DictationInput {
-            shortcuts: Some(
-                serde_json::from_str(
-                    r#"{"dictate-raw": "Ctrl+Alt+F1", "dictate-3": "Ctrl+Alt+F1"}"#,
-                )
-                .unwrap(),
-            ),
+        let mut taken = settings_input(&state);
+        taken.dictation = Some(DictationInput {
+            shortcuts: Some(serde_json::from_str(r#"{"dictate-raw": "Ctrl+Alt+R"}"#).unwrap()),
             ..DictationInput::default()
         });
-        assert!(state.save_settings(repeated).is_err());
+        taken.shortcuts = Some(Shortcuts {
+            record: "Ctrl+Alt+R".into(),
+            ..Shortcuts::default()
+        });
+        assert!(state.save_settings(taken).is_err());
         let mut too_many = settings_input(&state);
         too_many.dictation = Some(DictationInput {
             history_size: Some(0),

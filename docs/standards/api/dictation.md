@@ -206,6 +206,9 @@ gives up at 10 s.
 
 ## Templates
 
+- Among eclume's own clients only the desktop app up to 0.13 uses the templates and the rewrite. After 0.13 it
+  has none (spec 902): it sends no `template_id` and pastes the text as it came. The routes stay, by the
+  v1 rule ([contrato-v1.md](contrato-v1.md)), and so do the templates people wrote.
 - `dictation_templates`, owned by the account under RLS: `name` (80), `instruction` (4000),
   `shortcut` (2 to 9, unique in the account, or null: 409 `shortcut_taken`) and `position`. At most
   50 per account (409 `conflict`).

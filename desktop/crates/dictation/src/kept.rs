@@ -12,12 +12,10 @@ pub const KEEP_FOR_MS: u64 = 10 * 60 * 1000;
 /// A cancelled dictation at least this long offers "Desfazer"; a shorter one is a slip of the key.
 pub const UNDO_MIN_MS: u64 = 5_000;
 
-/// An undelivered clip with the slot it was dictated for.
+/// An undelivered clip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     pub clip: Clip,
-    /// 1 is the raw text, 2 to 9 a template slot: the template is looked up again on retry.
-    pub slot: u8,
     kept_at_ms: u64,
 }
 
@@ -30,13 +28,12 @@ pub struct Keeper {
 impl Keeper {
     /// Keeps `clip`, replacing any older one, and returns whether it was kept: a clip with no
     /// audio to send is not.
-    pub fn keep(&mut self, clip: Clip, slot: u8, now_ms: u64) -> bool {
+    pub fn keep(&mut self, clip: Clip, now_ms: u64) -> bool {
         if clip.duration_ms() < crate::clip::MIN_CLIP_MS {
             return false;
         }
         self.kept = Some(Kept {
             clip,
-            slot,
             kept_at_ms: now_ms,
         });
         true
@@ -86,13 +83,12 @@ mod tests {
     }
 
     #[test]
-    fn kept_clip_is_retried_once_with_its_slot() {
+    fn kept_clip_is_retried_once() {
         let mut keeper = Keeper::default();
         assert!(!keeper.has(0));
-        assert!(keeper.keep(clip(2_000), 3, 1_000));
+        assert!(keeper.keep(clip(2_000), 1_000));
         assert!(keeper.has(1_000));
         let taken = keeper.take(2_000).expect("a kept clip");
-        assert_eq!(taken.slot, 3);
         assert_eq!(taken.clip, clip(2_000));
         assert!(!keeper.has(2_000), "a take leaves nothing kept");
         assert!(keeper.take(2_000).is_none());
@@ -101,10 +97,10 @@ mod tests {
     #[test]
     fn kept_clip_is_replaced_by_the_next_and_dropped_by_clear() {
         let mut keeper = Keeper::default();
-        keeper.keep(clip(1_000), 1, 0);
-        keeper.keep(clip(2_000), 2, 10);
-        assert_eq!(keeper.take(20).map(|kept| kept.slot), Some(2));
-        keeper.keep(clip(1_000), 1, 0);
+        keeper.keep(clip(1_000), 0);
+        keeper.keep(clip(2_000), 10);
+        assert_eq!(keeper.take(20).map(|kept| kept.clip), Some(clip(2_000)));
+        keeper.keep(clip(1_000), 0);
         keeper.clear();
         assert!(
             !keeper.has(1),
@@ -115,7 +111,7 @@ mod tests {
     #[test]
     fn kept_clip_expires_after_ten_minutes() {
         let mut keeper = Keeper::default();
-        keeper.keep(clip(1_000), 1, 5_000);
+        keeper.keep(clip(1_000), 5_000);
         assert!(!keeper.expire(5_000 + KEEP_FOR_MS - 1));
         assert!(keeper.has(5_000 + KEEP_FOR_MS - 1));
         assert!(
@@ -123,26 +119,25 @@ mod tests {
             "exactly 10 minutes is over"
         );
         assert!(!keeper.has(5_000 + KEEP_FOR_MS));
-        keeper.keep(clip(1_000), 1, 0);
+        keeper.keep(clip(1_000), 0);
         assert!(
             keeper.take(KEEP_FOR_MS).is_none(),
             "an expired clip is not handed over"
         );
         // A clock that went back never expires anything early.
-        keeper.keep(clip(1_000), 1, 9_000);
+        keeper.keep(clip(1_000), 9_000);
         assert!(keeper.has(1_000));
     }
 
     #[test]
     fn kept_clip_without_audio_is_not_kept() {
         let mut keeper = Keeper::default();
-        assert!(!keeper.keep(clip(100), 1, 0));
+        assert!(!keeper.keep(clip(100), 0));
         assert!(!keeper.keep(
             Clip {
                 samples: vec![],
                 ended: Ended::Cancelled
             },
-            1,
             0
         ));
         assert!(!keeper.has(0));
@@ -155,7 +150,7 @@ mod tests {
             ended: Ended::Cancelled,
             ..clip(6_000)
         };
-        assert!(keeper.keep(cancelled, 2, 0));
+        assert!(keeper.keep(cancelled, 0));
         assert!(keeper.take(1).is_some());
     }
 }

@@ -24,15 +24,11 @@ export class HoldTracker {
     return this.#hold?.binding ?? null;
   }
 
-  /**
-   * A dictation binding went down. The window binding is a one-shot; a second press while a hold
-   * is open is ignored (key repeat, or another binding).
-   */
+  /** The dictation binding went down; a second press while a hold is open is key repeat. */
   press(binding, now) {
-    if (binding.slot === null) return [{ type: "window" }];
     if (this.#hold) return [];
     this.#hold = { binding, since: now };
-    return [{ type: "start", binding }];
+    return [{ type: "start" }];
   }
 
   /** A key came up on the stage (`name` is the Clutter key name, e.g. `1`, `Control_L`). */

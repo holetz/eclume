@@ -527,7 +527,7 @@ impl Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DictationConfig {
-    /// Registers the dictation shortcuts (on by default).
+    /// Registers the dictation shortcut (on by default).
     pub enabled: bool,
     /// The key the app sends to paste into the focused app.
     pub paste_key: PasteKey,
@@ -544,7 +544,7 @@ pub struct DictationConfig {
     pub sounds: bool,
     /// How loud those sounds are (low by default).
     pub sound_volume: SoundVolume,
-    /// The combinations the person changed; the rest keep `Ctrl+Alt+<n>`.
+    /// The combination, when the person changed it; `Ctrl+Alt+1` otherwise.
     pub shortcuts: DictationShortcuts,
 }
 
@@ -599,6 +599,7 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shortcuts::DictationAction;
     use eclume_detect::ChangePolicy;
 
     #[test]
@@ -696,6 +697,27 @@ mod tests {
         assert!(config.dictation.restore_clipboard);
         assert!(config.dictation.notify_ready);
         assert_eq!(config.dictation.paste_key, PasteKey::CtrlV);
+    }
+
+    #[test]
+    fn a_dictation_block_with_the_shortcuts_of_the_templates_keeps_everything_else() {
+        let config: Config = serde_json::from_str(
+            r#"{"theme": "dark", "dictation": {"paste_key": "ctrl-v", "history_size": 7,
+                "shortcuts": {"dictate-raw": "Ctrl+Alt+J", "dictate-3": "Ctrl+Alt+J",
+                              "dictate-window": "Ctrl+Alt+K"}}}"#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.dictation.paste_key, PasteKey::CtrlV);
+        assert_eq!(config.dictation.history_size, 7);
+        assert_eq!(
+            config.dictation.shortcuts.get(DictationAction::Raw),
+            "Ctrl+Alt+J"
+        );
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains("dictate-raw"), "{saved}");
+        assert!(!saved.contains("dictate-3"), "{saved}");
+        assert!(!saved.contains("dictate-window"), "{saved}");
     }
 
     #[test]

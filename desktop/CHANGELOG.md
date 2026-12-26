@@ -8,6 +8,21 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Changed
+
+- While you dictate, the eclume icon beside the clock shows the microphone level, and next to it the time: what
+  has passed, then what is left in the last 15 seconds. If the microphone hears nothing for 3 seconds, the icon's
+  bars go out and its menu says so. Then it says what it waits for: transcribing, or loading the model. On
+  Windows the time is in the icon's tooltip (spec 902).
+- Dictation has one shortcut, `Ctrl+Alt+1` unless you change it, and pastes the text as you said it. On GNOME,
+  log out and in once after the update to release the other keys (spec 902).
+
+### Removed
+
+- The dictation templates, their shortcuts `Ctrl+Alt+2` to `Ctrl+Alt+9`, and `Ctrl+Alt+0`: the dictation window
+  opens from the eclume icon's menu. The templates you wrote stay on the server, and the texts already in the
+  history stay as they were (spec 902).
+
 ## [0.13.0] - 2026-12-26
 
 ### Added

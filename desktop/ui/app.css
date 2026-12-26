@@ -293,7 +293,7 @@
 }
 
 /* A history entry is a block of text, not a settings row: the text takes the whole width and the
-   label and the actions go below it. */
+   actions go below it. */
 .dictation-entry {
   display: grid;
   gap: var(--space-2);
@@ -311,22 +311,11 @@
   overflow-wrap: break-word;
 }
 
-.dictation-entry-sub {
-  font-size: 12px;
-  color: var(--color-text-muted);
-}
-
 .dictation-entry-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-
-.dictation-entry-actions .input {
-  width: auto;
-  flex: 1 1 140px;
-  min-width: 0;
 }
 
 /* The dictation indicator (dictation-indicator.html): 320 × 64 near the clock, never focused.
@@ -370,7 +359,6 @@
 }
 
 .dictation-indicator[data-state="failed"] .dictation-indicator-dot,
-.dictation-indicator[data-state="rewrite_failed"] .dictation-indicator-dot,
 .dictation-indicator[data-state="no_speech"] .dictation-indicator-dot {
   background: var(--color-danger);
 }

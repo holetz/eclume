@@ -252,7 +252,7 @@ fn warm_up_json(state: &DictationWarmUp) -> String {
 
 fn dictate(client: &Client, audio: Vec<u8>) -> Result<DictationTranscription, Failure> {
     client
-        .dictate(audio, CONTENT_TYPE, None)
+        .dictate(audio, CONTENT_TYPE)
         .map_err(|err| refusal(&err))
 }
 
@@ -290,16 +290,13 @@ fn refusal(err: &anyhow::Error) -> Failure {
     }
 }
 
-/// The transcription as the server returned it, field for field.
+/// The transcription as the server returned it, without the fields of its templates.
 fn success_json(transcription: &DictationTranscription) -> String {
     serde_json::json!({
         "text": transcription.text,
         "language": transcription.language,
         "duration_ms": transcription.duration_ms,
         "processing_ms": transcription.processing_ms,
-        "template_id": transcription.template_id,
-        "rewritten_text": transcription.rewritten_text,
-        "rewrite_error": transcription.rewrite_error,
     })
     .to_string()
 }
@@ -561,7 +558,6 @@ mod tests {
         assert_eq!(printed["text"], "olá mundo");
         assert_eq!(printed["language"], "pt");
         assert_eq!(printed["duration_ms"], 1200);
-        assert!(printed["rewrite_error"].is_null());
 
         let sent = transport.sent.lock().unwrap();
         assert_eq!(sent.len(), 1, "one request, no retry");

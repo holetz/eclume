@@ -265,13 +265,6 @@ export function mount(section, app) {
     );
   }
 
-  /** The label of a dictation shortcut (`dictate-raw`, `dictate-2`..`dictate-9`, `dictate-window`). */
-  function dictationLabel(action) {
-    if (action === "dictate-raw") return t("dictation.settings.raw");
-    if (action === "dictate-window") return t("dictation.settings.window");
-    return t("dictation.settings.slot", { n: action.replace("dictate-", "") });
-  }
-
   function dictationRow(shortcut) {
     const isCapturing = capturing === shortcut.action;
     const registration = ["in_use", "unavailable", "system"].includes(shortcut.registration)
@@ -279,7 +272,7 @@ export function mount(section, app) {
     return el(
       "div",
       { class: "list-row", dataset: { shortcut: shortcut.action } },
-      el("span", { class: "list-row-title" }, dictationLabel(shortcut.action)),
+      el("span", { class: "list-row-title" }, t("dictation.settings.raw")),
       el("span", { class: "list-row-sub", "data-problem": Boolean(registration) }, registration ?? ""),
       el(
         "span",
@@ -372,8 +365,7 @@ export function mount(section, app) {
     const action = capturing;
     if (action.startsWith("dictate-")) {
       capturing = null;
-      const current = Object.fromEntries(config.dictation.shortcuts.map((a) => [a.action, a.keys]));
-      save({ dictation: { shortcuts: { ...current, [action]: newKeys } } });
+      save({ dictation: { shortcuts: { [action]: newKeys } } });
       return;
     }
     const currentSettings = Object.fromEntries(config.shortcuts.map((a) => [a.action, a.keys]));

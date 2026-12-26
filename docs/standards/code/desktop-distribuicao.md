@@ -173,11 +173,14 @@ the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.md)), and 
   the microphone and the process tap.
 - The bundle icons are generated from `desktop/src-tauri/icons/icon.svg` by `tauri icon`, and only
   those `bundle.icon` lists are included.
-- The tray ones, `tray-{idle,recording,note,syncing}.png` (64 × 64), come from the same mark through
+- The tray ones, `tray-{idle,recording,note,syncing}.png` and `tray-dictation-{silent,1,2,3,4}.png`
+  (64 × 64), come from the same mark through
   `uv run --with pillow python desktop/scripts/tray_icons.py`: the orange square with the five
   white bars; during a meeting the square takes the DS recording color, and the note and the upload
   gain a state dot. `tray.rs` swaps the icon only when the state changes — on Linux each swap
-  writes a PNG and reloads the AppIndicator —, and never by the audio level. On GNOME, the
+  writes a PNG and reloads the AppIndicator —, and by the audio level only while a dictation
+  listens, at most 4 times a second ([desktop-gravacao.md](desktop-gravacao.md#app-and-tray)): its
+  frames are the recording color with a larger wave, whose bars light up from the left. On GNOME, the
   AppIndicator extension sometimes reads the temporary PNG (`/run/user/<uid>/tray-icon/`) after
   `tray-icon` has already replaced it with the next one and logs "Failed to recognize image
   format": a race in the crate, whose only effect is that the icon of that swap does not appear.

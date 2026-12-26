@@ -4,8 +4,8 @@
 // session and watch it come back up, type into another app's window, and place that window. The
 // app side is documented in docs/standards/code/desktop-interface.md (GNOME Shell extension).
 //
-// - key down  -> `eclume-desktop --dictate-start <slot>`; key up -> `--dictate-stop`; Esc ->
-//   `--dictate-cancel`; the window key -> `--dictate-window` (the app's single-instance hand-off)
+// - key down  -> `eclume-desktop --dictate-start`; key up -> `--dictate-stop`; Esc ->
+//   `--dictate-cancel` (the app's single-instance hand-off)
 // - the app calls back on the session bus (`io.github.holetz.eclume.Shell`): `Paste` types the
 //   paste key through a virtual keyboard
 // - the dictation indicator window (`eclume · ditado · indicador`) is placed centred under the top
@@ -22,7 +22,7 @@ import St from "gi://St";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
-import { CANCEL_ARGUMENTS, STOP_ARGUMENTS, configPath, parseBindings, pressArguments } from "./lib/config.js";
+import { CANCEL_ARGUMENTS, START_ARGUMENTS, STOP_ARGUMENTS, configPath, parseBindings } from "./lib/config.js";
 import { HoldTracker } from "./lib/hold.js";
 import { FocusMemory, indicatorPosition, isIndicatorTitle } from "./lib/indicator.js";
 import { pasteEvents } from "./lib/paste.js";
@@ -196,7 +196,7 @@ export default class EclumeDictation extends Extension {
     for (const effect of effects) {
       switch (effect.type) {
         case "start":
-          this._run(pressArguments(effect.binding));
+          this._run(START_ARGUMENTS);
           this._beginGrab();
           break;
         case "stop":
@@ -206,9 +206,6 @@ export default class EclumeDictation extends Extension {
         case "cancel":
           this._endGrab();
           this._run(CANCEL_ARGUMENTS);
-          break;
-        case "window":
-          this._run(["--dictate-window"]);
           break;
       }
     }
