@@ -27,6 +27,6 @@ canonical in kebab-case English; **the prose follows the repository's language (
 **Resolving a term.** Unfamiliar word, acronym or codename? Look it up first in the
 [glossary](glossary.md): `grep -i '<term>' docs/glossary.md`.
 
-The full contract (homes, types, conformance) lives in the `references/` of the `quenching` plugin; the
-bundle is operated by the `quenching-align:knowledge:*` commands (`/quenching-align:knowledge:status` shows the
-current state).
+The full contract (homes, types, conformance) lives in `.agents/quenching/references/knowledge-align/`; the
+bundle is operated by `/quenching-knowledge` and converged by `/quenching-align knowledge`
+(`/quenching-align status knowledge` shows the current state).

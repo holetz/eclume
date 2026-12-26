@@ -17,7 +17,7 @@ standard per file; subfolders by **subject**. Each doc has `type: standard` and 
 
 ## Current docs
 
-<!-- BEGIN GENERATED: rebuilt from disk by `quenching-align`/`quenching-insert` — DO NOT edit by hand.
+<!-- BEGIN GENERATED: rebuilt from disk by `/quenching-align knowledge` and `/quenching-knowledge add` — DO NOT edit by hand.
      Scans standards/**/*.md, reads title/description/timestamp/type, grouped by subject subfolder. -->
 ### agents/
 | Doc | Covers |
