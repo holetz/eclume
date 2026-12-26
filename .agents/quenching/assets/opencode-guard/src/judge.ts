@@ -4,11 +4,12 @@
  * casamento não lê arquivo nem inicia processo: o filtro rápido decide antes de tokenizar, e o disco
  * só é tocado quando uma regra precisa do repositório.
  */
+import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import type { Probe } from "./probe.ts"
+import { realPath, type Probe } from "./probe.ts"
 import { RELATIVE, type Rules, type RulesReader, type Section } from "./rules.ts"
 import {
-  azCall, budget, check, commandWords, CR_MARK, type Delimiter, DELIMITERS, ghCall, gitCall, isSeparator, legacyHeredocAt, lex, stripNoise, type Mode, moved, opener, optionValue, parts,
+  ASSIGNMENT, azCall, budget, check, commandWords, CR_MARK, type Delimiter, DELIMITERS, ghCall, gitCall, isSeparator, legacyHeredocAt, lex, stripNoise, type Mode, moved, opener, optionValue, parts, program,
   Overrun, quotedSubstitutions, segments, spent, tokensOf, withoutRedirects, type GitCall,
 } from "./shell.ts"
 
@@ -71,6 +72,12 @@ export function gitDir(env: Env, root: string): string {
   const at = pointer.indexOf("gitdir:")
   // git escreve o `gitdir:` de uma worktree ligada absoluto: `join` o colaria sob `root`.
   return at < 0 ? git : resolve(root, pointer.slice(at + 7).trim())
+}
+
+/** O diretório git comum a um `gitdir` e suas worktrees: o que o `commondir` nomeia, ou ele mesmo. */
+function commonDir(env: Env, git: string): string {
+  const shared = firstLine(env, join(git, "commondir"))
+  return shared ? resolve(git, shared) : git
 }
 
 const HEADS = "refs/heads/"
@@ -203,28 +210,56 @@ export function matchesAny(patterns: unknown, subject: string): boolean {
   }
 }
 
-/** O checkout primário do repositório que contém `directory`, lido de `.git` e `commondir`; null sem resposta. */
-export function primaryOf(env: Env, directory: string | null): string | null {
+/** Se um diretório git é o de um submódulo: sob o `modules/` de outro diretório git. */
+function inModules(env: Env, git: string): boolean {
+  let path = realPath(git) ?? resolve(git)
+  while (dirname(path) !== path) {
+    const name = basename(path)
+    path = dirname(path)
+    if (name === "modules" && env.probe.exists(join(path, "HEAD"))) return true
+  }
+  return false
+}
+
+/**
+ * O checkout primário do repositório que contém `directory`, lido de `.git` e `commondir`: pelo caminho como
+ * está escrito e com os links seguidos, que diferem quando o `.git` ou uma pasta acima é um link. Um arquivo
+ * `.git` cujo diretório git não tem `commondir` (`--separate-git-dir`) está no próprio primário, salvo o de um
+ * submódulo. Null onde essa leitura não termina num `.git`.
+ */
+function primariesOf(env: Env, directory: string | null): { literal: string | null; real: string | null } {
+  const unknown = { literal: null, real: null }
   const root = repository(env, directory)
-  if (root === null) return null
+  if (root === null) return unknown
   let common = join(root, ".git")
   if (env.probe.isFile(common)) {
     common = gitDir(env, root)
+    if (!env.probe.exists(join(common, "commondir"))) {
+      const own = env.probe.exists(join(common, "HEAD")) && !inModules(env, common)
+      return own ? { literal: root, real: realPath(root) } : unknown
+    }
     const shared = firstLine(env, join(common, "commondir"))
-    if (!shared) return null
-    common = join(common, shared)
+    if (!shared) return unknown
+    common = resolve(common, shared)
   }
-  common = resolve(common)
-  return basename(common) === ".git" ? dirname(common) : null
+  const home = (path: string | null) => (path !== null && basename(path) === ".git" ? dirname(path) : null)
+  return { literal: home(resolve(common)), real: home(realPath(common)) }
+}
+
+/** O primário com os links seguidos; null sem resposta. */
+export function primaryOf(env: Env, directory: string | null): string | null {
+  return primariesOf(env, directory).real
 }
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /** A regra de `slot_paths.py` do `cq`, em cópia: `<primário>-slot-N`, irmão do primário ou em `.worktrees/`. */
 export function isSlotPath(primary: string, path: string): boolean {
-  const home = resolve(primary)
-  const target = resolve(path)
-  return new RegExp(`^${escapeRegExp(basename(home))}-slot-\\d+$`).test(basename(target)) && [dirname(home), join(home, ".worktrees")].includes(dirname(target))
+  const home = realPath(primary)
+  const target = realPath(path)
+  if (home === null || target === null) return false
+  const nested = realPath(join(home, ".worktrees"))
+  return new RegExp(`^${escapeRegExp(basename(home))}-slot-\\d+$`).test(basename(target)) && [dirname(home), nested].includes(dirname(target))
 }
 
 function worktreeAdd(args: string[]): { destination: string | null; detached: boolean } {
@@ -251,7 +286,8 @@ function judgeWorktree(env: Env, args: string[], directory: string | null, found
   if (detached) {
     problems.push("`git worktree add --detach` leaves a worktree with no branch and no `branch:` record")
   }
-  const primary = primaryOf(env, directory)
+  const { literal, real } = primariesOf(env, directory)
+  const primary = real ?? literal
   if (primary && target && !isSlotPath(primary, target)) {
     problems.push(`\`${destination}\` is not a \`${basename(primary)}-slot-N\` slot of this repository`)
   }
@@ -267,20 +303,139 @@ const RED = join(".quenching", "red")
 
 /**
  * Um `git clean` com `-f` duas vezes no checkout primário apaga `.worktrees/` com toda vaga dentro,
- * travada ou não; um `-f` só pula um checkout aninhado.
+ * travada ou não; um `-f` só pula um checkout aninhado. O embrulhado (`judgeWrapped`) é negado também onde o
+ * diretório não se conhece.
  */
-function judgeClean(env: Env, all: string[], directory: string | null, found: Found): void {
+function judgeClean(env: Env, all: string[], directory: string | null, found: Found, wrapped = false): void {
   const args = all.includes("--") ? all.slice(0, all.indexOf("--")) : all
   const short = args.filter((arg) => arg.startsWith("-") && !arg.startsWith("--")).map((arg) => arg.slice(1)).join("")
   const forces = short.split("f").length - 1 + args.filter((arg) => arg === "--force").length
   if (forces < 2 || short.includes("n") || args.includes("--dry-run")) return
-  const primary = primaryOf(env, directory)
+  if (wrapped && directory === null) {
+    found.deny.push(UNREAD_CLEAN)
+    return
+  }
   const root = repository(env, directory)
-  if (primary === null || root === null || resolve(root) !== primary) return
-  const nested = join(primary, ".worktrees")
-  if (!(env.probe.list?.(nested) ?? []).some((name) => isSlotPath(primary, join(nested, name)))) return
+  if (root === null || !env.probe.list) return
+  const { literal, real } = primariesOf(env, directory)
+  const homes = [literal, real].filter((home): home is string => home !== null)
+  const here = realPath(root)
+  if (!homes.some((home) => realPath(home) === here)) return
+  const nested = join(root, ".worktrees")
+  const names = env.probe.list(nested)
+  // Uma pasta que existe e não se lista não diz que não há vaga.
+  if (names === null && (!env.probe.exists(nested) || env.probe.isFile(nested))) return
+  // A vaga pode levar o nome do link por onde o primário é alcançado, ou o da própria pasta.
+  const called = homes.flatMap((home) => [home, realPath(home) ?? home]).map((path) => escapeRegExp(basename(path)))
+  const named = new RegExp(`^(?:${called.join("|")})-slot-\\d+$`)
+  if (names !== null && !names.some((name) => named.test(name) || homes.some((home) => isSlotPath(home, join(nested, name))))) return
   found.deny.push("`git clean` with `-f` twice deletes the worktree slots in `.worktrees/`, held ones included: use a single `-f`, which skips them, or `-n` to see what would go.")
 }
+const SHA = /^[0-9a-f]{7,40}$/
+const LEAVES_HEAD = ["--create", "--orphan", "--patch", "--ours", "--theirs", "--pathspec-from-file"]
+
+/**
+ * `[alvo, detach, reset]` de um `git switch`/`checkout`: `reset` é o nome para onde `-B`, `-C` ou `--force-create`
+ * levam o `HEAD`, novo ou não. Null no que só cria branch (`-b`, `-c`, `--orphan`, `--track`) ou restaura arquivo.
+ */
+function switchTarget(subcommand: string, args: string[]): [string, boolean, string | null] | null {
+  const words: string[] = []
+  let detach = false
+  let track = false
+  let skip = false
+  let reset: string | null = null
+  const force = subcommand === "switch" ? "C" : "B"
+  const stops = subcommand === "switch" ? "c" : "bp"
+  for (const [index, arg] of args.entries()) {
+    const following = args[index + 1] ?? ""
+    if (skip) skip = false
+    else if (arg === "--" && subcommand === "checkout") {
+      if (following) return null
+      break
+    } else if (arg === "--") continue
+    else if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=")
+      const option = equals < 0 ? arg : arg.slice(0, equals)
+      if (option === "--conflict") skip = equals < 0
+      else if (option.startsWith("--force-") && "--force-create".startsWith(option)) {
+        reset = equals < 0 ? following : arg.slice(equals + 1)
+        skip = equals < 0
+      } else if (option.length >= 4 && "--track".startsWith(option)) track = true
+      else if (option.length >= 4 && LEAVES_HEAD.some((long) => long.startsWith(option))) return null
+      else if (option.length >= 4 && "--detach".startsWith(option)) detach = true
+    } else if (arg.length > 1 && arg.startsWith("-")) {
+      for (let position = 1; position < arg.length; position += 1) {
+        const letter = arg[position]
+        if (letter === force) {
+          const attached = arg.slice(position + 1)
+          reset = attached || following
+          skip = !attached
+          break
+        }
+        if (stops.includes(letter)) return null
+        track ||= letter === "t"
+        detach ||= letter === "d"
+        if (letter === "t" && ["direct", "inherit"].includes(arg.slice(position + 1))) break
+      }
+    } else words.push(arg)
+  }
+  if (reset !== null) return [reset, false, reset]
+  if (track || (subcommand === "checkout" && words.length > 1)) return null // `<tree> <path>...` restaura arquivos
+  const target = words[0] ?? ""
+  return target || detach ? [target, detach, null] : null
+}
+
+/** Se `name` é uma ref, lido dos arquivos: os nomes que o git tenta para ele, e a branch de um remoto. */
+function refExists(env: Env, git: string, name: string): boolean {
+  if (name.includes("..") || name.startsWith("/")) return false
+  const packed = new Set(
+    (env.probe.read(join(git, "packed-refs")) ?? "").split("\n").map((line) => line.trim().split(/\s+/)).filter((words) => words.length === 2).map((words) => words[1]),
+  )
+  const remotes = new Set(env.probe.list?.(join(git, "refs", "remotes")) ?? [])
+  for (const ref of packed) if (ref.startsWith("refs/remotes/")) remotes.add(ref.split("/")[2])
+  const candidates = [`refs/${name}`, `refs/heads/${name}`, `refs/tags/${name}`, `refs/remotes/${name}`, `refs/remotes/${name}/HEAD`, ...[...remotes].map((remote) => `refs/remotes/${remote}/${name}`)]
+  if (name.startsWith("refs/")) candidates.push(name)
+  return candidates.some((ref) => packed.has(ref) || env.probe.isFile(join(git, ...ref.split("/"))))
+}
+
+/** Se `name`, que não é uma branch livre, move o `HEAD`: o `checkout` também recebe caminho. */
+function movesHead(env: Env, subcommand: string, name: string, directory: string, root: string): boolean {
+  if (name.includes("$") || name.includes("`")) return false
+  if (subcommand === "switch" || name === "-" || name.startsWith("@{-")) return true
+  if (name === "HEAD" || name === "@") return false
+  const base = name.split(/[~^]|@\{/)[0]
+  if (base !== name && (base === "HEAD" || base === "@")) return true
+  if (SHA.test(base)) return !env.probe.exists(resolve(directory, name))
+  return refExists(env, gitDir(env, root), base)
+}
+
+/** Nega, sob `shared.git.worktreeGuard`, tirar o checkout primário da sua branch. */
+function judgeSwitch(env: Env, subcommand: string, args: string[], directory: string | null, found: Found): void {
+  const target = switchTarget(subcommand, args)
+  const root = repository(env, directory)
+  if (target === null || directory === null || root === null) return
+  const settings = gitSettings(env, directory)
+  if (settings.worktreeGuard !== true) return
+  const { literal, real } = primariesOf(env, directory)
+  const here = realPath(root)
+  if (![literal, real].some((home) => home !== null && realPath(home) === here)) return
+  const [name, detach, reset] = target
+  if (!detach) {
+    const release = text(settings.releaseBranch)
+    const byRemote = remoteDefault(env, root)
+    const free = [currentBranch(env, directory), byRemote, text(settings.integrationBranch), release]
+    if (byRemote === null && !release) free.push("main", "master")
+    if (free.includes(name)) return
+    // um nome novo só cria; uma branch que já existe também é reescrita
+    if (reset !== null) {
+      if (!refExists(env, gitDir(env, root), `refs/heads/${name}`)) return
+    } else if (!movesHead(env, subcommand, name, directory, root)) return
+  }
+  found.deny.push(
+    `\`git ${subcommand}\` here changes what the primary checkout has checked out, under every session working in it: take a worktree with \`/quenching-git branch\` (\`cq git worktree acquire\`) and switch there (\`shared.git.worktreeGuard\`).`,
+  )
+}
+
 const SECRET_PROGRAMS = ["cp", "ln", "rsync", "install", "mv"]
 const SECRET = /^\.env(\..+)?$/
 const SECRET_TEMPLATES = [".example", ".sample", ".template", ".dist"]
@@ -408,8 +563,6 @@ const RUNNERS = ["xargs", "nice", "stdbuf", "setsid", "ionice", "doas"]
 const NESTING = 4
 const SEARCHERS = ["grep", "egrep", "fgrep", "rg", "ag", "ack"] // `xargs grep git push` não envia nada
 
-const program = (word: string): string => basename(word).toLowerCase().replace(/\.exe$/, "")
-
 /** A linha de comando que uma chamada de shell, PowerShell, `cmd` ou `eval` roda, ou null. */
 function innerText(name: string, args: string[]): string | null {
   if (name === "eval") return args.join(" ")
@@ -457,11 +610,12 @@ function bareShell(input: string[]): boolean {
 
 const FED_HEREDOC = /<<-?[ \t]*(\\?)(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/
 
-/** `[linhas fora de corpo de heredoc, corpos que um shell lê]`. */
-function heredocFree(command: string): [string[], string[]] {
+/** `[lines outside a heredoc body, the bodies a shell reads, every body]`. */
+function heredocFree(command: string): [string[], string[], string[]] {
   const lines = command.split("\n")
   const outside: string[] = []
   const fed: string[] = []
+  const every: string[] = []
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
@@ -482,30 +636,38 @@ function heredocFree(command: string): [string[], string[]] {
       index += 1
     }
     index += 1
-    if (segments(tokens).some(bareShell)) fed.push(body.join("\n"))
+    every.push(body.join("\n"))
+    if (segments(tokens).some(bareShell)) fed.push(every[every.length - 1])
   }
-  return [outside, fed]
+  return [outside, fed, every]
 }
 
 /** O texto literal que o comando entrega à entrada de um shell: here-string, heredoc ou um `echo`/`printf` em pipe. */
 function fedScripts(command: string): string[] {
   if (!command.includes("<<") && !command.includes("|")) return []
-  const [outside, fed] = heredocFree(command)
+  const [outside, fed, every] = heredocFree(command)
   let tokens: string[]
   try {
-    tokens = lex(stripNoise(outside.join("\n")))
+    // the bodies are already out, so an opener left without its delimiter line swallows nothing
+    tokens = lex(stripNoise(outside.join("\n"), false, undefined, false, { inline: true }))
   } catch {
     return fed
   }
   let previous: string[] = []
   let words: string[] = []
   let piped = false
+  let closed = false
   for (const token of [...tokens, "\n"]) {
     if (!isSeparator(token)) {
       words.push(token)
       continue
     }
-    if (words.length) {
+    if (words.length && withoutRedirects(words).length) {
+      // `( … ) | sh`, `{ …; } | sh`: the shell reads what the group printed, its heredocs included
+      if (piped && bareShell(words) && (closed || ["}", "done", "fi"].includes(previous[0]) && previous.length === 1)) {
+        fed.push(...every.filter((body) => !fed.includes(body)))
+      }
+      closed = false
       if (bareShell(words)) {
         if (words.slice(0, -1).includes("<<<")) fed.push(words[words.indexOf("<<<") + 1])
         else if (piped) {
@@ -518,9 +680,11 @@ function fedScripts(command: string): string[] {
         }
       }
       previous = words
-      words = []
     }
-    piped = token === "|" || token === "|&"
+    words = []
+    closed ||= token.includes(")")
+    const operator = token.replace(/^\)+/, "")
+    piped = operator === "|" || operator === "|&"
   }
   return fed
 }
@@ -533,7 +697,7 @@ function indirectScripts(command: string, split: boolean, ansi: boolean, mode: M
 }
 
 function judgeConsent(input: string[], found: Found, depth = 0): void {
-  let words = commandWords(input)
+  let words = commandWords(input, true, false)
   if (words.length && (words[0].startsWith("-") || RUNNERS.includes(program(words[0])))) {
     const runs = ["git", "eval", "cmd", ...SHELLS, ...POWERSHELLS]
     let at = words.findIndex((word, index) => index > 0 && runs.includes(program(word)))
@@ -567,6 +731,511 @@ function judgeConsent(input: string[], found: Found, depth = 0): void {
   }
 }
 
+const UNREAD_CLEAN = "a wrapped `git clean` with `-f` twice, whose directory or text cannot be read, may delete the worktree slots in `.worktrees/`: run it directly in its checkout, with a single `-f`, or with `-n` to see what would go."
+const WRAPPED_LIMIT = 32 // quantos programas de um segmento embrulhado se leem
+const WRAPPER_MOVES: Record<string, RegExp> = { env: /^-[iv0]*C([\s\S]*)$/, sudo: /^-[ABbEeHiKklNnPSsVv]*D([\s\S]*)$/ }
+const ENV_SPLIT = /^(?:-[iv0]*S[\s\S]*|--s[a-z-]*(?:=[\s\S]*)?)$/
+const XARGS_REPLACE = /^(?:-[0oprtx]*[Ii][\s\S]*|--replace(?:=[\s\S]*)?)$/
+const CHANGES_DIRECTORY = ["cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location"]
+
+/** Se um texto que não se lê como comando nomeia um `git clean` com `-f` duas vezes. */
+function hidesClean(text: string): boolean {
+  const at = text.indexOf("clean")
+  if (at < 0 || !text.includes("git")) return false
+  return (text.slice(at).match(/-[A-Za-z]+/g) ?? []).join("").split("f").length > 2
+}
+
+/**
+ * Nega o `git clean` do `judgeClean` rodado por outro programa: `env`, `sudo`, `xargs` e afins, ou o texto de
+ * um shell ou de `eval`, cada um lido no diretório para onde vai. O que não se lê é negado quando o nomeia.
+ */
+function judgeWrapped(env: Env, input: string[], start: string | null, found: Found, depth = 0): void {
+  let inner = commandWords(input, false, false)
+  if (!inner.length || (depth === 0 && basename(inner[0]) === "git")) return // esse o `judgeGit` leu
+  // embrulho chamado por caminho, ou script com nome de palavra-chave (`./do`), que o `commandWords` não pula
+  while (inner.length && !commandWords([program(inner[0])]).length) {
+    inner = commandWords([program(inner[0]), ...inner.slice(1)], true, false)
+  }
+  if (!inner.length) return
+  const runs = inner[0].startsWith("-") || RUNNERS.includes(program(inner[0]))
+  const words = runs ? input : inner
+  const last = runs ? words.length : 1 // sem embrulho, só roda o programa do segmento
+  let directory = start
+  let base = start
+  let wrapper = ""
+  let index = 0
+  let read = 0
+  while (index < last) {
+    const word = words[index]
+    const name = program(word)
+    index += 1
+    if (SEARCHERS.includes(name)) return
+    if (name === "env" || name === "sudo" || RUNNERS.includes(name)) {
+      wrapper = name
+      base = directory
+    } else if (["git", "eval", "cmd", ...SHELLS, ...POWERSHELLS].includes(name)) {
+      read += 1
+      if (read > WRAPPED_LIMIT) {
+        if (hidesClean(words.slice(index - 1).join(" "))) found.deny.push(UNREAD_CLEAN)
+        return
+      }
+      if (name === "git") {
+        const call = gitCall(["git", ...words.slice(index)], directory)
+        if (call?.subcommand === "clean") {
+          judgeClean(env, call.args, call.directory, found, true)
+          return
+        }
+        continue
+      }
+      const text = innerText(name, words.slice(index))
+      if (text) {
+        judgeWrappedText(env, text, directory, found, depth)
+        return
+      }
+    } else if (wrapper === "env" && ENV_SPLIT.test(word)) {
+      if (hidesClean(words.slice(index - 1).join(" "))) found.deny.push(UNREAD_CLEAN)
+      return
+    } else if (wrapper === "xargs" && XARGS_REPLACE.test(word)) {
+      directory = null // as palavras vêm da entrada dele
+    } else if (wrapper === "env" || wrapper === "sudo") {
+      const equals = word.indexOf("=")
+      const option = equals < 0 ? word : word.slice(0, equals)
+      const short = WRAPPER_MOVES[wrapper].exec(word)
+      let target: string | null
+      if (option.length > 2 && "--chdir".startsWith(option)) target = equals < 0 ? null : word.slice(equals + 1)
+      else if (short) target = short[1] || null
+      else continue
+      if (target === null && index < words.length) {
+        target = words[index]
+        index += 1
+      }
+      directory = moved(base, target ?? "")
+    }
+  }
+}
+
+/** O texto que um shell ou `eval` roda, para o `judgeWrapped`, com o `cd` dele seguido. */
+function judgeWrappedText(env: Env, text: string, start: string | null, found: Found, depth: number): void {
+  let read: string[][] | null = null
+  try {
+    if (depth < NESTING) read = segments(tokensOf(text))
+  } catch {
+    read = null
+  }
+  if (read === null) {
+    if (hidesClean(text)) found.deny.push(UNREAD_CLEAN)
+    return
+  }
+  for (const script of indirectScripts(text, false, false, {})) judgeWrappedText(env, script, start, found, depth + 1)
+  let directory = start
+  for (const segment of read) {
+    const part = withoutRedirects(segment)
+    let words = commandWords(part, false, false) // `/usr/bin/env cd` não muda o diretório
+    if (words[0] === "builtin") words = words.slice(1)
+    if (words.length && CHANGES_DIRECTORY.includes(words[0].toLowerCase())) {
+      const operands = words.slice(1).filter((word) => !(word.length > 1 && word[0] === "-"))
+      directory = operands.length === 1 ? moved(directory, operands[0]) : null
+    } else judgeWrapped(env, part, directory, found, depth + 1)
+  }
+}
+
+type Segment = [words: string[], directory: string | null]
+
+/** The segments walked as bash scopes them: what `( … )`, `$( … )` and `<( … )` run is read apart and
+ *  its `cd` ends with it, and the segment around a `$( … )` is left whole, ending in the `$` it began
+ *  as. The caller sends back the directory after each segment. */
+function* scopedSegments(tokens: string[], start: string | null): Generator<Segment, void, string | null> {
+  let directory = start
+  let words: string[] = []
+  const outer: Segment[] = []
+  for (const token of [...tokens, ";"]) {
+    if (!(isSeparator(token) || (/^[;&|()\n<>]+$/.test(token) && /[()]/.test(token)))) {
+      words.push(token)
+      continue
+    }
+    for (const mark of token) {
+      if (mark === "<" || mark === ">") continue
+      if (mark === "(" && words.at(-1)?.endsWith("$")) {
+        outer.push([words, directory])
+        words = []
+        continue
+      }
+      if (words.length) directory = yield [words, directory]
+      words = []
+      if (mark === "(") outer.push([[], directory])
+      else if (mark === ")" && outer.length) [words, directory] = outer.pop()!
+    }
+  }
+  for (const [left, where] of outer.reverse()) if (left.length) yield [left, where] // a `(` that never closes
+}
+
+/** The command and the last `-C`/`--chdir` of the words after `env`; null under `-S`, whose command is not read. */
+function envOptions(args: string[]): { command: string[]; target: string | null } | null {
+  let target: string | null = null
+  let index = 0
+  while (index < args.length && args[index].startsWith("-")) {
+    const word = args[index++]
+    if (word === "--") break
+    if (word.startsWith("--")) {
+      const at = word.indexOf("=")
+      const name = at < 0 ? word : word.slice(0, at)
+      const long = ["--chdir", "--unset", "--argv0", "--split-string"].find((option) => option.startsWith(name))
+      if (long === "--split-string") return null
+      if (long === undefined) continue
+      const value = at < 0 ? (args[index++] ?? "") : word.slice(at + 1)
+      if (long === "--chdir") target = value
+      continue
+    }
+    for (let at = 1; at < word.length; at++) {
+      const letter = word[at]
+      if (letter === "S") return null
+      if ("uCa".includes(letter)) { // the options that take a value, attached or in the next word
+        const value = word.slice(at + 1) || (args[index++] ?? "")
+        if (letter === "C") target = value
+        break
+      }
+    }
+  }
+  while (index < args.length && args[index].includes("=")) index++
+  return { command: args.slice(index), target }
+}
+
+/** The command of a segment that `env -C` or `--chdir` runs from another directory, and that
+ *  directory, null where the text does not fix it; else null. */
+function envCall(input: string[], start: string | null): { command: string[]; directory: string | null } | null {
+  let words = input
+  let directory = start
+  let moves = false
+  for (;;) {
+    const at = words.findIndex((word) => program(word) === "env" && !ASSIGNMENT.test(word))
+    if (at < 0 || commandWords([...words.slice(0, at), "env"]).length) break
+    const options = envOptions(words.slice(at + 1))
+    if (options === null) return null
+    words = options.command
+    const { target } = options
+    if (target === null) continue
+    moves = true
+    if (target.endsWith("$") || (target.split("`").length - 1) % 2) { // a substitution cut apart
+      const git = words.findIndex((word) => basename(word) === "git")
+      words = git < 0 ? [] : words.slice(git)
+    }
+    const unread = /[*?[{]/.test(target) || target.includes(CR_MARK) || /^~[+-]/.test(target)
+    directory = unread ? null : moved(directory, target)
+  }
+  return moves ? { command: commandWords(words), directory } : null
+}
+
+// --- where a branch switch runs -----------------------------------------------------------------
+
+/** What holds for the text being read: whether its parentheses scope a `cd` (`tidy`), the `GIT_DIR` and its like
+ *  a `sh -c` inherits, its depth and the session's project directory. */
+const scope: {
+  tidy: boolean; inherited: Array<[string, string]>; depth: number; project: string | null
+  /** Onde `reached` põe o switch do comando julgado. */
+  reached: string | null
+  /** Se esta passada segue um `cd` com opções; ela só acrescenta negativas. */
+  optioned: boolean
+  /** Se `$HOME` é o da sessão: o comando não atribui outro. */
+  home: boolean
+} = { tidy: true, inherited: [], depth: 0, project: null, reached: null, optioned: false, home: false }
+
+const HOME_PREFIX = /^\$(?:HOME|\{HOME\})(?=\/|$)/
+const CD_OPTIONS = ["-P", "-L", "-e"]
+// A única forma cuja recusa cai, no começo do comando: `cd … && git …`.
+const REACHED = /^[ \t\n]*cd[ \t]+((?:-[PLe][ \t]+)*(?:--[ \t]+)?)("(?:\$HOME|\$\{HOME\})?[^"$`\\\n]*"|'[^'$`\n]*'|(?:\$HOME|\$\{HOME\})?[^\s"'$`\\;&|<>()*?[\]{}]+|\$HOME|\$\{HOME\})[ \t]*&&[ \t]*git[ \t]/
+
+const isPhysical = (options: string[]): boolean => options.filter((option) => option === "-P" || option === "-L").at(-1) === "-P"
+
+/** A pasta em que roda o processo aberto depois do `cd` do bash, links resolvidos, como o git a vê. O bash tira
+ *  o `..` do texto antes, salvo com `-P` (`physical`) ou quando esse caminho não é diretório. `written` é o caminho
+ *  como escrito; `directory`, null quando o texto não diz. */
+function landing(env: Env, directory: string | null, target: string, physical: boolean): { directory: string | null; written: string | null } {
+  if (moved(directory, target) === null) return { directory: null, written: null }
+  const written = asWritten(directory, target)!
+  const isDir = (path: string): boolean => env.probe.isDir?.(path) ?? env.probe.exists(path)
+  if (!isDir(written)) return { directory: written, written }
+  const lexical = resolve(written)
+  const path = realPath(physical || !isDir(lexical) ? written : lexical) ?? written
+  return { directory: path, written: path }
+}
+
+/** O diretório existente de um `cd <alvo> && git …` inicial cujo `cd` tem `--`, `-P`, `-L` ou `-e`, ou cujo
+ *  alvo começa com `$HOME`: ali o switch é julgado. Null em qualquer outra forma. */
+function reached(env: Env, command: string, directory: string | null): string | null {
+  const found = REACHED.exec(command)
+  if (!found) return null
+  const options = found[1].split(/[ \t]+/).filter(Boolean)
+  let target = found[2]
+  const single = target.startsWith("'")
+  if (single || target.startsWith('"')) target = target.slice(1, -1)
+  const home = single ? null : HOME_PREFIX.exec(target)
+  if (!options.length && !home) return null
+  if (home) target = "~" + target.slice(home[0].length)
+  if (!target || target.startsWith("-") || target.includes("$") || (target.startsWith("~") && target !== "~" && !target.startsWith("~/"))) return null
+  const path = landing(env, directory, target, isPhysical(options)).directory
+  return path !== null && (env.probe.isDir?.(path) ?? env.probe.exists(path)) ? path : null
+}
+const STAYS = 8 // how many directories a failed `cd` may leave the shell in
+const GIT_PLACE = /^(GIT_DIR|GIT_WORK_TREE)=([\s\S]*)$/
+const CASE_WORD = /(?<![\w-])case(?![\w-])/
+const QUOTED = /\\([\s\S])|'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"/g
+const PUNCTUATION_ONLY = /^[;&|()\n<>]*$/
+
+const placesIn = (words: string[]): Array<[string, string]> =>
+  words.flatMap((word): Array<[string, string]> => {
+    const found = GIT_PLACE.exec(word)
+    return found ? [[found[1], found[2]]] : []
+  })
+
+/** Whether every `(` and `)` token of `command` is one bash reads as grouping: none quoted or escaped on its
+ *  own, no `case` pattern, and balanced. Else a `cd` is also read as leaking out. */
+function tidyParens(command: string): boolean {
+  let text: string
+  let tokens: string[]
+  try {
+    text = stripNoise(command)
+    tokens = lex(text)
+  } catch {
+    return false
+  }
+  if (CASE_WORD.test(text)) return false
+  for (const found of text.matchAll(QUOTED)) {
+    const content = found[1] ?? found[2] ?? found[3] ?? ""
+    if (PUNCTUATION_ONLY.test(content) && /[()]/.test(content)) return false
+  }
+  let depth = 0
+  for (const token of tokens) {
+    if (!PUNCTUATION_ONLY.test(token)) continue
+    for (const mark of token) {
+      depth += mark === "(" ? 1 : mark === ")" ? -1 : 0
+      if (depth < 0) return false
+    }
+  }
+  return depth === 0
+}
+
+/** The primary checkout of the repository holding `directory`, else of the session's project. */
+function mainCheckout(env: Env, directory: string | null): string | null {
+  for (const place of [directory, scope.project]) {
+    const { literal, real } = primariesOf(env, place)
+    if (real ?? literal) return real ?? literal
+  }
+  return null
+}
+
+/** The primary checkout of the repository a `--git-dir` value names, or null. */
+function checkoutOf(env: Env, path: string): string | null {
+  if (env.probe.isFile(path)) {
+    const { literal, real } = primariesOf(env, dirname(path))
+    return real ?? literal
+  }
+  if (!env.probe.isFile(join(path, "HEAD"))) return null
+  const common = realPath(commonDir(env, path))
+  return common !== null && basename(common) === ".git" ? dirname(common) : null
+}
+
+/** The `GIT_DIR`, `GIT_WORK_TREE`, `--git-dir` and `--work-tree` a `git` call is given: from the words before
+ *  it, what it inherits and its global options (`rest` arguments follow them). */
+function gitPlaces(before: string[], words: string[], rest: number): Array<[string, string]> {
+  const given = [...scope.inherited, ...placesIn(before)]
+  const options = words.slice(1, words.length - rest - 1)
+  options.forEach((word, index) => {
+    const equals = word.indexOf("=")
+    const name = equals < 0 ? word : word.slice(0, equals)
+    if ((name === "--git-dir" || name === "--work-tree") && (equals >= 0 || index + 1 < options.length)) {
+      given.push([name === "--git-dir" ? "GIT_DIR" : "GIT_WORK_TREE", equals < 0 ? options[index + 1] : word.slice(equals + 1)])
+    }
+  })
+  return given
+}
+
+/** Judges a `git switch`/`checkout` run from `directory`. Null is a directory a `cd` made unreadable: the
+ *  primary checkout, as for one given `--git-dir`, `GIT_DIR` and their like. */
+function judgeMoving(env: Env, before: string[], words: string[], directory: string | null, known: string | null,
+  found: Found): void {
+  const here = directory ?? mainCheckout(env, known)
+  const call = gitCall(words, here)
+  if (!call || (call.subcommand !== "switch" && call.subcommand !== "checkout")) return
+  const places: Array<string | null> = [call.directory]
+  const given = gitPlaces(before, words, call.args.length)
+  if (given.length) {
+    const at = call.directory ?? here
+    const stores = given.filter(([name]) => name === "GIT_DIR")
+    for (const [, value] of stores) {
+      const path = moved(at, value)
+      const named = path === null ? null : checkoutOf(env, path)
+      places.push(named ?? mainCheckout(env, at))
+      if (path === null) places.push(mainCheckout(env, scope.project))
+    }
+    if (!stores.length) {
+      places.push(mainCheckout(env, at))
+      for (const [, value] of given) {
+        const path = moved(at, value)
+        if (path !== null) places.push(mainCheckout(env, path))
+      }
+    }
+  }
+  for (const place of new Set(places)) judgeSwitch(env, call.subcommand, call.args, place, found)
+}
+
+/** The constant text given to `sh -c` and its like, judged as a command run from `directory`. */
+function judgeShellText(env: Env, words: string[], directory: string | null, known: string | null, found: Found,
+  given: Array<[string, string]>): void {
+  if (!words.length || !SHELLS.includes(program(words[0])) || scope.depth >= NESTING) return
+  const text = innerText(program(words[0]), words.slice(1))
+  if (!text) return
+  let tokens: string[]
+  try {
+    tokens = tokensOf(text)
+  } catch {
+    tokens = parts.tolerantTokens(text, false)
+  }
+  const previous = { ...scope }
+  Object.assign(scope, { tidy: tidyParens(text), inherited: [...scope.inherited, ...given], depth: scope.depth + 1 })
+  const inner: Found = { deny: [], ask: [], warn: [] }
+  try {
+    judgeReading(env, tokens, directory ?? mainCheckout(env, known), inner)
+  } finally {
+    Object.assign(scope, previous)
+    found.deny.push(...inner.deny) // what only warns or asks is left to the rules of the outer line
+  }
+}
+
+/** `directory` after `cd target` as the text writes it: `moved` collapses `missing/..`, which bash does not. */
+function asWritten(directory: string | null, target: string): string | null {
+  const tilde = target === "~" || target.startsWith("~/")
+  const expanded = tilde ? `${homedir().replace(/\/+$/, "")}${target.slice(1)}` || "/" : target
+  if (isAbsolute(expanded)) return expanded
+  return directory === null ? null : `${directory}${directory.endsWith("/") ? "" : "/"}${expanded}`
+}
+
+interface Place {
+  /** The same path as `directory`, uncollapsed: only what tells whether it exists. */
+  written: string | null
+  directory: string | null
+  known: string | null
+  stays: Array<string | null>
+  pending: Array<string | null>
+}
+
+const latest = (all: Array<string | null>): Array<string | null> => [...new Set(all)].slice(-STAYS)
+
+/** The branch switch of each segment, and the text of each `sh -c`, where bash runs it. With `scoped`, a `cd`
+ *  inside `( )` or `$( )` ends with them. A `cd` to a directory that does not exist leaves the shell where it
+ *  was for what does not depend on it through `&&`. */
+function judgePlaces(env: Env, tokens: string[], start: string | null, found: Found, scoped: boolean): void {
+  const moves = tokens.some((token) => token.includes("switch") || token.includes("checkout"))
+  if (!moves && !tokens.some((token) => SHELLS.includes(program(token)))) return
+  let state: Place = { written: start, directory: start, known: start, stays: [], pending: [] }
+  const outer: Place[] = []
+  let words: string[] = []
+  const exported: Array<[string, string]> = []
+  let undo: Array<string | null> | null = null
+  let count = 0
+  for (const token of [...tokens, "\n"]) {
+    const ends = isSeparator(token)
+    const grouping = PUNCTUATION_ONLY.test(token) && /[()]/.test(token)
+    if (!(ends || grouping)) {
+      words.push(token)
+      continue
+    }
+    if (ends && words.length) {
+      check()
+      const stripped = withoutRedirects(words)
+      words = []
+      const run = commandWords(stripped)
+      count += 1
+      if (undo !== null && (run[0] === "exit" || run[0] === "return")) state = { ...state, stays: undo }
+      undo = null
+      if (stripped[0] === "export") exported.push(...placesIn(stripped))
+      const step = followedCd(env, stripped, state.directory)
+      if (step.follows) {
+        const next = step.directory
+        const written = next === null ? null : step.written !== undefined ? step.written
+          : step.target === undefined ? state.written : asWritten(state.written, step.target)
+        let { stays, pending } = state
+        if (moves && written !== null && !(env.probe.isDir?.(written) ?? env.probe.exists(written))) {
+          if (state.directory !== null && written !== state.written) pending = latest([...pending, state.directory])
+        } else if (written !== null && written !== state.written) {
+          stays = []
+          pending = []
+        }
+        state = { written, directory: next, known: next ?? state.known, stays, pending }
+      } else {
+        const before = stripped.slice(0, stripped.length - run.length)
+        const assigned = exported.map(([name, value]) => `${name}=${value}`)
+        const lifted = scope.reached !== null && scope.depth === 0 && count === 2 && stripped[0] === "git"
+        for (const base of lifted ? [scope.reached] : new Set([state.directory, ...state.stays])) {
+          judgeMoving(env, [...assigned, ...before], run, base, state.known, found)
+          judgeShellText(env, run, base, state.known, found, [...exported, ...placesIn(before)])
+        }
+        // `env -C`, which `judgeEnv` reads only where the shell went
+        for (const base of state.stays) judgeEnvSegment(env, stripped, base, base, found)
+      }
+    }
+    const operator = ends ? token.replace(/^[()<>]+|[()<>]+$/g, "") : ""
+    if (operator && operator !== "&&" && state.pending.length) {
+      undo = operator === "||" ? state.stays : null
+      state = { ...state, stays: latest([...state.stays, ...state.pending]), pending: [] }
+    }
+    if (scoped && grouping) {
+      for (const mark of token) {
+        if (mark === "(") outer.push(state)
+        else if (mark === ")" && outer.length) state = outer.pop()!
+      }
+    }
+  }
+}
+
+/** The branch switch run by `env -C`, judged in the directory it moves to; where the text does not
+ *  fix it, in the primary checkout of the directory `env` is called from. Both the segments as the
+ *  other rules cut them and the scoped ones are read: it only adds denials. */
+function judgeEnv(env: Env, tokens: string[], start: string | null, found: Found): void {
+  let current = start
+  if (!scope.tidy) for (const raw of segments(tokens)) current = judgeEnvSegment(env, raw, current, start, found)
+  const walk = scopedSegments(tokens, start)
+  for (let step = walk.next(); !step.done;) step = walk.next(judgeEnvSegment(env, ...step.value, start, found))
+}
+
+/** Judges one segment for `judgeEnv` and returns the directory after it. */
+function judgeEnvSegment(env: Env, raw: string[], from: string | null, start: string | null, found: Found): string | null {
+  const stripped = withoutRedirects(raw)
+  const { follows, directory } = followedCd(env, stripped, from)
+  let run = follows ? null : envCall(stripped, directory)
+  if (!run && !follows) { // `GIT_DIR=$(pwd)/.git git …`: the substitution cut leaves a word before `git`
+    const at = stripped.findIndex((word) => basename(word) === "git")
+    if (stripped.slice(0, Math.max(at, 0)).some((word) => GIT_PLACE.test(word) && word.endsWith("$"))) {
+      run = { command: stripped.slice(at), directory }
+    }
+  }
+  if (run) {
+    const before = stripped.slice(0, stripped.length - run.command.length)
+    judgeMoving(env, before, run.command, run.directory, directory ?? start, found)
+    judgeShellText(env, run.command, run.directory, directory ?? start, found, placesIn(before))
+  }
+  return directory
+}
+
+/** Whether the segment is a `cd`, and the directory after it. */
+function followedCd(env: Env, input: string[], directory: string | null): { follows: boolean; directory: string | null; target?: string; written?: string | null } {
+  const words = commandWords(input, true, false)
+  if (words[0] !== "cd" || words.length < 2 || commandWords(input, false, false)[0] !== "cd") return { follows: false, directory }
+  if (scope.optioned) {
+    let at = 1
+    while (at < words.length && CD_OPTIONS.includes(words[at])) at += 1
+    const options = words.slice(1, at)
+    if (words[at] === "--") at += 1
+    if (at > 1 && at === words.length - 1 && !words.some((word) => word.includes(CR_MARK))) {
+      const target = scope.home ? words[at].replace(HOME_PREFIX, "~") : words[at]
+      return { follows: true, ...landing(env, directory, target, isPhysical(options)) }
+    }
+  }
+  const operands = words.slice(1).filter((word) => word !== "--" && !(word.length > 1 && word[0] === "-"))
+  // o CR escapado em qualquer palavra, ou mais de um operando ("too many arguments"): o `cd` falha e o cwd fica
+  const moves = operands.length < 2 && !words.some((word) => word.includes(CR_MARK))
+  return { follows: true, directory: moves ? moved(directory, words[1]) : directory, target: moves ? words[1] : undefined }
+}
+
 function judgeGit(env: Env, call: GitCall, found: Found): void {
   const { subcommand, args, directory } = call
   if (subcommand === "worktree") judgeWorktree(env, args, directory, found)
@@ -598,12 +1267,13 @@ function judgeBackground(tokens: string[], found: Found): void {
   let bounded = false
   let detached = false
   for (const words of segments(tokens)) {
-    const program = commandWords(words)
-    const wrappers = words.slice(0, words.length - program.length)
+    const runs = commandWords(words)
+    const wrappers = words.slice(0, words.length - runs.length)
+    const bare = words.slice(0, words.length - commandWords(words, false).length)
     loops = loops || wrappers.includes("while") || wrappers.includes("until")
-    detached = detached || wrappers.includes("nohup")
-    bounded = bounded || wrappers.includes("timeout")
-    sleeps = sleeps || program[0] === "sleep"
+    detached = detached || wrappers.some((word) => !ASSIGNMENT.test(word) && program(word) === "nohup")
+    bounded = bounded || bare.includes("timeout") // por caminho ele não tira o aviso
+    sleeps = sleeps || runs[0] === "sleep"
   }
   let last = ""
   for (let index = tokens.length - 1; index >= 0; index -= 1) {
@@ -704,9 +1374,7 @@ function unreadableKeys(settings: Section): string[] {
 
 /** A branch para a qual `origin/HEAD` aponta, lida dos arquivos; null quando o clone não diz. */
 function remoteDefault(env: Env, root: string): string | null {
-  let common = gitDir(env, root)
-  const shared = firstLine(env, join(common, "commondir"))
-  if (shared) common = resolve(common, shared)
+  const common = commonDir(env, gitDir(env, root))
   const head = firstLine(env, join(common, "refs", "remotes", "origin", "HEAD"))
   const prefix = "ref: refs/remotes/origin/"
   return head.startsWith(prefix) ? head.slice(prefix.length) : null
@@ -832,12 +1500,18 @@ function judgeAz(env: Env, args: string[], directory: string | null, found: Foun
  * leitura do delimitador que lê algum `<<` de outro jeito (`otherDelimiters`); param na primeira negação e quando `EXTRAS_BUDGET` acaba, então estourar só descarta leituras
  * extras e o veredito nunca é mais frouxo que o da leitura da base.
  */
-export function judgeShell(env: Env, command: string, directory: string | null): Found {
+export function judgeShell(env: Env, command: string, directory: string | null, project: string | null = null): Found {
   const found: Found = { deny: [], ask: [], warn: [] }
   if (!FAST.test(command.replace(CONTINUATION, "")) && !FAST.test(command) && !FAST.test(command.replaceAll("\r", ""))) return found
   const splits = command.includes("\r") ? [false, true] : [false]
   const began = Date.now()
   budget.deadline = null
+  Object.assign(scope, { tidy: true, inherited: [], depth: 0, project, reached: null, optioned: false, home: !/\bHOME=/.test(command) })
+  try {
+    scope.reached = reached(env, command, directory)
+  } catch {
+    scope.reached = null // raised, it would leave the command unjudged
+  }
   try {
     for (const split of splits) merge(found, () => judgeParts.base(env, command, split, directory))
     if (found.deny.length) return found
@@ -849,6 +1523,7 @@ export function judgeShell(env: Env, command: string, directory: string | null):
     }
   } finally {
     budget.deadline = null
+    scope.reached = null
   }
   return found
 }
@@ -916,6 +1591,7 @@ function extraReadings(command: string, splits: boolean[]): Array<[ExtraName, bo
  */
 function read(env: Env, found: Found, command: string, split: boolean, ansi: boolean, directory: string | null,
   mode: Mode = {}): void {
+  scope.tidy = !/[()]/.test(command) || tidyParens(command)
   check()
   const tails: string[] = []
   let tokens: string[] | null = null
@@ -1065,20 +1741,51 @@ function judgeReading(env: Env, tokens: string[], directory: string | null, foun
     check()
     const stripped = withoutRedirects(raw)
     const words = commandWords(stripped)
-    if (words[0] === "cd" && words.length > 1) {
-      const operands = words.slice(1).filter((word) => word !== "--" && !(word.length > 1 && word[0] === "-"))
-      // o CR escapado em qualquer palavra, ou mais de um operando ("too many arguments"): o `cd` falha e o cwd fica
-      if (operands.length < 2 && !words.some((word) => word.includes(CR_MARK))) where = moved(where, words[1])
-      continue
-    }
+    const step = followedCd(env, stripped, where)
+    where = step.directory
+    if (step.follows) continue
     copiesSecret(env, words, where, found)
     const call = gitCall(words, where)
     if (call) judgeGit(env, call, found)
     judgeConsent(stripped, found)
+    judgeWrapped(env, stripped, where, found)
     const args = ghCall(words)
     if (args && args.length) judgeGh(env, args, where, found)
     const az = azCall(words)
     if (az) judgeAz(env, az, where, found)
+  }
+  try {
+    judgePlaces(env, tokens, directory, found, true)
+    if (!scope.tidy) judgePlaces(env, tokens, directory, found, false)
+  } catch (error) {
+    if (error instanceof Overrun || error instanceof RangeError) throw error
+    // raised, it would drop the denials this reading already has
+  }
+  try {
+    judgeEnv(env, tokens, directory, found)
+  } catch {
+    // raised, it would drop the denials this reading already has
+  }
+  try {
+    judgeOptioned(env, tokens, directory, found)
+  } catch (error) {
+    if (error instanceof Overrun || error instanceof RangeError) throw error
+    // raised, it would drop the denials this reading already has
+  }
+}
+
+/** O switch depois de um `cd` com opções, julgado de novo onde esse `cd` chega. */
+function judgeOptioned(env: Env, tokens: string[], directory: string | null, found: Found): void {
+  if (scope.optioned || !tokens.includes("cd") || !tokens.some((token) => CD_OPTIONS.includes(token) || token === "--")) return
+  scope.optioned = true
+  const extra: Found = { deny: [], ask: [], warn: [] }
+  try {
+    judgePlaces(env, tokens, directory, extra, true)
+    if (!scope.tidy) judgePlaces(env, tokens, directory, extra, false)
+    judgeEnv(env, tokens, directory, extra)
+  } finally {
+    scope.optioned = false
+    found.deny.push(...extra.deny.filter((reason) => !found.deny.includes(reason)))
   }
 }
 
@@ -1162,9 +1869,7 @@ function firstLine(env: Env, path: string): string {
 function releaseBranch(env: Env, root: string, block: Section): string {
   const declared = text(block.releaseBranch)?.trim()
   if (declared) return declared
-  let common = gitDir(env, root)
-  const shared = firstLine(env, join(common, "commondir"))
-  if (shared) common = join(common, shared)
+  const common = commonDir(env, gitDir(env, root))
   const head = firstLine(env, join(common, "refs", "remotes", "origin", "HEAD"))
   const prefix = "ref: refs/remotes/origin/"
   return head.startsWith(prefix) ? head.slice(prefix.length) : "main"

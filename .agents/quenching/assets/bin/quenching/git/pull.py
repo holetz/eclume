@@ -326,6 +326,20 @@ def _spec_vs_merge(spec: str, number: int, base: str, head: str, fork: bool) -> 
     return None if has_links(info) and _release_pr(base, head, sid) else bad
 
 
+def stamp_blocked(stamp: str, without: str | None = None) -> dict | None:
+    """The refusal, before the act, of a verb whose stamp the spec store would refuse after it: the
+    read-only guard, or what `write_blocker` says. A store that does not open is left to the caller,
+    which reads the spec next."""
+    if locked := stamp_refusal(stamp, without):
+        return locked
+    backend, err = open_backend(find_repo_root(os.getcwd()))
+    blocked = None if err or backend is None else backend.write_blocker()
+    if not blocked:
+        return None
+    return {"code": "sp-read-only", "exit": 2,
+            "message": f"{blocked}; {stamp} would be refused after the act, so nothing was done"}
+
+
 def _stamp_merge(spec: str, number: int, url: str, subject: str | None = None) -> dict:
     """Merge the `merge` record of the spec this PR was merged for, through `cmd_record`.
 
@@ -414,7 +428,7 @@ def ci_refusal(args, payload: dict, state: str, head: str | None = None,
 def _merge(args) -> int:
     from quenching.git.azure_pull import AZURE_PR_URL, merge_azure
 
-    if getattr(args, "spec", None) and (locked := stamp_refusal("the `merge` record", "--spec")):
+    if getattr(args, "spec", None) and (locked := stamp_blocked("the `merge` record", "--spec")):
         return refuse(locked, args.json)
     azure = AZURE_PR_URL.fullmatch(args.url or "")
     match = PR_URL.fullmatch(args.url or "")
@@ -916,7 +930,7 @@ def _is_json(body: str) -> bool:
 
 
 def _create(args) -> int:
-    if args.spec and (locked := stamp_refusal("the `pr` record", "--spec")):
+    if args.spec and (locked := stamp_blocked("the `pr` record", "--spec")):
         return refuse(locked, args.json)
     cwd = os.getcwd()
     flow_config = load_flow_config(cwd, detect_provider_info=False)

@@ -32,8 +32,16 @@ Run the verifier before reading the proof tree:
 proof_read(verb="doctor", root="$TARGET_ROOT")
 ```
 
-When it exits `0` with no findings, report "proof conformant, nothing to align" and stop. The run
-reads no inventory, asks for no confirmation and writes nothing. When it exits `2`, report the
+When it exits `0` with no findings, answer the closing check and the batch run (when the full suite
+last ended green on the integration branch), report "proof conformant, nothing to align" with both
+answers, and stop. The run reads no inventory, asks for no confirmation and writes
+nothing; the contract section and the evidence it names are all it reads:
+
+```text
+components_read(verb="read", path=".agents/quenching/references/proof-align/gate-contract.md", sections=["§The closing check", "§The batch run"])
+```
+
+When it exits `2`, report the
 refusal exactly as returned — including a missing configured proof root — and stop.
 
 When `omitted` names `findings`, the payload carries only the first page: read the rest before
@@ -43,7 +51,7 @@ classifying, adding the number already read to `offset` until `omitted` is empty
 proof_read(verb="doctor", detail="findings", offset=<findings already read>, root="$TARGET_ROOT")
 ```
 
-**Done when:** the clean case or a refusal has stopped without an inventory, or a non-clean probe
+**Done when:** the clean case (both questions answered) or a refusal has stopped without an inventory, or a non-clean probe
 has authorized the inventory stage below.
 
 ### 2. Read one inventory and the contracts
@@ -71,9 +79,9 @@ Build one plan grouped by the three bands in `bands.md`:
 
 | Band | Finding codes | Disposition |
 | --- | --- | --- |
-| Mechanical | none in the current contract | report that no generated proof artifact is owned by this band |
+| Mechanical | `pf-readme-stale` | `proof_write(verb="readme", write=true)` |
 | Structural | `pf-unmarked`, `pf-stop-first`, `pf-loose-fixture`, `pf-fat-conftest`, `pf-no-floor`, and conditionally `pf-order-unproven` | make bounded gate or fixture-ownership edits; use `proof_write(verb="ratchet", raise_floor=true)` only when the measured surface is unchanged and an artifact exists |
-| Judgement | `pf-unlayered`, `pf-empty-layer`, `pf-unmeasured-surface`, `pf-no-ci`, `pf-untested-entrypoint`, `pf-cost-undeclared`, `pf-temp-shared`, `pf-scope-wide`, `pf-task-wide`, and conditional `pf-order-unproven` | report evidence and the command that closes it |
+| Judgement | `pf-readme-invalid`, `pf-unlayered`, `pf-empty-layer`, `pf-unmeasured-surface`, `pf-no-ci`, `pf-untested-entrypoint`, `pf-cost-undeclared`, `pf-temp-shared`, `pf-scope-wide`, `pf-task-wide`, and conditional `pf-order-unproven` | report evidence and the command that closes it |
 
 When no layers are declared, every unlayered test stays judgement residue. When `pf-unmeasured-surface` is open, defer every
 floor write in this pass, even when `pf-no-floor` is structural. When `pf-order-unproven` cannot
@@ -91,10 +99,10 @@ under the shared convergence contract. If the plan is rejected, write nothing an
 
 **Done when:** the complete plan has one approval, or rejection has ended the run with no writes.
 
-### 5. Apply structural closures only
+### 5. Apply closures
 
 Under the authorization, apply `pf-unmarked`, `pf-stop-first`, `pf-loose-fixture`, and
-`pf-fat-conftest` repairs only within the declared gate and proof tree. Add an order experiment
+`pf-fat-conftest` repairs only within the declared gate and proof tree; close `pf-readme-stale` last. Add an order experiment
 only when `bands.md`'s non-blocking condition is satisfied. Raise a floor only after the surface
 scope is unchanged and the target has produced the artifact the ratchet reads:
 
@@ -130,7 +138,9 @@ suite has run, and the closing probe has been executed.
 ### 6. Report the cycle
 
 Report the target root, proof root, layer and test-module counts, measured roots, CI evidence,
-applied changes, floor deferral or ratchet result, and the closing probe. List every judgement
+applied changes, floor deferral or ratchet result, the closing probe, and the answers to the closing
+check and the batch run, the date of the last green full suite included (`gate-contract.md` §The
+closing check, §The batch run). List every judgement
 finding with its evidence and the exact command from `bands.md` that closes it. State explicitly
 that the suite was not run. This report is the run's account.
 

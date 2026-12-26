@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 
-from quenching.common.output import caller_root, root_arg
+from quenching.common.output import caller_root, root_arg, say as print, stdin
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, display_locator, read_one, refuse_omitted
 from quenching.specs.commands.task import _find_task, add_files_refusal
@@ -201,7 +200,7 @@ def _refuse_nested_heading(args, out: Emitter, heading: str, line: str) -> int:
     return 2
 
 
-def _refuse_unclosed_fence(args, out: Emitter, heading: str, line: str) -> int:
+def refuse_unclosed_fence(args, out: Emitter, heading: str, line: str) -> int:
     msg = (f"the body of `## {heading}` opens `{line}` and never closes it — written, the fence "
            "would swallow every section after it; close the block and write again")
     out.emit(args.json, {"ok": False, "code": "sp-write-unclosed-fence", "heading": heading,
@@ -275,7 +274,7 @@ def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
     # mismatch it causes is a symptom and the open fence is what the writer must fix.
     for heading, body in (blocks or ([(headings[0], content)] if singular else [])):
         if opener := unclosed_fence(body):
-            return _refuse_unclosed_fence(args, out, heading, opener)
+            return refuse_unclosed_fence(args, out, heading, opener)
     if not singular and set(carried) != set(headings):
         out.emit(args.json,
                  {"ok": False, "code": "sp-write-set-mismatch", "declared": headings,
@@ -435,7 +434,7 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         # means and not merely by how stdin arrives — a plural request under it has no reading.
         return _refuse_scope(args, out, headings)
 
-    content = sys.stdin.read() if not sys.stdin.isatty() else ""
+    content = stdin().read() if not stdin().isatty() else ""
     if len(garbled := new_mojibake_words(content, info["text"])) >= MOJIBAKE_THRESHOLD:
         return refuse_mojibake(args, out, garbled)
     if code := refuse_omitted(args, out, content, info["id"]):
@@ -448,7 +447,7 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         if refusal:
             return _refuse_nested_heading(args, out, headings[0], refusal)
     if scope and (opener := unclosed_fence(content)):
-        return _refuse_unclosed_fence(args, out, headings[0], opener)
+        return refuse_unclosed_fence(args, out, headings[0], opener)
     if scope and not content.strip() and not getattr(args, "clear", False):
         return _refuse_empty_body(args, out, headings)
     expect = getattr(args, "expect", None)

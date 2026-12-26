@@ -121,6 +121,15 @@ def read_role_policy(values: dict) -> tuple[dict, list[dict]]:
     return policy, issues
 
 
+def restricts(raw) -> bool:
+    """Whether a declared `rolePolicy` refuses a write the default admits: only then does it stay
+    in effect after its file is gone."""
+    policy = read_role_policy({"rolePolicy": raw})[0]
+    return policy["mode"] == "enforce" and (policy["agents"] == "enforce" or any(
+        set(admitted) - set(policy["actions"][action])
+        for action, admitted in DEFAULT_POLICY["actions"].items()))
+
+
 def action_of(cmd: str | None, args) -> str | None:
     """The action one `cq specs` invocation takes, or None when it reads or is not guarded."""
     if cmd in ("new", "note"):
@@ -250,6 +259,31 @@ def refusal_of(verdict: dict) -> dict:
                        f"guards against mistakes: to act anyway, pass {OVERRIDE_HINT}"}
 
 
+def unread_policy(root: str, cfg: dict) -> dict | None:
+    """The refusal of every guarded write at `root` while its policy is not read, or None."""
+    from quenching.specs.backends import undeclared_tracker
+    return (cfg.get("configUnread") or cfg.get("policyUnread") or undeclared_tracker(root, cfg)
+            or _unrecognised_actor(root, cfg))
+
+
+def _unrecognised_actor(root: str, cfg: dict) -> dict | None:
+    """The refusal of an actor who matches nobody while a person has only e-mails as handles, whom
+    they may be: as an unknown actor they would write past that person's role. Only `enforce`
+    refuses a role, so no other mode asks."""
+    if not cfg.get("handlesUnread") or cfg["rolePolicy"]["mode"] != "enforce":
+        return None
+    from quenching.specs.directory import ACTOR_ENV, resolve_actor
+    found = resolve_actor(root, cfg)
+    if found["actor"] or found["ambiguous"]:
+        return None
+    source, mail = cfg["handlesUnread"]
+    return {"code": "sp-role-policy-unread", "exit": 2, "config": source,
+            "message": f"you match nobody in the `people` of {source}, and {mail}, which the "
+                       "directory never reads, so you may be that person; nothing was written — "
+                       f"give that person a handle that is no e-mail, or set {ACTOR_ENV} to your "
+                       "own `id`"}
+
+
 def guard_action(action: str, root: str, *, role=None, reason=None, agent: bool | None = None,
                  cfg: dict | None = None) -> tuple[dict | None, dict | None]:
     """`(warning, refusal)` for one action at `root`: `warning` is the verdict to show when it
@@ -257,8 +291,9 @@ def guard_action(action: str, root: str, *, role=None, reason=None, agent: bool 
     if cfg is None:
         from quenching.specs.config import load_config
         cfg = load_config(root)
-    if cfg.get("configUnread"):     # an unread policy is not the default one
-        return None, cfg["configUnread"]
+    unread = unread_policy(root, cfg)
+    if unread:                      # an unread policy is not the default one
+        return None, unread
     policy = cfg.get("rolePolicy") or read_role_policy({})[0]
     if policy["mode"] == "off":
         return None, None
@@ -286,13 +321,14 @@ def guard_action(action: str, root: str, *, role=None, reason=None, agent: bool 
     return (verdict if verdict["why"] else None), None
 
 
-def guard(cmd: str | None, args, root: str) -> tuple[dict | None, dict | None]:
-    """`guard_action` for one `cq specs` invocation; `(None, None)` when it takes no action."""
+def guard(cmd: str | None, args, root: str, cfg: dict | None = None) -> tuple[dict | None, dict | None]:
+    """`guard_action` for one `cq specs` invocation; `(None, None)` when it takes no action. `cfg` is
+    the configuration the store was opened with, when this command opened it."""
     action = action_of(cmd, args)
     if action is None:
         return None, None
     return guard_action(action, root, role=getattr(args, "as_role", None),
-                        reason=getattr(args, "reason", None))
+                        reason=getattr(args, "reason", None), cfg=cfg)
 
 
 def role_line(verdict: dict) -> str:
@@ -304,7 +340,8 @@ def role_line(verdict: dict) -> str:
 
 
 def role_report(root: str, action: str | None = None, cfg: dict | None = None) -> dict:
-    """The `roles` read: the policy, the current actor and what it may do, per action."""
+    """The `roles` read: the policy, the current actor and what it may do, per action. While the
+    policy is unread no action is allowed, as `guard_action` answers, and `policyUnread` says so."""
     if cfg is None:
         from quenching.specs.config import load_config
         cfg = load_config(root)
@@ -315,10 +352,13 @@ def role_report(root: str, action: str | None = None, cfg: dict | None = None) -
         from quenching.specs.directory import resolve_actor
         found = resolve_actor(root, cfg)
     agent = is_agent_run()
+    unread = unread_policy(root, cfg)
     person = found.get("actor") or {}
     rows = []
     for name in (ACTIONS if action is None else (action,)):
-        if policy["mode"] == "off":
+        if unread:
+            verdict = {"decision": "refuse", "why": "policy-unread"}
+        elif policy["mode"] == "off":
             verdict = {"decision": "allow", "why": "off"}
         else:
             verdict = decide(name, policy, people, found, agent=agent,
@@ -331,4 +371,6 @@ def role_report(root: str, action: str | None = None, cfg: dict | None = None) -
             "actor": {"id": person.get("id"), "via": found.get("via") if person else None,
                       "roles": list(person.get("roles") or []),
                       "ambiguous": list(found.get("ambiguous") or []), "agent": agent},
-            "count": len(rows), "actions": rows, "issues": list(cfg.get("roleIssues") or [])}
+            "count": len(rows), "actions": rows, "issues": list(cfg.get("roleIssues") or []),
+            **({"policyUnread": {k: unread[k] for k in ("code", "message", "config") if k in unread}}
+               if unread else {})}

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.specs.areas import (area_of_path, infer_area, resolve_person, spec_paths,
                                    spec_scope)
 from quenching.specs.backends import open_backend
@@ -95,6 +96,11 @@ def cmd_scope_field(args, root: str, out: Emitter) -> int:
     if sum(bool(x) for x in (args.value is not None, infer, clear)) > 1:
         return _refuse(args, out, "sp-scope-conflict",
                        "give a value, --infer or --clear — one of them")
+
+    expect = getattr(args, "expect", None)
+    if expect is not None and expect != (spec_scope(info, cfg)[key] or ""):
+        return _refuse(args, out, "sp-team-changed",
+                       "the team changed after it was read; nothing was written", id=info["id"])
 
     if args.value is None and not infer and not clear:
         scope = spec_scope(info, cfg)

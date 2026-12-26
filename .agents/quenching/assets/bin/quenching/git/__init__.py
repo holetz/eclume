@@ -190,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "that does not exist falls back to the local base")
     sp.add_argument("--spec", metavar="ID",
                     help="acquire/add/release: the spec taking the worktree, or the one the slot "
-                         "given back must hold. acquire/add stamp its `branch` record; refused before any write when the spec does not own --branch")
+                         "given back must hold. acquire/add stamp its `branch` record (acquire leaves one that already names --branch); refused before any write when the spec does not own --branch")
     sp.add_argument("--allow-open-deps", action="store_true", dest="allow_open_deps",
                     help="acquire: go on past an open `dependsOn`; needs --reason")
     sp.add_argument("--reason", metavar="TEXT",
@@ -240,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("state", help="the checkout's branch, porcelain status, staged paths, stash "
                                        "entries and remotes — read with a fixed argv")
+    sp.add_argument("--spec", metavar="ID", help="answer `isolation` for this spec").spec_id = True
     sp.add_argument("--json", action="store_true", help="machine-readable output")
 
     sp = sub.add_parser("history", help="read-only: a range's log, one commit's show, or a diff — "

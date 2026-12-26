@@ -21,13 +21,13 @@ from quenching.common.paths import native_path
 from quenching.common.remote import without_credentials
 from quenching.common.workarea import declared as declared_area
 from quenching.git.audit import SAFE, _branch_ok, _commit, _run, _strip_remote
+from quenching.git.base import never_deleted
 from quenching.git.ignored import declared_regenerable, ignored_entries, undeclared
 from quenching.common.links import (_ignore_warning, _is_link, _link_path, _linked_part, _make_link,  # noqa: F401
                                  _materialise, _remove_link, _store_names)
 from quenching.git.push import remote_probe
-from quenching.git.pull import _Quiet, _spec_vs_head
+from quenching.git.pull import _Quiet, _spec_vs_head, stamp_blocked
 from quenching.common.worktree_list import worktree_list
-from quenching.specs.backends.base import stamp_refusal
 from quenching.specs.commands.fields import _release_work_refusal, cmd_record
 from quenching.specs.config import find_repo_root
 
@@ -349,7 +349,7 @@ def _add(args) -> int:
     Every git call is built here with `audit.SAFE`; the start point is resolved to a commit
     before `worktree add`, so the new branch has no upstream and a push without a destination
     never targets the base. Only a remote that does not exist falls back to the local base."""
-    if args.spec and (locked := stamp_refusal("the `branch` record", "--spec")):
+    if args.spec and (locked := stamp_blocked("the `branch` record", "--spec")):
         return refuse(locked, args.json)
     cwd = os.getcwd()
     missing = [f"--{k}" for k in ("path", "branch", "base") if not getattr(args, k)]
@@ -491,6 +491,12 @@ def _retire(args) -> int:
         target, base_sha = f"{args.remote}/{args.base}", _commit(cwd, "FETCH_HEAD")
     else:
         target, base_sha = args.base, _commit(cwd, f"refs/heads/{args.base}")
+    # Asked only after the fetch answered: a silent remote is waited on once.
+    why = never_deleted(cwd, registered[0][0], args.remote).get(args.branch)
+    if why:
+        return refuse({"code": "git-worktree-retire-protected",
+                       "message": f"{args.branch} is {why} and is never retired; nothing was removed"},
+                      args.json)
     tip = _commit(cwd, f"refs/heads/{args.branch}")
     if base_sha is None or tip is None:
         return refuse({"code": "git-worktree-ref-invalid",

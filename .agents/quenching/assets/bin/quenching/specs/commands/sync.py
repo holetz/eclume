@@ -13,10 +13,10 @@ import base64
 import hmac
 import json
 import os
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from quenching.common.output import stdin, stdout
 from quenching.common.loopback import bind_refusal, is_loopback
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter
@@ -148,7 +148,7 @@ def cmd_sync(args, root: str, out: Emitter) -> int:
         return 0
     if verb == "apply":
         try:
-            result = apply_event(synced.cache, json.loads(sys.stdin.read() or "null"))
+            result = apply_event(synced.cache, json.loads(stdin().read() or "null"))
         except (ValueError, EventError) as e:
             return out.emit_err(args.json, {"code": "sp-sync-event", "exit": 2, "message": str(e)})
         out.emit(args.json, {"ok": True, **result}, f"{result['event']} #{result['id']}: "
@@ -173,7 +173,7 @@ def _serve(args, synced: SyncedBackend, out: Emitter) -> int:
             "backend": synced.name, "cache": synced.cache.directory}
     out.emit(args.json, info, f"quenching sync receiver on http://{args.host}:{port}{HOOK_PATH}"
                               f"\nCtrl-C to stop")
-    sys.stdout.flush()
+    stdout().flush()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

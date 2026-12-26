@@ -10,6 +10,7 @@ tokens (`specs.context.fit`). No email and no section body: ids, titles, names a
 fields only."""
 from __future__ import annotations
 
+from quenching.common.output import say as print
 from quenching.specs import context as cx
 from quenching.specs.commands.output import Emitter
 from quenching.specs.selective import load_release_calendar

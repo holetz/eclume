@@ -6,13 +6,13 @@ from __future__ import annotations
 import difflib
 import json
 import re
-import sys
 
 from quenching.common.dates import today
-from quenching.common.output import shell_line
+from quenching.common.leak import guard_text, store_refusal
+from quenching.common.output import say as print, shell_line, stderr, stdin
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.fields import record_field_value_error
-from quenching.specs.commands.granular import refuse_mojibake
+from quenching.specs.commands.granular import refuse_mojibake, refuse_unclosed_fence
 from quenching.specs.commands.output import Emitter, display_locator, refuse_omitted
 from quenching.specs.commands.push import card_failures, card_warnings
 from quenching.specs.commands.scope import check_value
@@ -23,7 +23,7 @@ from quenching.specs.okrhint import okr_hint, okr_line
 from quenching.specs.parse.epics import DECLARED_LEVELS
 from quenching.specs.parse import derive_info
 from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, mojibake_words, split_section_stream,
-                                        stream_heading_names,
+                                        stream_heading_names, unclosed_fence,
                                         upsert_section)
 from quenching.specs.parse.fields import (scalar_break, set_frontmatter_record,
                                           yaml_title_scalar)
@@ -86,7 +86,7 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         if retirement and retirement["severity"] == "error":
             return out.emit_err(args.json, retirement)
         if retirement:
-            print(f"note: {retirement['message']}", file=sys.stderr)
+            print(f"note: {retirement['message']}", file=stderr())
 
     # Who answers and where (spec 752): an explicit `--team`/`--area` is checked against the
     # directory and the areas before anything is written; the subject's `team` is inherited.
@@ -131,7 +131,7 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         return 2
 
     # The stdin stream — read once, decomposed and checked before the document exists at all.
-    content = sys.stdin.read() if not sys.stdin.isatty() else ""
+    content = stdin().read() if not stdin().isatty() else ""
     blocks: list[tuple[str | None, str]] = []
     if len(garbled := mojibake_words(content)) >= MOJIBAKE_THRESHOLD:
         return refuse_mojibake(args, out, garbled)
@@ -176,6 +176,9 @@ def cmd_new(args, root: str, out: Emitter) -> int:
                                  "wins is not derivable"},
                      "error: the stream carries the same heading twice")
             return 2
+        for heading, section_body in blocks:
+            if opener := unclosed_fence(section_body):
+                return refuse_unclosed_fence(args, out, heading, opener)
 
     policy = args.verification or DEFAULT_VERIFICATION
     title = args.title or args.name
@@ -255,6 +258,14 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         card_args = {"card": args.card}
     if code := refuse_omitted(args, out, body):
         return code
+    language = {k: cfg[k] for k in ("artifactLanguage",) if k in cfg}
+    if getattr(args, "check", False):
+        _, findings = guard_text(body, root)
+        if findings:
+            return out.emit_err(args.json, store_refusal(findings))
+        out.emit(args.json, {"ok": True, "checked": True, **language},
+                 "the capture passes; nothing was written")
+        return 0
     if backend.name == "git":
         # Only the id is reserved on the remote, so it is not handed out twice; the text stays
         # pending for the sync point.
@@ -305,7 +316,7 @@ def cmd_new(args, root: str, out: Emitter) -> int:
               "path": display_locator(path, root),
               **({"cardFailures": failures} if failures else {}),
               **({"idProvisional": True, "warning": provisional} if provisional else {}),
-              **hint, **okr},
+              **language, **hint, **okr},
              f"created '{title}'  (verification: {policy}){id_note}\n"
              f"next: {next_step}" + (f"\nwarning: {provisional}" if provisional else "")
              + card_warnings(failures) + hint_line(hint)

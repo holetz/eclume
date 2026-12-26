@@ -31,7 +31,7 @@ from quenching.common.git import COMMAND_TIMEOUT_S, _git, real_git_path
 from quenching.common.config import (active_provider, config_name, config_path,
                                      find_repo_root, layer_warnings, load_config,
                                      prepare_minimal_config, repository_document,
-                                     write_minimal_config)
+                                     write_minimal_config, something_at)
 from quenching.common.gitcache import untracked_cache_line, untracked_cache_report
 from quenching.common.io import duplicate_keys_message, read_text
 from quenching.common.output import OK, emit, refuse
@@ -143,6 +143,14 @@ def _missing_payload(report: dict) -> dict:
     }
 
 
+def configuration_warnings(root: str) -> list[str]:
+    """Every key the repository's file or a personal layer repeats, and each layer nothing reads."""
+    info = repository_document(root)[1]
+    twice = info.get("duplicateKeys")
+    return [*([duplicate_keys_message(config_name(info["path"]), twice)] if twice else []),
+            *layer_warnings(find_repo_root(root))]
+
+
 def config_report(root: str) -> dict | None:
     """`_repository_report`, plus `warnings` naming a user or local layer that cannot be
     read or repeats a key."""
@@ -194,7 +202,7 @@ def _repository_line(config: dict, path: str | None) -> str:
         return f"config: served by the `{config['provider']}` provider — no document returned"
     if not config["present"]:
         name = config_name(path)
-        if path and os.path.isfile(path):
+        if path and something_at(path):
             return f"config: {name} is not a JSON object — fix the file by hand"
         return f"config: no {name} — `cq config init --write` seeds it"
     if config.get("duplicateKeys"):
@@ -532,6 +540,38 @@ def run_workspace(as_json: bool, root: str) -> int:
     return OK
 
 
+def _upgrade_report(root: str) -> dict | None:
+    """The recorded upgrade actions by id, title and runner; no check runs. `None` when the
+    target records nothing. Titles come from the running payload, never from the target."""
+    from quenching.common import upgrade   # a run with no pending file pays only this read
+    try:
+        pending = upgrade.read_pending(Path(root))
+    except upgrade.StateError as exc:
+        return {"unreadable": str(exc)}
+    if not pending.ids and not pending.ignored:
+        return None
+    try:
+        actions = upgrade.load(Path(__file__).resolve().parents[4])
+    except upgrade.PayloadError:
+        actions = {}
+    known = sorted((actions[i] for i in pending.ids if i in actions), key=upgrade.order_key)
+    return {"pending": [{"id": a.id, "title": a.title, "runner": a.runner} for a in known],
+            "unknownIds": [i for i in pending.ids if i not in actions],
+            "ignored": pending.ignored}
+
+
+def _upgrade_lines(found: dict) -> list[str]:
+    if "unreadable" in found:
+        return [f"WARNING upgrade actions: {found['unreadable']}"]
+    out = [f"upgrade action pending: {a['id']} [{a['runner']}] {a['title']}"
+           for a in found["pending"]]
+    if found["unknownIds"]:
+        out.append("upgrade ids this cq does not ship: " + ", ".join(found["unknownIds"]))
+    if found["ignored"]:
+        out.append(f"{found['ignored']} value(s) in the upgrade pending list are not action ids")
+    return [*out, "`cq deploy --actions` lists what each one asks"]
+
+
 def run(as_json: bool, root: str, *, setup: bool = False, write: bool = False,
         antivirus: bool = False, access: bool = False,
         workspace: bool = False) -> int:
@@ -642,10 +682,22 @@ def run(as_json: bool, root: str, *, setup: bool = False, write: bool = False,
         for item in inert_slots:
             human += (f"\n  WARNING slot {item['path']} (spec {item['spec']}) is locked with no "
                       "session: the primary-checkout protection is inert for it")
+    moved_slots = importlib.import_module("quenching.common.moved_slots")
+    try:
+        moved = moved_slots.moved_slots(resolved_root)
+    except Exception:  # as above: a doctor never fails on a repository `git` cannot list
+        moved = None
+    if moved:
+        report = {**report, "movedSlots": moved}
+        human += f"\n  WARNING {moved['message']}"
     from quenching.common import surface_version
     surface = surface_version.report(resolved_root)
     if surface is not None:
         report = {**report, "surfaceVersion": surface}
         human += f"\n  {surface_version.line(surface)}"
+    found = _upgrade_report(resolved_root)
+    if found is not None:
+        report = {**report, "upgradeActions": found}
+        human += "".join(f"\n  {line}" for line in _upgrade_lines(found))
     emit(as_json, {"ok": not inert["findings"], **report}, human)
     return 1 if inert["findings"] else OK

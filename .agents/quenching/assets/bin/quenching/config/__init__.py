@@ -14,9 +14,11 @@ import sys
 
 from quenching.common.front import resolve_root
 from quenching.common.config import (LOCAL_CONFIG_FILE, config_name, config_name_for, config_path,
-                                      DEFAULT_PROVIDER, PROVIDER_ENV, active_provider,
-                                      find_repo_root, layer_warnings,
-                                      local_config_path, posix_path, repository_document)
+                                      DEFAULT_PROVIDER, DENYLIST_KEY, PROVIDER_ENV, UNREADABLE,
+                                      active_provider, denylist_declaration, find_repo_root,
+                                      hidden_config, layer_warnings,
+                                      local_config_path, posix_path, repository_document,
+                                      language_in)
 from quenching.common.git import _git, real_git_path
 from quenching.common.io import duplicate_keys_message, keep_eol, loads_noting_duplicates, write_text
 from quenching.common.output import (FINDINGS, OK, REFUSAL, NoAbbrevParser, emit, printable,
@@ -25,7 +27,8 @@ from quenching.common.version import VERSION
 from quenching.config.effective import effective
 from quenching.config.host import build_plan, load_settings
 from quenching.config.schema import REGISTRY, schema as key_schema, unknown_leaves, validate
-from quenching.config.seed import missing_keys, seed_document, set_leaf, unset_leaf
+from quenching.config.seed import (blocked_node, missing_keys, seed_document, set_leaf,
+                                   unset_leaf)
 
 
 def _render(payload: dict) -> str:
@@ -107,9 +110,19 @@ def cmd_export(args) -> int:
                 if duplicates else [])
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    emit(args.json, {"ok": True, "provider": info["name"], "path": posix_path(info["path"]),
-                     "document": document, **({"warnings": warnings} if warnings else {})},
-         _terminal_safe(json.dumps(document, indent=2, ensure_ascii=False)))
+    space, _, key = DENYLIST_KEY.partition(".")
+    if isinstance(document.get(space), dict) and key in document[space]:
+        document = {**document, space: {**document[space], key: "(private)"}}
+    try:
+        emit(args.json, {"ok": True, "provider": info["name"], "path": posix_path(info["path"]),
+                         "document": document, **({"warnings": warnings} if warnings else {})},
+             _terminal_safe(json.dumps(document, indent=2, ensure_ascii=False)))
+    except RecursionError:      # the indented encoder recurses once per level
+        return refuse({"code": "cq-config-too-deep", "provider": info["name"],
+                       "config": info["path"],
+                       "message": f"{info['path']} is nested too deeply to be written as JSON",
+                       "remedy": "flatten the repository configuration before exporting it"},
+                      args.json)
     return OK
 
 
@@ -153,6 +166,12 @@ def cmd_check(args) -> int:
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
     named = {"warnings": warnings} if warnings else {}
+    if hidden := hidden_config(find_repo_root(root)):
+        return refuse({
+            "code": "cq-config-unparseable", "config": hidden,
+            "message": f"{config_name(hidden)}: {UNREADABLE}",
+            "remedy": "fix or remove what is there; `cq config init --write` seeds the file", **named,
+        }, args.json)
     if not os.path.isfile(path):
         return refuse({
             "code": "cq-config-absent", "config": path,
@@ -173,6 +192,14 @@ def cmd_check(args) -> int:
             "message": f"{config_name(path)} is not a JSON object{why}",
             "remedy": "fix the file by hand; check reads only a valid object", **named,
         }, args.json)
+    declared = denylist_declaration(root)
+    if declared and declared["layer"] == "repository":
+        return refuse({
+            "code": "cq-config-scope-private", "config": path, "key": DENYLIST_KEY,
+            "message": f"{DENYLIST_KEY} is a private key and {config_name(path)} is versioned; "
+                       "every store write is refused while it is there",
+            "remedy": f"run `cq config unset {DENYLIST_KEY} --layer project`, then declare it "
+                      "with --layer local", **named}, args.json)
     missing = missing_keys(document, root)
     unknown = unknown_leaves(document)
     human = ("seeded keys missing from the file:\n" + "\n".join(f"  {k}" for k in missing)
@@ -180,7 +207,14 @@ def cmd_check(args) -> int:
     if unknown:
         human += ("\nkeys nothing reads (a typo yields the default):\n"
                   + "\n".join(f"  {k}" for k in unknown))
-    found = bool(missing or unknown)
+    malformed = [f"{name}.artifactLanguage" for name in ("shared", "specs")
+                 if isinstance(block := document.get(name), dict)
+                 and block.get("artifactLanguage") is not None and language_in(block) is None]
+    if malformed:
+        human += ("\nnot a BCP-47 tag, read as undeclared:\n"
+                  + "\n".join(f"  {k}" for k in malformed))
+        named["malformed"] = malformed
+    found = bool(missing or unknown or malformed)
     emit(args.json, {"ok": not found, "path": posix_path(path), "missing": missing,
                      "unknown": unknown, **named}, human)
     return FINDINGS if found else OK
@@ -214,8 +248,8 @@ def _layer_document(path: str) -> tuple[dict | None, str | None, list[str]]:
     try:
         with open(path, encoding="utf-8") as fh:
             document, duplicates = loads_noting_duplicates(fh.read())
-    except (OSError, json.JSONDecodeError) as exc:
-        return None, str(exc), []
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, "not UTF-8" if isinstance(exc, UnicodeDecodeError) else str(exc), []
     if not isinstance(document, dict):
         return None, "not a JSON object", []
     return document, None, duplicates
@@ -248,6 +282,13 @@ def cmd_set(args) -> int:
                        "message": f"{args.key} is a project key: the team's contract, which the "
                                   "local layer cannot set",
                        "remedy": "write it with --layer project"}, args.json)
+    # `unset` stays open: it is how a versioned declaration is removed.
+    private = args.layer == "project" and spec["scope"] == "private"
+    if private and not unset:
+        return refuse({"code": "cq-config-scope-private", "key": args.key,
+                       "message": f"{args.key} is a private key: the versioned file would publish "
+                                  "where the file it names is",
+                       "remedy": "write it with --layer local"}, args.json)
     value = None
     if not unset:
         value, why = validate(args.key, _parse_value(args.value))
@@ -268,11 +309,20 @@ def cmd_set(args) -> int:
                        + "; rewriting the file would delete the earlier one",
                        "remedy": "join the declarations of each key into one, then run it again"},
                       args.json, [])
+    # names the node and never its value, which may be private
+    node = blocked_node(document, args.key)
+    if node is not None:
+        return refuse({"code": "cq-config-path-not-object", "config": path, "node": node,
+                       "message": f"{node} in {path} is not an object, so {args.key} cannot be "
+                                  f"{'unset' if unset else 'set'} under it; nothing was written",
+                       "remedy": f"fix {node} by hand, then run it again"}, args.json)
     if unset:
         changed, previous = unset_leaf(document, args.key)
     else:
         previous = set_leaf(document, args.key, value)
         changed = previous != value
+    if private and previous is not None:
+        previous = "(private)"      # neither the payload nor the preview repeats the path
     # `args.expect` is set by the portal alone: the value of this layer its preview showed.
     if changed and not dry_run and hasattr(args, "expect") \
             and json.dumps(previous, sort_keys=True) != json.dumps(args.expect, sort_keys=True):
@@ -343,7 +393,8 @@ def schema_payload(root: str, category: str | None = None, prefix: str | None = 
         wanted = {row["key"] for row in payload["keys"]}
         filtered = bool(category or prefix)
         payload["values"] = {row["key"]: {"value": row["value"], "source": row["source"],
-                                          "path": files.get(row["source"])}
+                                          "path": posix_path(row.get("path"))
+                                          or files.get(row["source"])}
                              for row in state["values"] if not filtered or row["key"] in wanted}
         repo = find_repo_root(root)
         payload["layerPaths"] = {"project": posix_path(config_path(repo)),

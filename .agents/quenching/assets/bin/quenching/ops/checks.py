@@ -16,6 +16,7 @@ from typing import Callable
 
 from quenching.common.front import register_checks
 from quenching.ops import registry
+from quenching.ops.inventory import SCRIPT_ERRORS, read_script
 from quenching.ops.model import EntryPoint, Finding, Inventory
 
 # Kept as a compatibility export for callers that used the pre-generator helper.
@@ -39,23 +40,31 @@ def _finding(code: str, message: str, path: str | None = None,
     return Finding(code, "error", message, path=path, entry_point=entry_point)
 
 
-def _source(inventory: Inventory, entry: EntryPoint) -> str | None:
+def _script(inventory: Inventory, entry: EntryPoint) -> tuple[str, ast.Module] | None:
     if entry.language != "python":
         return None
     try:
-        return (Path(inventory.root) / entry.path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return read_script(Path(inventory.root) / entry.path)
+    except SCRIPT_ERRORS:
         return None
 
 
-def _tree(inventory: Inventory, entry: EntryPoint) -> ast.AST | None:
-    source = _source(inventory, entry)
-    if source is None:
-        return None
-    try:
-        return ast.parse(source, filename=entry.path)
-    except SyntaxError:
-        return None
+def _tree(inventory: Inventory, entry: EntryPoint) -> ast.Module | None:
+    script = _script(inventory, entry)
+    return script[1] if script else None
+
+
+def check_unreadable_script(inventory: Inventory) -> list[Finding]:
+    """A Python entry point the other checks cannot analyse is named, never passed as empty."""
+    findings: list[Finding] = []
+    for entry in inventory.entry_points:
+        if entry.language == "python" and _script(inventory, entry) is None:
+            findings.append(_finding(
+                "op-unreadable-script",
+                f"entry point `{entry.path}` cannot be read or parsed as Python",
+                path=entry.path, entry_point=entry.path,
+            ))
+    return findings
 
 
 def _registry_path(inventory: Inventory) -> Path:
@@ -191,14 +200,88 @@ def _call_name(node: ast.AST) -> str | None:
     return None
 
 
-def _valid_exit_value(node: ast.AST | None) -> bool:
-    if node is None:
+def _rebinds(tree: ast.Module, name: str) -> bool:
+    """The module binds `name` otherwise than by `def`: what a call of it runs is then unknown."""
+    if any(isinstance(node, ast.Global) and name in node.names for node in ast.walk(tree)):
         return True
-    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
-        return True
-    if isinstance(node, ast.Call):
-        return _call_name(node.func) == "main"
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.alias):
+            if node.name == "*" or (node.asname or node.name.split(".")[0]) == name:
+                return True
+        elif isinstance(node, ast.Name):
+            if node.id == name and not isinstance(node.ctx, ast.Load):
+                return True
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and name in (getattr(node, "name", None), getattr(node, "rest", None)):
+            return True     # class, except and match names; `rest` is a match mapping's
+        # A function, class or lambda body binds in its own scope; the rest of the node does not.
+        scope = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+        body = node.body if scope else []
+        inner = body if isinstance(body, list) else [body]
+        pending.extend(child for child in ast.iter_child_nodes(node) if child not in inner)
     return False
+
+
+def _is_text(node: ast.AST) -> bool:
+    if isinstance(node, ast.JoinedStr):
+        return True
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, bytes))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod, ast.Mult)):
+        return _is_text(node.left) or _is_text(node.right)
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+        and node.func.attr in ("format", "join") and _is_text(node.func.value)
+
+
+_NON_INTEGER_DISPLAYS = (ast.List, ast.Tuple, ast.Dict, ast.Set, ast.ListComp, ast.SetComp,
+                         ast.DictComp, ast.GeneratorExp)
+_NON_INTEGER_BUILTINS = {"str", "repr", "bool", "float"}
+
+
+def _wrong_call(name: str, tree: ast.Module, guard: ast.stmt) -> bool:
+    defs = [node for node in tree.body[:tree.body.index(guard)]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    if _rebinds(tree, name):
+        return False
+    if not defs:
+        return name in _NON_INTEGER_BUILTINS
+    function = defs[-1]
+    if function.decorator_list:
+        return False
+    if isinstance(function, ast.AsyncFunctionDef):
+        return True
+    returns = function.returns
+    declared = returns.value if isinstance(returns, ast.Constant) else _call_name(returns)
+    return declared not in ("int", "NoReturn", "Never")
+
+
+def _wrong_exit_value(node: ast.AST | None, tree: ast.Module, guard: ast.stmt) -> bool:
+    """The file itself shows the value to be outside the exit contract; what it cannot show is not."""
+    if node is None:
+        return False
+    if isinstance(node, ast.IfExp):
+        return any(_wrong_exit_value(branch, tree, guard) for branch in (node.body, node.orelse))
+    if isinstance(node, ast.BoolOp):
+        short = isinstance(node.op, ast.Or)     # the truth value that ends the evaluation
+        for operand in node.values[:-1]:
+            if not isinstance(operand, ast.Constant):
+                if _wrong_exit_value(operand, tree, guard):
+                    return True
+            elif bool(operand.value) is short:  # it ends here: a literal is skipped otherwise
+                return _wrong_exit_value(operand, tree, guard)
+        return _wrong_exit_value(node.values[-1], tree, guard)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return True
+    if isinstance(node, ast.Constant):
+        return node.value is not None and type(node.value) is not int
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.op, ast.Not) or _wrong_exit_value(node.operand, tree, guard)
+    if isinstance(node, (ast.Compare, *_NON_INTEGER_DISPLAYS)) or _is_text(node):
+        return True
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+        and node.func.id != "main" and _wrong_call(node.func.id, tree, guard)
 
 
 def check_untyped_exit(inventory: Inventory) -> list[Finding]:
@@ -215,23 +298,24 @@ def check_untyped_exit(inventory: Inventory) -> list[Finding]:
                 continue
             for child in statement.body:
                 if isinstance(child, ast.Expr) and isinstance(child.value, ast.Call):
-                    if _call_name(child.value.func) == "main":
+                    call = child.value
+                    if _call_name(call.func) == "main":
                         findings.append(_finding(
                             "op-untyped-exit",
                             f"entry point `{entry.path}` discards main()'s exit status",
                             path=entry.path, entry_point=entry.path,
                         ))
-                elif isinstance(child, ast.Call):
-                    if _call_name(child.func) in {"exit", "SystemExit"} and not _valid_exit_value(
-                            child.args[0] if child.args else None):
+                    elif ast.unparse(call.func) in {"sys.exit", "exit", "SystemExit"} \
+                            and _wrong_exit_value(
+                                call.args[0] if call.args else None, tree, statement):
                         findings.append(_finding(
                             "op-untyped-exit",
                             f"entry point `{entry.path}` exits with a non-contractual value",
                             path=entry.path, entry_point=entry.path,
                         ))
                 elif isinstance(child, ast.Raise) and isinstance(child.exc, ast.Call):
-                    if _call_name(child.exc.func) == "SystemExit" and not _valid_exit_value(
-                            child.exc.args[0] if child.exc.args else None):
+                    if _call_name(child.exc.func) == "SystemExit" and _wrong_exit_value(
+                            child.exc.args[0] if child.exc.args else None, tree, statement):
                         findings.append(_finding(
                             "op-untyped-exit",
                             f"entry point `{entry.path}` raises SystemExit with a non-contractual value",
@@ -354,10 +438,10 @@ def check_disabled_check(inventory: Inventory) -> list[Finding]:
     for entry in inventory.entry_points:
         if entry.language != "python":
             continue
-        source = _source(inventory, entry)
-        tree = _tree(inventory, entry)
-        if source is None or tree is None:
+        script = _script(inventory, entry)
+        if script is None:
             continue
+        source, tree = script
         spans = _function_spans(tree)
         try:
             tokens = tokenize.generate_tokens(io.StringIO(source).readline)
@@ -385,6 +469,7 @@ CHECKS: tuple[Callable[[Inventory], list[Finding]], ...] = (
     check_unarmed_write,
     check_orphan,
     check_no_router,
+    check_unreadable_script,
 )
 
 AST_CHECK_REGISTRY = register_checks(*(tuple((check.__name__, check) for check in CHECKS)))
@@ -395,10 +480,10 @@ CHECK_REGISTRY = register_checks(
 
 
 def run_ast_checks(inventory: Inventory) -> list[Finding]:
-    """Run the seven non-tokenize checks in their stable code order."""
+    """Run the eight non-tokenize checks in their stable code order."""
     return AST_CHECK_REGISTRY.run(inventory)
 
 
 def run_checks(inventory: Inventory) -> list[Finding]:
-    """Run all eight checks in the declared registry order."""
+    """Run all nine checks in the declared registry order."""
     return CHECK_REGISTRY.run(inventory)

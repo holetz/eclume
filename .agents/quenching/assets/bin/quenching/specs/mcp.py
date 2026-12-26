@@ -1337,7 +1337,9 @@ def cmd_mcp(args, root: str, out) -> int:
     # A long-lived process keeps merged PR lookups. Resolved at run time, as the specs CLI
     # resolves its verbs, so the static import graph the affected-test selector reads does not
     # tie every catalog consumer to the epic reader.
+    from quenching.mcp import grouped, stale   # lazy: the grouped surface imports the catalog
+    guard = stale.Guard(["--root", os.path.abspath(root), "specs", "mcp"])
     importlib.import_module("quenching.specs.commands.epic").remember_merged()
     probe(sys.stderr)
-    from quenching.mcp import grouped   # lazy: the grouped surface imports the catalog
-    return server.run_stdio(root, grouped.GroupedSurface(SURFACE))
+    guard.preload()
+    return server.run_stdio(root, grouped.GroupedSurface(SURFACE), guard)

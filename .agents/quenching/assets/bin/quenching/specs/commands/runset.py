@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from quenching.common.output import flag_value, shell_line
+from quenching.common.output import flag_value, say as print, shell_line
 from quenching.specs import iterations
 from quenching.specs.iterations import unread_milestone
 from quenching.specs.commands.epic import pr_states

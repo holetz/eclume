@@ -27,7 +27,8 @@ class Sobre(Panel):
 
     @staticmethod
     def info(ctx: PortalContext, _query) -> dict:
-        return {"project": ctx.project, "path": ctx.root, "version": VERSION,
+        # where the project is on disk is for the person at this machine, not for a host's callers
+        return {"project": ctx.project, "path": "" if ctx.caller else ctx.root, "version": VERSION,
                 "backend": getattr(ctx.store, "name", "") or "",
                 "readOnly": ctx.read_only, "python": platform.python_version()}
 

@@ -23,17 +23,13 @@ import json
 import os
 import sys
 
+from quenching.common.git import GIT_LOCATION_ENV
 from quenching.common.output import OK
 from quenching.common.version import VERSION
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_CHARS = 60_000
 NOT_FOUND, BAD_PARAMS = -32002, -32602
-# The variables by which git takes a repository, index or work tree over the directory it runs in.
-# A hook or a parent process leaks them into the server, where they would beat a call's `root`.
-GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
-                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-                    "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE")
 
 
 class ToolArgs(ValueError):
@@ -245,11 +241,12 @@ def instructions(surface) -> str:
     return f"{INSTRUCTIONS} These modules failed to import at startup: {named}. {repairs}".rstrip()
 
 
-def handle(message, root: str, session: Session | None, surface):
-    """One JSON-RPC message in, its response out (`None` for a notification)."""
+def handle(message, root: str, session: Session | None, surface, guard=None):
+    """One JSON-RPC message in, its response out (`None` for a notification). A `guard`
+    (`mcp.stale.Guard`) takes over a `tools/call` once the code on disk is not the one loaded."""
     session = session if session is not None else Session()
     if isinstance(message, list):
-        replies = [r for r in (handle(m, root, session, surface) for m in message)
+        replies = [r for r in (handle(m, root, session, surface, guard) for m in message)
                    if r is not None]
         return replies or None
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" \
@@ -293,6 +290,8 @@ def handle(message, root: str, session: Session | None, surface):
         except ResourceError as exc:
             return _error(request_id, exc.code, exc.message)
     if method == "tools/call":
+        if guard and guard.stale():
+            return guard.answer(message, root, session, surface)
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not surface.has_tool(name) or not isinstance(args, dict):
             return _error(request_id, BAD_PARAMS, f"unknown tool or bad arguments: {name!r}")
@@ -311,7 +310,7 @@ def _emit(stdout, message: dict) -> None:
     stdout.flush()
 
 
-def serve(root: str, surface, stdin=None, stdout=None) -> int:
+def serve(root: str, surface, stdin=None, stdout=None, guard=None) -> int:
     """The stdio loop: one JSON message per line until EOF."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     lines = iter(stdin)
@@ -363,7 +362,7 @@ def serve(root: str, surface, stdin=None, stdout=None) -> int:
             _emit(stdout, _error(None, -32700, "parse error"))
             continue
         try:
-            reply = handle(message, root, session, surface)
+            reply = handle(message, root, session, surface, guard)
         except Exception as exc:  # one request never takes the whole stdio session down
             request_id = message.get("id") if isinstance(message, dict) else None
             detail = " ".join(str(exc).split())
@@ -396,8 +395,8 @@ def private_stdio():
     return proto_in, proto_out
 
 
-def run_stdio(root: str, surface) -> int:
+def run_stdio(root: str, surface, guard=None) -> int:
     """The entry point a command mounts: the loop over the process's own stdio."""
     _drop_git_location()   # for the whole process: a background refresh runs between calls
     stdin, stdout = private_stdio()
-    return serve(root, surface, stdin, stdout)
+    return serve(root, surface, stdin, stdout, guard)

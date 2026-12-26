@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.common.paths import escapes_repo, repo_path
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, read_one

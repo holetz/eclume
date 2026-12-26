@@ -18,8 +18,8 @@ rather than attached to an id nobody chose.
 """
 from __future__ import annotations
 
-import sys
 
+from quenching.common.output import stdin, stdout
 from quenching.common.io import write_text
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, display_locator
@@ -65,8 +65,8 @@ def _body(args, out: Emitter) -> tuple[str | None, int]:
                 "code": "sp-artifact-unreadable", "exit": 2,
                 "message": f"cannot read '{source}': {exc.strerror or exc}; nothing was written"})
     else:
-        raw = getattr(sys.stdin, "buffer", None)
-        raw = raw.read() if raw is not None else sys.stdin.read().encode("utf-8")
+        raw = getattr(stdin(), "buffer", None)
+        raw = raw.read() if raw is not None else stdin().read().encode("utf-8")
         if not raw:
             return None, out.emit_err(args.json, {
                 "code": "sp-artifact-empty", "exit": 2,
@@ -130,7 +130,7 @@ def cmd_artifact(args, root: str, out: Emitter) -> int:
             out.emit(True, {"ok": True, "spec": spec, "name": args.name, "path": path,
                             "bytes": len(text.encode("utf-8")), "text": text}, "")
         else:
-            sys.stdout.write(text)
+            stdout().write(text)
         return 0
     if verb == "write":
         text, code = _body(args, out)
