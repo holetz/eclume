@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.4
+  version: 2.42.5
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -14,6 +14,10 @@ info:
       text the database cannot store (one with U+0000 or a lone surrogate), are 422 on the field, in
       a body, a query or a path. A text that is not stored as sent (a password, a code, a secret,
       an API key) is not refused for U+0000.
+    - **Limits of an account's e-mail and of an upload's media type** (since 2.42.5): the e-mail of a
+      sign-up has at most 254 characters, and an account that already has a longer one still signs in.
+      `content_type` has at most 1024 characters and no control character other than tab. Outside
+      them, 422 on the field.
     - Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;
       `next_cursor: null` is the last page.
     - Errors in `application/problem+json` (RFC 9457) with the stable `code` field. Since 2.14.0,
@@ -6517,6 +6521,7 @@ components:
         email:
           type: string
           format: email
+          maxLength: 254
         password:
           type: string
           minLength: 12
@@ -7243,7 +7248,8 @@ components:
         content_type:
           description: "File type, with optional parameters (`audio/ogg; codecs=opus`, the browser output; `audio/webm`; `video/mp4`)."
           type: string
-          pattern: "^(audio|video)/[A-Za-z0-9.+-]+(\\s*;[^\\n\\x00]*)?$"
+          maxLength: 1024
+          pattern: "^(audio|video)/[A-Za-z0-9.+-]+([ \\t]*;[^\\x00-\\x08\\x0A-\\x1F\\x7F]*)?$"
         size_bytes:
           type: integer
           minimum: 1

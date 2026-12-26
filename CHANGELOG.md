@@ -28,6 +28,10 @@ v1) has its own line and each entry cites it.
 - A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
   the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
   still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
+- Four malformed requests are refused instead of ending in a server error: a signed audio or upload address, or a
+  session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
+  than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
+  has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
 
 ## [0.4.0] - 2026-12-26
 
