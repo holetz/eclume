@@ -23,6 +23,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   opens from the eclume icon's menu. The templates you wrote stay on the server, and the texts already in the
   history stay as they were (spec 902).
 
+## [0.13.0] - 2026-12-26
+
 ### Added
 
 - Settings has an Integrations tab, also in the help menu: the browser extension, OpenCode dictation and the
