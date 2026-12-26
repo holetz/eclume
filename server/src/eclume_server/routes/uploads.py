@@ -32,7 +32,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
-from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, StoredBigInt, StoredText
+from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, RecordingTag, StoredBigInt, StoredText
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
@@ -111,7 +111,7 @@ class UploadCreate(BaseModel):
     language: str | None = Field(default=None, pattern=LANGUAGE)
     source: Literal["desktop", "mobile", "upload", "api"] | None = None
     capture: Capture | None = None
-    tags: list[Annotated[StoredText, Field(min_length=1)]] = Field(default_factory=list)
+    tags: list[RecordingTag] = Field(default_factory=list)
     collection_ids: list[UUID] = Field(default_factory=list)
     metadata: dict[StoredText, StoredText] = Field(default_factory=dict)
 

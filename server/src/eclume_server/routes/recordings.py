@@ -27,8 +27,8 @@ from eclume_server.input_limits import (
     MAX_METADATA_KEY_LENGTH,
     MAX_METADATA_VALUE_LENGTH,
     MAX_RECORDING_COLLECTIONS,
-    MAX_RECORDING_TAG_LENGTH,
     MAX_RECORDING_TAGS,
+    RecordingTag,
     StoredBigInt,
     StoredText,
 )
@@ -79,9 +79,7 @@ class RecordingPatch(BaseModel):
     recorded_at: Annotated[datetime, IN_RANGE] | None = None
     kind: Kind | None = None
     language: str | None = Field(default=None, pattern=LANGUAGE)
-    tags: list[Annotated[StoredText, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]] | None = Field(
-        default=None, max_length=MAX_RECORDING_TAGS
-    )
+    tags: list[RecordingTag] | None = Field(default=None, max_length=MAX_RECORDING_TAGS)
     collection_ids: list[UUID] | None = Field(default=None, max_length=MAX_RECORDING_COLLECTIONS)
     metadata: (
         dict[
