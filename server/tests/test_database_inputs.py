@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 
 from eclume_server_testing.api import PASSWORD, Account, Api, audio_bytes, upload_file
-from eclume_server_testing.fakes import transcribed
+from eclume_server_testing.fakes import run_cpu, transcribed
 from eclume_server_testing.tracks import RECORDED_AT, turn_of
 
 from .test_mcp import call, token_of
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from eclume_server_testing.harness import Services
 
 INT4, INT8 = 2**31, 2**63
+DEFAULT_TYPES = "/admin/default-agenda-types"
 NOT_STORABLE = "a character the database cannot store"
 # U+0000 is in no Postgres text, and a lone surrogate in no UTF-8.
 NOT_TEXT = ["\x00", "\ud800"]
@@ -266,11 +267,11 @@ def _upload(_: Api) -> Iterator[Request]:
 def _platform(admin: Api) -> Iterator[Request]:
     agent = {"name": "text", "kind": "ollama", "base_url": "http://192.0.2.1/a", "model": "text", "used_for": []}
     agent["options"] = {"text": "text", "number": 0.5}
-    default = _created(admin, "/admin/default-agenda-types", _agenda_type())
+    default = _created(admin, DEFAULT_TYPES, _agenda_type())
     provider = _created(admin, "/admin/agent-providers", agent)
     asr = {"model": "text", "fallback_model": "text", "endpoint_url": "http://192.0.2.1/a"}
-    yield "POST", "/admin/default-agenda-types", _agenda_type()
-    yield "PATCH", f"/admin/default-agenda-types/{default}", _agenda_type()
+    yield "POST", DEFAULT_TYPES, _agenda_type()
+    yield "PATCH", f"{DEFAULT_TYPES}/{default}", _agenda_type()
     yield "POST", "/admin/agent-providers", agent
     yield "PATCH", f"/admin/agent-providers/{provider}", {k: v for k, v in agent.items() if k != "kind"}
     yield "PATCH", "/admin/settings", {"asr": asr}
@@ -326,9 +327,34 @@ GROUPS: dict[str, Callable[..., Iterator[Request]]] = {
 
 
 @pytest.fixture
-def requests_of(request: pytest.FixtureRequest, api: Api, services: Services) -> tuple[Api, Iterator[Request]]:
+def answered(services: Services) -> Iterator[None]:
+    """Afterwards, answer the chats: a later test counts the open replies of the whole session."""
+    yield
+    run_cpu(services.settings)
+
+
+@pytest.fixture
+def default_types(admin: Api) -> Iterator[None]:
+    """Afterwards, delete the default agenda types the test added: every later account would get them."""
+
+    def listed() -> set[str]:
+        return {item["id"] for item in admin.get(f"/api/v1{DEFAULT_TYPES}", params={"limit": 200}).json()["items"]}
+
+    before = listed()
+    yield
+    for added in listed() - before:
+        assert admin.delete(f"/api/v1{DEFAULT_TYPES}/{added}").status_code == 204
+
+
+@pytest.fixture
+def requests_of(
+    request: pytest.FixtureRequest, api: Api, services: Services, answered: None
+) -> tuple[Api, Iterator[Request]]:
     """Who sends the group's requests, and each request in a form that is accepted."""
+    del answered
     group = request.param
+    if group == "platform":
+        request.getfixturevalue("default_types")
     who = request.getfixturevalue("admin") if group == "platform" else api
     return who, GROUPS[group](*((who, services.settings) if group == "recording" else (who,)))
 
@@ -411,7 +437,8 @@ def test_a_text_in_the_path(api: Api, admin: Api, services: Services):
 # --- /mcp ----------------------------------------------------------------------------------------
 
 
-def test_the_texts_of_the_mcp_tools(client: TestClient, api: Api, services: Services):
+def test_the_texts_of_the_mcp_tools(client: TestClient, api: Api, services: Services, answered: None):
+    del answered
     recording = transcribed(api, services.settings)["id"]
     own = _created(api, "/fields", {"name": _name(), "kind": "text"})
     token = token_of(
