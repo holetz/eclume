@@ -133,8 +133,8 @@ publish() {
 }
 
 compose() {
-  ECLUME_TEST_PG_PORT=$((55633 + SLOT)) ECLUME_TEST_REDIS_PORT=$((56580 + SLOT)) \
-    ECLUME_TEST_MINIO_PORT=$((59201 + SLOT)) ECLUME_MOCK_BIND=127.0.0.1 ECLUME_MOCK_PORT=$((4211 + SLOT)) \
+  ECLUME_TEST_PG_PORT=$((25633 + SLOT)) ECLUME_TEST_REDIS_PORT=$((26580 + SLOT)) \
+    ECLUME_TEST_MINIO_PORT=$((29201 + SLOT)) ECLUME_MOCK_BIND=127.0.0.1 ECLUME_MOCK_PORT=$((4211 + SLOT)) \
     docker compose -p "$PROJECT" -f deploy/docker-compose.test.yml -f deploy/docker-compose.mock.yml \
     -f "$CPU_YML" "$@"
 }
