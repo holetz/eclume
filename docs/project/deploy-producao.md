@@ -248,17 +248,24 @@ workers and the server need no change: the protocol, arq, the ACL users and ever
 
 ### Rolling back across Valkey 9.2
 
-**There is no proved way to do this rollback. Do not run `--rollback` to a version that `--plan` marks
-`after setting the Valkey data aside`.** The script does not refuse it: the mark is the only warning.
+**There is no proved way to do this rollback. Do not run `--rollback` to a version whose line, in `--plan` or in
+the plan a deploy prints, has either of these texts**, even when it also says `reachable` or `images kept`:
+
+- `after setting the Valkey data aside`: it runs an older Valkey than the one that wrote the data.
+- `Valkey not checked against <commit>`: the plan could not read which Valkey that commit runs, so this version may
+  be as unsafe as one with the first text. The ban holds while the line has this text;
+  [Tracing, retention and rollback](#tracing-retention-and-rollback) says how to clear it.
+
+The script refuses neither.
 
 Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its first AOF rewrite the
 base file starts with `VALKEY081`, and Valkey 9.1 does not start on it. A rewrite happens on its own as
 the file grows, so take it as done. The rollback then stops with Valkey unhealthy, and the server and
-the workers depend on it. Setting the data aside first is the idea behind the mark, but no procedure for
-it has passed its checks, so there is none to follow here.
+the workers depend on it. Setting the data aside first is the idea behind the first text, but no procedure
+for it has passed its checks, so there is none to follow here.
 
-The version in production is marked too in the plan of the deploy that brings 9.2: after that deploy
-there is no proved way back to it.
+Once a deploy has started Valkey 9.2, even one that did not finish, there is no proved way back to a version
+with an older Valkey, whatever the plan says on its line.
 
 **Go forward instead.** Revert the faulty change on `main` and run a normal [deploy](#deploy), with its
 gate. Leave the `valkey/valkey` image of `deploy/docker-compose.prod.yml` as it is: the stack keeps the

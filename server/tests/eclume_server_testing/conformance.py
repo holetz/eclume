@@ -70,6 +70,15 @@ def _templates() -> list[tuple[re.Pattern[str], str]]:
     return [(re.compile("^" + re.sub(r"\{[^}]+\}", "[^/]+", p) + "$"), p) for p in paths]
 
 
+def load() -> None:
+    """Reads the contract now (about 1 s), so that no request a test times pays for it.
+
+    `cache` does not make simultaneous first callers wait for one result: each would parse the whole file.
+    """
+    _templates()
+    _registry()
+
+
 def operations() -> set[tuple[str, str]]:
     """`(METHOD, path)` of every operation of the contract."""
     return {(m.upper(), p) for p, item in bundle()["paths"].items() for m in item if m in HTTP_METHODS}

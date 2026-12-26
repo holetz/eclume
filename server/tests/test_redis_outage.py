@@ -453,7 +453,8 @@ def test_simultaneous_sign_ins_are_refused_in_time_whatever_the_step_redis_goes_
     def sign_in() -> Any:  # noqa: ANN401
         return client.post("/api/v1/auth/login", json=body)
 
-    with proxied_redis(client, trouble="hangs", **point), ThreadPoolExecutor(4) as threads:
+    # The proxy closes first: it ends the sign-ins that still wait, which the pool then joins.
+    with ThreadPoolExecutor(4) as threads, proxied_redis(client, trouble="hangs", **point):
         # Together: one that waits for its connection must not make the others wait their limits in a row.
         attempts = [threads.submit(sign_in) for _ in range(4)]
         _, pending = wait(attempts, timeout=REDIS_BOUND_S + 3)

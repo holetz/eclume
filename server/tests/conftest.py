@@ -19,6 +19,7 @@ from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.app import create_app
 from eclume_server.db import tables as t
 from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, GPU_QUEUE
+from eclume_server_testing import conformance
 from eclume_server_testing.api import Account, Api, admin_login, login, new_admin, new_user
 from eclume_server_testing.conformance import CONFORMANCE
 from eclume_server_testing.harness import REQUIRE_SERVICES, Services, provision, run, teardown, unreachable_services
@@ -75,6 +76,7 @@ def _clean_queues(request: pytest.FixtureRequest) -> None:
 
 @pytest.fixture(scope="session")
 def client(services: Services) -> Iterator[TestClient]:
+    conformance.load()
     with TestClient(create_app(services.settings), base_url="https://testserver") as test_client:
         # Every /api/v1 response of the suite is checked against the bundled contract.
         test_client.event_hooks["response"] = [CONFORMANCE.check]
