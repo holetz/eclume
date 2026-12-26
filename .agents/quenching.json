@@ -26,6 +26,7 @@
   "shared": {
     "autonomy": {
       "claimMinutes": 45,
+      "executeVia": "session",
       "livenessMinutes": 20,
       "maxLaunches": 40,
       "maxWorkers": 3,
