@@ -4,10 +4,10 @@ title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates), the browser extension in extension/ (npm) — and these are the build, lint and test commands that CI, the host gate and the specs use.
 resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py, .quenching-version
 tags: [code, monorepo, toolchain, ci, gate]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md
 maintainer: holetz
 ---
 
@@ -661,3 +661,17 @@ demand (`gh workflow run desktop-platforms.yml`). The reason written here until 
 cost 2 and 10 times more, was of a private repository. This one is public and they are free, so using them is an
 open decision and no longer a cost. The desktop installers come out of the host, through `deploy/release-desktop.sh`; `.github/workflows/desktop-release.yml` is the alternative, by hand only. The process is in
 [desktop-distribuicao.md](desktop-distribuicao.md).
+
+### The proof of a spec task before the pull request
+
+The closing gate of a spec is the green CI of the head of its pull request, and `## Validation` names it. The full
+`bash deploy/gate.sh` is therefore never the `verify:` of a task: it refuses a commit that is not on GitHub, and on
+a pushed one it waits for a CI run, which only the pull request starts by itself.
+
+A task names the narrowest command that covers its files and runs in the worktree, such as the tests of what it
+changes or `python3 deploy/docs_check.py`. Two proofs do not run there:
+
+- **What only CI builds** (Rust, the APK): push the branch, start CI on it with
+  `gh workflow run ci.yml --ref <branch>` and read the conclusion of the job.
+- **`claude` and `gpu-e2e`**, which no pull request runs: `bash deploy/gate.sh --pillars <pillar>`. It takes a commit
+  that is only local, runs on the GPU host and publishes no status.
