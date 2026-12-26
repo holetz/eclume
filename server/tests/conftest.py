@@ -42,7 +42,7 @@ def services() -> Iterator[Services]:
     if missing:
         message = (
             f"test services are down ({', '.join(missing)}): "
-            "docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait"
+            "python3 server/tools/with_test_services.py <command> runs a command with them"
         )
         if REQUIRE_SERVICES:
             pytest.fail(message)

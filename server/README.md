@@ -7,8 +7,7 @@ ingests what the GPU worker produces. Persistence, RLS isolation, authentication
 with the GPU worker, in [docs/standards/api/jobs-transcricao.md](../docs/standards/api/jobs-transcricao.md).
 
 ```bash
-docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
-ECLUME_TEST_REQUIRE_SERVICES=1 uv run pytest server/tests
+ECLUME_TEST_REQUIRE_SERVICES=1 python3 server/tools/with_test_services.py uv run pytest server/tests
 uv run eclume-server migrate
 uv run eclume-server admin create --email <e-mail> --name "<name>" --password-stdin
 uv run uvicorn eclume_server.app:create_app --factory

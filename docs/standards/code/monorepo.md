@@ -2,12 +2,12 @@
 type: standard
 title: Monorepo layout and commands per pillar
 description: Each eclume pillar sits at the root with its own toolchain — uv workspace (server, worker-gpu, engines), npm in web/, cargo workspace in desktop/ and the mobile app in mobile/ (npm and its own cargo workspace that uses the desktop crates), the browser extension in extension/ (npm) — and these are the build, lint and test commands that CI, the host gate and the specs use.
-resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py, .quenching-version
+resource: pyproject.toml, web/package.json, desktop/Cargo.toml, mobile/Cargo.toml, mobile/package.json, extension/package.json, .github/workflows/ci.yml, .github/actions/ffmpeg/action.yml, .github/workflows/desktop-platforms.yml, deploy/pillars.sh, deploy/gate.sh, deploy/gate-host.sh, deploy/gate.py, deploy/ci_proof.py, deploy/skips.py, mobile/scripts/android-sdk.sh, web/e2e/flaky-reporter.ts, .githooks/pre-push, .nvmrc, desktop/rust-toolchain.toml, mobile/rust-toolchain.toml, .github/dependabot.yml, deploy/pins.py, .quenching-version, server/tools/with_test_services.py
 tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md
+source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md, quenching:specs/903.md
 maintainer: holetz
 ---
 
@@ -99,8 +99,7 @@ from the test compose; without it, those tests skip (CI sets `ECLUME_TEST_REQUIR
 they never skip).
 
 ```bash
-docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
-ECLUME_TEST_REQUIRE_SERVICES=1 uv run pytest server/tests
+ECLUME_TEST_REQUIRE_SERVICES=1 python3 server/tools/with_test_services.py uv run pytest server/tests
 uv run eclume-server migrate
 uv run eclume-server admin create --email <e-mail> --name "<nome>" --password-stdin
 uv run uvicorn eclume_server.app:create_app --factory
@@ -246,9 +245,21 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 ```
 
 `deploy/docker-compose.test.yml` brings up the same three services for the server suite, with data in
-`tmpfs` and its own ports (`25532`, `26479`, `29100`); always run it with `-p eclume-test`. Its default ports,
-and the ones the host gate gives it, stay below 32768, where Linux's ephemeral range begins: an outgoing
-connection may hold a higher one, and the services then fail to start (`deploy/test_compose_test_ports.py`).
+`tmpfs` and its own ports (`25532`, `26479`, `29100`), in the project `eclume-test`. A session runs what needs them
+through `server/tools/with_test_services.py`, never with a `docker compose` of its own:
+
+```bash
+python3 server/tools/with_test_services.py <command>
+```
+
+It takes a lock that every worktree of the machine shares, brings the services up, runs the command, takes them down
+and exits with the command's code. While another session has them it waits and says which one; the lock ends with the
+process, so nobody removes it. Services it did not start are refused and left alone. CI and the host gate do not
+use it: a runner has nobody to share with, and the gate has projects of its own.
+
+The default ports of the test services, and the ones the host gate gives them, stay below 32768, where Linux's
+ephemeral range begins: an outgoing connection may hold a higher one, and the services then fail to start
+(`deploy/test_compose_test_ports.py`).
 
 ## Toolchains, pins and updates
 
