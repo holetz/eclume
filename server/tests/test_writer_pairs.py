@@ -20,6 +20,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_server import (
+    accounts,
     agenda_types,
     agent_sessions,
     devices,
@@ -40,8 +41,10 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.meeting_tracks import TrackComplete, TrackPart, TrackStart
 from eclume_server.pipeline import lock_account, lock_recording_rows
+from eclume_server.routes import admin as admin_routes
 from eclume_server.routes import agenda_types as type_routes
 from eclume_server.routes import collections, markers, meeting_tracks, people, speaker_naming, tags, uploads, voice
+from eclume_server.routes import devices as device_routes
 from eclume_server.routes import fields as field_routes
 from eclume_server.routes import recordings as recording_routes
 from eclume_server.routes import summaries as summary_routes
@@ -91,6 +94,9 @@ class Scene:
     version: int
     asked_again: int
     split_parts: list[Path]
+    # Not used yet.
+    pairing_code: str
+    reset_link: str
 
 
 def _scene(  # noqa: PLR0915 — one thing after another, for each writer to write
@@ -280,7 +286,9 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
     # A query that reads the waiting steps as they are stored takes the higher recording first.
     store_last(services, "pipeline_steps", "recording_id", low)
     owner, version = UUID(str(account.user_id)), edited.json()["version"]
-    return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts)
+    code = api.post("/api/v1/devices/pairing-codes").json()["code"]
+    link = admin.post(f"/api/v1/admin/users/{owner}/password-reset").json()["url"].rsplit("#", 1)[1]
+    return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts, code, link)
 
 
 def _writers(  # noqa: C901, PLR0915 — one small function per writer
@@ -289,6 +297,7 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
     """Each writer by name; the ones of the worker with its connection role."""
     ids, engine, low, high, transcript = scene.ids, ctx.engine, scene.low, scene.high, scene.transcript
     me = Principal(scene.owner, "session", ("*",))
+    asked = SimpleNamespace(base_url="https://testserver/")
     agents = FakeAgents()
     worker = {"engine": engine, "settings": ctx.settings, "redis": ctx.queue.pool, "provider_factory": agents}
     worker |= {"storage": ctx.storage}
@@ -356,9 +365,14 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         async with user_tx(engine, scene.owner) as conn:
             await agent_sessions.send_message(conn, scene.owner, ids["chat"], "x", [])
 
-    async def pair_a_device() -> None:
+    async def show_a_pairing_code() -> None:
         async with user_tx(engine, scene.owner) as conn:
             await devices.create_pairing_code(conn, scene.owner, "secret", {"url": "x", "ca_sha256": None})
+
+    async def attach_a_file() -> None:
+        file = await agent_sessions.prepare_input_file("a.txt", b"x")
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions.add_input_file(conn, ctx.storage, scene.owner, ids["chat"], file)
 
     async def new_summary() -> None:
         async with user_tx(engine, scene.owner) as conn:
@@ -450,7 +464,15 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         # The account, outside its recordings.
         "ask the agent": ask_the_agent,
         "answer of the agent": answer_of_the_agent,
-        "pair a device": pair_a_device,
+        "attach a file": attach_a_file,
+        "show a pairing code": show_a_pairing_code,
+        "pair a device": lambda: device_routes.pair_device(
+            device_routes.DevicePair(code=scene.pairing_code, device_name="x", platform="linux"), asked, ctx, None
+        ),
+        "send a reset link": lambda: admin_routes.create_user_password_reset(
+            scene.owner, asked, SimpleNamespace(admin_id=None), ctx
+        ),
+        "reset the password": lambda: accounts.reset_password(engine, scene.reset_link, "x"),
         "choose how to tag": lambda: tags.patch_tag_assignment(
             tags.TagAssignmentPatch(mode="fixed", instructions="x"), me, ctx
         ),
@@ -488,6 +510,7 @@ def test_no_two_writers_deadlock(  # noqa: PLR0913, PLR0917
     install(monkeypatch)
     monkeypatch.setattr(recordings, "render", AsyncMock(return_value=[{}]))
     monkeypatch.setattr(recording_routes, "render", AsyncMock(return_value=[{}]))
+    monkeypatch.setattr(accounts, "new_password_hash", AsyncMock(return_value="x"))  # slow, and locks nothing
 
     async def go() -> list[str]:
         # Without index scans Postgres reads rows as they are stored, which here is the descending order of their ids.
