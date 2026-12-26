@@ -1,6 +1,7 @@
 # Ephemeral services for the server suite (server/tests): Postgres with pgvector, Redis and MinIO.
-# Always run it with its own project, so it collides neither with dev nor with lumea on the host:
-#   docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
+# A session of a shared machine uses it through this, which lets in one session at a time and takes it down:
+#   python3 server/tools/with_test_services.py <command>
+# CI and the host gate run compose themselves, always with a project of their own (`-p`).
 # Data in tmpfs (gone on `down`) and ports only on 127.0.0.1, away from the dev ports.
 # The default ports stay below 32768: from there up an outgoing connection may already hold one.
 #

@@ -24,8 +24,7 @@ npm --prefix extension test
 npm --prefix extension run build
 npm --prefix extension run test:e2e
 docker compose -f deploy/docker-compose.dev.yml up -d
-docker compose -p eclume-test -f deploy/docker-compose.test.yml up -d --wait
-ECLUME_TEST_REQUIRE_SERVICES=1 uv run pytest server/tests
+ECLUME_TEST_REQUIRE_SERVICES=1 python3 server/tools/with_test_services.py uv run pytest server/tests
 uv run eclume-server migrate
 uv run uvicorn eclume_server.app:create_app --factory
 uv run arq eclume_server.worker.WorkerSettings
