@@ -38,6 +38,16 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   is one type per kind in `input_limits.py` (`StoredText`, `StoredInteger`, `StoredBigInt`; `STORABLE` where the
   type is not a plain text), never a check in a route: a new field of a request names it, and
   `server/tests/test_database_inputs.py` fails on one that does not.
+- **An account's e-mail and an upload's media type (2.42.5).** `SignupRequest.email` has at most 254
+  characters, the longest address that receives mail, and `accounts.py` holds every other creation of an
+  account to it, the admin's included. The login bodies have no limit: an account that already has a longer
+  e-mail still signs in. `UploadCreate.content_type` has at most 1024 characters and no control character
+  other than tab, because it becomes a header of the storage; text outside ASCII is taken. A deliberate
+  exception to "tightening validation": the storage already refused such a media type, and the index of
+  the accounts such an e-mail once it was long enough, both with a 500.
+- **A signature or a token is compared as bytes (`security.same_secret`)**, never as text:
+  `hmac.compare_digest` raises on a text outside ASCII, and a malformed one gets the same 401 as any
+  other wrong one.
 - **One account per user.** There is no organization: each account sees and changes only what is
   its own. The account is born at open sign-up (`POST /auth/signup`), with acceptance of the notice
   in force; an account without the current acceptance gets `notice_required: true` in `GET /me`

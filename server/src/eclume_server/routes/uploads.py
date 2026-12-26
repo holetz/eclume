@@ -32,7 +32,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
-from eclume_server.input_limits import IN_RANGE, StoredBigInt, StoredText
+from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, StoredBigInt, StoredText
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
@@ -95,8 +95,11 @@ class UploadCreate(BaseModel):
     """Schema `UploadCreate`."""
 
     filename: StoredText = Field(min_length=1, max_length=255)
-    # `StoredText`, in the pattern it already has.
-    content_type: str = Field(pattern=r"^(audio|video)/[A-Za-z0-9.+-]+(\s*;[^\n\x00]*)?$")
+    # It becomes a header of the storage, which refuses control characters (all but tab) and about 8 KB of headers.
+    content_type: str = Field(
+        max_length=MAX_CONTENT_TYPE,
+        pattern=r"^(audio|video)/[A-Za-z0-9.+-]+([ \t]*;[^\x00-\x08\x0A-\x1F\x7F]*)?$",
+    )
     size_bytes: StoredBigInt = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: StoredText | None = Field(default=None, min_length=1)
