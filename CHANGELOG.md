@@ -15,6 +15,9 @@ v1) has its own line and each entry cites it.
 - A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
   ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
   exists or, with nothing left to change, may answer as done (spec 869).
+- A list or a search asked for with a page cursor that eclume did not issue, holding a number too large or a character
+  the database cannot store, is refused as an invalid cursor instead of ending in a server error; the same on MCP,
+  where a search cursor that is not a number no longer answers the first page (contract 2.42.3, spec 895).
 
 ## [0.4.0] - 2026-12-26
 
