@@ -6,7 +6,6 @@ only credential accepted on `/api/v1/admin/*`, and no user credential reaches th
 
 from __future__ import annotations
 
-import hmac
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
@@ -20,7 +19,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.problems import account_mismatch, insufficient_scope, notice_required, session_required, unauthorized
-from eclume_server.security import PAT_PREFIX, sha256_hex
+from eclume_server.security import PAT_PREFIX, same_secret, sha256_hex
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -105,7 +104,7 @@ async def _from_pat(ctx: AppContext, secret: str, *, via_mcp: bool = False) -> P
 
 
 def _check_csrf(request: Request, expected: str, cookie: str) -> None:
-    if request.method in _MUTATING and not hmac.compare_digest(request.headers.get(CSRF_HEADER, ""), expected):
+    if request.method in _MUTATING and not same_secret(request.headers.get(CSRF_HEADER, ""), expected):
         # Without the double-submit the session is not a complete credential: 401, which every operation declares.
         raise unauthorized(f"The {CSRF_HEADER} header must repeat the {cookie} cookie.")
 
