@@ -143,14 +143,21 @@ def test_summary_changed_during_the_refinement(owner: dict[str, Any], services: 
 
 def test_abandoned_reply_does_not_lock_the_chat(owner: dict[str, Any], services: Services):
     api: Api = owner["api"]
-    recording_id = _recording(owner, services)
-    exchange = _ask(api, recording_id)
+    recording_id, other_id = _recording(owner, services), _recording(owner, services, provider=False)
+    finished = _ask(api, recording_id)
+    run_cpu(services.settings)
+    assert _reply(api, finished)["status"] == "done"
+    # The sweep covers the whole database, where other tests leave replies open: only these three are looked at.
+    exchange, recent = _ask(api, recording_id), _ask(api, other_id)
 
     async def reap_after(minutes: int) -> int:
         await services.sql(
             lambda conn: conn.execute(
-                text("UPDATE summary_chat_messages SET created_at = created_at - make_interval(mins => :m)"),
-                {"m": minutes},
+                text(
+                    "UPDATE summary_chat_messages SET created_at = created_at - make_interval(mins => :m)"
+                    " WHERE recording_id = :r"
+                ),
+                {"m": minutes, "r": recording_id},
             )
         )
         engine = make_engine(services.settings.database_url)
@@ -160,12 +167,15 @@ def test_abandoned_reply_does_not_lock_the_chat(owner: dict[str, Any], services:
             await engine.dispose()
 
     # Within the job's worst case, the reply stays open.
-    assert run(reap_after(5)) == 0
+    run(reap_after(5))
     assert _reply(api, exchange)["status"] == "queued"
     # Dead worker: the sweep fails the reply and the recording accepts a new request.
-    assert run(reap_after(15)) == 1
+    assert run(reap_after(15)) >= 1
     stalled = _reply(api, exchange)
     assert (stalled["status"], stalled["error"]["code"]) == ("failed", "internal_error")
+    assert _reply(api, recent)["status"] == "queued"
+    # Aged as much as the abandoned one, a finished reply is not touched.
+    assert _reply(api, finished)["status"] == "done"
     _ask(api, recording_id, "De novo")
     run_cpu(services.settings, FakeAgents(replies={"chat": [_json(action="reply", message="Ok.", summary_md=None)]}))
 

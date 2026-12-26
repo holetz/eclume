@@ -52,11 +52,11 @@ def cache(services: Services) -> Iterator[redis.Redis]:
 
 
 @pytest.fixture(autouse=True)
-def _no_open_jobs(services: Services) -> None:
-    """The health counts every open job of the database: drop the ones other tests left queued (no worker drains them)."""
+def _no_counted_jobs(services: Services) -> None:
+    """The health counts every open or failed job of the database: drop the ones other tests left."""
 
     async def drop(conn: Any) -> None:  # noqa: ANN401
-        await conn.execute(text("DELETE FROM transcription_jobs WHERE state IN ('queued', 'running')"))
+        await conn.execute(text("DELETE FROM transcription_jobs WHERE state IN ('queued', 'running', 'failed')"))
 
     run(services.sql(drop))
 

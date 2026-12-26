@@ -17,6 +17,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import not_found
 from eclume_server.quotas import (
@@ -61,7 +62,7 @@ class SummaryCreate(BaseModel):
 class SummaryEdit(BaseModel):
     """Schema `SummaryEdit`."""
 
-    content_md: str = Field(min_length=1, max_length=200_000)
+    content_md: StoredText = Field(min_length=1, max_length=200_000)
     base_version: int = Field(ge=0)
 
 

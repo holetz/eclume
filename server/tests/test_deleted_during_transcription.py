@@ -73,6 +73,12 @@ def _keys(services: Services, recording_id: str) -> list[str]:
     return sorted(obj["Key"] for obj in listed.get("Contents", []))
 
 
+def _queued(services: Services, recording_id: str) -> list[Any]:
+    """The recording's own rows of the deletion queue, which also holds what other tests left."""
+    query = "SELECT key, prefix FROM storage_deletions WHERE concat(key, prefix) LIKE '%' || :r || '%'"
+    return _sql(services, query, r=recording_id)
+
+
 def _drain_all(services: Services, storage: Storage | None = None) -> None:
     async def go() -> None:
         engine = make_engine(services.settings.database_url)
@@ -333,15 +339,14 @@ def test_an_existing_recording_loses_nothing_to_a_failure_or_a_cancellation(
     _write(services, rid, *ALL, revision=2)
     before = _keys(services, rid)
     assert any("/r1/" in key for key in before)
-    queued_before = _sql(services, "SELECT count(*) FROM storage_deletions")
 
     for revision in (1, 2):
         _deliver(services, worker.transcription_cancelled, "transcription_cancelled", rid, revision=revision)
     _deliver(services, worker.transcription_cancelled, "transcription_cancelled", rid, versioned=False)
     _deliver(services, transcription_failed, "transcription_failed", rid, "engine_error", "x", "upload", revision=1)
+    assert _queued(services, rid) == []
     _drain_all(services)
     assert _keys(services, rid) == before
-    assert _sql(services, "SELECT count(*) FROM storage_deletions") == queued_before
     # A cancellation message never touches the open job: the database already holds its state.
     body = api.get(f"/api/v1/recordings/{rid}").json()
     assert (body["status"], body["job"]["state"]) == ("queued", "queued")
@@ -358,7 +363,6 @@ def test_two_workers_telling_of_a_dead_job_of_an_existing_recording_lose_it_noth
     assert api.post(f"/api/v1/recordings/{rid}/retranscribe").status_code == 202
     _write(services, rid, *ALL, revision=2)
     before = _keys(services, rid)
-    queued_before = _sql(services, "SELECT count(*) FROM storage_deletions")
 
     async def both() -> None:
         engine = make_engine(services.settings.database_url)
@@ -371,8 +375,8 @@ def test_two_workers_telling_of_a_dead_job_of_an_existing_recording_lose_it_noth
             await engine.dispose()
 
     run(both())
+    assert _queued(services, rid) == []
     _drain_all(services)
     assert _keys(services, rid) == before
-    assert _sql(services, "SELECT count(*) FROM storage_deletions") == queued_before
     body = api.get(f"/api/v1/recordings/{rid}").json()
     assert (body["status"], body["job"]["state"]) == ("queued", "queued")

@@ -17,7 +17,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.exports import slug
-from eclume_server.input_limits import IN_RANGE, MAX_SEGMENT_TEXT
+from eclume_server.input_limits import IN_RANGE, MAX_SEGMENT_TEXT, StoredText
 from eclume_server.name_refusals import refuse_name
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.people import get_person
@@ -53,7 +53,7 @@ SpeakerId = Annotated[str, Field(pattern=SPEAKER_ID)]
 class SpeakerPatch(BaseModel):
     """Schema `SpeakerPatch`."""
 
-    label: str | None = Field(default=None, min_length=1)
+    label: StoredText | None = Field(default=None, min_length=1)
     person_id: UUID | None = None
 
 
@@ -67,7 +67,7 @@ class SpeakerMerge(BaseModel):
 class SegmentPatch(BaseModel):
     """Schema `SegmentPatch`."""
 
-    text: str | None = Field(default=None, max_length=MAX_SEGMENT_TEXT)
+    text: StoredText | None = Field(default=None, max_length=MAX_SEGMENT_TEXT)
     speaker_id: SpeakerId | None = None
 
 
@@ -266,7 +266,7 @@ async def merge_speakers(transcript_id: UUID, body: SpeakerMerge, principal: Edi
 
 @router.patch("/transcripts/{transcript_id}/segments/{segment_id}")
 async def update_segment(
-    transcript_id: UUID, segment_id: str, body: SegmentPatch, principal: Editor, ctx: Ctx
+    transcript_id: UUID, segment_id: StoredText, body: SegmentPatch, principal: Editor, ctx: Ctx
 ) -> dict[str, Any]:
     """Fixes the text (discards the `words`) and/or changes the segment's speaker."""
     values = _patch_values(body)
@@ -300,7 +300,7 @@ def _free_segment_id(segment_id: str, taken: set[str]) -> str:
 
 @router.post("/transcripts/{transcript_id}/segments/{segment_id}/split")
 async def split_segment(
-    transcript_id: UUID, segment_id: str, body: SegmentSplit, principal: Editor, ctx: Ctx
+    transcript_id: UUID, segment_id: StoredText, body: SegmentSplit, principal: Editor, ctx: Ctx
 ) -> dict[str, Any]:
     """Splits the segment in two before the word `at_word`; one speaker per part."""
     sg = t.segments.c

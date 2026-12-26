@@ -3,27 +3,30 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.3
+  version: 2.42.4
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
     \n- Everything under `/api/v1`. Dates in RFC 3339 (UTC), durations in milliseconds, ids in UUID.\n\
-    - Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n  `next_cursor:\
-    \ null` is the last page.\n- Errors in `application/problem+json` (RFC 9457) with the stable `code`\
-    \ field. Since 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected failure; the detail\
-    \ stays in the\n  server log) and any operation with a body, 413 `payload_too_large` (body above the\
-    \ route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*` and `/devices/*`,\n\
-    \  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also without\n  `Content-Length`.\n\
-    - **Per-account quotas** (since 2.15.0): storage, size per file, open uploads, audio\n  minutes and\
-    \ agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded, 403\n  `quota_exceeded` with\
-    \ `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording waits in the queue until\
-    \ the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH /me/speaker-naming`\
-    \ on,\n  the `speakers` step stays `waiting` while some speaker has no person, and the chain (type,\n\
-    \  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n  filter\
-    \ show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`, with\
-    \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
-    \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
-    \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
+    - **Numbers and text taken** (since 2.42.4): a number above the `maximum` of its field, and a\n  text\
+    \ the database cannot store (one with U+0000 or a lone surrogate), are 422 on the field, in\n  a body,\
+    \ a query or a path. A text that is not stored as sent (a password, a code, a secret,\n  an API key)\
+    \ is not refused for U+0000.\n- Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items,\
+    \ next_cursor}`;\n  `next_cursor: null` is the last page.\n- Errors in `application/problem+json`\
+    \ (RFC 9457) with the stable `code` field. Since 2.14.0,\n  any operation may answer 500 `internal_error`\
+    \ (unexpected failure; the detail stays in the\n  server log) and any operation with a body, 413 `payload_too_large`\
+    \ (body above the route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*`\
+    \ and `/devices/*`,\n  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also\
+    \ without\n  `Content-Length`.\n- **Per-account quotas** (since 2.15.0): storage, size per file, open\
+    \ uploads, audio\n  minutes and agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded,\
+    \ 403\n  `quota_exceeded` with `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording\
+    \ waits in the queue until the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH\
+    \ /me/speaker-naming` on,\n  the `speakers` step stays `waiting` while some speaker has no person,\
+    \ and the chain (type,\n  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n\
+    \  filter show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`,\
+    \ with input\n  attachments and generated files to download; the chat over the base (`/base-chat`)\
+    \ is\n  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says\
+    \ why it waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
     \  labelled as an estimate and whether the processor is up. Since 2.42.1 it is `null` while the\n\
     \  server cannot read its queue.\n- **Dictation** (since 2.32.0): `/dictation/*` turns a short clip\
     \ into text synchronously and\n  rewrites it with the user's templates; nothing becomes a recording\
@@ -7936,10 +7939,11 @@ components:
           description: File type, with optional parameters (`audio/ogg; codecs=opus`, the browser output;
             `audio/webm`; `video/mp4`).
           type: string
-          pattern: ^(audio|video)/[A-Za-z0-9.+-]+(\s*;.*)?$
+          pattern: ^(audio|video)/[A-Za-z0-9.+-]+(\s*;[^\n\x00]*)?$
         size_bytes:
           type: integer
           minimum: 1
+          maximum: 9223372036854775807
         sha256:
           description: SHA-256 of the whole file, in lowercase hex.
           type: string
@@ -7988,6 +7992,7 @@ components:
         duration_ms:
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         language:
           description: Expected language (BCP 47) or, since 2.20.0, `auto` (the engine detects it and
             the recording stores the detected one). With no value, the account's preferred language applies,
@@ -9021,6 +9026,7 @@ components:
             '
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         discard_after:
           description: '`true` keeps only the part before the cut (a recording left running after the
             meeting);
@@ -10074,6 +10080,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
     AgendaTypePatch:
       type: object
       additionalProperties: false
@@ -10132,6 +10139,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
     AgendaTypePage:
       type: object
       required:
@@ -10281,6 +10289,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
         include_for_new_users:
           description: Without a value, `true`.
           type: boolean
@@ -10342,6 +10351,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
         include_for_new_users:
           description: Copied to each account created afterwards.
           type: boolean
@@ -10478,6 +10488,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
     FieldPatch:
       type: object
       additionalProperties: false
@@ -10507,6 +10518,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
     FieldPage:
       type: object
       required:
@@ -11757,6 +11769,7 @@ components:
           description: Instant since the start of the recording.
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         note:
           type:
           - string

@@ -29,6 +29,7 @@ from eclume_server.agents.extraction import (
 )
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.input_limits import NOT_IN_POSTGRES, NOT_STORABLE, StoredInteger, StoredText
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
 from eclume_server.pipeline import (
@@ -58,7 +59,7 @@ if TYPE_CHECKING:
     from eclume_server.serialize import Row
 
 Kind = Literal["text", "list", "choice"]
-Option = Annotated[str, Field(min_length=1, max_length=120)]
+Option = Annotated[StoredText, Field(min_length=1, max_length=120)]
 # Title pattern placeholders a field cannot shadow.
 RESERVED_KEYS = frozenset({"assunto", "data", "tipo"})
 MAX_KEY = 64
@@ -73,17 +74,17 @@ class FieldDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=120)
+    name: StoredText = Field(min_length=1, max_length=120)
     kind: Kind
     options: list[Option] = Field(default_factory=list, max_length=50)
-    instructions: str = Field(default="", max_length=MAX_INSTRUCTIONS)
+    instructions: StoredText = Field(default="", max_length=MAX_INSTRUCTIONS)
     auto_fill: bool = True
 
 
 class FieldCreate(FieldDraft):
     """Schema `FieldCreate`: without `position`, the field goes to the end of the list."""
 
-    position: int | None = Field(default=None, ge=0)
+    position: StoredInteger | None = Field(default=None, ge=0)
 
 
 class FieldPatch(BaseModel):
@@ -91,12 +92,12 @@ class FieldPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: StoredText | None = Field(default=None, min_length=1, max_length=120)
     kind: Kind | None = None
     options: list[Option] | None = Field(default=None, max_length=50)
-    instructions: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
+    instructions: StoredText | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
     auto_fill: bool | None = None
-    position: int | None = Field(default=None, ge=0)
+    position: StoredInteger | None = Field(default=None, ge=0)
 
 
 def field_json(row: Row) -> dict[str, Any]:
@@ -162,6 +163,9 @@ def validate_value(field: Row, value: Any) -> Any:  # noqa: ANN401 — o formato
         if field["builtin"] == "title":
             raise invalid_field("value", "the title cannot be empty")
         return [] if field["builtin"] == "tags" else None
+    texts = value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and NOT_IN_POSTGRES.search(text) for text in texts):
+        raise invalid_field("value", NOT_STORABLE)
     if kind == "list":
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
             raise invalid_field("value", "a list of non-empty texts")
