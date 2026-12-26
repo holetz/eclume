@@ -436,7 +436,7 @@ NEW_TAG = {"tags": ["new"]}
 
 
 @pytest.mark.parametrize("edit", ["tags", "tags-and-date", "field", "mcp"])
-def test_a_new_tag_during_the_deletion_of_the_account_finds_no_recording(  # noqa: PLR0913, PLR0917
+def test_a_new_tag_during_the_deletion_of_the_account_finds_no_account(  # noqa: PLR0913, PLR0917
     as_user: Callable[[Account], Api],
     make_user: Callable[..., Account],
     services: Services,
@@ -465,9 +465,9 @@ def test_a_new_tag_during_the_deletion_of_the_account_finds_no_recording(  # noq
     if edit == "mcp":
         answer = edited.json()["result"]
         assert answer["isError"] is True
-        assert "Recording does not exist" in answer["content"][0]["text"]
+        assert "account of this credential no longer exists" in answer["content"][0]["text"]
     else:
-        assert (edited.status_code, edited.json()["code"]) == (404, "not_found")
+        assert (edited.status_code, edited.json()["code"]) == (401, "unauthorized")
 
 
 @pytest.mark.usefixtures("platform")
