@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, insert, select, text, update
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.db.violations import refusing
+from eclume_server.input_limits import MAX_EMAIL
 from eclume_server.pagination import iso
 from eclume_server.pipeline import hold_user, lock_account, lock_recording_rows
 from eclume_server.security import (
@@ -57,6 +58,9 @@ def notice() -> dict[str, str]:
 def _check_email(email: str) -> None:
     if not _EMAIL_RE.match(email):
         msg = f"invalid e-mail: {email}"
+        raise AccountError(msg)
+    if len(email) > MAX_EMAIL:
+        msg = f"the e-mail has more than {MAX_EMAIL} characters"
         raise AccountError(msg)
 
 
