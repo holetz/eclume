@@ -675,3 +675,39 @@ changes or `python3 deploy/docs_check.py`. Two proofs do not run there:
   `gh workflow run ci.yml --ref <branch>` and read the conclusion of the job.
 - **`claude` and `gpu-e2e`**, which no pull request runs: `bash deploy/gate.sh --pillars <pillar>`. It takes a commit
   that is only local, runs on the GPU host and publishes no status.
+
+### A Rust test shown failing without its fix
+
+The failure is shown in CI, on a throwaway branch: `origin/main` plus the tests, without the fix. It has no pull
+request and is never merged.
+
+```bash
+git worktree add --detach .quenching/red origin/main
+# copy in only the tests: a `mod tests` goes into the file as it is on main
+git -C .quenching/red add -A
+git -C .quenching/red commit -m "RED proof of <id>, never merged"
+git -C .quenching/red push origin HEAD:refs/heads/red/<id>
+gh workflow run ci.yml --ref red/<id>
+gh run list -w ci.yml -b red/<id> -L 1                 # the run
+gh run view <run> --json jobs --jq '.jobs[] | select(.name == "desktop") | "\(.databaseId) \(.conclusion)"'
+gh run cancel <run>                                    # once that job ended, if others still run
+gh run view --job <job> --log-failed
+```
+
+The job is `desktop`, or `mobile` for a test in `mobile/`. Two things can hide the failure:
+
+- A test that does not compile also ends the job with exit code 101, and proves nothing. When it needs a name the fix
+  adds, the throwaway commit adds that name with the behaviour of `main`.
+- `cargo test` stops at the first test binary that fails (spec 640). With tests in more than one, the throwaway
+  commit, and only it, adds `--no-fail-fast` to the `cargo test` of the pillar in `deploy/pillars.sh`.
+
+**Evidence** is the name of each test that failed, its assertion or panic, and the exit code of the job, with no
+failure besides the new tests. It goes in the `## Discoveries` of the spec, because GitHub deletes the log after 90
+days: `RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
+
+**Afterwards** remove the branch and the worktree; the run stays readable without them:
+
+```bash
+git push origin --delete red/<id>
+git worktree remove .quenching/red
+```
