@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 
+from quenching.common.output import say as print
 from quenching.specs import activity
 from quenching.specs.areas import spec_scope
 from quenching.specs.backends import open_backend
@@ -23,11 +24,11 @@ from quenching.specs.areas import resolve_person
 from quenching.specs.directory import resolve_actor
 from quenching.specs.elements import absorb, declared_problem, revise, valid_id
 from quenching.specs.iterations import (_day, declared_milestones, done_when, milestone_state,
-                                        spec_plan, unread_milestone)
+                                        read_milestones, spec_plan, unread_milestone)
 from quenching.specs.members import fetching_off
 from quenching.specs.okrs import printable
 from quenching.common.frontmatter import parse_frontmatter
-from quenching.specs.milestone_scope import ScopeIndex, load_scope, read_infos
+from quenching.specs.milestone_scope import load_scope, read_infos, store_index
 from quenching.specs.notehint import hint_line, note_hint
 from quenching.specs.parse.tasks import malformed_field, spec_progress
 from quenching.specs.projects import links
@@ -319,7 +320,7 @@ def _rows(root: str, ident: str, cfg: dict, out: Emitter, as_json: bool):
     if err:
         return None, out.emit_err(as_json, err)
     infos = read_infos(backend)
-    index = ScopeIndex(infos, cfg)
+    index = store_index(backend, infos, cfg)
     scope = index.of(ident)
     return {**scope_view(backend, root, cfg, infos, index, scope, ident),
             **scope_steps(backend, scope, [ident])}, None
@@ -516,6 +517,7 @@ def cmd_milestone_set(args, root: str, out: Emitter) -> int:
         return {**changes, "doneWhen": rows or None}
 
     said: dict = {"created": False, "replaced": {}}
+    written: list[dict] = []
     if element:
         at = activity.stamp(activity.now_utc())
         author, agent = backend.author(), is_agent_run()
@@ -544,12 +546,14 @@ def cmd_milestone_set(args, root: str, out: Emitter) -> int:
                 current, dropped, ident, edited, at=at, actor=author, agent=agent, why=why)
             if current is None and entry is not None and item == before:
                 said.update(created=False, replaced=replaced)
+                written[:] = [item]
                 return None, None          # nothing changes: the entries stay where they are
             item, discarded = absorb(item, listed_as, at=at, actor=author, agent=agent)
             if discarded:
                 said["discarded"] = discarded
                 replaced = {**{k: v[0] for k, v in discarded.items()}, **replaced}
             said.update(created=before is None, replaced=replaced)
+            written[:] = [item]
             return item, without
 
         backend.update_element("milestone", ident, write)
@@ -576,6 +580,7 @@ def cmd_milestone_set(args, root: str, out: Emitter) -> int:
                     entries.append({k: v for k, v in {**entry, **new}.items() if v is not None})
             if not any(_is_entry(e, ident) for e in listed):
                 raise _gone(ident, cfg)
+            written[:] = [e for e in entries if _is_entry(e, ident)]
             return {**specs, "milestones": entries}
 
         backend.update_config(apply)
@@ -593,7 +598,7 @@ def cmd_milestone_set(args, root: str, out: Emitter) -> int:
                  + (f"\n  still linked by project(s): {', '.join(linked)}" if linked else "")
                  + (f"\n  projects not read: {', '.join(unread)}" if unread else ""))
         return 0
-    item = next(m for m in load_config(root)["milestones"] if m["id"] == ident)
+    item = _read_back(root, written)[ident]
     item = {**item, "state": milestone_state(item)}
     out.emit(args.json, {"ok": True, "milestone": item, **said},
              "\n".join([_line("milestone", item)]
@@ -603,6 +608,13 @@ def cmd_milestone_set(args, root: str, out: Emitter) -> int:
                           for k, v in said.get("discarded", {}).items()]
                        + ([f"  {said['declared']}"] if "declared" in said else [])))
     return 0
+
+
+def _read_back(root: str, written: list[dict]) -> dict[str, dict]:
+    """The milestones by id, for the answer of a write that landed: as the configuration reads
+    them, else as `written`, when the file can no longer be read."""
+    return {m["id"]: m for m in (*read_milestones({"milestones": written}, [])[0],
+                                 *load_config(root)["milestones"])}
 
 
 def fetch_first(backend) -> None:
@@ -705,6 +717,8 @@ def cmd_milestone_order(args, root: str, out: Emitter) -> int:
     if expected is not None and not all(re.fullmatch(r"[^:]+:[0-9]+", p) for p in _ids([expected])):
         return _refuse(args, out, "sp-bad-scalar", "`--expect-order` takes `ID:N,...`, or nothing")
 
+    written: list[dict] = []
+
     def write(current: dict, specs: dict):
         # Runs again over a newer view after a lost push: everything is read from it.
         said.clear()
@@ -743,10 +757,11 @@ def cmd_milestone_order(args, root: str, out: Emitter) -> int:
                 said.setdefault("cleared", []).append(ident)
         kept = [{k: v for k, v in e.items() if k != "order"} if isinstance(e, dict) else e
                 for e in kept]
+        written[:] = [items[ident] for ident in wanted]
         return items, ({**specs, "milestones": kept} if kept != listed else None)
 
     backend.update_elements("milestone", write, "milestone order")
-    held = {m["id"]: m for m in load_config(root)["milestones"]}
+    held = _read_back(root, written)
     order = [{"id": i, "order": held[i].get("order"), "motive": held[i].get("motive")}
              for i in wanted]
     out.emit(args.json, {"ok": True, "order": order, "cleared": sorted(said.get("cleared", [])),

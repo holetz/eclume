@@ -14,9 +14,9 @@ The read-only status/audit view of the security pillar. It reports live evidence
 security_read(verb="audit", root="$TARGET_ROOT")
 ```
 
-Branch on the JSON and exit code: `0` is a measured report, `1` carries reported observations, and
-`2` is a refusal. On exit `2`, preserve the refusal and affected path exactly. On exit `0` or `1`, the returned payload is the
-complete read model.
+Branch on the JSON and exit code: `0` is a report with no question `refused`; `2` with `questions`
+is the full report, some `refused`; `2` without it is a refusal: preserve it and the affected path
+exactly. A payload with `questions` is the complete read model.
 
 ## Workflow
 
@@ -35,7 +35,7 @@ Report one compact table:
 | --- | --- | --- |
 | `workflow-permissions` | `present`/`unbounded`/`missing`/`refused` | workflow paths, workflow/job declaration counts, `writeAll` (where `write-all` is granted, which makes the state `unbounded`) and `writeScopes` (scopes granted `write`, evidence only) |
 | `secret-ignore-coverage` | `present`/`missing`/`refused` | ignore path and recognized secret classes, never secret values |
-| `advisory-dependency-configuration` | `present`/`missing`/`refused` | recognized advisory configuration paths |
+| `advisory-dependency-configuration` | `present`/`missing`/`refused` | what watches the dependencies: Dependabot, Renovate, an auditor or `toolchain_read(verb="outdated")` (`check`); `details.uncovered` names each declared ecosystem nothing watches, which makes the state `missing` |
 | `access-ownership` | `present`/`missing` | recognized ownership declaration paths, never owner values |
 | `agent-grants` | `present`/`missing`/`not-measured`/`refused` | `.claude/settings.json` and `.mcp.json`, each finding's code and value; a finding with `severity: warning` (`interpreter-shell-allow`) is shown and does not make the state `missing` |
 | `ci-enforcement` | `present`/`relaxed` | `shared.ci.enforce` and any user or local layer that declares it (ignored); `relaxed` means a merge can rest on the local gate alone |

@@ -8,7 +8,9 @@ path, with `{id}`, of one spec's test index in the target's repository.
 around the release window: the flow announces both commands and nothing here runs them; its `ignore`
 globs (spec 2739) are the shared files `git/window.py` leaves out of the comparison.
 `executorRoot`, `run`, `publish` and `workItemType` (`load_release_stages`) feed
-`cq git release status`, which turns the stages of `/quenching-git release` on. All are
+`cq git release status`, which turns the stages of `/quenching-git release` on.
+`blockVulnerabilityFrom` (spec 3063) is the severity from which `cq toolchain outdated` stops a
+release. All are
 `project` keys, read from the repository document alone and never from the user or local layer: the
 commands run code of the target, and the calendar is the target's delivery process. Each reader
 judges its own keys only.
@@ -19,10 +21,16 @@ honest declaration.
 """
 from __future__ import annotations
 
+import os
 import re
+from difflib import SequenceMatcher
 from typing import Any
 
-from quenching.common.config import CONFIG_FILE, repository_document
+from quenching.common.config import (CONFIG_FILE, DEFAULT_PROVIDER, UNREADABLE, config_name,
+                                     find_repo_root, hidden_config, repeated_key,
+                                     repository_document, something_at)
+from quenching.common.io import loads_noting_duplicates, read_text
+from quenching.common.output import printable
 from quenching.specs.iterations import _day
 
 CODE_INVALID = "sp-selective-config-invalid"
@@ -31,6 +39,9 @@ CADENCE_KEYS = ("days", "anchor")
 WINDOW_COMMANDS = ("open", "close")
 WINDOW_KEYS = (*WINDOW_COMMANDS, "ignore")
 DEFAULT_TIMEOUT_SECONDS = 600
+# From the least to the most serious, in the words of the GitHub advisories.
+SEVERITIES = ("low", "moderate", "high", "critical")
+_POLICY = "blockVulnerabilityFrom"
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 # `{id}` alone: `${id}` is the shell's and `{{id}}` another template's
 _PLACEHOLDER = re.compile(r"(?<!\$)(?!(?<=\{)\{id\}\})\{id\}")
@@ -162,11 +173,22 @@ def resolve_executor_root(raw: Any) -> tuple[str | None, dict]:
 
 
 def _release_block(root: str) -> tuple[dict | None, dict]:
-    document, _info, refusal = repository_document(root)
+    document, info, refusal = repository_document(root)
     if refusal:
         return None, refusal
-    specs = (document or {}).get("specs")
-    block = specs.get("release") if isinstance(specs, dict) else None
+    if info.get("unparseable"):   # read as undeclared, it would turn every key here off in silence
+        return _refusal(f"{info['path']} cannot be read: {info['unparseable']}")
+    if document is None and info.get("name") == DEFAULT_PROVIDER:
+        if hidden := hidden_config(find_repo_root(root)):
+            return _refusal(f"{hidden} cannot be read: {UNREADABLE}")
+    twice = [key for key in info.get("duplicateKeys") or []
+             if key == "specs" or re.match(r"specs\.release(?![^.\[])", key)]
+    if twice:   # the reader keeps the last one, which may be the one without the policy
+        return _refusal(f"`{twice[0]}` is declared twice in {info['path']}")
+    specs = (document or {}).get("specs", {})
+    if not isinstance(specs, dict):
+        return _refusal("`specs` must be an object when declared")
+    block = specs.get("release")
     if block is None:
         return {}, {}
     if not isinstance(block, dict):
@@ -214,6 +236,55 @@ def load_release_stages(root: str) -> tuple[dict | None, dict]:
     if publish is not None and not isinstance(publish, bool):
         return _refusal("`specs.release.publish` must be true or false when declared")
     return {**config, "executorRoot": executor, "publish": publish}, {}
+
+
+def _policy_like(document: dict) -> str | None:
+    """The path of a null release block, or of a key that is the policy's or looks like it."""
+    from quenching.config.schema import registry_leaves   # deferred: the registry is heavy to import
+    for path, value in registry_leaves(document):
+        if path == "specs.release" and value is None:
+            return path
+        for name in path.split("."):
+            alike = SequenceMatcher(None, re.sub(r"[\W_]", "", name).lower(), _POLICY.lower())
+            if alike.real_quick_ratio() >= 0.75 and alike.ratio() >= 0.75:
+                return printable(path)
+    return None
+
+
+def _lost_policy(root: str) -> str | None:
+    """Why a policy that reads as undeclared was declared, or emptied, all the same."""
+    document, info, _refusal = repository_document(root)
+    if found := _policy_like(document or {}):
+        if found == "specs.release":
+            return f"`{found}` is null, which is not the same as absent; remove it, or declare the block"
+        return f"`{found}` is read by nothing; the key is `specs.release.{_POLICY}`"
+    home = os.path.join(find_repo_root(root), CONFIG_FILE)
+    if info["name"] != DEFAULT_PROVIDER or info["path"] == home or not something_at(home):
+        return None
+    # The legacy file is the one read, and it hides whatever the home declares.
+    unread = f"is not read while {config_name(info['path'])} exists; join the two files"
+    try:
+        hidden, twice = loads_noting_duplicates(read_text(home) or "")
+    except ValueError:
+        hidden, twice = None, None
+    if not isinstance(hidden, dict):
+        return f"{home} cannot be read, and {unread}"
+    found = repeated_key(twice, f"specs.release.{_POLICY}") or _policy_like(hidden)
+    return f"`{found}` is declared in {home}, which {unread}" if found else None
+
+
+def load_vulnerability_policy(root: str) -> tuple[str | None, dict]:
+    """The severity from which a known vulnerability stops a release, None when undeclared (nothing
+    stops it), or a refusal. Declared and unreadable, null included, is never undeclared."""
+    block, error = _release_block(root)
+    if block is None:
+        return None, error
+    if _POLICY not in block:
+        lost = _lost_policy(root)
+        return _refusal(lost) if lost else (None, {})
+    if block[_POLICY] not in SEVERITIES:
+        return _refusal(f"`specs.release.{_POLICY}` must be one of {', '.join(SEVERITIES)}")
+    return block[_POLICY], {}
 
 
 def load_release_calendar(root: str) -> tuple[dict | None, dict]:

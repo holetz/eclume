@@ -12,7 +12,9 @@ Scope says which layer may hold the key:
   flagged, and an editor shows the key locked to the project layer;
 - `machine` — this checkout on this machine (slot limits, the work host, context budgets): the
   local layer wins over the project;
-- `either` — the project wins, and the local layer fills a key the project leaves out.
+- `either` — the project wins, and the local layer fills a key the project leaves out;
+- `private` — one person's, on one machine: the local and user layers hold it, and the versioned
+  file is refused.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from quenching.session.commands.context import BUDGETS
 from quenching.session.cachebar import COST_STYLES, DEFAULTS as CACHE_BAR, TTL_CHOICES
 from quenching.session.quotabar import DEFAULTS as QUOTA_BAR, MIN_INTERVAL_SECONDS
 
-SCOPES = ("project", "machine", "either")
+SCOPES = ("project", "machine", "either", "private")
 TYPES = ("string", "integer", "boolean", "enum", "paths", "strings", "prose", "number", "object")
 
 CATEGORIES = (
@@ -267,11 +269,13 @@ _k("shared.git.worktreeGuard", "boolean", False, "git", "project", "the guard-sh
    ("Refuse worktrees outside the slot pool", "The guard-shell hook denies a raw `git worktree "
     "add` whose destination is not a `<repo>-slot-N` of this repository, and any `--detach`, and "
     "the OpenCode guard refuses the native `worktree_create` tool when the plugin is installed "
-    "(no OpenCode permission key refuses it); without the key they only warn."),
+    "(no OpenCode permission key refuses it); without the key they only warn. It also denies "
+    "a `git switch` or `git checkout` that moves the primary checkout off its branch."),
    ("Recusar worktree fora do pool de slots", "O hook guard-shell nega um `git worktree add` cru "
     "cujo destino não é um `<repo>-slot-N` deste repositório, e todo `--detach`, e o guard do "
     "OpenCode recusa a ferramenta nativa `worktree_create` quando o plugin está instalado "
-    "(nenhuma chave de permissão do OpenCode a recusa); sem a chave, só avisam."))
+    "(nenhuma chave de permissão do OpenCode a recusa); sem a chave, só avisam. Nega também "
+    "um `git switch` ou `git checkout` que troque a branch do checkout principal."))
 _k("shared.git.protectBranches", "boolean", False, "git", "project",
    "the pre-commit and pre-push githooks",
    ("Protect long-lived branches", "The shipped hooks refuse a direct commit on the integration, "
@@ -317,7 +321,7 @@ _k("shared.cache.costStyle", "enum", CACHE_BAR["costStyle"], "cache", "either",
    ("Show cost as", "dollars at list price, or times more than a normal message."),
    ("Mostrar custo como", "dólares a preço de tabela, ou quantas vezes mais que uma mensagem normal."),
    choices=list(COST_STYLES))
-_k("shared.cache.autoCompactMinutes", "integer", CACHE_BAR["autoCompactMinutes"], "cache", "machine",
+_k("shared.cache.autoCompactMinutes", "integer", CACHE_BAR["autoCompactMinutes"], "cache", "either",
    "quenching-cache plugin (OpenCode)",
    ("Auto-compact lead (minutes)", "How early before a 1-hour cache expires an idle chat is compacted; 0 turns it off."),
    ("Compactação automática (minutos)", "Quanto antes de expirar o cache de 1 hora um chat ocioso é compactado; 0 desliga."),
@@ -365,9 +369,16 @@ _k("specs.card", "object", None, "specs", "project", "the card layer",
 _k("specs.cardAt", "enum", None, "specs", "project", "the card layer",
    ("Card created at", "When the card is created."), ("Card criado em", "Quando o card é criado."),
    choices=["capture"])
+_k("shared.artifactLanguage", "string", None, "specs", "project",
+   "cq git conventions, cq git release draft, cq specs new",
+   ("Artifact language", "The BCP-47 tag every written artifact uses: docs, specs, commits, PRs, "
+                         "changelog and release notes."),
+   ("Idioma dos artefatos", "A tag BCP-47 de todo artefato escrito: docs, specs, commits, PRs, "
+                            "changelog e notas de release."))
 _k("specs.artifactLanguage", "string", None, "specs", "project", "cq specs",
-   ("Artifact language", "The language spec documents are written in."),
-   ("Idioma dos artefatos", "O idioma em que as specs são escritas."))
+   ("Spec language (old key)", "Read only when shared.artifactLanguage is absent."),
+   ("Idioma das specs (chave antiga)", "Lida só quando shared.artifactLanguage não está "
+                                       "declarada."))
 _k("specs.estimate.writeOnly", "paths", [], "specs", "project", "cq specs estimate",
    ("Write-only paths", "Generated or tool-edited paths the estimate lists but never counts."),
    ("Caminhos só de escrita", "Caminhos gerados ou editados por ferramenta que a estimativa lista e não conta."))
@@ -417,6 +428,13 @@ _k("specs.release.workItemType", "string", None, "specs", "project", "cq git rel
    ("Release spec type", "The work item type of the release spec; absent, the target's default."),
    ("Tipo da spec de release", "O tipo de item de trabalho da spec de release; ausente, o padrão "
                                "do alvo."))
+_k("specs.release.blockVulnerabilityFrom", "enum", None, "specs", "project",
+   "cq toolchain outdated",
+   ("Vulnerability that stops a release", "From this severity a known vulnerability of a dependency "
+                                          "stops the release; absent, it is only reported."),
+   ("Vulnerabilidade que para o release", "A partir desta severidade, uma vulnerabilidade conhecida "
+                                          "de uma dependência para o release; ausente, só é relatada."),
+   choices=["low", "moderate", "high", "critical"])
 for _name, _en, _pt in (
         ("azureStates", "Azure states", "Estados do Azure"),
         ("azurePlacement", "Azure placement", "Posicionamento no Azure"),
@@ -456,6 +474,14 @@ _k("shared.gitIdentity.allowedEmails", "strings", None, "git", "project",
    "cq git commit, the identity gate",
    ("Allowed emails", "Who may author or commit here: exact addresses or patterns."),
    ("E-mails permitidos", "Quem pode ser autor ou committer aqui: endereços ou padrões."))
+_k("shared.denylistFile", "string", None, "git", "private",
+   "the specs store writes and sync, cq security leak",
+   ("Private denylist", "File outside the repository with the terms, one regex per line, that must "
+                        "never reach the spec store, a commit or a push."),
+   ("Lista privada de termos", "Arquivo fora do repositório com os termos, uma expressão regular por "
+                               "linha, que nunca podem chegar ao store de specs, a um commit ou a um "
+                               "push."),
+   pattern=r"(?:~|/|[A-Za-z]:[\\/]).*", example="~/.config/quenching/denylist-<project>.txt")
 _k("delivery.provider", "string", None, "git", "project", "the delivery front",
    ("Delivery provider", "The CI provider, declared explicitly."),
    ("Provedor de entrega", "O provedor de CI, declarado explicitamente."))

@@ -85,6 +85,8 @@ def cmd_push(args, root: str, out: Emitter) -> int:
                  "its history until a writer allowed to force-push syncs")
     elif drop:
         human = "nothing else to send"
+    elif result.get("unclosed"):       # the warning itself is on stderr
+        human = "nothing new to send"
     else:
         human = "nothing pending; the store branch is already one commit"
     if gone := result.get("discarded"):

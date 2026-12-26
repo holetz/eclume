@@ -78,14 +78,47 @@ def _with_discoveries(info: dict, lines: list[str]) -> str:
     return upsert_section(info, "Discoveries", block)[0]
 
 
+class _Unkept(Exception):
+    """Rows that answer this call and are not to be kept: `kept` stores nothing when `make` raises."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__()
+        self.rows = rows
+
+
+def _history_key(backend):
+    archive = backend.archive_key()
+    return None if archive is None else (archive, backend.events_key())
+
+
 def _history(backend) -> list[dict]:
-    """The measured specs, parsing only the archived documents that carry a measure."""
+    """The measured specs, parsing only the archived documents that carry a measure. A long-lived
+    reader makes them once per content of the archive and of the feed, and keeps only a complete
+    read of one content."""
+    key = _history_key(backend)
+
+    def make():
+        complete = True
+        try:
+            events, _ = backend.list_events(None, None)
+        except BackendRefusal:
+            events, complete = [], False
+        rows = effort.measured(backend.read_archived_marked("agentTime"),
+                               forecast.events_by_spec(events))
+        if key is None:
+            return rows
+        try:
+            complete = complete and _history_key(backend) == key
+        except BackendRefusal:
+            complete = False
+        if not complete:
+            raise _Unkept(rows)
+        return rows
+
     try:
-        events, _ = backend.list_events(None, None)
-    except BackendRefusal:
-        events = []
-    return effort.measured(backend.read_archived_marked("agentTime"),
-                           forecast.events_by_spec(events))
+        return backend.kept("history", key, make, always=True)
+    except _Unkept as unkept:
+        return unkept.rows
 
 
 def agent_history(backend):

@@ -6,9 +6,9 @@ import json
 import math
 import re
 import shlex
-import sys
 from pathlib import Path
 
+from quenching.common.output import say as print, stderr
 from quenching.session.commands.context import BUDGETS
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, read_one
@@ -258,10 +258,10 @@ def cmd_estimate(args, root: str, out: Emitter) -> int:
             root, "shared", "contextBudgets.worker", WORKER_BUDGET_TOKENS,
             lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0)
         if warning:
-            print(f"warning: {warning}", file=sys.stderr)
+            print(f"warning: {warning}", file=stderr())
     write_only, warning = setting(root, "specs", "estimate.writeOnly", [], _valid_paths)
     if warning:
-        print(f"warning: {warning}", file=sys.stderr)
+        print(f"warning: {warning}", file=stderr())
     if args.worker_budget <= 0:
         return out.emit_err(args.json, {"code": "sp-bad-worker-budget", "exit": 2,
                                        "message": "worker budget must be a positive token count"})

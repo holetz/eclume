@@ -8,13 +8,15 @@ from quenching.common.output import emit, refuse
 from quenching.common.version import VERSION
 from quenching.controls.evaluate import owner_controls, summary_line
 from quenching.toolchain.doctor import doctor, inspect_toolchain
+from quenching.toolchain.outdated import check, human
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = build_front_parser(
         "cq toolchain", "probe and report a repository's toolchain surface",
         (("doctor", "probe applicability and report toolchain findings"),
-         ("status", "read the toolchain applicability state")),
+         ("status", "read the toolchain applicability state"),
+         ("outdated", "list newer versions and known vulnerabilities of the dependencies")),
     )
     parser.add_argument("--version", action="store_true", help="print the toolchain version")
     return parser
@@ -68,8 +70,14 @@ def main(argv: list[str]) -> int:
     as_json = bool(getattr(args, "json", False))
     if not args.cmd:
         return refuse({"code": "tc-no-command", "message":
-                       "choose `doctor` or `status`"}, as_json)
+                       "choose `doctor`, `status` or `outdated`"}, as_json)
     root = _root(args.root)
+    if args.cmd == "outdated":
+        payload, err = check(root)
+        if payload is None:
+            return refuse(err, as_json)
+        emit(as_json, payload, human(payload))
+        return 0 if payload["ok"] else 1
     if args.cmd == "doctor":
         payload, err, code = doctor(root)
         if err:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 
+from quenching.common.output import say as print
 from quenching.common.config import GitFlowRefusal
 from quenching.common.workspace import CQ
 from quenching.specs.backends import open_backend

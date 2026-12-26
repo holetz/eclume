@@ -5,8 +5,11 @@ Moved verbatim out of the pre-refactor specs script. `BackendRefusal` travels wi
 other."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+from collections.abc import Callable
+from contextvars import ContextVar
 
 
 class SpecBackend:
@@ -43,7 +46,9 @@ class SpecBackend:
         caller that cannot undo its own earlier step asks this first."""
         if self.read_only or transport_read_only():
             return "the specs store is read-only"
-        return None
+        judge = WRITE_JUDGES.get(getattr(self, "cwd", None))
+        refusal = judge() if judge else None
+        return refusal["message"] if refusal else None
 
     def list_specs(self, phase: str | None = None, lean: bool = False) -> list[dict]:
         """Every spec descriptor, or a lean native index row, oldest first within each phase."""
@@ -131,6 +136,23 @@ class SpecBackend:
         raise BackendRefusal(notes_unsupported(self.name))
 
     # -- the activity feed (only the git store records one) -------------------- #
+    def kept(self, name: str, key, make, always: bool = False):
+        """`make()`, or what it made last time under `name` for the same `key`, on a store that
+        keeps what a long-lived reader derives from it. `key` is the content it was made from
+        (None: nothing names it, so it is made every time), and who gets it never edits it.
+        `always`: plain values that hold no document, kept by every reader that lives on."""
+        return make()
+
+    def archive_key(self):
+        """What names the content of every archived document, or None when the store has no such
+        name."""
+        return None
+
+    def events_key(self):
+        """What names the content of the whole activity feed, or None when the store has no such
+        name."""
+        return None
+
     def list_events(self, since: str | None = None,
                     until: str | None = None) -> tuple[list[dict], int]:
         """`(events, skipped)` of the management activity feed between two `YYYY-MM-DD` days."""
@@ -166,9 +188,13 @@ READ_ONLY_ENV = "QUENCHING_SPECS_READ_ONLY"
 RETRY_AFTER_CAP_S = 30.0
 
 
+#: On while this request may only read (`store_loan.acting`); another thread or request is not touched.
+READING_ONLY: ContextVar[bool] = ContextVar("quenching_reading_only", default=False)
+
+
 def transport_read_only() -> bool:
     """Whether the transport must refuse every call that is not a read."""
-    return bool(SpecBackend.read_only) or os.environ.get(READ_ONLY_ENV, "") not in ("", "0")
+    return bool(SpecBackend.read_only) or READING_ONLY.get() or os.environ.get(READ_ONLY_ENV, "") not in ("", "0")
 
 
 def read_only_refusal(tool: str, argv: tuple[str, ...]) -> BackendRefusal:
@@ -178,6 +204,32 @@ def read_only_refusal(tool: str, argv: tuple[str, ...]) -> BackendRefusal:
         "message": f"the specs backend is read-only; `{tool} {' '.join(argv[:4])}` is not a "
                    f"read and was refused before any process started — nothing was written",
     })
+
+
+#: Folder of a tracker opened by inference -> what judges a write there: a refusal, or None.
+WRITE_JUDGES: dict[str, Callable[[], dict | None]] = {}
+
+
+@contextlib.contextmanager
+def writes_admitted(cwd: str | None):
+    """Admit the writes to the tracker of `cwd` for the length of one command that a person ran to
+    change that tracker. The read-only guard still refuses them."""
+    judge = WRITE_JUDGES.pop(cwd, None) if cwd else None
+    try:
+        yield
+    finally:
+        if cwd and judge:
+            WRITE_JUDGES[cwd] = judge
+
+
+def refuse_write(tool: str, argv: tuple[str, ...], cwd: str) -> None:
+    """Raise the refusal of a transport call that is not a read, before any process starts: the
+    guard is on, or the tracker of `cwd` is one nobody declared beside a store branch."""
+    if transport_read_only():
+        raise read_only_refusal(tool, argv)
+    judge = WRITE_JUDGES.get(cwd)
+    if judge and (refusal := judge()):
+        raise BackendRefusal(refusal)
 
 
 def _lock_reason() -> str:

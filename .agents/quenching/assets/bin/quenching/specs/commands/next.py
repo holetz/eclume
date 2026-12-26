@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import json
 
+from quenching.common.output import say as print
 from quenching.common.dates import today
 from quenching.common.git import _git
 from quenching.specs.backends import open_backend
@@ -149,13 +150,12 @@ def _work_ref(fm: dict, spec_id: str | int, title: str,
     return work or default
 
 
-def _candidate(backend: SpecBackend, s: dict, schema: dict, heads: set[str],
+def _candidate(s: dict, info: dict | None, rerr: dict, schema: dict, heads: set[str],
                current: str | None, root: str) -> dict:
     # ASKED OF THE BACKEND, never of the path. Against GitHub the locator is an issue URL, so
     # every candidate derived from an EMPTY document — the whole front ranked as `captured`
     # with no title, no tasks and nothing executing, and `--front` handed out its
     # single next action from exactly that.
-    info, rerr = backend.read_spec(s["id"])
     unreadable = (rerr or {}).get("code")
     if info is None:
         # An unreadable native ID still survives, derived from an
@@ -356,8 +356,14 @@ def _next_front(args, root: str, out: Emitter) -> int:
         return out.emit_err(args.json, err)
     cfg = load_config(root)
     flt = scope_filters(args, root, cfg)
-    cands = [_candidate(backend, s, schema, heads, current, root)
-             for s in backend.list_specs("plans")]
+    listed = backend.list_specs("plans")
+    batch = backend.read_specs([s["id"] for s in listed])
+    cands = []
+    for s in listed:
+        info, rerr = batch.get(str(s["id"])), {}
+        if info is None:                    # the batch drops the refusal, so it is asked again
+            info, rerr = backend.read_spec(s["id"])
+        cands.append(_candidate(s, info, rerr, schema, heads, current, root))
     if flt:
         # The front of one scope (spec 752): the same rule `list --team/--area/...` applies.
         cands = [c for c in cands if scope_matches(spec_scope(c["_info"], cfg), **flt)]

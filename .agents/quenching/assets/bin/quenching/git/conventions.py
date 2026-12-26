@@ -19,7 +19,7 @@ import os
 import re
 
 from quenching.common.frontmatter import parse_frontmatter
-from quenching.common.config import config_name_for, load_config, namespace
+from quenching.common.config import artifact_language, config_name_for, load_config, namespace
 from quenching.common.io import read_text
 from quenching.common.output import emit
 from quenching.common.workref import TYPES
@@ -144,6 +144,10 @@ def cmd_conventions(args) -> int:
     payload = {"ok": True, "governs": governs, "declared": docs,
                "config": cfg["config"], "configUnknown": cfg["configUnknown"],
                "configBad": cfg["configBad"]}
+    language = artifact_language(cwd)
+    if language:
+        payload["artifactLanguage"] = language
+        lines.append(f"artifact language: {language}")
     if refused is not None:
         payload.update(branchNaming="semantic", namingRefusedBy=refused)
     if required:

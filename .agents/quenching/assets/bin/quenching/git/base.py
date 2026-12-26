@@ -21,7 +21,7 @@ import re
 import subprocess
 import time
 
-from quenching.common.git import git_timeout_s, _git, origin_head_branch, short_branch
+from quenching.common.git import SAFE, git_timeout_s, _git, _git_run, origin_head_branch, short_branch
 from quenching.common.output import emit, emit_err
 from quenching.common.remote import azure_target
 from quenching.common.config import (GitFlowRefusal, declared_flow, find_repo_root, load_config,
@@ -54,6 +54,39 @@ def _remote_carries(cwd: str, remote: str, branch: str) -> bool | None:
         return None
     return bool(_git(cwd, "rev-parse", "--verify", "--quiet",
                      f"refs/remotes/{remote}/{branch}").strip())
+
+
+class RemoteSilent(Exception):
+    """The remote did not answer what its default branch is."""
+
+
+def never_deleted(cwd: str, primary: str, remote: str, *, ask: bool = True,
+                  must_answer: bool = False) -> dict[str, str]:
+    """`{branch: why}` of the branches that release, `retire`, `stale` and `prune` never delete:
+    `remote`'s default, as this clone recorded it and, with `ask`, as the remote answers now, the
+    recorded default of every other configured remote, and the declared integration and release
+    branches. Without a known default of `remote`, `init.defaultBranch` stands in. `ask=False`
+    starts no network call. A question that fails leaves what is recorded, except with
+    `must_answer`, where it raises `RemoteSilent`."""
+    live = None
+    code, out, _err = (_git_run(cwd, *SAFE, "ls-remote", "--symref", "--", remote, "HEAD")
+                       if ask else (1, "", ""))
+    if ask and must_answer and code != 0:
+        raise RemoteSilent(remote)
+    if code == 0:
+        live = next((line[len("ref: refs/heads/"):].split("\t")[0] for line in out.splitlines()
+                     if line.startswith("ref: refs/heads/")), None)
+    defaults = [b for b in (live, _remote_head_branch(cwd, remote)) if b]
+    defaults = defaults or [_init_default_branch(cwd)]
+    defaults += [_remote_head_branch(cwd, other)
+                 for other in _git(cwd, "remote").split() if other != remote]
+    kept = {b: "the remote's default branch" for b in defaults if b}
+    integration, release_branch = declared_flow(load_config(primary))
+    if integration:
+        kept[integration] = "the integration branch"
+    if release_branch:
+        kept[release_branch] = "the release branch"
+    return kept
 
 
 def branch_flow(cwd: str, cfg: dict | None = None, remote: str = "origin") -> dict:

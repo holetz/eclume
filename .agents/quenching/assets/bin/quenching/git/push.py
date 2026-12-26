@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 
-from quenching.common.config import GitFlowRefusal, declared_flow, load_config
+from quenching.common.config import (GitFlowRefusal, config_name, declared_flow, load_config,
+                                     repeated_key, repository_document)
 from quenching.common.git import _git_run
 from quenching.common.output import FINDINGS, OK, emit, refuse
 from quenching.common.remote import without_credentials
@@ -105,7 +107,17 @@ def protected_refusal(cwd: str, branch: str, remote: str) -> dict | None:
     cfg = load_config(cwd, detect_provider_info=False)
     shared = cfg.get("shared")
     declared = shared.get("git") if isinstance(shared, dict) else None
-    if isinstance(declared, dict) and declared.get("protectBranches") is False:
+    keys = [f"shared.git.{key}" for key in ("protectBranches", "integrationBranch", "releaseBranch")]
+    name, twice = config_name(cfg["path"]), repeated_key(cfg["duplicateKeys"], *keys)
+    user = cfg["userConfig"]
+    own = (repository_document(cwd)[0] or {}).get("shared", {})
+    if not twice and isinstance(own, dict) and "git" not in own:
+        name, twice = user["path"], repeated_key(user["duplicateKeys"], *keys)   # its block is in force
+    if twice:      # the last one is read, and it may not be the one that protects
+        print(f"warning: `{twice}` is declared more than once in {name}: a "
+              "`protectBranches: false` is not honoured, and a branch it protects may be missed; "
+              "join the declarations", file=sys.stderr)
+    elif isinstance(declared, dict) and declared.get("protectBranches") is False:
         return None
     if branch not in long_lived(cwd, cfg, remote):
         return None

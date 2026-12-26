@@ -24,11 +24,13 @@ but a code does not, because callers filter on it.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shlex
 import sys
+from contextvars import ContextVar
 
 OK, FINDINGS, REFUSAL, USAGE = 0, 1, 2, 3
 
@@ -64,6 +66,11 @@ def caller_root() -> dict:
     return {"root": root} if root else {}
 
 
+def comma_list(text: str) -> list[str]:
+    """`a,b` as its names: the `type=` of an option read as a list, by the CLI and the MCP."""
+    return [name.strip() for name in text.split(",")]
+
+
 def root_arg() -> str:
     """`, root="…"` for a suggested call written by hand, or ""; never shortened."""
     return "".join(f", {k}={json.dumps(v, ensure_ascii=False)}" for k, v in caller_root().items())
@@ -74,6 +81,53 @@ def mcp_call(tool: str, **args: object) -> str:
     args = {**args, **caller_root()} if "root" not in args else args
     said = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
     return f"{tool}({said})"
+
+
+_OWN: ContextVar[tuple | None] = ContextVar("quenching_own_streams", default=None)
+
+
+def stdin():
+    """Where the verb being run reads its body from: the caller's own stream, or the process's."""
+    return own[2] if (own := _OWN.get()) else sys.stdin
+
+
+def stdout():
+    """Where the verb being run answers: the caller's own stream (`own_streams`), or the process's."""
+    return own[0] if (own := _OWN.get()) else sys.stdout
+
+
+def stderr():
+    """Where the verb being run warns, as `stdout`."""
+    return own[1] if (own := _OWN.get()) else sys.stderr
+
+
+def owns_streams() -> bool:
+    return _OWN.get() is not None
+
+
+def say(*values, file=None, **how) -> None:
+    """`print`, to the streams of the verb being run. The specs pillar imports it under that name."""
+    print(*values, file=stdout() if file is None else file, **how)
+
+
+@contextlib.contextmanager
+def own_streams(out, err, given):
+    """What runs inside, in this thread, answers on `out`, warns on `err` and reads `given`. `redirect_stdout` swaps
+    the streams of the whole process: in a server, another thread doing the same takes this one's answer. Here `sys`
+    is never touched, so whatever a host does with its streams reaches no answer."""
+    token = _OWN.set((out, err, given))
+    try:
+        yield
+    finally:
+        _OWN.reset(token)
+
+
+@contextlib.contextmanager
+def taking_stdout(out):
+    """`out` receives what the code inside answers, whether it has streams of its own or the process's."""
+    own = _OWN.get()
+    with contextlib.redirect_stdout(out) if own is None else own_streams(out, *own[1:]):
+        yield
 
 
 def printable(name: str) -> str:
@@ -107,6 +161,10 @@ class NoAbbrevParser(argparse.ArgumentParser):
             _called(self, namespace).error(f"unrecognized arguments: {' '.join(extra)}")
         return namespace
 
+    def _print_message(self, message, file=None):
+        """argparse names `sys.stderr` itself; a verb with streams of its own is answered on them."""
+        super()._print_message(message, stderr() if owns_streams() else file)
+
     def _check_value(self, action, value):
         """An unknown verb is one line with the command to type. argparse's refusal lists every verb
         twice, in the usage and in `choose from`, and suggests none."""
@@ -129,7 +187,7 @@ class CQArgumentParser(NoAbbrevParser):
     usage_exit = USAGE
 
     def error(self, message: str) -> None:
-        self.print_usage(sys.stderr)
+        self.print_usage(stderr())
         self.exit(USAGE, f"{self.prog}: error: {message}\n")
 
 
@@ -303,9 +361,9 @@ def emit(as_json: bool, obj: dict, human: str, prefix: str = "") -> None:
     rather than module state because the receipt belongs to the pillar that resolves slugs, and a
     module every pillar imports has no business holding one pillar's mutable answer."""
     if as_json:
-        print(json.dumps(obj, indent=2, ensure_ascii=False))
+        say(json.dumps(obj, indent=2, ensure_ascii=False))
     else:
-        print(prefix + human)
+        say(prefix + human)
 
 
 def emit_err(as_json: bool, err: dict, prefix: str = "") -> int:
@@ -332,17 +390,17 @@ def refuse(payload: dict, as_json: bool, details: list[str] | None = None) -> in
     stdout is collecting answers. A caller whose remedy a person can follow as printed passes
     `details`, the items that remedy names (an empty list for none), and the text carries both."""
     if as_json:
-        print(json.dumps({"ok": False, **payload}, indent=2, ensure_ascii=False))
+        say(json.dumps({"ok": False, **payload}, indent=2, ensure_ascii=False))
         return REFUSAL
-    print(f"refused: {payload['message']}", file=sys.stderr)
+    say(f"refused: {payload['message']}", file=stderr())
     if details is not None:
         for line in details[:DETAILS_SHOWN]:
-            print(f"  {printable(line)}", file=sys.stderr)
+            say(f"  {printable(line)}", file=stderr())
         if len(details) > DETAILS_SHOWN:
-            print(f"  … and {len(details) - DETAILS_SHOWN} more (`--json` lists them)",
-                  file=sys.stderr)
+            say(f"  … and {len(details) - DETAILS_SHOWN} more (`--json` lists them)",
+                  file=stderr())
         if payload.get("remedy"):
-            print(f"remedy: {payload['remedy']}", file=sys.stderr)
+            say(f"remedy: {payload['remedy']}", file=stderr())
     return REFUSAL
 
 
@@ -373,12 +431,12 @@ def report_findings(as_json: bool, header: str, payload: dict, findings: list[di
                     label_key: str = "subject") -> int:
     errors = sum(1 for f in findings if f["severity"] == "error")
     if as_json:
-        print(json.dumps({"ok": errors == 0, **payload, "findings": findings},
+        say(json.dumps({"ok": errors == 0, **payload, "findings": findings},
                          indent=2, ensure_ascii=False))
     else:
-        print(f"{header} ({errors} error(s), {len(findings) - errors} warning(s))")
+        say(f"{header} ({errors} error(s), {len(findings) - errors} warning(s))")
         for f in findings:
-            print(f"  [{f['severity']:<5}] {f.get(label_key, '-')}: {f['message']}  ({f['code']})")
+            say(f"  [{f['severity']:<5}] {f.get(label_key, '-')}: {f['message']}  ({f['code']})")
         if not findings:
-            print("  OK — no findings.")
+            say("  OK — no findings.")
     return exit_for(findings)

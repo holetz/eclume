@@ -24,17 +24,18 @@ reader (`Read`). Its `Done when:` stays here.
 Run it from [step 1](.agents/skills/quenching-git/references/branch-stages/step-1-load-the-rules-and-the-state-in.md), read whole.
 
 **Done when:** the rules are loaded, the tree is confirmed clean or its dirty paths were named
-under an authorized cut, and the base branch is resolved.
+as staying behind, and the base branch is resolved.
 
 ### 2. Resolve the ID, when one was given
 `$ARGUMENTS` naming a spec → `specs_read(verb="status", spec=<id>)` and read its `records.branch`.
-Already stamped → report it (`base`, `work`) and **stop**; a second isolation for an already-isolated
-spec is a no-op, not a fresh cut. No record → continue to the cut below, carrying the ID through
+Already stamped → `git_read(verb="state", spec=<id>)`: `isolation.own` → report it (`base`,
+`work`) and **stop**; `why: record-unseen` → `git fetch origin` once and ask again, still unseen →
+stop with `needs-human` (isolation.md, loaded in step 1); else continue to the cut with `work` as the branch name. No record → continue to the cut below, carrying the ID through
 to step 4. `$ARGUMENTS` naming no spec (or empty) → continue with no ID; nothing gets stamped in
 step 4, only the worktree itself. **Done when:** the ID (or its absence) and any
 existing `branch:` record are resolved.
 
-### 3. Take the worktree — only from the base, and with nothing to ask
+### 3. Take the worktree — with nothing to ask
 Run it from [step 3](.agents/skills/quenching-git/references/branch-stages/step-3-take-the-worktree.md), read whole.
 
 **Done when:** the form is resolved — Worktree by
@@ -54,7 +55,8 @@ stayed in the base — the round reports them, and nothing of them is in the wor
 
 ## Invariants
 
-- Never isolate over a dirty tree, except the authorized worktree cut from `origin/<base>`: there
+- Never isolate over a dirty tree, except a worktree cut from `origin/<base>`, authorized or
+  leaving another spec's branch behind: there
   the dirty paths are named, reported as staying in the base, and never enter the new worktree. The
   Branch form in a dirty checkout is always a refusal.
 - **Take a worktree by default, unasked.** No decision sheet on the form, no offer, and no sniffing

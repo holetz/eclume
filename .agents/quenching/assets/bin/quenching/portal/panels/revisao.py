@@ -268,7 +268,10 @@ class Revisao(Panel):
         """One note or reply. It is a person's note unless the server itself runs inside an agent: the verb reads
         that from the environment, and no `by` is ever sent from the browser."""
         self._writable(ctx)
+        tarefas.text_fields(body, "kind", "subject", "text", "reply")
         kind, ident = body.get("kind"), body.get("id")
+        if ident is not None and (isinstance(ident, bool) or not isinstance(ident, (str, int))):
+            raise Refused(400, "sp-portal-bad-type", "`id` é texto ou número")
         if kind not in KINDS:
             raise Refused(422, "sp-portal-bad-input", "o destino é uma spec, um marco ou um projeto")
         ident = spec_ref(ident) if kind == "spec" else marcos.element_id(ident)

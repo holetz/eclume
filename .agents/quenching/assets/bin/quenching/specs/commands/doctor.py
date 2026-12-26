@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 from quenching.common.config import config_name, repository_document
-from quenching.common.output import flag_value, shell_line
+from quenching.common.output import flag_value, say as print, shell_line
 from quenching.config.schema import unknown_leaves
+from quenching.common.doctor import configuration_warnings
+from quenching.common.io import duplicate_keys_message
 from quenching.specs.backends import open_backend
 from quenching.specs.backends.azure import open_azure_backend
 from quenching.specs.backends.base import BackendRefusal
+from quenching.specs.backends.git import store_duplicates
 from quenching.specs.backends.github import (GH_LISTING_SUSPECT_REMEDY, listing_is_suspect,
                                              listing_suspect_message, open_github_backend)
 from quenching.specs.commands.output import Emitter, front_fields
@@ -23,6 +26,7 @@ from quenching.specs.config import (RESERVED_TYPES, BACKENDS, CONFIG_FILE, CONFI
                                     UNPROVED_BACKENDS, azure_workitemtype_retirement,
                                     load_config)
 from quenching.specs.parse import derive_info
+from quenching.specs.roles import unread_policy
 from quenching.specs.selective import load_release_calendar
 from quenching.specs.iterations import declared_milestones, unread_milestone
 from quenching.specs.milestone_scope import load_scope
@@ -263,9 +267,42 @@ def cmd_config(args, root: str, out: Emitter) -> int:
              "  rolePolicy: " + _role_line(cfg["rolePolicy"])]
     if cfg["legacyPath"]:
         lines.append(f"  legacy config still on disk, unread: {cfg['legacyPath']}")
-    # `fileDeclared` is the writes' fallback, no part of the answer.
-    shown = {k: v for k, v in cfg.items() if k != "fileDeclared"}
-    out.emit(args.json, {"ok": True, **front_fields(root), **shown}, "\n".join(lines))
+    # `fileDeclared` is the writes' fallback and `policyUnread` the role guard's, as is `handlesUnread`.
+    shown = {k: v for k, v in cfg.items() if k not in ("fileDeclared", "policyUnread", "handlesUnread")}
+    payload = {"ok": True, **front_fields(root), **shown}
+    if getattr(args, "fields", None) is not None:
+        return _config_fields(args, payload, out)
+    out.emit(args.json, payload, "\n".join(lines))
+    return 0
+
+
+# Keys the payload carries only when the repository declares them: asked and absent, they read null.
+_DECLARED_ONLY = ("store", "storeRefusal", "configUnread")
+# What says the configuration could not be read: a narrow answer carries them unasked, or its
+# empty values read as "nothing declared".
+_READ_SIGNALS = ("unparseable", "migrationRefusal", "storeRefusal", "configProviderRefusal",
+                 "configUnread")
+
+
+def _config_fields(args, payload: dict, out: Emitter) -> int:
+    """`config --fields`: `ok` and each dotted path as its own key, one line of JSON, as `status`,
+    then any read signal the whole answer carries."""
+    fields = list(dict.fromkeys(f for f in args.fields if f))
+    valid = [*payload, *(k for k in _DECLARED_ONLY if k not in payload)]
+    unknown = [f for f in fields if f.split(".")[0] not in valid]
+    if unknown or not fields:
+        return out.emit_err(args.json, {
+            "code": "sp-unknown-field", "exit": 2, "fields": valid,
+            "message": f"unknown field(s) {', '.join(unknown) or '(none given)'}; the top-level "
+                       f"fields are {', '.join(valid)}"})
+    row = {"ok": True}
+    for path in fields:
+        value = payload
+        for part in path.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        row[path] = value
+    row.update({k: payload[k] for k in _READ_SIGNALS if payload.get(k)})
+    print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
     return 0
 
 
@@ -283,7 +320,8 @@ def cmd_doctor(args, root: str, out: Emitter) -> int:
     # `worktreeSetup` was expected, followed by silence — the file is valid JSON, the key
     # is simply never looked at, and the setup that was declared never runs. Both findings
     # exist so that silence cannot happen; neither is an error, because a workspace with a
-    # malformed config is still a workspace and every other command still works.
+    # malformed config is still a workspace and every other command still works. What stops the
+    # writes is said apart, by the role policy's own finding below.
     cfg = load_config(root)
     name = config_name(cfg.get("path"))
     if cfg["unparseable"]:
@@ -305,6 +343,20 @@ def cmd_doctor(args, root: str, out: Emitter) -> int:
                                  path=CONFIG_FILE, key=key,
                                  remedy="compare it with the keys `cq config schema` lists, "
                                         "or remove it"))
+    twice = store_duplicates(root) if cfg["backend"] == "git" else []
+    for said in [*configuration_warnings(root),
+                 *([duplicate_keys_message("quenching:quenching.json", twice)] if twice else [])]:
+        findings.append(_finding("sp-config-layer", "warn", said, path=CONFIG_FILE,
+                                 remedy="join the declarations of each key into one, or fix the "
+                                        "file it names"))
+    # The one configuration error: until it is fixed, every write a role guards is refused.
+    unread = unread_policy(root, cfg)
+    if unread:
+        findings.append(_finding(unread["code"], "error",
+                                 f"every write the role policy guards is refused: {unread['message']}",
+                                 path=unread.get("config", "quenching:quenching.json"),
+                                 remedy="fix what the message names, then `cq specs roles` shows "
+                                        "the policy that was read"))
     # The directory of people and teams (`quenching.specs.directory`) and the areas
     # (`quenching.specs.areas`), the milestones (`quenching.specs.iterations`):
     # the read kept what it could and named the rest; every issue is a `warn`, the remedy is an

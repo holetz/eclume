@@ -8,10 +8,15 @@ the named `Action` of `Panel.writes`, mounted under `POST /api/panels/<id>/<writ
 action it is (`specs/roles.py`), which the server checks before running it. A write or a read refuses by raising
 `Refused` with its status and code. A panel that cannot work in this project says why through `Panel.available`; the
 shell then shows it `unknown` with that reason instead of calling it.
+
+A project extends the portal with panels of its own (`extension.py`), under the contract version declared there. What
+an extension may rest on is written in `docs/standards/architecture/specs-portal.md` §The extension contract.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 #: The states of a summary, lightest first: the aggregate of many panels is the heaviest of them.
@@ -21,6 +26,8 @@ SECTIONS = ("overview", "work", "settings")
 #: The role-policy actions a write may name (`quenching.specs.roles.ACTIONS`, repeated: this pillar
 #: never imports `specs`).
 ACTIONS = ("capture", "prioritize", "approve", "plan", "scope", "assign")
+#: An extension's own action, `<extension>:<name>`: outside the role policy, granted by the host (`Caller.actions`).
+_OWN_ACTION = re.compile(r"[a-z0-9-]+:[a-z0-9-]+")
 _WEIGHT = {state: weight for weight, state in enumerate(STATES)}
 
 Read = Callable[["PortalContext", Mapping[str, str]], Any]
@@ -36,6 +43,52 @@ class Refused(Exception):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
         self.extra = dict(extra or {})
+
+
+class NotSetUp(str):
+    """The reason `Panel.available` gives when nobody set the panel up here: no fault, so the menu marks none."""
+
+    __slots__ = ()
+
+
+@dataclass(frozen=True)
+class Request:
+    """What an embedding host is asked about: the method, the target and the headers, their names in lower case."""
+
+    method: str
+    target: str
+    headers: Mapping[str, str] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Caller:
+    """The person of one request, as the host that embeds the portal vouches for them.
+
+    `id` is what keeps one person's state apart from another's. `actions` is what they may do of the extensions' own
+    (`<extension>:<name>`), nothing by default. An action of the core is refused here rather than ignored: a host that
+    already sent one would gain writes on the day the core takes them.
+    `person` is their id in `specs.people`, given only when the host knows it: a login that happens to equal somebody's
+    handle is never taken for them. `credential` is for the host's own panels; the core neither reads nor shows it."""
+
+    id: str
+    actions: frozenset[str] = frozenset()
+    person: str = ""
+    credential: Any = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("a caller needs an id")
+        if not isinstance(self.person, str):
+            raise ValueError("a caller's person must be text")
+        if isinstance(self.actions, (str, bytes, Mapping)):
+            raise ValueError("a caller's actions must be a set of names")
+        actions = tuple(self.actions)       # read once: checking an iterator would use it up
+        if not all(isinstance(a, str) for a in actions):
+            raise ValueError("a caller's actions must be a set of names")
+        if core := sorted(set(actions).intersection(ACTIONS)):
+            raise Refused(500, "sp-portal-core-action", f"the host names {', '.join(core)} in `Caller.actions`, and no "
+                                                        "action of the core is granted there")
+        object.__setattr__(self, "actions", frozenset(actions))
 
 
 def heaviest(states: list[str]) -> str:
@@ -90,7 +143,8 @@ class Link:
 class Summary:
     """One panel's state: the word, how many items wait for a person, one line of text, where it came from and the
     numbers the home screen shows for it. `overlap` is how many of `waiting` another panel already counts: a sum
-    over panels takes it off, the panel's own screen keeps them."""
+    over panels takes it off, the panel's own screen keeps them. `partial` says something was not read, so `waiting` is
+    a floor and zero is not "none"; `unset` says the panel is not set up in this project."""
 
     state: str
     waiting: int = 0
@@ -99,6 +153,8 @@ class Summary:
     reason: str = ""
     metrics: tuple[Metric, ...] = ()
     overlap: int = 0
+    partial: bool = False
+    unset: bool = False
 
     def __post_init__(self) -> None:
         if self.state not in STATES:
@@ -135,13 +191,15 @@ class InboxItem:
 
 @dataclass(frozen=True)
 class PortalContext:
-    """What a panel may read about the request: the project root, its store and whether writes are off."""
+    """What a panel may read about the request: the project root, its store, whether writes are off and, under an
+    embedding host, who is asking. An extension's panel gets no store."""
 
     root: str
     project: str
     store: Any = None
     read_only: bool = False
     extras: Mapping[str, Any] = field(default_factory=dict)
+    caller: Caller | None = None
 
 
 @dataclass(frozen=True)
@@ -149,14 +207,23 @@ class Action:
     """One named write of a panel: what runs on the JSON body and the role-policy action it is.
 
     An empty `action` is a write the role policy does not cover (configuration, deploy): the token, the Origin and
-    `--read-only` still guard it."""
+    `--read-only` still guard it, and an embedding host can grant it to nobody. `<extension>:<name>` is an action of an
+    extension's own.
+
+    `also` names the further actions the write itself checks, so the reads can say the person may not (`denied`)."""
 
     run: Run
     action: str = "capture"
+    also: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.action and self.action not in ACTIONS:
-            raise ValueError(f"a write's action must be empty or one of {', '.join(ACTIONS)}, not {self.action!r}")
+        object.__setattr__(self, "also", tuple(self.also))      # judged again on every write
+        for extra in self.also:
+            if extra not in ACTIONS and not _OWN_ACTION.fullmatch(extra):
+                raise ValueError(f"a write's further action must be one of {', '.join(ACTIONS)}, not {extra!r}")
+        if self.action and self.action not in ACTIONS and not _OWN_ACTION.fullmatch(self.action):
+            raise ValueError(f"a write's action must be empty, one of {', '.join(ACTIONS)} or an extension's own "
+                             f"`<extension>:<name>`, not {self.action!r}")
 
 
 class Panel:
@@ -166,8 +233,11 @@ class Panel:
     title: str = ""
     section: str = "overview"
     order: int = 100
-    #: The screen module, served at `/screens/<id>.js` from `assets/portal/shell/screens/`.
-    screen: bool = False
+    #: The screen module, served at `/screens/<id>.js`: True is the one in `assets/portal/shell/screens/`; an
+    #: extension's panel names its own file, by absolute path.
+    screen: bool | Path = False
+    #: The stylesheet of an extension's screen, by absolute path, served at `/screens/<id>.css`.
+    style: Path | None = None
     #: Where the panel's data comes from, shown on every screen.
     source: str = ""
     #: The CLI command equivalent to the screen, shown on every screen.
@@ -190,6 +260,9 @@ class Panel:
     def today(self, ctx: PortalContext) -> list[Event]:  # noqa: ARG002
         """What happened in the panel's front today, for the home screen."""
         return []
+
+    def renew(self, ctx: PortalContext) -> None:
+        """A person asked to read again: drop what an extension's panel keeps between reads. Quick, and reads nothing."""
 
     def reads(self) -> Mapping[str, Read]:
         """The named reads the server mounts under `/api/panels/<id>/<name>`."""
@@ -215,7 +288,7 @@ class Panel:
         }
 
 
-def check(panel: object) -> str | None:
+def check(panel: object, sections: tuple[str, ...] = SECTIONS) -> str | None:
     """Why `panel` breaks the contract, or None when it keeps it."""
     if not isinstance(panel, Panel):
         return f"{type(panel).__name__} is not a quenching.portal.panel.Panel"
@@ -223,12 +296,12 @@ def check(panel: object) -> str | None:
         return f"panel id {panel.id!r} must be lower-case letters, digits and dashes"
     if not panel.title:
         return f"panel {panel.id} has no title"
-    if panel.section not in SECTIONS:
-        return f"panel {panel.id}: section must be one of {', '.join(SECTIONS)}, not {panel.section!r}"
+    if panel.section not in sections:
+        return f"panel {panel.id}: section must be one of {', '.join(sections)}, not {panel.section!r}"
     return None
 
 
 __all__ = [
-    "ACTIONS", "SECTIONS", "STATES", "Action", "Event", "InboxItem", "Link", "Metric", "Panel", "PortalContext",
-    "Read", "Refused", "Run", "Summary", "check", "heaviest", "weight",
+    "ACTIONS", "SECTIONS", "STATES", "Action", "Caller", "Event", "InboxItem", "Link", "Metric", "NotSetUp", "Panel",
+    "PortalContext", "Read", "Refused", "Request", "Run", "Summary", "check", "heaviest", "weight",
 ]

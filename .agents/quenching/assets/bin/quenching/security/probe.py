@@ -6,8 +6,10 @@ import os
 import re
 import subprocess
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 
+from quenching.common.ecosystems import ACTIONS, NPM, UV, declared
 from quenching.security.model import QuestionResult, SecurityReport
 
 
@@ -30,7 +32,7 @@ _ACCESS_FILES = (
 
 def _read(path: Path) -> tuple[str | None, str | None]:
     try:
-        return path.read_text(encoding="utf-8"), None
+        return path.read_text(encoding="utf-8-sig"), None
     except FileNotFoundError:
         return None, "missing"
     except (OSError, UnicodeDecodeError):
@@ -49,8 +51,40 @@ def _relative(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-_PERMISSIONS = re.compile(r"^(\s*)permissions\s*:\s*([^#]*?)\s*(?:#.*)?$")
-_SCOPE = re.compile(r"^\s*([A-Za-z-]+)\s*:\s*([A-Za-z-]+)")
+_PERMISSIONS = re.compile(r"""^(\s*)["']?permissions["']?\s*:\s*([^#]*?)\s*(?:#.*)?$""")
+_SCOPE = re.compile(r"""^\s*["']?([A-Za-z-]+)["']?\s*:\s*["']?([A-Za-z-]+)""")
+_QUOTES = "\"'"
+# A `|` or `>` header: alone on its line, or the value of a `key:` or of a `- ` item.
+_BLOCK_HEADER = re.compile(
+    r"""^(?P<lead>\s*(?:-\s+)*)(?P<key>(?:"[^"]*"|'[^']*'|[^\s"'#{\[|>&!](?:(?!:\s|\s#).)*):\s+)?"""
+    r"""(?:[&!]\S*\s+)*[|>][-+0-9]*\s*(?:\s#.*)?$""")
+
+
+def _without_block_scalars(lines: list[str]) -> list[str]:
+    """`lines` with the content of every block scalar blanked, so a script that spells
+    `permissions:` is not read as one. Line numbers are kept."""
+    kept: list[str] = []
+    parent: int | None = None      # the column a block scalar's lines must exceed
+    previous = 0                   # the column of the last key, for a header alone on its line
+    for line in lines:
+        indent = len(line) - len(line.lstrip())
+        if parent is not None:
+            if not line.strip() or indent > parent:
+                kept.append("")
+                continue
+            parent = None
+        kept.append(line)
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        header = _BLOCK_HEADER.match(line)
+        if header:
+            if header["key"]:
+                parent = len(header["lead"])
+            else:
+                parent = indent if "-" in header["lead"] else previous
+        else:
+            previous = len(line) - len(line.lstrip(" -"))
+    return kept
 
 
 def _grants(lines: list[str]) -> tuple[list[str], list[str]]:
@@ -64,7 +98,7 @@ def _grants(lines: list[str]) -> tuple[list[str], list[str]]:
             continue
         indent, inline = len(match.group(1)), match.group(2)
         where = "workflow" if indent == 0 else f"job:{number}"
-        if inline == "write-all":
+        if inline.strip(_QUOTES) == "write-all":
             write_all.append(where)
             continue
         if inline.startswith("{"):
@@ -81,8 +115,8 @@ def _grants(lines: list[str]) -> tuple[list[str], list[str]]:
                 scope = _SCOPE.match(below)
                 if scope:
                     pairs.append([scope.group(1), scope.group(2)])
-        write_scopes += [f"{where}:{key.strip()}" for key, value in pairs
-                         if value.strip() == "write"]
+        write_scopes += [f"{where}:{key.strip().strip(_QUOTES)}" for key, value in pairs
+                         if value.strip().strip(_QUOTES) == "write"]
     return write_all, write_scopes
 
 
@@ -106,9 +140,10 @@ def workflow_permissions(root: Path) -> QuestionResult:
             evidence.append({"path": relative, "reason": error})
             continue
         assert text is not None
-        lines = text.splitlines()
-        workflow_declarations = sum(bool(re.match(r"^permissions\s*:", line)) for line in lines)
-        job_declarations = sum(bool(re.match(r"^\s{2,}permissions\s*:", line)) for line in lines)
+        lines = _without_block_scalars(text.splitlines())
+        indents = [len(match.group(1)) for match in map(_PERMISSIONS.match, lines) if match]
+        workflow_declarations = sum(indent == 0 for indent in indents)
+        job_declarations = sum(indent >= 2 for indent in indents)
         write_all, write_scopes = _grants(lines)
         evidence.append({
             "path": relative,
@@ -234,28 +269,61 @@ def secret_ignore_coverage(root: Path) -> QuestionResult:
     )
 
 
+_PACKAGE_ECOSYSTEM = re.compile(
+    r"""^\s*(?:-\s+)?["']?package-ecosystem["']?\s*:\s*["']?([\w-]+)""", re.MULTILINE)
+_PYTHON = frozenset({"uv", "pip", "poetry", "pipenv"})
+# What each Dependabot name covers, where it covers more than its own name.
+_DEPENDABOT = {"pip": _PYTHON - {"uv"}, "npm": frozenset({"npm", "yarn", "pnpm"})}
+_AUDITORS = {"pip-audit": _PYTHON, "safety": _PYTHON, "cargo-audit": frozenset({"cargo"})}
+_CHECK = "cq toolchain outdated"
+
+
+def _check_installed() -> bool:
+    """Whether this `cq` carries the dependency check: its module is one a deploy may leave out."""
+    try:
+        return find_spec("quenching.toolchain.outdated") is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def advisory_dependency_configuration(root: Path) -> QuestionResult:
-    """Report known static dependency-advisory configuration files."""
-    candidates = [root / relative for relative in _ADVISORY_FILES]
-    present = [_relative(root, path) for path in candidates if path.is_file()]
-    pyproject = root / "pyproject.toml"
-    text, error = _read(pyproject)
+    """Report what watches the dependencies, and each declared ecosystem that nothing watches.
+
+    A Dependabot file covers the ecosystems it lists and Renovate covers all. `cq toolchain
+    outdated` covers those it can compare: a lock it reads, or an action pinned by SHA."""
+    key, question = ("advisory-dependency-configuration",
+                     "Is advisory dependency configuration present?")
+    text, error = _read(root / "pyproject.toml")
     if error == "unreadable":
-        return QuestionResult(
-            "advisory-dependency-configuration",
-            "Is advisory dependency configuration present?",
-            "refused",
-            ({"path": "pyproject.toml", "reason": error},),
-        )
-    if text and any(marker in text.lower() for marker in ("pip-audit", "safety", "cargo-audit")):
-        present.append("pyproject.toml")
-    present = sorted(set(present))
+        return QuestionResult(key, question, "refused",
+                              ({"path": "pyproject.toml", "reason": error},))
+    ecosystems = declared(root)
+    evidence: list[dict[str, object]] = []
+    covered: set[str] = set()
+    for relative in _ADVISORY_FILES:
+        if not (root / relative).is_file():
+            continue
+        evidence.append({"path": relative})
+        if "renovate" in relative:
+            covered |= set(ecosystems)
+        else:
+            for name in _PACKAGE_ECOSYSTEM.findall(_read(root / relative)[0] or ""):
+                covered |= _DEPENDABOT.get(name, {name})
+    auditors = [name for name in _AUDITORS if name in (text or "").lower()]
+    if auditors:
+        evidence.append({"path": "pyproject.toml"})
+        covered = covered.union(*(_AUDITORS[name] for name in auditors))
+    if _check_installed():
+        for name in (UV, NPM, ACTIONS):
+            if name in ecosystems and ecosystems[name].exact:
+                covered.add(name)
+                evidence += [{"path": path, "check": _CHECK} for path in ecosystems[name].exact]
+    uncovered = [name for name in ecosystems if name not in covered]
     return QuestionResult(
-        "advisory-dependency-configuration",
-        "Is advisory dependency configuration present?",
-        "present" if present else "missing",
-        tuple({"path": path} for path in present)
+        key, question, "present" if evidence and not uncovered else "missing",
+        tuple(evidence)
         or ({"path": ".github/dependabot.yml", "reason": "no known advisory configuration"},),
+        {"uncovered": uncovered} if uncovered else {},
     )
 
 

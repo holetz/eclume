@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.specs.activity import activity_payload
 from quenching.specs.commands.output import Emitter
 from quenching.specs.contract import CONTRACTS, envelope
