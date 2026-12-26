@@ -1348,6 +1348,36 @@ def test_a_refund_slower_than_its_limit_answers_in_time_and_finishes_in_the_back
     assert not quotas._late_refunds  # noqa: SLF001
 
 
+class _RefusesZrem:
+    """A Redis that refuses every refund (`zrem`); it counts the tries."""
+
+    def __init__(self) -> None:
+        self.tries = 0
+
+    async def zrem(self, *_args: Any) -> int:  # noqa: ANN401
+        self.tries += 1
+        raise RedisConnectionError("refused")
+
+
+def test_a_refund_that_never_reaches_redis_stops_trying_at_its_ceiling(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(quotas, "LATE_REFUND_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(quotas, "LATE_REFUND_PAUSE_S", 0.02)
+    refuses = _RefusesZrem()
+
+    async def work() -> tuple[int, bool]:
+        others = set(quotas._late_refunds)  # noqa: SLF001
+        await refund_agent_request(refuses, uuid4(), "token")  # type: ignore[arg-type]
+        [late] = quotas._late_refunds - others  # noqa: SLF001
+        tries = refuses.tries
+        done, _ = await asyncio.wait({late}, timeout=3)  # ends at the ceiling; without one, `run` cancels it
+        return tries, bool(done)
+
+    tries, ended = run(work())
+    assert ended, "the refund goes on past its ceiling"
+    assert refuses.tries > tries, "the refund did not go on in the background"
+
+
 def test_a_late_refund_is_ended_cleanly_at_shutdown(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.1)
     real = client.app.state.ctx.queue.pool  # type: ignore[attr-defined]
