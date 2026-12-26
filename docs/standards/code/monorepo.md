@@ -246,9 +246,9 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 ```
 
 `deploy/docker-compose.test.yml` brings up the same three services for the server suite, with data in
-`tmpfs` and its own ports (`25532`, `26479`, `29100`); always run it with `-p eclume-test`. Its default ports
-stay below 32768, where Linux's ephemeral range begins: an outgoing connection may hold a higher one, and the
-services then fail to start (`deploy/test_compose_test_ports.py`).
+`tmpfs` and its own ports (`25532`, `26479`, `29100`); always run it with `-p eclume-test`. Its default ports,
+and the ones the host gate gives it, stay below 32768, where Linux's ephemeral range begins: an outgoing
+connection may hold a higher one, and the services then fail to start (`deploy/test_compose_test_ports.py`).
 
 ## Toolchains, pins and updates
 
@@ -538,7 +538,7 @@ exception `!.design/build/` in `.gitignore` and out of ruff, and `--check` flags
 **The host side.** `bash deploy/gate.sh [<ref>]` sends the `git archive` of the
 commit to the GPU host and runs `deploy/gate-host.sh` there. Each pillar that runs there gets a container of the `eclume-gate:<versão do Rust>` image (`deploy/gate.Dockerfile`, `--cpus 3`,
 `--cpu-shares 256`, memory ceiling, `nice`, uid 1000, no Docker socket nor `gh` token), against the services and the mock of the compose project
-`eclume-gate-<slot>` (ports `55633`, `56580`, `59201` and `4211` plus the slot, on `127.0.0.1`,
+`eclume-gate-<slot>` (ports `25633`, `26580`, `29201` and `4211` plus the slot, on `127.0.0.1`,
 `down -v` at the end; the short gate starts none of them), and refuses with the disk at 90%. Up to two gates run at once, one per slot
 (`flock`); inside a gate, up to two pillars run at once, each from its own copy of the tree, and
 `gpu-e2e` runs last under a host-wide GPU lock. A cargo pillar (`desktop`, `mobile`, `windows`, `android`)
