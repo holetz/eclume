@@ -23,6 +23,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.db.violations import refusing
+from eclume_server.input_limits import StoredText
 from eclume_server.limits import DICTATION_AUDIO_LIMIT
 from eclume_server.pagination import iso
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, unsupported_media_type
@@ -44,8 +45,8 @@ class TemplateCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=dictation.MAX_NAME)
-    instruction: str = Field(min_length=1, max_length=dictation.MAX_INSTRUCTION)
+    name: StoredText = Field(min_length=1, max_length=dictation.MAX_NAME)
+    instruction: StoredText = Field(min_length=1, max_length=dictation.MAX_INSTRUCTION)
     shortcut: int | None = Field(default=None, ge=2, le=9)
     position: int | None = Field(default=None, ge=0, le=dictation.MAX_POSITION)
 
@@ -55,8 +56,8 @@ class TemplatePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, min_length=1, max_length=dictation.MAX_NAME)
-    instruction: str | None = Field(default=None, min_length=1, max_length=dictation.MAX_INSTRUCTION)
+    name: StoredText | None = Field(default=None, min_length=1, max_length=dictation.MAX_NAME)
+    instruction: StoredText | None = Field(default=None, min_length=1, max_length=dictation.MAX_INSTRUCTION)
     shortcut: int | None = Field(default=None, ge=2, le=9)
     position: int | None = Field(default=None, ge=0, le=dictation.MAX_POSITION)
 

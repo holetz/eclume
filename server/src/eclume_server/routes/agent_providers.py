@@ -19,6 +19,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.crypto import encrypt
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.input_limits import STORABLE, StoredText
 from eclume_server.pagination import Cursor, Limit, decode_cursor, iso, page
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.serialize import Row
@@ -28,7 +29,7 @@ from eclume_server.summaries import PURPOSES
 router = APIRouter(prefix="/admin")
 Ctx = Annotated[AppContext, Depends(get_ctx)]
 Kind = Literal["ollama", "openai-compatible", "anthropic", "claude-cli"]
-OptionValue = StrictBool | StrictInt | StrictFloat | StrictStr
+OptionValue = Annotated[StrictBool | StrictInt | StrictFloat | StrictStr, STORABLE]
 Purpose = Literal[PURPOSES]  # type: ignore[valid-type]
 # Types that speak HTTP to a server the admin chose.
 _NEEDS_BASE_URL = {"ollama", "openai-compatible"}
@@ -37,25 +38,25 @@ _NEEDS_BASE_URL = {"ollama", "openai-compatible"}
 class AgentProviderCreate(BaseModel):
     """Schema `AgentProviderCreate`."""
 
-    name: str = Field(min_length=1)
+    name: StoredText = Field(min_length=1)
     kind: Kind
     base_url: BaseUrl = None
-    model: str = Field(min_length=1)
+    model: StoredText = Field(min_length=1)
     api_key: str | None = Field(default=None, min_length=1)
     enabled: bool = True
-    options: dict[str, OptionValue] = Field(default_factory=dict)
+    options: dict[StoredText, OptionValue] = Field(default_factory=dict)
     used_for: list[Purpose] | None = None
 
 
 class AgentProviderPatch(BaseModel):
     """Schema `AgentProviderPatch`: `api_key: null` deletes the key; absent, keeps it."""
 
-    name: str | None = Field(default=None, min_length=1)
+    name: StoredText | None = Field(default=None, min_length=1)
     base_url: BaseUrl = None
-    model: str | None = Field(default=None, min_length=1)
+    model: StoredText | None = Field(default=None, min_length=1)
     api_key: str | None = None
     enabled: bool | None = None
-    options: dict[str, OptionValue] | None = None
+    options: dict[StoredText, OptionValue] | None = None
     used_for: list[Purpose] | None = None
 
 

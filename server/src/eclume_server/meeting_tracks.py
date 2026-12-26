@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from eclume_server.agenda_types import refresh_title
 from eclume_server.db import tables as t
 from eclume_server.fields import LOCKED, builtin_fields, set_value
-from eclume_server.input_limits import IN_RANGE
+from eclume_server.input_limits import IN_RANGE, StoredText
 from eclume_server.meeting_matching import (
     TOLERANCE_MS,
     estimate_delay,
@@ -70,7 +70,7 @@ class TrackStart(BaseModel):
     """Schema `MeetingTrackStart`."""
 
     platform: Literal["teams", "meet"]
-    title: str | None = Field(default=None, max_length=MAX_TITLE)
+    title: StoredText | None = Field(default=None, max_length=MAX_TITLE)
     started_at: Annotated[AwareDatetime, IN_RANGE]
 
     @field_validator("title")
@@ -82,10 +82,10 @@ class TrackStart(BaseModel):
 class Turn(BaseModel):
     """Schema `MeetingTurn`."""
 
-    name: str = Field(min_length=1, max_length=MAX_NAME)
+    name: StoredText = Field(min_length=1, max_length=MAX_NAME)
     start_ms: Offset
     end_ms: Offset
-    text: str = Field(default="", max_length=MAX_TEXT)
+    text: StoredText = Field(default="", max_length=MAX_TEXT)
 
     @model_validator(mode="after")
     def _ordered(self) -> Turn:

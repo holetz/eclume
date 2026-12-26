@@ -32,7 +32,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
-from eclume_server.input_limits import IN_RANGE
+from eclume_server.input_limits import IN_RANGE, StoredBigInt, StoredText
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
@@ -86,30 +86,31 @@ class Capture(BaseModel):
     """Schema `Capture`."""
 
     meeting_app: Literal["teams", "meet", "zoom", "other"] | None = None
-    device_name: str | None = None
-    client_version: str | None = None
+    device_name: StoredText | None = None
+    client_version: StoredText | None = None
 
 
 class UploadCreate(BaseModel):
     """Schema `UploadCreate`."""
 
-    filename: str = Field(min_length=1, max_length=255)
-    content_type: str = Field(pattern=r"^(audio|video)/[A-Za-z0-9.+-]+(\s*;.*)?$")
-    size_bytes: int = Field(ge=1)
+    filename: StoredText = Field(min_length=1, max_length=255)
+    # `StoredText`, in the pattern it already has.
+    content_type: str = Field(pattern=r"^(audio|video)/[A-Za-z0-9.+-]+(\s*;[^\n\x00]*)?$")
+    size_bytes: StoredBigInt = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    title: str | None = Field(default=None, min_length=1)
+    title: StoredText | None = Field(default=None, min_length=1)
     recorded_at: Annotated[datetime, IN_RANGE] | None = None
     recorded_at_source: RecordedAtSource | None = None
     kind: Kind | None = None
     agenda_type_id: UUID | None = None
     markers: list[MarkerInput] = Field(default_factory=list, max_length=MAX_BATCH)
-    duration_ms: int | None = Field(default=None, ge=0)
+    duration_ms: StoredBigInt | None = Field(default=None, ge=0)
     language: str | None = Field(default=None, pattern=LANGUAGE)
     source: Literal["desktop", "mobile", "upload", "api"] | None = None
     capture: Capture | None = None
-    tags: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+    tags: list[Annotated[StoredText, Field(min_length=1)]] = Field(default_factory=list)
     collection_ids: list[UUID] = Field(default_factory=list)
-    metadata: dict[str, str] = Field(default_factory=dict)
+    metadata: dict[StoredText, StoredText] = Field(default_factory=dict)
 
 
 class PartUrlsRequest(BaseModel):

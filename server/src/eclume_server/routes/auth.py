@@ -34,6 +34,7 @@ from eclume_server.contract import CONTRACT_VERSION
 from eclume_server.db import tables as t
 from eclume_server.db.session import account_first, system_tx, user_tx
 from eclume_server.health import readiness
+from eclume_server.input_limits import StoredText
 from eclume_server.locale import parse_accept_language
 from eclume_server.pipeline import hold_user
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, unauthorized
@@ -74,7 +75,7 @@ def check_email(value: str) -> str:
 class LoginRequest(BaseModel):
     """Schema `LoginRequest`."""
 
-    email: str
+    email: StoredText
     password: str = Field(min_length=1, max_length=1024)
 
     _email = field_validator("email")(check_email)
@@ -83,8 +84,8 @@ class LoginRequest(BaseModel):
 class SignupRequest(BaseModel):
     """Schema `SignupRequest`."""
 
-    name: str = Field(min_length=1)
-    email: str
+    name: StoredText = Field(min_length=1)
+    email: StoredText
     password: str = Field(min_length=MIN_PASSWORD, max_length=1024)
     notice_version: str = Field(min_length=1)
 

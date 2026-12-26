@@ -19,6 +19,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.crypto import encrypt
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import iso
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.settings_admin import KNOWN_SECRETS
@@ -47,7 +48,7 @@ async def list_secrets(ctx: Ctx) -> dict[str, Any]:
 
 
 @router.put("/secrets/{secret_name}", status_code=204)
-async def put_secret(secret_name: str, body: SecretPut, admin: Admin, ctx: Ctx) -> Response:
+async def put_secret(secret_name: StoredText, body: SecretPut, admin: Admin, ctx: Ctx) -> Response:
     """Save (or replace) the secret, encrypted."""
     if secret_name not in KNOWN_SECRETS:
         raise invalid_field("secret_name", f"unknown secret; use {', '.join(KNOWN_SECRETS)}")
@@ -69,7 +70,7 @@ async def put_secret(secret_name: str, body: SecretPut, admin: Admin, ctx: Ctx) 
 
 
 @router.delete("/secrets/{secret_name}", status_code=204)
-async def delete_secret(secret_name: str, ctx: Ctx) -> Response:
+async def delete_secret(secret_name: StoredText, ctx: Ctx) -> Response:
     """Delete the secret; 404 if it was not set."""
     async with system_tx(ctx.engine) as conn:
         result = await conn.execute(delete(t.platform_secrets).where(t.platform_secrets.c.name == secret_name))
