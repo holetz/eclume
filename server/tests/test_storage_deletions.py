@@ -140,6 +140,35 @@ def test_failure_postpones_with_growing_backoff_and_never_gives_up(services: Ser
     assert _sql(services, "SELECT count(*) FROM storage_deletions WHERE key = :k", k=key)[0][0] == 0
 
 
+class _RefusesOne:
+    """A storage that refuses to delete one key and records the others."""
+
+    def __init__(self, refused: str) -> None:
+        self.refused = refused
+        self.deleted: list[str] = []
+
+    async def delete_keys(self, keys: list[str]) -> None:
+        if self.refused in keys:
+            msg = "access denied"
+            raise PermissionError(msg)
+        self.deleted.extend(keys)
+
+
+def test_an_object_the_storage_refuses_does_not_hold_back_the_ones_queued_after_it(services: Services):
+    tag = uuid4()
+    refused, later = f"users/{tag}/refused", f"users/{tag}/later"
+    # Due long before what any other test queues, so the batch holds only these two, the refused one first.
+    due = datetime(2000, 1, 1, tzinfo=UTC)
+    for key, at in ((refused, due), (later, due + timedelta(minutes=1))):
+        _sql(services, "INSERT INTO storage_deletions (key, next_attempt_at) VALUES (:k, :at)", k=key, at=at)
+    storage = _RefusesOne(refused)
+    assert _run_with_engine(services, drain, storage, now=due + timedelta(hours=1)) == 1
+    assert storage.deleted == [later]
+    left = _sql(services, "SELECT key, attempts FROM storage_deletions WHERE key LIKE :t", t=f"users/{tag}/%")
+    assert left == [(refused, 1)]
+    _sql(services, "DELETE FROM storage_deletions WHERE key = :k", k=refused)
+
+
 def test_reconciliation_queues_only_the_old_orphans(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
