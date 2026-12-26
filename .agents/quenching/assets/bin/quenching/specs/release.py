@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from quenching.common.changelog import entry_body
+from quenching.common.changelog import entry_body, has_entry
 from quenching.common.git import _git_run, path_text, status_records
 from quenching.common.io import read_text, write_text
 from quenching.common.modules import MANIFEST, distribution_findings, load_manifest, release_artifacts
@@ -29,7 +29,62 @@ RELEASE_ARTIFACTS = release_artifacts(json.loads(
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _RELEASE_JSON_VERSION_RE = re.compile(r'("version"\s*:\s*")([^"]+)(")')
 _RELEASE_PY_VERSION_RE = re.compile(r'^(VERSION\s*=\s*["\'])([^"\']+)(["\'])', re.M)
-_CHANGELOG_ENTRY_RE = re.compile(r"^##\s+([^\s#]+)\s*$", re.MULTILINE)
+
+
+UPGRADES = os.path.dirname(MANIFEST) + "/upgrades"
+_NEXT_VERSION_RE = re.compile(r'("version"\s*:\s*)"next"')
+
+
+def stamp_upgrade_actions(repo_root: str, version: str) -> list[str]:
+    """Write `version` into every upgrade action still at `next`, and name those stamped; a file
+    that does not hold the format raises before the release is committed."""
+    from quenching.common import upgrade   # outside `cq specs status`'s import budget
+
+    stamped = []
+    for path in sorted(Path(repo_root, UPGRADES).glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        if upgrade.parse(path.stem, json.loads(text)).version != upgrade.NEXT:
+            continue
+        new_text = _NEXT_VERSION_RE.sub(rf'\g<1>"{version}"', text, count=1)
+        if json.loads(new_text).get("version") != version:
+            raise ValueError(f"{path.name}: `version` could not be stamped")
+        write_text(str(path), new_text)
+        stamped.append(path.stem)
+    return stamped
+
+
+_BREAKING_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?Breaking:", re.M)
+_NO_ACTION_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?No upgrade action:[ \t]*\S", re.M)
+
+
+def breaking_refusal(repo_root: str, old_version: str, new_version: str) -> str | None:
+    """Why this release may not ship: a breaking change with no upgrade action and no stated
+    reason for having none, else None.
+
+    A changelog fragment added since the previous tag with a `Breaking:` line needs an action of
+    its spec number in this release, or a `No upgrade action: <reason>` line. A major bump with
+    neither a `Breaking:` fragment nor an action is refused too: it catches an unmarked change."""
+    from quenching.common import upgrade   # outside `cq specs status`'s import budget
+    from quenching.git.release import fragments, previous_tag   # `git` imports `specs`
+
+    shipped = set()
+    for path in Path(repo_root, UPGRADES).glob("*.json"):
+        action = upgrade.parse(path.stem, json.loads(path.read_text(encoding="utf-8")))
+        if action.version in (upgrade.NEXT, new_version):
+            shipped.add(upgrade.order_key(action)[1])
+    added = fragments(repo_root, previous_tag(repo_root, "HEAD"), "HEAD", True)
+    breaking = [(path, key, text) for path, key, text in added if _BREAKING_RE.search(text)]
+    unanswered = [path for path, key, text in breaking
+                  if int(key) not in shipped and not _NO_ACTION_RE.search(text)]
+    if unanswered:
+        return (f"a breaking change ships no upgrade action: {', '.join(unanswered)}. Add "
+                f"{UPGRADES}/<spec>-<slug>.json for that spec, or a line `No upgrade action: "
+                "<reason>` to the fragment")
+    if int(new_version.split(".")[0]) > int(old_version.split(".")[0]) and not (breaking or shipped):
+        return (f"{new_version} is a major version with no upgrade action and no `Breaking:` "
+                "line in a changelog fragment: mark the breaking change in its fragment, with an "
+                "action or a `No upgrade action: <reason>` line")
+    return None
 
 
 def repo_release_artifacts(repo_root: str) -> tuple[tuple[str, str], ...]:
@@ -101,7 +156,7 @@ def bump_release_artifacts(repo_root: str, new_version: str) -> dict:
     a fifth value. The second pass writes only once every artifact was read
     successfully and every one of them agreed."""
     changelog = read_text(os.path.join(repo_root, "CHANGELOG.md"))
-    if changelog is None or new_version not in _CHANGELOG_ENTRY_RE.findall(changelog):
+    if changelog is None or not has_entry(changelog, new_version):
         return {"ok": False,
                 "error": f"CHANGELOG.md has no release entry: ## {new_version}",
                 "artifacts": []}

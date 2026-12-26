@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.common.leak import guard_store_write
 from quenching.specs import notes as model
 from quenching.specs.activity import now_utc, parse_when, stamp

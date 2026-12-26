@@ -12,35 +12,55 @@ import os
 import sys
 import threading
 import time
+from contextvars import ContextVar
 
 from quenching.common.config import find_repo_root, repository_document
 from quenching.common.dates import today
-from quenching.common.git import unattended
+from quenching.common.git import remotes_read_once, unattended
+from quenching.common.output import own_streams
 from quenching.specs import claims, members, roles
-from quenching.specs.backends import open_backend, reset_listing_cache
-from quenching.specs.backends.base import BackendRefusal, SpecBackend, transport_read_only
+from quenching.specs.backends import forget_replaced_tracker, open_backend, reset_listing_cache
+from quenching.specs.backends.base import READING_ONLY, BackendRefusal, SpecBackend, transport_read_only
 from quenching.specs.backends.git import GitBackend, origin_url
 from quenching.specs.commands.epic import defer_lookups, deferred_lookups
 from quenching.specs.commands.notes import _reader
 from quenching.specs.commands.plan import fetch_first
 from quenching.specs.config import load_config
+from quenching.specs.directory import ACTING
 from quenching.specs.parse import edit
 from quenching.specs.parse.sections import OMITTED_LINE
 
-# stdin, stdout and stderr belong to the process: one verb at a time redirects them.
+# The store's listing, its derived documents and the page being read are kept by the process: one verb at a time.
 _STDIO = threading.RLock()
 # The verbs that only read (`section` with `--write` is a write), whose answer may be reused.
 _READS = frozenset({"activity", "effort", "flow", "forecast", "list", "milestones", "notes", "okrs", "projects", "rank",
                     "schedule", "section", "show", "status", "steps", "waiting"})
-_ANSWERS: dict = {}    # (root, argv, reader) -> (signature, foreign stores read, payload as JSON)
-MAX_ANSWERS = 512
-REFRESH_SECONDS = 30.0
+# (root, argv, reader or caller) -> (signature, foreign stores read, payload as JSON, PR answers it was built on or None)
+_ANSWERS: dict = {}
+#: Who the request being served is for, where a host answers for people (`acting`): keys every kept answer.
+_CALLER: ContextVar[str | None] = ContextVar("quenching_loan_caller", default=None)
+_PAGE: tuple[str, tuple | None] | None = None      # (root, signature) while a page is read, `one_read`
+#: How many answers are kept, and how many bytes of them: the oldest goes first.
+MAX_ANSWERS, MAX_ANSWERS_BYTES = 512, 64_000_000
+
+
+@contextlib.contextmanager
+def acting(caller: str, person: str = ""):
+    """The verbs run inside answer for `caller`, whom an embedding host vouches for: `person` is their id in
+    `specs.people`, or "" when the directory does not know them, and the identity of the process answers nothing. No
+    kept answer passes between callers, whichever verb gave it, and nothing inside writes to the store."""
+    held = [(var, var.set(value)) for var, value in ((_CALLER, caller), (ACTING, person), (READING_ONLY, True))]
+    try:
+        yield
+    finally:
+        for var, token in reversed(held):
+            var.reset(token)
 
 
 def _signature(root: str) -> tuple | None:
     """What a read of the store at `root` depends on: the store's refs, the day, the live
-    reservations, the PR answers received and the config files. None when the backend cannot
-    tell when it changed."""
+    reservations and the config files. None when the backend cannot tell when it changed. The PR
+    answers are not here: only a read that asked for one depends on them (`_ANSWERS`)."""
     backend, err = open_backend(root)
     index = None if err else getattr(backend, "index_signature", None)
     if index is None:
@@ -60,8 +80,41 @@ def _signature(root: str) -> tuple | None:
             config.append(os.stat(os.path.join(root, ".agents", name)).st_mtime_ns)
         except OSError:
             config.append(None)
-    lookups = deferred_lookups()
-    return (refs, today(), tuple(held), lookups.answers if lookups else 0, tuple(config))
+    return (refs, today(), tuple(held), tuple(config))
+
+
+@contextlib.contextmanager
+def one_read(root: str):
+    """One page of the portal: every verb inside answers from the store as the first one found it,
+    asked of git once instead of once per verb. For reads only; a write runs outside it."""
+    global _PAGE
+    with _STDIO, remotes_read_once():
+        if _PAGE is not None:
+            yield
+            return
+        reset_listing_cache()
+        _PAGE = (root, _signature(root))
+        store = open_backend(root)[0]
+        holds = hasattr(store, "hold_heads")
+        try:
+            if holds:
+                store.hold_heads = True
+            yield
+        finally:
+            _PAGE = None
+            if holds:
+                store.hold_heads = False
+
+
+def _keep(key: tuple, answer: tuple) -> None:
+    """Keep `answer`, whose third part is its text, and let the oldest go while they are too many or too large."""
+    _ANSWERS.pop(key, None)
+    if sys.getsizeof(answer[2]) > MAX_ANSWERS_BYTES:
+        return
+    _ANSWERS[key] = answer
+    held = sum(sys.getsizeof(kept[2]) for kept in _ANSWERS.values())
+    while len(_ANSWERS) > MAX_ANSWERS or held > MAX_ANSWERS_BYTES:
+        held -= sys.getsizeof(_ANSWERS.pop(next(iter(_ANSWERS)))[2])
 
 
 def _reads(argv: list[str]) -> bool:
@@ -79,23 +132,30 @@ def verb(root: str, argv: list[str], stdin: str | None = None) -> tuple[int, dic
     from quenching.specs.notehint import muted     # a panel shows no hint, so none is spent
     out, err = io.StringIO(), io.StringIO()
     with _STDIO:
-        reset_listing_cache()   # what another process wrote since the last verb is seen
+        paged = _PAGE is not None and _PAGE[0] == root
+        if not paged:
+            reset_listing_cache()   # what another process wrote since the last verb is seen
         reading = stdin is None and _reads(argv)
-        signature = _signature(root) if reading else None
-        # `notes` answers for one person: another identity never gets the kept answer
-        who = _reader(root, load_config(root)) if argv[:1] == ["notes"] else None
+        signature = None if not reading else _PAGE[1] if paged else _signature(root)
+        lookups = deferred_lookups()
+        answers, asked = (lookups.answers, lookups.reads) if lookups else (0, 0)
+        # `notes` answers for one person: another identity never gets the kept answer. Under a host no verb's
+        # answer is shared, so none has to be proved free of who asked.
+        caller = _CALLER.get()
+        who = ("caller", caller, ACTING.get()) if caller is not None else \
+            _reader(root, load_config(root)) if argv[:1] == ["notes"] else None
         key = (root, tuple(argv), who)
         if signature is not None:
             kept = _ANSWERS.get(key)
-            if kept and kept[0] == signature \
+            if kept and kept[0] == signature and kept[3] in (None, answers) \
                     and all(members.foreign_signature(url) == was for url, was in kept[1].items()):
                 members.used(kept[1])
                 return 0, json.loads(kept[2])
-        held = sys.stdin
-        sys.stdin = io.StringIO(stdin or "")
+        store = open_backend(root)[0] if reading else None
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                    muted(), members.recording() as foreign:
+            if hasattr(store, "keep_derived"):      # a write derives every document it judges
+                store.keep_derived = True
+            with own_streams(out, err, io.StringIO(stdin or "")), muted(), members.recording() as foreign:
                 try:
                     # `--json` right after the verb (and its subverb), so an argv that ends in `-- <text>` stays text
                     head = 2 if argv[:1] == ["link"] else 1
@@ -103,12 +163,11 @@ def verb(root: str, argv: list[str], stdin: str | None = None) -> tuple[int, dic
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else 2
         finally:
-            sys.stdin = held
+            if hasattr(store, "keep_derived"):
+                store.keep_derived = False
         # an answer built on a read that failed is asked again, never reused as good
         if signature is not None and code == 0 and '"storeRead": {' not in out.getvalue():
-            if len(_ANSWERS) >= MAX_ANSWERS:
-                _ANSWERS.clear()
-            _ANSWERS[key] = (signature, foreign, out.getvalue())
+            _keep(key, (signature, foreign, out.getvalue(), answers if lookups and lookups.reads != asked else None))
     try:
         payload = json.loads(out.getvalue())
     except ValueError:
@@ -137,32 +196,62 @@ def open_store(root: str):
     return open_backend(root)
 
 
-def keep_fresh(root: str, backend, every: float = REFRESH_SECONDS) -> threading.Event:
-    """Fetch the store and the reservations every `every` seconds on a daemon thread, so that no
-    read waits on the network; setting the returned event stops it. A clone with no local copy of
-    the store fetches once first, or the first page would be empty."""
+def hold(root: str, backend) -> None:
+    """From now on no read of this store waits on the network: `refresh` is what fetches. A clone
+    with no local copy of the store fetches once first, or the first page would be empty."""
     if hasattr(backend, "fetch_on_read"):
         if not (backend.has_local_ref() or members.fetching_off()):
             with unattended():
                 backend.refresh_remote()
         backend.fetch_on_read = False
     claims.keep(root)
-    stop = threading.Event()
 
-    def renew() -> None:
-        while not stop.is_set():
-            try:
-                with unattended():
-                    if hasattr(backend, "refresh_remote") and not members.fetching_off():
-                        backend.refresh_remote()
-                    claims.refresh(root)
-            except Exception as exc:  # noqa: BLE001 — a network failure keeps what is held
-                print(f"cq portal serve: refresh failed: {type(exc).__name__}: {exc}",
-                      file=sys.__stderr__)
-            stop.wait(every)
 
-    threading.Thread(target=renew, daemon=True, name="quenching-store-refresh").start()
-    return stop
+# -- bringing the store up to date, when a person asks ------------------------ #
+_REFRESHES: dict = {}       # root -> the thread of its refresh, running or the last one
+_REFRESHED: dict = {}       # root -> epoch in ms of the last refresh whose store answered
+_REFRESHES_LOCK = threading.Lock()
+
+
+def _start_refresh(root: str) -> threading.Thread:
+    with _REFRESHES_LOCK:
+        running = _REFRESHES.get(root)
+        if running is None or not running.is_alive():
+            running = _REFRESHES[root] = threading.Thread(target=_refresh, args=(root,), daemon=True,
+                                                          name="quenching-store-refresh")
+            running.start()
+    return running
+
+
+def refresh(root: str) -> None:
+    """Fetch the store, the reservations and the foreign stores in use, and wait for them. One runs
+    at a time: who asks meanwhile waits for the one running. It holds no lock a read needs, so the
+    pages go on answering from what is held, and a failure keeps it."""
+    _start_refresh(root).join()
+
+
+def _refresh(root: str) -> None:
+    def store() -> None:
+        backend, err = open_backend(root)
+        if err:
+            return
+        if hasattr(backend, "refresh_remote") and not members.fetching_off():
+            backend.refresh_remote()
+        if not getattr(backend, "read_notice", lambda: None)():
+            _REFRESHED[root] = int(time.time() * 1000)
+
+    for step in (store, lambda: claims.refresh(root), members.renew):
+        try:
+            with unattended():
+                step()
+        except Exception as exc:  # noqa: BLE001 — a network failure keeps what is held
+            print(f"cq portal serve: refresh failed: {type(exc).__name__}: {exc}", file=sys.__stderr__)
+
+
+def refresh_state(root: str) -> dict:
+    """`{refreshing, refreshedAt}`: whether one is running, and when the store last answered (ms)."""
+    running = _REFRESHES.get(root)
+    return {"refreshing": bool(running and running.is_alive()), "refreshedAt": _REFRESHED.get(root)}
 
 
 # -- sending what the portal wrote ------------------------------------------- #
@@ -191,19 +280,22 @@ def _outbox(root: str) -> GitBackend | None:
 
 def _send(root: str) -> tuple[str, str] | None:
     """Push the store branch once if anything is pending: None when it went (or there was nothing),
-    else `(code, one line)`. A push that fails leaves the pending writes where they are."""
+    else `(code, one line)`. A push that fails leaves the pending writes where they are, as does one whose pending
+    ref could not be closed."""
     try:
         backend = _outbox(root)
         if backend is None or writes_blocked() or backend.pending_state() is None:
             return None
         with unattended():
-            backend.push(collapse=False)
+            left = backend.push(collapse=False).get("unclosed")
     except BackendRefusal as exc:
         code, message = str(exc.err.get("code") or "sp-portal-send"), str(exc.err.get("message") or "")
     except Exception as exc:  # noqa: BLE001 — a background thread: the screen says it, nothing is lost
         code, message = "sp-portal-send", f"{type(exc).__name__}: {exc}"
     else:
-        return None
+        if not left:
+            return None
+        code, message = left["code"], left["message"]     # sent, and the pending ref stayed
     return _cause(code, message), " ".join(message.split())[:300]
 
 
@@ -285,10 +377,20 @@ def pending_lookups() -> int:
 
 
 def serve_in_background(root: str, backend) -> None:
-    """What a long-lived server turns on so no read waits on the network."""
+    """What a long-lived server turns on so no read waits on the network, plus one refresh: after
+    it, only a person asks for another."""
     defer_lookups()
-    members.renew_in_background()
-    keep_fresh(root, backend)
+    members.hold()
+    hold(root, backend)
+    _start_refresh(root)
+
+
+def warm(root: str, backend) -> None:
+    """Derive the whole store on a thread, ahead of the first page. The verb answers on streams of its own, so what
+    the server prints meanwhile is not mixed with it."""
+    if hasattr(backend, "keep_derived"):
+        threading.Thread(target=verb, args=(root, ["list", "--full", "--phase", "all"]), daemon=True,
+                         name="quenching-store-warm").start()
 
 
 def nested_heading(text: str) -> str | None:
@@ -314,4 +416,5 @@ def writes_blocked() -> str:
 def guard(action: str, root: str) -> tuple[dict | None, dict | None]:
     """`(warning, refusal)` of the role policy for `action`: a person clicking, never an agent run,
     and no override from the browser."""
+    forget_replaced_tracker(root)       # as the verb that writes does before it opens the store
     return roles.guard_action(action, root, agent=False)

@@ -402,6 +402,10 @@ def _close(args, repo: str) -> int:
     if not args.abandon and str(args.spec) != window["spec"]:
         return _finding(args, "not-owner", f"the window belongs to release {window['spec']}",
                         window=window)
+    if args.abandon:
+        from quenching.git.pull import stamp_blocked   # deferred, like the stamp itself
+        if blocked := stamp_blocked("the reason, in the release spec"):
+            return emit_err(args.json, blocked)
     if not _swap(repo, None, sha):
         return _finding(args, "lost", "the window moved while closing it", window=read(repo)[1])
     payload = {"ok": True, "closed": True, "window": window}

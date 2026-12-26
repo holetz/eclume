@@ -5,8 +5,8 @@ agent run only proposes: what takes a spec off a step, or confirms, closes or ch
 stands behind takes a person, or their literal word in this conversation (`--by human-in-context`)."""
 from __future__ import annotations
 
-import sys
 
+from quenching.common.output import say as print, stderr
 from quenching.specs import activity, iterations
 from quenching.specs import steps as model
 from quenching.specs.areas import resolve_person
@@ -55,7 +55,7 @@ def unread_note(backend, as_json: bool) -> dict:
     message = (f"{', '.join(map(printable, files))} on the store branch could not be read, so it "
                "holds nothing — run `cq specs doctor`")
     if not as_json:
-        print(f"warning: {message}", file=sys.stderr)
+        print(f"warning: {message}", file=stderr())
     return {"stepsUnread": {"files": files, "message": message}}
 
 

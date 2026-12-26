@@ -4,6 +4,7 @@
 creates or edits one project, writing the store element with its history."""
 from __future__ import annotations
 
+from quenching.common.output import say as print
 from quenching.specs import activity
 from quenching.specs.areas import resolve_person
 from quenching.specs.backends import open_backend

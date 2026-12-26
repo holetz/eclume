@@ -16,7 +16,7 @@ from typing import Any, Mapping
 from quenching.common.lent import borrow
 from quenching.portal.panel import Action, Link, Metric, Panel, PortalContext, Refused, Summary
 from quenching.portal.panels import marcos, projetos, tarefas
-from quenching.portal.panels.reading import (abandoned, lane, marked, membership, moved, partial, person_of, progress, spec_ref,
+from quenching.portal.panels.reading import (HEALTH, abandoned, health, lane, lines_unread, marked, membership, moved, partial, person_of, progress, spec_ref,
                                               wave_title)
 
 STORE = "portal.store"
@@ -26,8 +26,6 @@ ZOOMS = ("week", "month")
 FLOW_SECONDS = 600.0
 #: A refusal code naming a write that lost a race: the page reloads and asks again.
 CONFLICT_MARKERS = tarefas.CONFLICT_MARKERS
-#: The words of an epic's health, heaviest first.
-HEALTH = ("late", "risk", "on-time", "undated")
 
 
 def _day(value: object) -> str | None:
@@ -218,6 +216,7 @@ class Portfolio(Panel):
         return {"groups": [str(g.get("title", "")) for g in comp.get("groups") or ()],
                 "members": [_member(i) for i in comp.get("items") or ()],
                 "under": [_member(i) for i in comp.get("under") or ()],
+                "malformed": len(comp.get("malformedTasks") or ()),
                 "progress": {k: int(progress.get(k, 0)) for k in ("done", "total", "blocked", "ready")}}
 
     def _schedule(self, ctx: PortalContext) -> dict:
@@ -241,19 +240,21 @@ class Portfolio(Panel):
     def _milestones(self, ctx: PortalContext) -> marcos.Milestones:
         return marcos.Milestones(self._verb, ctx, self._verb(ctx, "config"))
 
-    def _row(self, ctx: PortalContext, summary: Mapping[str, Any], spans: Mapping[str, dict],
+    def _row(self, ctx: PortalContext, summary: Mapping[str, Any], nodes: Mapping[str, dict], spans: Mapping[str, dict],
              slips: Mapping[str, int], specs: Mapping[str, dict], position: int,
              stories_of: Mapping[str, list[str]], releases: set[str], gone: set[str]) -> dict[str, Any]:
         epic_id, title = str(summary["id"]), str(summary.get("title", ""))
         tags = summary.get("tags") or []
         base = {"id": epic_id, "title": title, "position": position, "tags": [tags] if isinstance(tags, str) else tags,
-                "team": summary.get("team") or None, "person": person_of(summary)}
+                "team": summary.get("team") or None, "team_id": summary.get("team") or "",
+                "person": person_of(summary)}
         try:
             epic = self._epic(ctx, epic_id)
         except Refused as error:  # one unreadable epic is its own row, never the page's failure
             return {**base, "error": error.message, "waves": [], "mix": {}, "at_risk": [], "dates": None,
-                    "progress": None, "segments": _count([]), "health": "undated", "due": None,
+                    "progress": None, "segments": _count([]), "health": "unread", "health_reason": error.message, "due": None,
                     "next": {"text": "", "spec": ""}, "members": []}
+        judged = []
         members = [{**m, "state": "dropped" if m["spec"] in gone else "done" if m["spec"] and m["status"] == "dropped"
                     else _state(m, specs), "release": m["spec"] in releases}
                    for m in (*epic["members"], *epic["under"])]
@@ -261,23 +262,22 @@ class Portfolio(Panel):
             under = stories_of.get(m["spec"] or "", ())
             states = {s: "dropped" if s in gone else "done" if s not in specs else _state(
                 {"status": None, "stage": specs[s].get("stage"), "spec": s}, specs) for s in under}
+            judged += [(m["spec"] or m["label"], m["state"]), *states.items()]
             m["stories"] = ({s: (state, state == "blocked") for s, state in states.items()
                              if s not in releases and s not in gone}
                             if under else None)
             m["carried"] = {s: state for s, state in states.items() if s in releases}
-        # The releases the epic holds, its own and those of its features: no count takes them, health does.
+        # The releases the epic holds, its own and those of its features: no count takes them, the health does.
         carried = {s: state for m in members for s, state in m["carried"].items()}
         carried.update({m["spec"]: m["state"] for m in members if m["release"]})
         dated = [spans[m["spec"]] for m in members if m["spec"] and m["spec"] in spans]
         dates = {"start": min(s["start"] for s in dated), "end": max(s["end"] for s in dated)} if dated else None
         segments = _count([state for state, _ in _units(members).values()])
-        late = any(m["spec"] in slips and m["state"] not in ("done", "dropped") for m in members)
         targets = sorted(spans[m["spec"]]["end"] for m in members
                          if m["spec"] in spans and m["state"] not in ("done", "dropped"))
         due = _day(summary.get("due"))
-        health = ("late" if late else "risk" if segments["blocked"] or "blocked" in carried.values() else
-                  "on-time" if due or targets else "undated")
-        return {**base, "segments": segments, "health": health,
+        found = health(judged, nodes, due, [lines_unread(epic["malformed"])] if epic["malformed"] else [])
+        return {**base, "segments": segments, "health": found["key"], "health_reason": found["reason"],
                 "open_releases": sum(1 for state in carried.values() if state not in ("done", "dropped")), "due": due or (targets[0] if targets else None),
                 "due_is": "epic" if due else "member", "next": _next_step(members, specs),
                 "members": [{k: m[k] for k in ("title", "spec", "group", "state")} for m in members],
@@ -300,13 +300,15 @@ class Portfolio(Panel):
         """The home screen's numbers of this front; none without an epic."""
         if not rows:
             return ()
-        health = {name: sum(1 for r in rows if r["health"] == name) for name in HEALTH}
+        by_health = {name: sum(1 for r in rows if r["health"] == name) for name in HEALTH}
+        unread = f" · {by_health['unread']} sem poder julgar" if by_health["unread"] else ""
         done = sum(r["segments"]["done"] for r in rows)
         total = sum(sum(r["segments"].values()) for r in rows)
-        found = [Metric(f"Portfólio · {len(rows)} {'épico' if len(rows) == 1 else 'épicos'}", str(health["risk"]),
-                        "em risco", f"{health['late']} em atraso · {health['on-time']} no prazo", f"{CQ} schedule",
-                        "#/portfolio", (("critical", health["late"]), ("attention", health["risk"]),
-                                        ("ok", health["on-time"]), ("unknown", health["undated"])))]
+        found = [Metric(f"Portfólio · {len(rows)} {'épico' if len(rows) == 1 else 'épicos'}", str(by_health["risk"]),
+                        "em risco", f"{by_health['late']} em atraso · {by_health['on-time']} no prazo{unread}",
+                        f"{CQ} schedule", "#/portfolio",
+                        (("critical", by_health["late"]), ("attention", by_health["risk"]),
+                         ("ok", by_health["on-time"]), ("unknown", by_health["undated"] + by_health["unread"])))]
         if total:
             found.append(Metric("Avanço dos épicos", f"{round(100 * done / total)}%", "",
                                 f"{done} de {total} stories concluídas", f"{CQ} status", "#/portfolio",
@@ -498,7 +500,8 @@ class Portfolio(Panel):
         return tarefas.Tarefas(loan=self.loan()).capture(ctx, {**body, "level": "epic"})
 
     def epic_team(self, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str, Any]:
-        """Set the team of the selected epics, one `team` verb each."""
+        """Set the team of the selected epics, one `team` verb each, only over the team `shown` for each, the one
+        the screen read."""
         self._writable(ctx)
         chosen = body.get("specs")
         if not isinstance(chosen, list) or not chosen or len(chosen) > 100:
@@ -507,18 +510,38 @@ class Portfolio(Panel):
         team = str(body.get("team") or "")
         if team not in marcos.team_names(self._verb(ctx, "config")):
             raise Refused(422, "sp-portal-bad-input", "`team` não é um time do store")
-        # Every choice is checked before the first write.
-        epics = {e["id"] for e in self._epics_of(self._open_specs(ctx))}
+        shown = body.get("shown")
+        if shown is None:
+            raise Refused(409, "sp-team-shown-missing", "esta tela não informa o time que mostrou, e nada foi "
+                          "gravado: recarregue a página, confira e escolha de novo")
+        if not isinstance(shown, dict) or not all(isinstance(shown.get(s), str) for s in specs):
+            raise Refused(400, "sp-portal-bad-type", "`shown` é o time que a tela mostrava em cada épico")
+        # Every choice is checked before the first write, over what the remote holds now.
+        board = tarefas.Tarefas(loan=self.loan())
+        board._fetch(ctx)
+        epics = {e["id"]: e for e in self._epics_of(self._open_specs(ctx))}
         if missing := [s for s in specs if s not in epics]:
             raise Refused(422, "sp-portal-bad-input", f"não são épicos abertos: {', '.join('#' + s for s in missing)}")
+        if changed := [s for s in specs if str(epics[s].get("team") or "") != shown[s]]:
+            raise self._team_moved(changed)
         for n, spec in enumerate(specs):
             try:
-                self._verb(ctx, "team", spec, team)
+                code, payload = board._retried(ctx, ["team", spec, team, f"--expect={shown[spec]}"])
+                if payload.get("code") == "sp-team-changed":
+                    raise self._team_moved([spec])
+                if code != 0 or payload.get("ok") is False:
+                    board._refuse(payload)
             except Refused as error:
                 if not n:
                     raise
                 raise partial(error, f"o time de {', '.join('#' + s for s in specs[:n])}") from None
         return {"specs": specs, "team": team}
+
+    @staticmethod
+    def _team_moved(ids: list[str]) -> Refused:
+        named = ", ".join(f"#{i}" for i in ids)
+        return Refused(409, "sp-team-changed", f"o time de {named} mudou depois que esta tela o leu, e nada foi "
+                       "gravado nele: confira a tabela recarregada e escolha de novo")
 
     def rank(self, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str, Any]:
         """A drag on the table is the board's rank move, with the same version check."""
@@ -557,7 +580,7 @@ class Portfolio(Panel):
         everything = self._everything(ctx)
         gone = {i for i, r in everything.items() if abandoned(r)}
         stories_of = self._stories_of(schedule.get("composites") or {}, everything)
-        return specs, [self._row(ctx, e, spans, slips, specs, n, stories_of, releases, gone)
+        return specs, [self._row(ctx, e, {str(n["id"]): n for n in nodes}, spans, slips, specs, n, stories_of, releases, gone)
                        for n, e in enumerate(self._epics_of(specs), 1)], gone
 
     def _flow(self, ctx: PortalContext) -> dict:

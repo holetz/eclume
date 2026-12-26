@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.specs.areas import spec_scope
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.effort import agent_history

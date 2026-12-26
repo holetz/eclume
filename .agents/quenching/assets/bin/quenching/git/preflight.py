@@ -28,6 +28,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from quenching.common.config import azure_repository, declared_flow, find_repo_root
+from quenching.common.config import load_config as load_envelope
 from quenching.common.git import git_timeout_s, timeout_message
 from quenching.common.leak import shown_error
 from quenching.common.output import FINDINGS, OK, emit, refuse
@@ -318,15 +319,17 @@ def cmd_preflight(args) -> int:
     if remote_probe(cwd, args.remote) is not True:
         return refuse({"code": "git-preflight-remote-unknown",
                        "message": f"not a configured remote: {without_credentials(args.remote)}"}, args.json)
-    cfg = load_config(find_repo_root(cwd))
+    root = find_repo_root(cwd)
+    cfg = load_config(root)
+    # the specs section carries no `shared`: the branch flow is read off the envelope
+    integration = declared_flow(load_envelope(root, detect_provider_info=False))[0]
     backend = cfg.get("backend") or "git"
     base, _default = resolve_base(cwd, host_default=False)
     provider = cfg.get("provider")
     with ThreadPoolExecutor(max_workers=4) as pool:
         store = pool.submit(_store, cwd, args.remote, backend)
         push = pool.submit(_push, cwd, args.remote)
-        ci_auth = pool.submit(_ci_and_auth, cwd, base, provider, declared_flow(cfg)[0],
-                              args.remote)
+        ci_auth = pool.submit(_ci_and_auth, cwd, base, provider, integration, args.remote)
         reserve = pool.submit(_claims_or_skipped, cwd, args.remote, args.probe_claims)
         ci, auth = ci_auth.result()
         checks = [store.result(), _types(backend), push.result(), auth, ci, reserve.result()]

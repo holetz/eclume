@@ -349,8 +349,8 @@ the test services and the cargo pillars is about that second case.
   gate image took ~20 minutes. Its last layer is the quenching of `.quenching-version`, so a new pin rebuilds only
   that one. The pillars run by the ID of the image their gate built: the tag has no pin, and the other gate may
   take it.
-- Compose project `eclume-gate-<slot>` (Postgres, Redis, MinIO and the mock on `127.0.0.1:55633`,
-  `56580`, `59201` and `4211`, plus the slot number), brought down with `down -v` at the end; it
+- Compose project `eclume-gate-<slot>` (Postgres, Redis, MinIO and the mock on `127.0.0.1:25633`,
+  `26580`, `29201` and `4211`, plus the slot number), brought down with `down -v` at the end; it
   never touches the `eclume` project.
 - Pillar `gpu-e2e`: runs on the host (not in the container), brings up the compose project `eclume-gpu-test` (Redis
   on `127.0.0.1:16379`, MinIO on `19000`, the worker-gpu with the GPU) and takes it down with `down -v` at the end;

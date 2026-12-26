@@ -4,11 +4,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import sys
+import threading
 
 from quenching.specs.config import load_config
 from quenching.common.leak import take_masked
-from quenching.common.output import emit as _emit, root_arg
+from quenching.common.output import emit as _emit, root_arg, say as print, stderr, stdout, taking_stdout
 from quenching.specs.backends.base import SpecBackend
 from quenching.specs.parse.sections import OMITTED_LINE
 
@@ -37,17 +37,27 @@ def front_fields(root: str) -> dict:
 
 class _HeldStdout:
     """stdout kept back until the verb returns OR first flushes it: a verb that serves or streams
-    must flush to be read through a pipe, so it is never held and no list of them is kept."""
+    must flush to be read through a pipe, so it is never held and no list of them is kept. What another
+    thread prints is no part of the verb's answer: it passes on."""
 
     def __init__(self, out, root: str) -> None:
         self.out, self.root, self.released = out, root, False
-        self.held = io.StringIO()
+        self.held, self.owner = io.StringIO(), threading.get_ident()
+
+    def _passes(self) -> bool:
+        return self.released or threading.get_ident() != self.owner
+
+    def __getattr__(self, name: str):
+        """Everything else a stream answers (`isatty`, `encoding`), which any thread of the process may ask."""
+        if name in ("out", "held"):
+            raise AttributeError(name)
+        return getattr(self.out if self._passes() else self.held, name)
 
     def write(self, text: str) -> int:
-        return (self.out if self.released else self.held).write(text)
+        return (self.out if self._passes() else self.held).write(text)
 
     def flush(self) -> None:
-        if not self.released and self.held.tell():
+        if not self._passes() and self.held.tell():
             self.release()
         self.out.flush()
 
@@ -59,12 +69,12 @@ class _HeldStdout:
         text, refused = self.held.getvalue(), refused_read(self.root)
         said = {}
         if refused:
-            print(f"warning: {refused['message']}", file=sys.stderr)
+            print(f"warning: {refused['message']}", file=stderr())
             said["storeRead"] = refused
         masked = take_masked()
         if masked:
             print(f"warning: {masked} local path(s) replaced in the document as stored (may "
-                  "include text already there); read it back to check", file=sys.stderr)
+                  "include text already there); read it back to check", file=stderr())
             said["masked"] = masked
         if said:
             try:
@@ -83,9 +93,9 @@ def said_store_read(root: str, as_json: bool):
     to the JSON object the verb printed, however it printed it. With neither, the output passes byte
     for byte."""
     take_masked()     # what a long-lived process replaced outside a verb is not this one's
-    held = _HeldStdout(sys.stdout, root)
+    held = _HeldStdout(stdout(), root)
     try:
-        with contextlib.redirect_stdout(held) if as_json else contextlib.nullcontext():
+        with taking_stdout(held) if as_json else contextlib.nullcontext():
             yield
     finally:
         if not held.released:
@@ -120,7 +130,7 @@ class Emitter:
                 obj = {**obj, "roles": self.roles}
             else:
                 from quenching.specs.roles import role_line
-                print(role_line(self.roles), file=sys.stderr)
+                print(role_line(self.roles), file=stderr())
         _emit(as_json, obj, human)
 
     def emit_err(self, as_json: bool, err: dict) -> int:

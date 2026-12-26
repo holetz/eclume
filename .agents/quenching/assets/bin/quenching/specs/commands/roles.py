@@ -27,9 +27,11 @@ def cmd_roles(args, root: str, out: Emitter) -> int:
     who = (f"{actor['id']} ({', '.join(actor['roles']) or 'no roles'}) via {actor['via']}"
            if actor["id"] else ("ambiguous: " + ", ".join(actor["ambiguous"])
                                 if actor["ambiguous"] else "no person of the directory"))
-    head = [f"role policy: mode {report['mode']} · agents {report['agents']}",
+    unread = report.get("policyUnread")
+    head = [f"role policy: unread, so every write below is refused — {unread['message']}" if unread
+            else f"role policy: mode {report['mode']} · agents {report['agents']}",
             f"actor: {who}" + (" · agent run" if actor["agent"] else "")]
-    if not report["directory"]:
+    if not report["directory"] and not unread:
         head.append("no people declared — every write is allowed (`specs.people`)")
     text = "\n".join(head + [_row_line(r) for r in report["actions"]])
     _emit(args, report, "rolePolicy", text)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+from quenching.common.output import say as print
 from quenching.specs import activity, iterations
 from quenching.specs.areas import resolve_person
 from quenching.specs.backends import open_backend

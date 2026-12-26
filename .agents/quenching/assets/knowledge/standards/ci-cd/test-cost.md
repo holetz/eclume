@@ -52,11 +52,12 @@ the workers were bounded.
 
 The gate stays the only gate; what changes is what each stage proves. A task pays for the evidence
 its own change needs, the close pays for the branch, and CI pays for the whole suite. A narrower
-scope never replaces CI: the merge still waits for a green full run.
+scope never replaces CI: the merge still waits for a green full run, or, under an integration
+branch, for that branch's PR check.
 
 | Stage | Proof | Suite |
 | --- | --- | --- |
-| a task | targeted — the file or directory the task touched | that file or directory's tests, with the expensive layer deferred and counted |
+| a task | targeted — the file or directory the task touched | that file or directory's tests, their expensive layer included |
 | a spec's close | the branch — the diff's selection | the same selection inside the whole gate, the coverage floor reported `SKIPPED` |
 | CI and the release | the whole suite | everything, the floor enforced |
 
@@ -64,11 +65,94 @@ A task's `verify:` is not the repository gate. The gate is the close's proof and
 contract; the cadence it runs at is the spec's `verification` policy — `per-task`, `per-section` or
 `end-of-plan`, declared once per spec — never encoded in a task's command.
 
+**A task scope has a slot for the target**, `<word>` or `{word}`: `npm test -- <path>`. A command
+with no slot is the same for every task, so it can only be the whole suite or a selection by diff,
+and a selection by diff grows with the branch. `<path>` is where the task puts the test file or
+directory it touched.
+
+**A named target keeps its expensive layer.** Deferring it is for a run nobody aimed, such as the
+branch's selection; a task on a file of that layer would otherwise run nothing. A break in another
+area shows at the close instead of at the task: that is the accepted price of the narrower scope.
+
 The selector maps each source surface to the tests that cover it, adds the tests whose direct
 imports reach a changed module, and takes the diff from the merge base plus the working tree plus
 untracked files. It answers "the whole suite" whenever it cannot be sure — a global file, a path no
 rule covers, a rule naming a test that no longer exists, an unresolvable base — and prints the
 reason instead of guessing.
+
+## The batch: the whole suite on the integration branch
+
+Under an integration branch specs merge on the affected scope, so a regression the selection missed
+stays there until the promotion, mixed with every spec merged since. The batch closes that gap: the
+`ci` scope run on the integration branch, nightly or after a number of merged specs, whichever the
+target declares. It is a cadence of the `ci` scope, not a fourth scope, and the full gate before a
+release stays as it is.
+
+A red run has to reach a queue somebody reads, and a run that did not end green is red, a timeout
+and a cancellation included. A gate also checks what is not a test (a coverage floor, doctors); the
+search below applies only when tests failed.
+
+A red batch owes the culprit: the failure reproduced, the merges since the last green batch
+bisected with one step per spec and only the failing tests run, and a captured spec that names the
+merge, the failing tests and the reproduction. CI writes no spec; a session captures it with
+`/quenching-specs create`.
+
+### Finding the culprit
+
+`<red>` is the commit of the red run and `<green>` that of the last green one; the junit report of
+the red run names the failing tests. Work in a temporary clone, so the checkout in use never moves,
+and keep the probe outside it, so no checkout changes it:
+
+```sh
+git clone -q <repository> <dir>/clone && cd <dir>/clone && git switch -q --detach <red>
+```
+
+```sh
+#!/bin/sh
+# <dir>/probe.sh <test node id> <file with the collection errors of <red>, maybe empty>
+id=$1 red_error=$2 file=${1%%::*}
+export PYTHONDONTWRITEBYTECODE=1
+run="python3 -m pytest -o addopts= -p no:cacheprovider -p no:randomly -q"
+[ -f "$file" ] || exit 0
+listed=$($run --collect-only "$file" 2>&1)
+case $? in
+  0) printf '%s\n' "$listed" | grep -qxF -- "$id" || exit 0 ;;
+  5) exit 0 ;;
+  *) here=$(printf '%s\n' "$listed" | grep '^E ')
+     [ -n "$here" ] && [ "$here" = "$(cat "$red_error")" ] && exit 1
+     exit 125 ;;
+esac
+$run "$id"
+case $? in 0) exit 0 ;; 1) exit 1 ;; *) exit 125 ;; esac
+```
+
+For each failing test on its own, because two can have two culprits:
+
+```sh
+# at <red>: run the test three times; one pass means unstable, and the search stops
+python3 -m pytest -o addopts= -q <id>
+python3 -m pytest -o addopts= -q --collect-only <file of the id> | grep '^E ' > <dir>/red-error
+git switch -q --detach <green> && sh <dir>/probe.sh <id> <dir>/red-error   # must exit 0
+git bisect start --first-parent <red> <green>
+git bisect run sh <dir>/probe.sh <id> <dir>/red-error
+git log -1 --format=%s refs/bisect/bad
+git bisect reset
+```
+
+Each rule answers a mistake a bare `git bisect run` makes:
+
+- **Reproduce before searching.** An unstable test starts no search.
+- **A probe that fails at `<green>`** means the range does not hold the regression.
+- **Whether the test exists comes first.** An absent file or id is good. Pytest's exit 4 says
+  nothing: a broken import gives it too.
+- **A collection error is bad when `<red>` has the same one**; any other is skipped with 125.
+- **A failure that does not reproduce alone** is run with the whole selection and the seed the red
+  run recorded, or reported as not isolated.
+- **No stale bytecode and no inherited options**: both can change the verdict of a step.
+
+Another runner keeps the rules and changes the commands. From the culprit to its spec: a merge
+commit's subject carries the branch, whose name has the spec's id; a squash commit gives the PR and
+its title, and the spec is looked up there.
 
 ## The evidence
 
@@ -94,9 +178,32 @@ contract, in `.agents/quenching.json`:
 is `auto` or a positive integer; `scopes` names the three commands. `cq proof doctor` grades the
 declaration and reports `pf-cost-undeclared` for what is missing, `pf-temp-shared` for a `system`
 root, `pf-scope-wide` when the close scope is the CI scope, and `pf-task-wide` when the task scope is
-the close scope. The values are rendered into the generated proof README, so the declaration and the
+the close scope or has no slot for the target (one name with no space or comma inside and no `$`
+before it, so `${VAR}` and `{unit,int}` are not slots). The values are rendered into the generated proof README, so the declaration and the
 file a reader opens cannot drift apart.
+
+**A selector of the target's own gives every generated file a rule.** The files the deploy writes
+are listed under `files` in `.agents/.quenching-deploy.json`: read them from there instead of typing
+a list, and give each one the tests that read it, or declare that none does. A generated file no
+rule covers either runs the whole suite on every plugin update or, in a selector that does not fail
+open, runs nothing.
 
 These are judgement findings, not repairs: moving a temp root, adding a diff selector, choosing a
 narrower close scope and narrowing a task scope are changes to the target's runner, and the align
 reports them with the command that closes them instead of editing the runner.
+
+### The PR check as the closing check
+
+A target whose PR check already runs the gate on the head merged into its base can name that check
+in `AGENTS.md` as the closing check. `conclude` then waits for it instead of running the same gate
+locally, under the conditions of `quenching-specs` `specs-conclude/step-7-gate.md` §The CI as the
+closing gate. The proof align and its status say which check qualifies and whether it is named; the
+owner writes the line, or writes that the local gate closes the specs.
+
+The trade-off: the machine stops paying for the gate, and the merge starts waiting for the check. A
+queued or slow runner delays the close, and a failure shows on the PR instead of in the session.
+Without any PR check, the local gate is the only proof before the merge.
+
+In this plugin's own repository, the local gate ran 296 times for 36.4 hours in the 12 days before
+2026-12-23 and 5 times for 0.2 hours in the 3 days after, with more than 200 merges in those 3 days.
+The second window is short.

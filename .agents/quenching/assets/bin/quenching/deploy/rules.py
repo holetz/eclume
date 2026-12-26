@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 
 from quenching.common import leak_patterns, workref
+from quenching.common.config import UNREADABLE, repeated_key, something_at
+from quenching.common.io import loads_noting_duplicates
 
 VERSION = 1
 PATH = ".agents/quenching/assets/hooks/rules.json"
@@ -76,20 +78,36 @@ def _git_block(document) -> dict:
 
 
 def config_error(target: Path) -> tuple[str, str] | None:
-    """`(file, why)` when the configuration the rules are built from exists and cannot be read,
-    which would empty every rule built from it; None when it reads or there is none."""
+    """`(file, why)` when the configuration the rules are built from exists and cannot be read, or
+    repeats a key they are built from, which would drop rules; None when it reads or there is none."""
     for name in CONFIGS:
         path = target / name
         if not path.is_file():
             continue
         try:
-            document = json.loads(path.read_text(encoding="utf-8-sig"))
+            document, duplicates = loads_noting_duplicates(path.read_text(encoding="utf-8-sig"))
         except json.JSONDecodeError as exc:
             return name, f"not valid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
         except (OSError, UnicodeError) as exc:
             return name, f"cannot be read: {exc}"
-        return None if isinstance(document, dict) else (name, "the root must be an object")
-    return None
+        if not isinstance(document, dict):
+            return name, "the root must be an object"
+        twice = repeated_key(duplicates, *(f"shared.git.{key}" for key in GIT_KEYS))
+        return (name, f"`{twice}` is declared more than once, so the branch rules it holds are "
+                      "unknown") if twice else None
+    return next(((name, UNREADABLE) for name in CONFIGS if something_at(str(target / name))), None)
+
+
+def emptied(document) -> list[str]:
+    """The keys above and of the branch rules that are declared and hold nothing to read."""
+    node = document if isinstance(document, dict) else {}
+    for path, name in (("shared", "shared"), ("shared.git", "git")):
+        if name not in node:
+            return []
+        if not isinstance(node[name], dict):
+            return [path]
+        node = node[name]
+    return [f"shared.git.{key}" for key in GIT_KEYS if key in node and node[key] is None]
 
 
 def git_settings(target: Path, seed: str | None = None) -> dict:

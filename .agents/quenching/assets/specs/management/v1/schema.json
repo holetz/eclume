@@ -3,7 +3,7 @@
   "$id": "management/v1",
   "title": "quenching management contract",
   "description": "The versioned shape of the management payloads `cq --json`, the MCP tools and the portal API serve alike. Additive within v1: every entity is open (`additionalProperties: true`), so a consumer tolerates unknown keys; removing or renaming a field, or making an optional one required, is `management/v2`.",
-  "x-version": "1.27.0",
+  "x-version": "1.28.0",
   "type": "object",
   "required": ["schema", "version", "kind"],
   "properties": {
@@ -662,7 +662,7 @@
     },
     "rolePolicy": {
       "type": "object",
-      "description": "The role policy over the write verbs (`cq specs roles`, spec 756): `mode` (enforce, warn, off) and `agents` (allow, enforce) as open text, whether the directory holds anyone, the current actor with its roles and whether this is an agent run, and per action the roles it admits, the verbs it covers and whether the actor may take it (`why` names the warning of an allow that is not plain). A guard against mistakes, not access control.",
+      "description": "The role policy over the write verbs (`cq specs roles`, spec 756): `mode` (enforce, warn, off) and `agents` (allow, enforce) as open text, whether the directory holds anyone, the current actor with its roles and whether this is an agent run, and per action the roles it admits, the verbs it covers and whether the actor may take it (`why` names the warning of an allow that is not plain, or `policy-unread`). `policyUnread` is there only while the policy could not be read: every action then reads `allowed: false`, and `mode`, `agents` and `roles` are the defaults, not what was declared. A guard against mistakes, not access control.",
       "required": ["schema", "version", "kind", "ok", "mode", "agents", "actor", "actions"],
       "properties": {
         "schema": {"const": "management/v1"},
@@ -675,7 +675,8 @@
         "actor": {"type": "object", "properties": {"id": {"type": ["string", "null"]}, "via": {"type": ["string", "null"]}, "roles": {"type": "array", "items": {"type": "string"}}, "ambiguous": {"type": "array", "items": {"type": "string"}}, "agent": {"type": "boolean"}}, "additionalProperties": true},
         "count": {"type": "integer"},
         "actions": {"type": "array", "items": {"type": "object", "required": ["action", "roles", "allowed"], "properties": {"action": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}, "verbs": {"type": "array", "items": {"type": "string"}}, "allowed": {"type": "boolean"}, "why": {"type": ["string", "null"]}}, "additionalProperties": true}},
-        "issues": {"type": "array", "items": {"type": "object"}}
+        "issues": {"type": "array", "items": {"type": "object"}},
+        "policyUnread": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "config": {"type": "string"}}, "additionalProperties": true}
       },
       "additionalProperties": true
     },

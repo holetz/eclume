@@ -56,7 +56,7 @@ The declared `Language:` tag governs the **conversation band** and nothing else:
 | Band | Examples | Language |
 | --- | --- | --- |
 | **Conversation** | an answer to the human · a question a command asks · a report a command prints | **the declared tag** |
-| **Artifact** | a concept doc's body · a spec's body, `## Handoff` and `## Tasks` included · a commit subject and message · a PR body | **the artifact language, declared separately — see [Artifact language](#artifact-language)** |
+| **Artifact** | a concept doc's body · a spec's title and body, `## Handoff` and `## Tasks` included · a commit subject and message · a PR title and body · the changelog, its fragments and the release notes | **the artifact language, declared separately — see [Artifact language](#artifact-language)** |
 
 The conversation band is the one that costs most per day when it is missed: an agent that reads the
 tag at session start and still answers, asks and reports in a language the human did not choose has
@@ -79,9 +79,11 @@ Two exclusions, and only two:
 declares it in one of two places:
 
 - a **standard** under its own `/docs/standards/` that names the language its artifacts use; or
-- the **`artifactLanguage`** key (one BCP-47 tag) in its quenching configuration —
-  `.agents/quenching.json` (or the legacy `.claude/quenching.json`) or, when specs-axis
-  configuration lives on the `quenching` branch, the `quenching.json` at that branch's root.
+- the **`shared.artifactLanguage`** key (one BCP-47 tag) in its quenching configuration,
+  `.agents/quenching.json` (or the legacy `.claude/quenching.json`). The older
+  `specs.artifactLanguage`, there or in the `quenching.json` at the root of the `quenching` branch,
+  is read when the shared key is absent. A declared tag comes back as `artifactLanguage` in the
+  answers given before an artifact is written.
 
 Either one is enough. If both exist and disagree, the standard is the written contract and the key
 is the defect to fix. The two bands may take different languages: a team can converse in `pt-BR`

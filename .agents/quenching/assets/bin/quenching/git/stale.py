@@ -12,16 +12,16 @@ import subprocess
 
 from quenching.common.config import (azure_repository, declared_alias_provider, detect_provider,
                                      load_config)
-from quenching.common.git import _git, _git_run, real_git_path
+from quenching.common.git import SAFE, _git, _git_run, real_git_path, remotes_read_once
 from quenching.common.output import emit
 from quenching.common.remote import without_credentials
 from quenching.common.tools import spawn_argv
 from quenching.git.audit import _reflog
-from quenching.git.base import branch_flow
+from quenching.git.base import branch_flow, never_deleted
 from quenching.git import liveness
 from quenching.git.ignored import classify, declared_regenerable, ignored_entries
 from quenching.common.slot_paths import inside_dir
-from quenching.git.slots import harness_kind, has_own_work, is_outside_pool, migrate_hint
+from quenching.git.slots import OWN_WORK, harness_kind, is_outside_pool, migrate_hint
 from quenching.common.worktree_list import worktree_list
 from quenching.session.worktrees import worktree_branch as _worktree_branch
 from quenching.session.worktrees import worktree_gitdir as _worktree_gitdir
@@ -36,6 +36,70 @@ def entry_id(kind: str, identity: str) -> str:
     return f"{kind}:{digest}"
 
 
+class _Facts:
+    """What one report reads once instead of once per branch: every tip and committer date, and
+    every local branch's reflog. Each batch is read on first use; one that git does not answer
+    falls back to the per-ref command, so a fact is never weaker than a direct read."""
+
+    def __init__(self, cwd: str):
+        self.cwd = cwd
+        self._refs: dict[str, tuple[str, str]] | None = None
+        self._reflogs: dict | None = None
+        self._refs_read = False
+
+    def _table(self) -> dict[str, tuple[str, str]] | None:
+        if not self._refs_read:
+            self._refs_read = True
+            code, out, _err = _git_run(
+                self.cwd, "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)",
+                "refs/heads", "refs/remotes")
+            if code == 0:
+                rows = (line.split("\0") for line in out.split("\n") if line)
+                self._refs = {ref: (sha, date) for ref, sha, date in rows}
+        return self._refs
+
+    def tip(self, ref: str) -> str | None:
+        """The sha the full refname `ref` points at, or None when there is no such ref."""
+        table = self._table()
+        if table is None:
+            return _git(self.cwd, "rev-parse", "--verify", "--quiet", ref).strip() or None
+        return table[ref][0] if ref in table else None
+
+    def dates(self) -> dict[str, str]:
+        """`{sha: committer date}` of every ref tip."""
+        return {sha: date for sha, date in (self._table() or {}).values() if date}
+
+    def reflog(self, ref: str) -> list[str]:
+        """`audit._reflog` of the branch `ref`, its one movement rule, fed from one read of all
+        the branch reflogs."""
+        if self._reflogs is None:
+            self._reflogs = _read_reflogs(self.cwd, self._table())
+        return _reflog(self.cwd, ref, cache=self._reflogs)
+
+
+def _reflog_key(ref: str) -> tuple:
+    return ("reflog", "show", "--format=%H %gs", ref)
+
+
+def _read_reflogs(cwd: str, table: dict | None) -> dict:
+    """The cache `audit._reflog` reads, filled for every local branch by one `log -g`; empty, so
+    each branch is read on its own, when git does not answer. `--glob` keeps the full refnames,
+    which a tag of the same name cannot shadow."""
+    code, out, _err = _git_run(cwd, *SAFE, "log", "-g", "--format=%gD%x00%H%x00%gs",
+                               "--glob=refs/heads/")
+    if code != 0 or table is None:
+        return {}
+    lines: dict[str, list[str]] = {ref: [] for ref in table if ref.startswith("refs/heads/")}
+    for line in out.split("\n"):
+        selector, _, rest = line.partition("\0")
+        sha, _, subject = rest.partition("\0")
+        ref = selector.rsplit("@{", 1)[0]
+        if sha:
+            lines.setdefault(ref, []).append(f"{sha} {subject}")
+    return {_reflog_key(ref): (0, "\n".join(rows), "") for ref, rows in lines.items()}
+
+
 def _merged_branches(cwd: str, base: str, protected: set[str]) -> set[str]:
     out = _git(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads", "--merged", base)
     return {b for b in out.splitlines() if b and b not in protected}
@@ -47,18 +111,19 @@ def _first_parent_chain(cwd: str, base: str) -> set[str]:
     return set(_git(cwd, "rev-list", "--first-parent", base).split())
 
 
-def _has_own_commits(cwd: str, branch: str, chain: set[str]) -> bool:
+def _has_own_commits(cwd: str, branch: str, chain: set[str], facts: _Facts) -> bool:
     """A local branch carried work of its own: `slots.has_own_work`, the rule the slot reclaim
     and `promote`'s merge evidence apply (a commit, cherry-pick or revert in its reflog, so a
     branch only fast-forwarded to its base has none), or, with an empty or expired reflog, its
     tip is off the base's first-parent chain. A branch just cut is an ancestor of the base like a
     merged one, and only this evidence tells them apart."""
     ref = f"refs/heads/{branch}"
-    tip = _git(cwd, "rev-parse", "--verify", "--quiet", ref).strip()
+    tip = facts.tip(ref)
     if not tip:
         return False
-    if _reflog(cwd, ref):
-        return has_own_work(cwd, branch)
+    entries = facts.reflog(ref)
+    if entries:
+        return any(subject.startswith(OWN_WORK) for subject in entries)
     return tip not in chain
 
 
@@ -93,7 +158,8 @@ def _merged_into(cwd: str, namespace: str, target: str) -> set[str]:
 def _merged_remote_branches(cwd: str, base: str, protected: set[str],
                             remote: str = "origin", chain: set[str] | None = None,
                             remote_base: str | None = None,
-                            remote_state: str | None = None) -> list[dict]:
+                            remote_state: str | None = None, facts: _Facts | None = None,
+                            only: str | None = None) -> list[dict]:
     """Report fetched remote branches already reachable from ``base`` AND from `<remote>/<base>`
     that carried work of their own: the tip is off the base's first-parent chain, or the local
     branch of the same name has commits of its own (a local fast-forward pushed through the
@@ -111,6 +177,7 @@ def _merged_remote_branches(cwd: str, base: str, protected: set[str],
         return []
     if chain is None:
         chain = _first_parent_chain(cwd, base)
+    facts = facts or _Facts(cwd)
     prefix = f"{remote}/"
     on_server = _merged_into(cwd, f"refs/remotes/{remote}", remote_base)
     out = _git(cwd, "for-each-ref", "--format=%(refname:short)|%(objectname)",
@@ -123,23 +190,27 @@ def _merged_remote_branches(cwd: str, base: str, protected: set[str],
         branch = ref[len(prefix):]
         if not branch or branch == "HEAD" or branch in protected:
             continue
-        if tip in chain and not _has_own_commits(cwd, branch, chain):
+        if only is not None and branch != only:
+            continue
+        if tip in chain and not _has_own_commits(cwd, branch, chain, facts):
             continue
         branches.append({"remote": remote, "branch": branch, "reasons": ["merged"]})
     return branches
 
 
-def _orphan_worktrees(cwd: str) -> list[dict]:
-    return [{"path": tree["path"], "branch": tree["branch"]} for tree in worktree_list(cwd)
+def _orphan_worktrees(cwd: str, trees: list[dict] | None = None) -> list[dict]:
+    trees = worktree_list(cwd) if trees is None else trees
+    return [{"path": tree["path"], "branch": tree["branch"]} for tree in trees
             if not os.path.isdir(tree["path"])]
 
 
-def _unregistered_worktrees(cwd: str) -> list[dict]:
+def _unregistered_worktrees(cwd: str, trees: list[dict] | None = None) -> list[dict]:
     common = _git(cwd, "rev-parse", "--git-common-dir").strip()
     if not common:
         return []
     common = real_git_path(cwd, common)
-    registered = {os.path.realpath(tree["path"]) for tree in worktree_list(cwd)}
+    registered = {os.path.realpath(tree["path"])
+                  for tree in (worktree_list(cwd) if trees is None else trees)}
 
     primary = os.path.dirname(common)
     found = []
@@ -187,8 +258,9 @@ def _directory_size(path: str) -> int | None:
     return size
 
 
-def _checked_out_branches(cwd: str) -> set[str]:
-    return {tree["branch"] for tree in worktree_list(cwd) if tree["branch"]}
+def _checked_out_branches(cwd: str, trees: list[dict] | None = None) -> set[str]:
+    trees = worktree_list(cwd) if trees is None else trees
+    return {tree["branch"] for tree in trees if tree["branch"]}
 
 
 def _open_pr_heads(cwd: str) -> set[str] | None:
@@ -235,18 +307,21 @@ def _free_lock(reason: str | None) -> bool:
     return slot_pool.is_free_lock(reason)
 
 
-def _assess_worktrees(cwd: str, base: str, open_prs: set[str] | None) -> list[dict]:
+def _assess_worktrees(cwd: str, base: str, open_prs: set[str] | None,
+                      trees: list[dict] | None = None, view: dict | None = None,
+                      only: str | None = None) -> list[dict]:
     """Assess each linked worktree whose directory exists. `eligible` is eligibility for a
-    guarded removal, never evidence of inactivity: the owner confirms that separately."""
-    registered = worktree_list(cwd)
+    guarded removal, never evidence of inactivity: the owner confirms that separately.
+
+    With `only` (a path) just the worktree there is assessed, plus the lower-numbered slots the
+    slot floor counts before it."""
+    registered = worktree_list(cwd) if trees is None else trees
     primary = registered[0]["path"] if registered else cwd
     here = os.path.realpath(_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
     rules = declared_regenerable(load_config(cwd))
-    assessed = []
-    for index, row in enumerate(registered):
+
+    def assess(row: dict) -> dict:
         path = row["path"]
-        if index == 0 or not os.path.isdir(path):
-            continue
         real = os.path.realpath(path)
         blockers = []
         if real == here:
@@ -282,21 +357,56 @@ def _assess_worktrees(cwd: str, base: str, open_prs: set[str] | None) -> list[di
             ignored = {"regenerable": regenerable, "unrecognized": unrecognized}
             if unrecognized:
                 blockers.append("ignored-content-unrecognized")
-        assessed.append({"path": real, "branch": row["branch"], "detached": row["branch"] is None,
-                         "tip": tip, "eligible": not blockers, "blockers": blockers,
-                         "ignored": ignored, "outsidePool": is_outside_pool(primary, path),
-                         "harness": harness_kind(real)})
-    return _keep_the_slot_floor(cwd, assessed)
+        return {"path": real, "branch": row["branch"], "detached": row["branch"] is None,
+                "tip": tip, "eligible": not blockers, "blockers": blockers,
+                "ignored": ignored, "outsidePool": is_outside_pool(primary, path),
+                "harness": harness_kind(real)}
+
+    linked = [row for index, row in enumerate(registered)
+              if index and os.path.isdir(row["path"])]
+    if only is None:
+        return _keep_the_slot_floor(cwd, [assess(row) for row in linked], view)
+    want = os.path.realpath(only)
+    target = next((row for row in linked if os.path.realpath(row["path"]) == want), None)
+    if target is None:
+        return []
+    assessed = [assess(target)]
+    if assessed[0]["eligible"]:
+        view = view or _survey(cwd)
+        numbers = {os.path.realpath(s["path"]): s["n"] for s in view["slots"]}
+        floor = _floor(view)
+        below = sorted((row for row in linked
+                        if numbers.get(os.path.realpath(row["path"]), 0)
+                        and numbers[os.path.realpath(row["path"])] < numbers.get(want, 0)),
+                       key=lambda row: numbers[os.path.realpath(row["path"])])
+        for row in below:
+            if sum(w["eligible"] for w in assessed[1:]) >= floor:
+                break
+            assessed.append(assess(row))
+    kept = _keep_the_slot_floor(cwd, assessed, view)
+    return kept[:1]
 
 
-def _assess_held_slots(cwd: str, base: str, remote: str) -> list[dict]:
+def _survey(cwd: str) -> dict:
+    from quenching.git import slots as slot_pool
+    return slot_pool.survey(cwd)
+
+
+def _floor(view: dict) -> int:
+    from quenching.git import slots as slot_pool
+    return slot_pool.limits(view["primary"])["min"]
+
+
+def _assess_held_slots(cwd: str, base: str, remote: str, view: dict | None = None,
+                       only: str | None = None) -> list[dict]:
     """Every held slot with the evidence that would let it go (`slots.reclaim_evidence`): the
     holder spec's phase is read in one batch from the spec backend."""
     from quenching.git import slots as slot_pool
     from quenching.specs import claims
 
-    held = [s for s in slot_pool.survey(cwd)["slots"]
-            if s["state"] == "held" and os.path.isdir(s["path"])]
+    held = [s for s in (view or slot_pool.survey(cwd))["slots"]
+            if s["state"] == "held" and os.path.isdir(s["path"])
+            and (only is None or os.path.realpath(s["path"]) == os.path.realpath(only))]
     if not held:
         return []
     rules = declared_regenerable(load_config(cwd))
@@ -320,14 +430,13 @@ def _assess_held_slots(cwd: str, base: str, remote: str) -> list[dict]:
     return assessed
 
 
-def _keep_the_slot_floor(cwd: str, assessed: list[dict]) -> list[dict]:
+def _keep_the_slot_floor(cwd: str, assessed: list[dict],
+                         view: dict | None = None) -> list[dict]:
     """A free slot is warm on purpose: the lowest-numbered `shared.worktreeSlots.min` of them are
     preserved (`slot-floor`); only the free slots above the floor are removal candidates."""
-    from quenching.git import slots as slot_pool
-
-    view = slot_pool.survey(cwd)
+    view = view or _survey(cwd)
     numbers = {os.path.realpath(s["path"]): s["n"] for s in view["slots"]}
-    floor = slot_pool.limits(view["primary"])["min"]
+    floor = _floor(view)
     free = sorted((w for w in assessed if w["path"] in numbers and w["eligible"]),
                   key=lambda w: numbers[w["path"]])
     for w in assessed:
@@ -340,8 +449,9 @@ def _keep_the_slot_floor(cwd: str, assessed: list[dict]) -> list[dict]:
 
 
 def _manifest(cwd: str, remote: str, report: dict, worktrees: list[dict],
-              reclaims: list[dict]) -> list[dict]:
-    cache: dict = {}
+              reclaims: list[dict], facts: _Facts | None = None) -> list[dict]:
+    facts = facts or _Facts(cwd)
+    cache: dict = facts.dates()
     entries = []
 
     def add(kind, identity, scope, ref, tip, status, reasons, argv, cq, recommended):
@@ -356,20 +466,17 @@ def _manifest(cwd: str, remote: str, report: dict, worktrees: list[dict],
 
     lookup_ok = report["prLookup"] == "ok"
 
-    def tips(ref: str) -> str | None:
-        return _git(cwd, "rev-parse", "--verify", "--quiet", ref).strip() or None
-
     for b in report["staleBranches"]:
-        tip = tips(f"refs/heads/{b['branch']}")
+        tip = facts.tip(f"refs/heads/{b['branch']}")
         add("branch", b["branch"], "local", b["branch"], tip, "candidate", b["reasons"],
             ["git", "branch", "-d", "--", b["branch"]],
             ["cq", "git", "prune", "--branch", b["branch"], "--expect-tip", tip or ""],
             lookup_ok and tip is not None)
     for b in report["keptBranches"]:
-        add("branch", b["branch"], "local", b["branch"], tips(f"refs/heads/{b['branch']}"),
+        add("branch", b["branch"], "local", b["branch"], facts.tip(f"refs/heads/{b['branch']}"),
             "preserved", b["reasons"], None, None, False)
     for b in report["remoteBranches"]:
-        tip = tips(f"refs/remotes/{remote}/{b['branch']}")
+        tip = facts.tip(f"refs/remotes/{remote}/{b['branch']}")
         add("remote-branch", f"{remote}/{b['branch']}", "remote", f"{remote}/{b['branch']}",
             tip, "candidate", b["reasons"],
             ["git", "push", remote, "--delete", b["branch"]],
@@ -433,8 +540,8 @@ def _groups(entries: list[dict]) -> list[dict]:
     return list(groups.values())
 
 
-def stale_report(cwd: str, remote: str = "origin") -> dict:
-    """The report `cq git stale` prints, and the one `cq git prune` re-reads before it acts."""
+def _context(cwd: str, remote: str, trees: list[dict]) -> dict:
+    """The facts every judgement starts from: the flow, the protected names and the remote base."""
     flow = branch_flow(cwd)
     base = flow["base"]
     current = _git(cwd, "branch", "--show-current").strip()
@@ -443,26 +550,36 @@ def stale_report(cwd: str, remote: str = "origin") -> dict:
     # between promotes, so it always reads as merged. `current` is excluded because you cannot delete the branch you are
     # standing on; cleanup (task 4.6) re-checks that at delete time regardless, this list is
     # a report, not a promise nothing else changed since.
-    protected = {base, flow["releaseBranch"], current}
+    primary = next((tree["path"] for tree in trees), cwd)   # outside a repo: none
+    protected = {base, flow["releaseBranch"], current,
+                 *never_deleted(cwd, primary, remote, ask=False)}
+    remote_base, remote_state = _remote_base(cwd, base, remote)
+    return {"flow": flow, "base": base, "protected": protected, "remoteBase": remote_base,
+            "remoteState": remote_state}
 
+
+def _judge_local(cwd: str, context: dict, trees: list[dict], open_prs: set[str] | None,
+                 facts: _Facts, chain: set[str],
+                 only: str | None = None) -> tuple[list[dict], list[dict]]:
+    """`(stale, kept)` of the local branches, or of the branch `only` alone."""
+    base, protected = context["base"], context["protected"]
+    remote_base, remote_state = context["remoteBase"], context["remoteState"]
     # `merged` is an ancestor of the base that carried work of its own; `gone` only adds to it,
     # because `prune` deletes with `branch -d`, which refuses a branch the base does not hold.
-    chain = _first_parent_chain(cwd, base)
     ancestors = _merged_branches(cwd, base, protected)
     # The second oracle: a branch is offered only when the fetched `<remote>/<base>` holds it
     # too, so nothing is deleted that is not provably merged on the server (spec 1721). A local
     # base behind the remote keeps the branch with `local-base-behind` instead of hiding it.
-    remote_base, remote_state = _remote_base(cwd, base, remote)
     on_server = (_merged_branches(cwd, remote_base, protected) if remote_state == "ok"
                  else set())
     gone = _gone_branches(cwd, protected)
     # Guidance first: a branch that must stay is listed with the reason, never offered for
     # deletion. `open-pr` needs the host (`gh` or `az`); when it is unreachable the report says so.
-    open_prs = _open_pr_heads(cwd)
-    checked_out = _checked_out_branches(cwd)
+    checked_out = _checked_out_branches(cwd, trees)
     reasons: dict[str, set[str]] = {}
     kept: dict[str, set[str]] = {}
-    for b in _local_branches(cwd) - protected:
+    branches = _local_branches(cwd) - protected
+    for b in branches if only is None else branches & {only}:
         found = {"gone"} if b in gone else set()
         why = set()
         if open_prs and b in open_prs:
@@ -471,7 +588,7 @@ def stale_report(cwd: str, remote: str = "origin") -> dict:
             why.add("worktree")
         if b not in ancestors:
             why.add("local-base-behind" if b in on_server else "unmerged-commits")
-        elif not _has_own_commits(cwd, b, chain):
+        elif not _has_own_commits(cwd, b, chain, facts):
             why.add("no-own-commits")
         elif remote_state == "unresolved":
             why.add("remote-base-unresolved")
@@ -483,21 +600,68 @@ def stale_report(cwd: str, remote: str = "origin") -> dict:
             kept[b] = why | (found - {"merged"})
         elif found:
             reasons[b] = found
-    branches = [{"branch": b, "reasons": sorted(r)} for b, r in sorted(reasons.items())]
-    kept_branches = [{"branch": b, "reasons": sorted(r)} for b, r in sorted(kept.items())]
-    remote_branches = _merged_remote_branches(cwd, base, protected, remote, chain,
-                                              remote_base, remote_state)
-    report = {"ok": True, "base": base, "remote": without_credentials(remote), "remoteBase": remote_base,
-              "remoteBaseState": remote_state, "staleBranches": branches,
-              "keptBranches": kept_branches,
-              "prLookup": "ok" if open_prs is not None else "unavailable",
-              "remoteBranches": remote_branches, "orphanWorktrees": _orphan_worktrees(cwd),
-              UNREGISTERED_WORKTREES_KEY: _unregistered_worktrees(cwd)}
-    worktrees = _assess_worktrees(cwd, base, open_prs)
-    reclaims = _assess_held_slots(cwd, base, remote)
-    manifest = _manifest(cwd, remote, report, worktrees, reclaims)
+    return ([{"branch": b, "reasons": sorted(r)} for b, r in sorted(reasons.items())],
+            [{"branch": b, "reasons": sorted(r)} for b, r in sorted(kept.items())])
+
+
+def stale_report(cwd: str, remote: str = "origin") -> dict:
+    """The report `cq git stale` prints; `cq git prune` re-judges its own target with the same
+    functions before it acts."""
+    with remotes_read_once():
+        trees = worktree_list(cwd)
+        context = _context(cwd, remote, trees)
+        base, protected = context["base"], context["protected"]
+        remote_base, remote_state = context["remoteBase"], context["remoteState"]
+        facts = _Facts(cwd)
+        chain = _first_parent_chain(cwd, base)
+        open_prs = _open_pr_heads(cwd)
+        branches, kept_branches = _judge_local(cwd, context, trees, open_prs, facts, chain)
+        remote_branches = _merged_remote_branches(cwd, base, protected, remote, chain,
+                                                  remote_base, remote_state, facts)
+        report = {"ok": True, "base": base, "remote": without_credentials(remote),
+                  "remoteBase": remote_base, "remoteBaseState": remote_state,
+                  "staleBranches": branches, "keptBranches": kept_branches,
+                  "prLookup": "ok" if open_prs is not None else "unavailable",
+                  "remoteBranches": remote_branches,
+                  "orphanWorktrees": _orphan_worktrees(cwd, trees),
+                  UNREGISTERED_WORKTREES_KEY: _unregistered_worktrees(cwd, trees)}
+        view = _survey(cwd)
+        worktrees = _assess_worktrees(cwd, base, open_prs, trees, view)
+        reclaims = _assess_held_slots(cwd, base, remote, view)
+        manifest = _manifest(cwd, remote, report, worktrees, reclaims, facts)
     report.update(worktrees=worktrees, heldSlots=reclaims, manifest=manifest,
                   groups=_groups(manifest))
+    return report
+
+
+def target_report(cwd: str, remote: str, *, branch: str | None = None,
+                  worktree: str | None = None, remote_branch: str | None = None,
+                  slot: str | None = None) -> dict:
+    """`stale_report` cut to the ONE target `cq git prune` acts on: the same judging functions,
+    on facts read now, and nothing about any other branch. The lists and the manifest hold the
+    target's row or nothing."""
+    with remotes_read_once():
+        trees = worktree_list(cwd)
+        context = _context(cwd, remote, trees)
+        base = context["base"]
+        report = {"base": base, "staleBranches": [], "keptBranches": [], "remoteBranches": [],
+                  "orphanWorktrees": [], "worktrees": [], "prLookup": "ok"}
+        facts = _Facts(cwd)
+        if slot is not None:
+            reclaims = _assess_held_slots(cwd, base, remote, only=slot)
+            report["manifest"] = _manifest(cwd, remote, report, [], reclaims, facts)
+        elif branch is not None:
+            report["staleBranches"], report["keptBranches"] = _judge_local(
+                cwd, context, trees, _open_pr_heads(cwd), facts,
+                _first_parent_chain(cwd, base), only=branch)
+        elif worktree is not None:
+            report["orphanWorktrees"] = _orphan_worktrees(cwd, trees)
+            report["worktrees"] = _assess_worktrees(cwd, base, _open_pr_heads(cwd), trees,
+                                                    only=worktree)
+        else:
+            report["remoteBranches"] = _merged_remote_branches(
+                cwd, base, context["protected"], remote, None, context["remoteBase"],
+                context["remoteState"], facts, only=remote_branch)
     return report
 
 

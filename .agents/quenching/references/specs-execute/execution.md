@@ -47,7 +47,7 @@ Not a git repo → no isolation and no commits; say that once and run the rest o
 
 <!-- rules -->
 
-**Probe before writing any code:** a hook wired in `.claude/settings.json` whose script is gone fails every commit the loop makes. Ask once, in the same call as the tree and state reads:
+**Probe before writing any code:** a hook wired in `.claude/settings.json` whose script is gone fails every commit the loop makes. Ask once, with the tree and state reads:
 
 ```bash
 python3 -c "
@@ -55,7 +55,7 @@ import json, pathlib, re
 p = pathlib.Path('.claude/settings.json')
 d = json.loads(p.read_text()) if p.exists() else {}
 cmds = [h.get('command','') for g in d.get('hooks',{}).values() for e in g for h in e.get('hooks',[])]
-gone = sorted({t for c in cmds for t in re.findall(r'[\w./\$\{\}-]+\.(?:py|sh|js|ts)', c)
+gone = sorted({t for c in cmds for t in re.findall(r'[\w./\$\{\}-]+\.(?:py|sh|js|ts)', re.sub(r'[\x22\x27]', '', c))
                if not pathlib.Path(re.sub(r'\\\$\{?CLAUDE_PROJECT_DIR\}?/?', '', t)).exists()})
 print('unresolved hook targets:', gone or 'none')"
 ```
@@ -72,8 +72,8 @@ The command body's step 2 takes the worktree and stamps `branch: {base, work}`, 
 [git/isolation.md](.agents/quenching/references/git/isolation.md)
 §Recording the isolation.
 
-**The cut fires when `HEAD` is on the repository's base branch, and its form is a worktree.**
-Anywhere else, the human already answered the question at checkout.
+**The cut fires when `isolation.own` is false, and its form is a worktree**
+(`git_read(verb="state", spec=<id>)`).
 
 Two things the loop needs, whatever brought it there:
 
@@ -82,9 +82,8 @@ Two things the loop needs, whatever brought it there:
 - **The loop commits on the work ref.** A failed worktree cut stops the run before the first
   task, and the report says the run did not start.
 
-**Check before cutting.** A spec that is **already isolated** (its `<prefix>/<id>-…` ref
-alive, or the `branch` record already stamped) has nothing left to take. Checking is `git branch --list "*/<id>-*"` plus the `branch`
-record already inside the `status --json` the loop reads anyway.
+**Check before cutting.** `isolation.own` is the whole answer: an alive ref or a stamped record
+says nothing about this checkout.
 
 ## The verification policy
 

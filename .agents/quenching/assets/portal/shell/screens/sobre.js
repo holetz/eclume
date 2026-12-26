@@ -6,7 +6,7 @@ export default function Sobre({ panel, tick }) {
   return html`<${Page} crumbs=${[{ text: "Suporte" }, { text: "Sobre" }]} title="Sobre"><section class="card" data-test="sobre">
     <${ResourceView} resource=${info}>${(data) => html`<dl class="facts">
       <dt>Projeto</dt><dd data-test="project">${data.project}</dd>
-      <dt>Caminho</dt><dd><code>${data.path}</code></dd>
+      ${data.path ? html`<dt>Caminho</dt><dd><code>${data.path}</code></dd>` : null}
       <dt>Store de specs</dt><dd data-test="backend">${data.backend || "não aberto"}</dd>
       <dt>Escritas</dt><dd>${data.readOnly ? "desligadas (só leitura)" : "ligadas"}</dd>
       <dt>quenching</dt><dd data-test="version">${data.version}</dd>

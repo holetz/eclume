@@ -8,6 +8,7 @@
     "build": "tsc",
     "test": "vitest run"
   },
-  "dependencies": { "@opencode/plugin": "2.3.0" },
-  "devDependencies": { "@types/node": "^22", "typescript": "^5", "vitest": "^3" }
+  "dependencies": { "@opencode/plugin": "2.6.7" },
+  "overrides": { "tar": "^8.0.2" },
+  "devDependencies": { "@types/node": "^22", "typescript": "^5", "vitest": "5.1.2" }
 }

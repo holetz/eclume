@@ -30,7 +30,7 @@ Language: en — the contract is /docs/standards/agents/communication.md
 ```
 
 That line carries **a value and a citation, and nothing else**. It never paraphrases the rule below:
-a harness file that restates a standard is precisely the drift `/quenching-align:components:harness:align` exists to remove,
+a harness file that restates a standard is precisely the drift `/quenching-align components` exists to remove,
 while a value plus a pointer is not a restatement. It carries **one** value — a second configuration
 key on that line is a defect, not a feature.
 
@@ -113,7 +113,7 @@ drawn explicitly:
 | --- | --- | --- |
 | What one command promises, refuses and routes elsewhere | that command's own body and `description` | never restates it |
 | The mechanics of actually asking — how a question is posed, accumulated and applied | the spec tooling that drives the asking | cites it |
-| How commands, hooks and agent definitions are classified, authored, budgeted and swept | the quenching plugin (this repository has no `automation` subject of its own) | cites it |
+| How commands, hooks and agent definitions are classified, authored, budgeted and swept | the vendored quenching layer (this repository has no `automation` subject of its own) | cites it |
 
 What is left — and what this doc owns — is only what holds in **every** task, command or not. That
 is the band none of the three above occupies, and keeping to it is the single failure mode this

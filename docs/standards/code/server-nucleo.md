@@ -870,7 +870,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 ## Tests
 
 - Real Postgres, Redis and MinIO, from `deploy/docker-compose.test.yml` (project `eclume-test`,
-  ports `127.0.0.1:55532/56479/59100`, data in `tmpfs`). Each test session creates a migrated
+  ports `127.0.0.1:25532/26479/29100`, data in `tmpfs`). Each test session creates a migrated
   database and a bucket and clears a Redis database. Without the services, the server tests **skip**;
   with `ECLUME_TEST_REQUIRE_SERVICES=1` (CI), their absence **fails**.
 - **Several sessions share the services**: the workers of pytest-xdist in the `python` pillar and the runs

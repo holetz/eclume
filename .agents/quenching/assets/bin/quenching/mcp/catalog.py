@@ -30,7 +30,7 @@ import sys
 from importlib.machinery import SourceFileLoader
 from typing import NamedTuple
 
-from quenching.common.output import CliHelp
+from quenching.common.output import CliHelp, comma_list
 from quenching.mcp import server, shorten
 from quenching.mcp.server import ToolArgs
 
@@ -123,6 +123,8 @@ CATALOG: dict[str, Row] = {
     **_rows("proof", "write", "ratchet"),
     **_rows("delivery", "read", "doctor", "status"),
     **_rows("toolchain", "read", "doctor", "status"),
+    # Asks the registries, OSV and GitHub (spec 3063); writes nothing.
+    "toolchain_outdated": Row("toolchain", ("outdated",), "read", open_world=True),
     **_rows("design", "read", "doctor", "status"),
     **_rows("design", "write", "build"),
     **_rows("security", "read", "audit", "status"),
@@ -559,7 +561,8 @@ def _coerce(action: argparse.Action, value):
         return text
 
     if prop["type"] == "array" and isinstance(value, list):
-        return [one(v) for v in value]
+        # an empty list would emit no flag and answer as if none was asked: the verb refuses `""`
+        return [one(v) for v in value] or ([""] if action.type is comma_list else value)
     return one(value)
 
 

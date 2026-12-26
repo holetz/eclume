@@ -15,12 +15,12 @@ held, a lease that moved) is left unsaid.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import io
 import json
 import os
 import subprocess
 
+from quenching.common.output import taking_stdout
 from quenching.common.config import GitFlowRefusal
 from quenching.common.remote import without_credentials
 from quenching.specs.backends.base import stamp_refusal
@@ -87,7 +87,7 @@ def _release_path(root: str, path: str, base: str | None, remote: str,
     buf, cwd = io.StringIO(), os.getcwd()
     try:
         os.chdir(root)
-        with contextlib.redirect_stdout(buf):
+        with taking_stdout(buf):
             slots.release(ns)
     except GitFlowRefusal as exc:  # no base to release at: said on the row, never raised
         return {"path": path, "released": False, "message": exc.err["message"]}
@@ -267,7 +267,7 @@ def cmd_reconcile(args, root: str, out: Emitter) -> int:
                                             remote=remote)
             buf = io.StringIO()
             try:
-                with contextlib.redirect_stdout(buf):
+                with taking_stdout(buf):
                     code = promote.cmd_promote(close_args, root, Emitter(), backend=store)
                 result = json.loads(buf.getvalue())
             except BackendRefusal as refusal:
