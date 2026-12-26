@@ -13,10 +13,8 @@ Where `uv` refuses over `required-version`: [A machine whose `uv` is outside the
 ```bash
 uv sync --all-packages
 uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-npm --prefix web ci
-npm --prefix web run gen:api
+uv run ruff check . && uv run ruff format --check .
+npm --prefix web ci && npm --prefix web run gen:api
 npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run build
@@ -33,8 +31,7 @@ uv run uvicorn eclume_server.app:create_app --factory
 uv run arq eclume_server.worker.WorkerSettings
 uv run arq eclume_server.worker.AgentWorkerSettings
 git config core.hooksPath .githooks
-bash deploy/gate.sh
-bash deploy/gate.sh --status
+bash deploy/gate.sh   # --status reads the result
 cq knowledge validate
 ```
 
@@ -50,14 +47,10 @@ cq knowledge validate
 
 ## Where knowledge lives
 
-Knowledge lives in the OKF bundle under [docs/](docs/index.md), not here: point, never duplicate.
+Knowledge lives in the OKF bundle under [docs/](docs/index.md), not here: point, never duplicate. The contracts
+in force are in [docs/standards/](docs/standards/index.md); the index lists the other homes.
 
 **Resolving a term.** Check the [glossary](docs/glossary.md) first: `grep -i '<term>' docs/glossary.md`.
-
-- [docs/standards/](docs/standards/index.md) — the repository's current contracts and conventions.
-- [docs/concepts/](docs/concepts/index.md) — generic concepts the project relies on.
-- [docs/vision/](docs/vision/index.md) — direction with no operational deadline.
-- [docs/project/](docs/project/index.md) — the repository's manual: market references and the host runbook.
 
 Specs: git backend (the `quenching` branch, no GitHub issue mirror) via `/quenching-specs`; knowledge via `/quenching-knowledge`.
 
