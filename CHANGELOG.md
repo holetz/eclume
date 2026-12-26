@@ -12,6 +12,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
+  the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
+  of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).
 - `deploy.sh --plan` marks the versions with an older Valkey also after a deploy that started a newer one and
   stopped before it finished. Before, it printed `reachable` with no warning. It reads the image of the `redis`
   container on the host and, when it cannot, says `Valkey not checked against the redis container on the host`
@@ -22,9 +25,6 @@ v1) has its own line and each entry cites it.
 - A list or a search asked for with a page cursor that eclume did not issue, holding a number too large or a character
   the database cannot store, is refused as an invalid cursor instead of ending in a server error; the same on MCP,
   where a search cursor that is not a number no longer answers the first page (contract 2.42.3, spec 895).
-- Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
-  the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
-  of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).
 
 ## [0.4.0] - 2026-12-26
 
