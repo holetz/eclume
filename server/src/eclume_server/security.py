@@ -97,6 +97,11 @@ def sign(key: str, *parts: object) -> str:
     return hmac.new(key.encode(), message, hashlib.sha256).hexdigest()
 
 
+def same_secret(received: str, expected: str) -> bool:
+    """Compare in constant time, as bytes: `hmac.compare_digest` raises on a text outside ASCII."""
+    return hmac.compare_digest(received.encode(), expected.encode())
+
+
 def signature_matches(key: str, signature: str, *parts: object) -> bool:
-    """Compare the received signature with the expected one in constant time."""
-    return hmac.compare_digest(sign(key, *parts), signature)
+    """Whether the received signature is the expected one."""
+    return same_secret(signature, sign(key, *parts))

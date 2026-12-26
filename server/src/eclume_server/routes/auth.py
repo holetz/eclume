@@ -34,7 +34,7 @@ from eclume_server.contract import CONTRACT_VERSION
 from eclume_server.db import tables as t
 from eclume_server.db.session import account_first, system_tx, user_tx
 from eclume_server.health import readiness
-from eclume_server.input_limits import StoredText
+from eclume_server.input_limits import MAX_EMAIL, StoredText
 from eclume_server.locale import parse_accept_language
 from eclume_server.pipeline import hold_user
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, unauthorized
@@ -85,7 +85,8 @@ class SignupRequest(BaseModel):
     """Schema `SignupRequest`."""
 
     name: StoredText = Field(min_length=1)
-    email: StoredText
+    # Only here, where the address is set: an account that already has a longer one still signs in.
+    email: StoredText = Field(max_length=MAX_EMAIL)
     password: str = Field(min_length=MIN_PASSWORD, max_length=1024)
     notice_version: str = Field(min_length=1)
 

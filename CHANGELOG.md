@@ -12,6 +12,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
+  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
+  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
 - Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
   the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
   of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).
@@ -28,9 +31,10 @@ v1) has its own line and each entry cites it.
 - A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
   the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
   still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
-- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
-  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
-  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
+- Four malformed requests are refused instead of ending in a server error: a signed audio or upload address, or a
+  session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
+  than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
+  has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
 
 ## [0.4.0] - 2026-12-26
 
