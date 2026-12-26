@@ -52,11 +52,11 @@ async def put_secret(secret_name: StoredText, body: SecretPut, admin: Admin, ctx
     """Save (or replace) the secret, encrypted."""
     if secret_name not in KNOWN_SECRETS:
         raise invalid_field("secret_name", f"unknown secret; use {', '.join(KNOWN_SECRETS)}")
-    value = body.value.strip()
-    if not value:
-        raise invalid_field("value", "cannot be empty")
+    # Refused, never trimmed: what is stored is what was sent, and no secret of these has a space at an end.
+    if body.value != body.value.strip():
+        raise invalid_field("value", "cannot start or end with a space or a line break")
     values = {
-        "value_encrypted": encrypt(ctx.settings, value),
+        "value_encrypted": encrypt(ctx.settings, body.value),
         "updated_at": func.now(),
         "updated_by": admin.admin_id,
     }

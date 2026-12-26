@@ -68,7 +68,11 @@ def test_secret_only_goes_in_and_never_comes_back(
 
     assert admin.put(f"{URL}/openai_api_key", json={"value": "x"}).status_code == 422
     assert admin.put(f"{URL}/hf_token", json={"value": ""}).status_code == 422
-    assert admin.put(f"{URL}/hf_token", json={"value": "   "}).status_code == 422
+    # Never trimmed in silence; what was stored stays.
+    for spaced in ("   ", " hf_novo", "hf_novo\n"):
+        refused = admin.put(f"{URL}/hf_token", json={"value": spaced})
+        assert (refused.status_code, refused.json()["errors"][0]["field"]) == (422, "value")
+    assert decrypt(services.settings, _stored(services)["hf_token"]) == "hf_novo"
 
     user = as_user(make_user())
     assert user.get(URL).status_code == 401

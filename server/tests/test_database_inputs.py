@@ -64,7 +64,9 @@ def _name() -> str:
 
 # --- what the app declares -----------------------------------------------------------------------
 
-# Text that never reaches the database: hashed or encrypted, compared in Python with what is stored, or kept in Redis.
+# Text that never reaches the database as sent: hashed or encrypted, compared in Python with what is stored, or kept in
+# Redis. It may hold U+0000. A lone surrogate it may not, as every one of these is encoded: a limit in its field refuses
+# it, and `NEVER_ENCODED` names the ones without a limit.
 NOT_STORED_TEXT = {
     "password",
     "current_password",
@@ -81,11 +83,13 @@ NOT_STORED_TEXT = {
     "POST /api/v1/base-chat message",
     "POST /api/v1/base-chat history[].content",
     "POST /api/v1/dictation/rewrite text",
-    # Its bytes: the text extracted from them loses the control characters.
+    # Its bytes: the text extracted from them, and its name, lose what the database cannot store.
     "POST /api/v1/agent/sessions/{session_id}/files file",
     # `pagination` applies the rule to what is inside it.
     "cursor",
 }
+# Compared as it came with the stored one; the address, where a lone surrogate cannot be written; and bytes.
+NEVER_ENCODED = {"etag", "sig", "cursor", "POST /api/v1/agent/sessions/{session_id}/files file"}
 # Numbers only compared in Python, or kept in a JSON column, which holds any integer.
 ANY_NUMBER = {
     "base_revision",
@@ -145,6 +149,19 @@ def test_every_input_of_text_has_the_rule(client: TestClient):
         and not closed & leaf.keys()
         and leaf.get("format") not in {"uuid", "date-time"}
         and not _exempt(NOT_STORED_TEXT, operation, path)
+    ]
+    assert missing == []
+
+
+def test_every_text_that_is_not_stored_refuses_a_lone_surrogate(client: TestClient):
+    limits = {"minLength", "maxLength", "pattern"}
+    missing = [
+        f"{operation} {path}"
+        for operation, path, leaf in _inputs(client)
+        if leaf.get("type") == "string"
+        and _exempt(NOT_STORED_TEXT, operation, path)
+        and not limits & leaf.keys()
+        and not _exempt(NEVER_ENCODED, operation, path)
     ]
     assert missing == []
 
@@ -376,6 +393,35 @@ def test_a_body_with_what_postgres_cannot_hold(requests_of: tuple[Api, Iterator[
     assert answers == expected
 
 
+def test_no_secret_with_a_lone_surrogate(client: TestClient, api: Api, admin: Api):
+    """A password, a code, a token or a key is refused on its field, and never changed."""
+    anyone, bad = Api(client), "long enough \ud800 to be one"
+    account = {"email": f"{uuid4().hex}@example.com", "name": "text", "notice_version": "1"}
+    device = {"device_name": "text", "platform": "linux"}
+    new = {"name": "text", "kind": "anthropic", "model": "text", "used_for": []}
+    provider = _created(admin, "/admin/agent-providers", new)
+    requests = [
+        (anyone, "POST", "/auth/login", {"email": account["email"]}, "password"),
+        (anyone, "POST", "/admin/auth/login", {"email": account["email"]}, "password"),
+        (anyone, "POST", "/auth/signup", account, "password"),
+        (anyone, "POST", "/auth/password-reset/check", {}, "token"),
+        (anyone, "POST", "/auth/password-reset", {"new_password": PASSWORD}, "token"),
+        (anyone, "POST", "/auth/password-reset", {"token": "text"}, "new_password"),
+        (anyone, "POST", "/devices/login", {"email": account["email"], **device}, "password"),
+        (anyone, "POST", "/devices/pair", device, "code"),
+        (api, "POST", "/me/password", {"new_password": PASSWORD}, "current_password"),
+        (api, "POST", "/me/password", {"current_password": PASSWORD}, "new_password"),
+        (admin, "PUT", "/admin/secrets/hf_token", {}, "value"),
+        (admin, "POST", "/admin/agent-providers", new, "api_key"),
+        (admin, "PATCH", f"/admin/agent-providers/{provider}", {}, "api_key"),
+    ]
+    answers = [_ask(who, method, f"/api/v1{url}", {**body, field: bad}) for who, method, url, body, field in requests]
+    assert answers == [f"422 {[field]}" for *_, field in requests]
+    assert _ask(admin, "PATCH", f"/api/v1/admin/agent-providers/{provider}", {"api_key": ""}) == "422 ['api_key']"
+    listed = admin.get("/api/v1/admin/agent-providers", params={"limit": 200}).json()["items"]
+    assert [item["api_key_set"] for item in listed if item["id"] == provider] == [False]
+
+
 def test_the_accounts_e_mail_and_names(client: TestClient, api: Api):
     """The routes that open a session or issue a credential, without one."""
     anyone = Api(client)
@@ -500,9 +546,10 @@ def test_a_password_and_a_secret_take_any_character(client: TestClient, api: Api
     signed_in = _ask(Api(client), "POST", "/api/v1/auth/login", {"email": email, "password": password})
     secret = _ask(admin, "PUT", "/api/v1/admin/secrets/hf_token", {"value": "a\x00b"})
     provider = {"name": "text", "kind": "anthropic", "model": "text", "api_key": "a\x00b", "used_for": []}
-    keyed = _ask(admin, "POST", "/api/v1/admin/agent-providers", provider)
+    keyed = _created(admin, "/admin/agent-providers", provider)
+    rekeyed = _ask(admin, "PATCH", f"/api/v1/admin/agent-providers/{keyed}", {"api_key": "c\x00d"})
     chat = _ask(api, "POST", "/api/v1/base-chat", {"message": "a\x00b"})
-    assert (signed_in, secret, keyed, chat) == ("204", "204", "201", "202")
+    assert (signed_in, secret, rekeyed, chat) == ("204", "204", "200", "202")
 
 
 @pytest.mark.parametrize(("url", "body"), [("/fields", _choice), ("/agenda-types", _agenda_type)])
