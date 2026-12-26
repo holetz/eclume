@@ -115,8 +115,10 @@ def test_purge_removes_only_the_audio_of_due_recordings(
     assert _object_count(services, listening) == 1
     on.patch(URL, json={"days": 30})
 
-    assert _purge(services, datetime.now(UTC) + timedelta(days=10)) == 0
+    # The purge covers the whole database, and other tests leave due recordings: its count is not this test's.
+    _purge(services, datetime.now(UTC) + timedelta(days=10))
     assert _audio_key(services, old["id"]) == key
+    assert _queued(services, key, listening) == set()
 
     assert _purge(services, datetime.now(UTC) + timedelta(days=40)) >= 1
     assert _audio_key(services, old["id"]) is None
@@ -303,7 +305,8 @@ def test_a_retained_recording_keeps_its_rendition_when_a_later_revision_failed(
     _sql(services, "UPDATE transcription_jobs SET state = 'failed' WHERE recording_id = :r AND revision = 2", r=rid)
     run_cpu(services.settings)
     # Not due: the purge leaves everything in place.
-    assert _purge(services, datetime.now(UTC)) == 0
+    _purge(services, datetime.now(UTC))
+    assert _queued(services, current) == set()
     drain_storage(services.settings)
     assert _listening_key(services, rid) == current
     assert _object_count(services, current) == 1
@@ -344,7 +347,7 @@ def test_a_purge_waiting_for_the_lock_honours_a_job_committed_meanwhile(
     rid = recording["id"]
     owner.patch(URL, json={"days": 1})
 
-    async def go() -> int:
+    async def go() -> None:
         engine = make_engine(services.settings.database_url)
         try:
             async with system_tx(engine) as holder:
@@ -364,11 +367,11 @@ def test_a_purge_waiting_for_the_lock_honours_a_job_committed_meanwhile(
                 await holder.execute(
                     text("UPDATE transcription_jobs SET state = 'queued' WHERE recording_id = :r"), {"r": rid}
                 )
-            return await purge
+            await purge
         finally:
             await engine.dispose()
 
-    assert run(go()) == 0
+    run(go())
     assert _audio_key(services, rid) is not None
     assert _listening_key(services, rid) is not None
     assert _queued(services, f"recordings/{rid}/r1/listening.ogg") == set()
