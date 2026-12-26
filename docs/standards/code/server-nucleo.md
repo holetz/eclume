@@ -886,6 +886,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Conformance:** a response hook on the `TestClient` validates every `/api/v1` response against
   `contracts/openapi-v1.bundled.yaml` with the objects closed (`strictify`): declared status,
   required headers and body. A test checks that the implemented routes are exactly the contract's operations.
+  The `client` fixture loads the contract before it opens the app: reading it takes about 1 s, and simultaneous
+  first responses would each read it, so a test that times its first requests would measure that too.
 - **Isolation** is proven through the API and through direct SQL under `eclume_app` between two accounts, on every
   content table (`test_isolation.py`); search has its own: it never returns a segment of another
   account, not even through the GIN function (`test_search.py`).
