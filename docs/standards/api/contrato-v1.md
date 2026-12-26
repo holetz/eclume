@@ -30,6 +30,14 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   9999); a date with no offset is read in the server's time zone. Closer than that it is refused with
   422 (on `/mcp`, a tool error). A cursor is not held to the margin: one the server issued is always
   accepted, and 422 is only for one whose date cannot be turned into UTC.
+- **Numbers and text taken (2.42.4).** What Postgres cannot hold is refused with 422 on its field, in a
+  body, a query or a path (on `/mcp`, a tool error): a number above the largest its column holds
+  (`position` 2147483647; `size_bytes`, `duration_ms` and `at_ms` 9223372036854775807), and a text with
+  U+0000 or a lone surrogate. Nothing Postgres stores is refused by this rule, and a text that is never stored as
+  sent (a password, a code, a secret, an API key, the library chat, a dictation) may hold U+0000. The rule
+  is one type per kind in `input_limits.py` (`StoredText`, `StoredInteger`, `StoredBigInt`; `STORABLE` where the
+  type is not a plain text), never a check in a route: a new field of a request names it, and
+  `server/tests/test_database_inputs.py` fails on one that does not.
 - **One account per user.** There is no organization: each account sees and changes only what is
   its own. The account is born at open sign-up (`POST /auth/signup`), with acceptance of the notice
   in force; an account without the current acceptance gets `notice_required: true` in `GET /me`

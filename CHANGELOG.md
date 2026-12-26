@@ -18,6 +18,9 @@ v1) has its own line and each entry cites it.
 - A list or a search asked for with a page cursor that eclume did not issue, holding a number too large or a character
   the database cannot store, is refused as an invalid cursor instead of ending in a server error; the same on MCP,
   where a search cursor that is not a number no longer answers the first page (contract 2.42.3, spec 895).
+- A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
+  the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
+  still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
 
 ## [0.4.0] - 2026-12-26
 
