@@ -364,16 +364,21 @@ one that proves nothing. The start of the run does not count: running one job of
 run and keeps the start of the others. The job is proved only if it and its run ended in `success`, and `audit`
 only on the UTC day it ran.
 
+Every attempt of a run counts, not only the latest: the red of the first attempt still decides a job that the
+second one skipped, as when `changes` failed or was cancelled in it. GitHub lists only the latest attempt unless
+it is asked for all of them (`filter=all`). A job the new attempt did not run is listed again in it, with the
+start and the result it had, so it is not a newer result.
+
 A newest result that is not known yet is not replaced by an older one. While a run of the tree has not ended,
 no job of it is proved: the gate waits, and the push to `main` runs every job its filter asks for. GitHub lists
 a job only once it exists, so an unfinished run does not say which jobs it may still take back. The push run
 that asks is itself one of these runs, on its own commit: the one `GITHUB_RUN_ID` names does not count. A push
-run that is run again (`GITHUB_RUN_ATTEMPT` above 1) proves nothing, since the red of its earlier attempt is not
-listed.
+run that is run again (`GITHUB_RUN_ATTEMPT` above 1) proves nothing: only runs that ended are read, so the red of
+its own earlier attempt is not.
 
-The first 100 runs of a head and the first 100 jobs of a run are read. When GitHub says there are more, nothing
-is proved, and the reason says how many it listed: the gate answers `error` without asking again, and the push to
-`main` runs its jobs.
+The first 100 runs of a head and the first 100 jobs of a run, over all its attempts, are read. When GitHub says
+there are more, nothing is proved, and the reason says how many it listed: the gate answers `error` without
+asking again, and the push to `main` runs its jobs.
 
 **A fork cannot turn the gate green.** The pull request of a fork runs the `ci.yml` it wants, so nothing such a
 run says about itself is evidence:
