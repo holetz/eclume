@@ -37,6 +37,7 @@ from eclume_server.previews import MAX_RECORDINGS, create_preview
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.quotas import agent_limit
 from eclume_server.routes.previews import check_transcribed
+from eclume_server.tags import adopt
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -197,7 +198,10 @@ async def put_recording_field(
     async with user_tx(ctx.engine, principal.user_id) as conn:
         await _recording(conn, recording_id)
         field = await get_field(conn, field_id)
-        await set_value(conn, recording_id, field, validate_value(field, body.value), "edited")
+        value = validate_value(field, body.value)
+        if field["builtin"] == "tags":
+            value = await adopt(conn, principal.user_id, value, recording_id=recording_id)
+        await set_value(conn, recording_id, field, value, "edited")
         return await _values(conn, recording_id)
 
 

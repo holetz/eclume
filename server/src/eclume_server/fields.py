@@ -199,13 +199,10 @@ async def set_value(  # noqa: PLR0913 — the value, the origin and the snapshot
 
     Serves the routes (under the owner's RLS) and automatic filling (connection role). An `auto`
     value only replaces another `auto`: what the user wrote or accepted in the meantime stays, and
-    the function returns `False`.
+    the function returns `False`. Tags arrive already adopted (`tags.adopt`): that takes the account lock,
+    which comes before the recording locked here.
     """
-    if field["builtin"] == "tags" and origin != "auto" and value:
-        # A tag the user writes enters the catalog, and the recording keeps the user's spelling.
-        value = await adopt(conn, field["owner_id"], value, recording_id=recording_id)
-    # The recording before its values, as a meeting track applying its title does. After the tag catalog,
-    # which a tag rename also takes before the recordings.
+    # The recording before its values, as a meeting track applying its title does.
     await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     fv = t.field_values
     values = {
@@ -252,7 +249,7 @@ async def builtin_fields(conn: AsyncConnection, owner_id: UUID) -> dict[str, Row
 
 
 async def mark_edited(conn: AsyncConnection, recording_id: UUID, owner_id: UUID, changes: dict[str, Any]) -> None:
-    """Title and tags the user wrote (edit or upload) get origin `edited`."""
+    """Title and tags the user wrote (edit or upload) get origin `edited`; the tags arrive adopted."""
     builtins = await builtin_fields(conn, owner_id)
     for builtin in ("title", "tags"):
         if builtin in changes and builtin in builtins:
