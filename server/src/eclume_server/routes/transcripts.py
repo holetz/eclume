@@ -15,6 +15,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.exports import slug
 from eclume_server.input_limits import IN_RANGE, MAX_SEGMENT_TEXT
 from eclume_server.name_refusals import refuse_name
@@ -160,6 +161,7 @@ async def update_speaker(
 ) -> dict[str, Any]:
     """Renames the speaker and/or links it to a person (`null` undoes); linking without `label` uses the person's name."""
     values = _patch_values(body)
+    missing = invalid_field("person_id", "person does not exist")
     async with user_tx(ctx.engine, principal.user_id) as conn:
         # First, as it locks the recording; a refused edit rolls it back.
         await mark_speakers_edited(conn, t.transcripts.c.id == transcript_id)
@@ -175,7 +177,7 @@ async def update_speaker(
             try:
                 person = await get_person(conn, values["person_id"])
             except ApiProblemError as exc:
-                raise invalid_field("person_id", "person does not exist") from exc
+                raise missing from exc
             values.setdefault("label", person["name"])
         if "person_id" in values:
             # Linking, confirming or unlinking is a person's decision: it stops being an automatic link.
@@ -186,7 +188,8 @@ async def update_speaker(
                 if values["person_id"] is None:
                     # The meeting's link, undone by the person: its name stays out of this recording.
                     await refuse_name(conn, await _recording_id(conn, transcript_id), current["meeting_name"])
-        await conn.execute(update(t.speakers).where(*where).values(**values))
+        with refusing("speakers_person_fk", missing):  # deleted since it was read
+            await conn.execute(update(t.speakers).where(*where).values(**values))
         if "person_id" in values:
             key = SpeakerKey(transcript_id, speaker_id)
             await on_link(conn, principal, key, values["person_id"])

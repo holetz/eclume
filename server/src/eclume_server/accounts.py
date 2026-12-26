@@ -7,12 +7,12 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, insert, select, text, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.db.violations import refusing
 from eclume_server.pagination import iso
-from eclume_server.pipeline import lock_account, lock_recording_rows
+from eclume_server.pipeline import hold_user, lock_account, lock_recording_rows
 from eclume_server.security import (
     hash_password_async,
     needs_rehash,
@@ -92,7 +92,8 @@ async def create_user(
     if await email_taken(conn, email):
         raise EmailTakenError(msg)
     accepted = {"notice_version": notice_version, "notice_accepted_at": datetime.now(UTC)} if notice_version else {}
-    try:
+    # Two simultaneous sign-ups with the same e-mail: the unique index decides.
+    with refusing("users_email_idx", EmailTakenError(msg)):
         async with conn.begin_nested():
             user_id = (
                 await conn.execute(
@@ -101,9 +102,6 @@ async def create_user(
                     .returning(t.users.c.id)
                 )
             ).scalar_one()
-    except IntegrityError as exc:
-        # Two simultaneous sign-ups with the same e-mail: the unique index decides.
-        raise EmailTakenError(msg) from exc
     # The defaults come from `default_agenda_types` (migration 009), maintained by the admin.
     await conn.execute(text("SELECT eclume_seed_user_defaults(:user)"), {"user": user_id})
     return user_id
@@ -237,6 +235,9 @@ async def reset_password(engine: AsyncEngine, token: str, new: str) -> bool:
     password_hash = await new_password_hash(new)
     resets = t.password_resets
     async with system_tx(engine) as conn:
+        owner = (await conn.execute(select(resets.c.user_id).where(_valid_reset(token)))).scalar()
+        if owner is None or not await hold_user(conn, owner):
+            return False
         user_id = (
             await conn.execute(
                 update(resets).where(_valid_reset(token)).values(used_at=datetime.now(UTC)).returning(resets.c.user_id)

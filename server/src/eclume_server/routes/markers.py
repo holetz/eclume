@@ -93,10 +93,9 @@ async def patch_marker(marker_id: UUID, body: MarkerPatch, principal: Writer, ct
             .mappings()
             .first()
         )
-        if row is not None:
-            await touch_recording(conn, row["recording_id"])
-    if row is None:
-        raise not_found("Marker does not exist or is not accessible.")
+        if row is None:
+            raise not_found("Marker does not exist or is not accessible.")
+        await touch_recording(conn, row["recording_id"])
     return marker_json(row)
 
 
@@ -108,8 +107,7 @@ async def delete_marker(marker_id: UUID, principal: Writer, ctx: Ctx) -> Respons
         recording_id = (
             await conn.execute(delete(t.markers).where(t.markers.c.id == marker_id).returning(t.markers.c.recording_id))
         ).scalar()
-        if recording_id is not None:
-            await touch_recording(conn, recording_id)
-    if recording_id is None:
-        raise not_found("Marker does not exist or is not accessible.")
+        if recording_id is None:
+            raise not_found("Marker does not exist or is not accessible.")
+        await touch_recording(conn, recording_id)
     return Response(status_code=204)

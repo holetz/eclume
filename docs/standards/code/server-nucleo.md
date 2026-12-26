@@ -132,7 +132,8 @@ image has few processes and each one imports only its own (holetz/eclume#150).
   ends. A rewrite already sent asks Redis every 5 s whether the CPU worker still holds it, so a silence ends it
   within 10 s; one that begins after the last question of the wait ends as 503 `rewrite_unavailable`. After
   a transcription, whichever step of the rewrite met the silence (the quota included), the clip's text is answered
-  with `rewrite_error` `rewrite_unavailable`; an error that is not Redis keeps its own code. The quota a
+  with `rewrite_error` `rewrite_unavailable`, as when the database refuses the connection; a refusal of the rewrite
+  itself keeps its own code. The quota a
   refused request had taken is given back at once or by the background refund, which tries for 30 s: after a
   longer outage the request stays counted until it leaves the 24 h window. A clip already transcribed is
   answered all the same.
@@ -561,6 +562,25 @@ meetings recorded back to back or a recording left running; contract in
   `discard_after`). The agenda type, transcript, speakers, other field values and summaries are not
   copied: each part runs the whole pipeline.
 
+## Something deleted meanwhile
+
+A write whose recording, object or account another request deletes answers what the same request would get a moment
+later: 404 for what is gone, 401 for a gone account, 422 on the field that named it (holetz/eclume#869).
+
+- **`user_tx` answers for the account and the foreign keys** (`account_first`). When its transaction fails with a broken
+  foreign key, a missing row, a 404 or a 422, another connection looks for the account after the rollback: gone, 401.
+  A foreign key broken with the account there is 404, and its name goes to the log. A write on `system_tx` made for an
+  account wraps itself in `account_first`, or takes `hold_user` when the answer is its own (a wrong password, code or
+  link).
+- **A violation is refused by name.** `refusing(constraint, problem)` turns that constraint into a 409 or a 422 and lets
+  any other through; no route catches `IntegrityError` to say what it was.
+- **A 409 for something missing** (no transcript, no automatic value, another version) reads the recording again before
+  it speaks: a deleted one lacks everything.
+- **The order the other way round** needs nothing: the write holds the row, the deletion waits and then deletes.
+
+`test_deleted_meanwhile.py` runs every write route with the deletion after each of its statements, and fails when a new
+route is not in its list.
+
 ## Meeting tracks
 
 A meeting track is what the call page knows: platform, title, start, end and caption turns
@@ -609,6 +629,10 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   two by two, one held in each of its transactions after the first statement that makes the other wait, and
   fails when a pair deadlocks: a new writer goes in its list. It holds a writer between two statements, never
   inside one, so it does not see two statements that lock the same rows in different orders.
+- **Rows of the account outside a recording.** Its deletion holds the user row and then, by cascade, every other. A
+  write that locks one of those (a conversation, a pairing code, a reset link, a field with the tag preferences) and
+  then inserts another or writes the user row takes the user row first, shared as a foreign key shares it
+  (`hold_user`); the reverse order deadlocks with the deletion.
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,

@@ -21,6 +21,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
+from eclume_server.pipeline import hold_user
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.quotas import agent_requests_used_many, usage_stored
 from eclume_server.recordings import open_jobs_of
@@ -132,7 +133,7 @@ async def create_user_password_reset(user_id: UUID, request: Request, admin: Adm
     url = server_info(ctx.settings, str(request.base_url))["url"]
     async with system_tx(ctx.engine) as conn:
         active = (await conn.execute(select(t.users.c.active).where(t.users.c.id == user_id))).scalar()
-        if active is None:
+        if active is None or not await hold_user(conn, user_id):
             raise not_found("User does not exist.")
         if not active:
             raise conflict("A deactivated account does not receive a reset link.")

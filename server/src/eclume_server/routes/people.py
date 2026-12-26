@@ -9,12 +9,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Select, delete, exists, insert, select, tuple_, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.input_limits import MAX_EMAIL, MAX_PERSON_NOTES
 from eclume_server.pagination import Cursor, Limit, decode_cursor, decode_named_position, encode_position, page
 from eclume_server.people import (
@@ -122,7 +122,7 @@ async def list_person_facets(principal: Reader, ctx: Ctx) -> dict[str, Any]:
 @router.post("/people", status_code=201)
 async def create_person(body: PersonCreate, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Register a person; an e-mail repeated among the user's people is 409."""
-    try:
+    with refusing("people_email_idx", conflict(EMAIL_TAKEN)):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             person_id = (
                 await conn.execute(
@@ -132,8 +132,6 @@ async def create_person(body: PersonCreate, principal: Writer, ctx: Ctx) -> dict
                 )
             ).scalar_one()
             row = await get_person(conn, person_id)
-    except IntegrityError as exc:
-        raise conflict(EMAIL_TAKEN) from exc
     return person_json(row)
 
 
@@ -158,7 +156,8 @@ async def update_person(person_id: UUID, body: PersonPatch, principal: Writer, c
     for field in ("name", "tags"):
         if field in values and values[field] is None:
             raise invalid_field(field, "cannot be null")
-    try:
+    # The contract declares no 409 on PATCH: a repeated e-mail is an invalid field.
+    with refusing("people_email_idx", invalid_field("email", EMAIL_TAKEN)):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await get_person(conn, person_id)
             if "name" in values:
@@ -169,9 +168,6 @@ async def update_person(person_id: UUID, body: PersonPatch, principal: Writer, c
                 update(t.people).where(t.people.c.id == person_id).values(**values, updated_at=datetime.now(UTC))
             )
             row = await get_person(conn, person_id)
-    except IntegrityError as exc:
-        # The contract declares no 409 on PATCH: a repeated e-mail is an invalid field.
-        raise invalid_field("email", EMAIL_TAKEN) from exc
     return person_json(row)
 
 
@@ -189,8 +185,8 @@ async def delete_person(person_id: UUID, principal: Writer, ctx: Ctx) -> Respons
         await mark_speakers_edited(conn, t.transcripts.c.id.in_(spoke_in))
         await conn.execute(update(t.speakers).where(t.speakers.c.person_id == person_id).values(auto_score=None))
         result = await conn.execute(delete(t.people).where(t.people.c.id == person_id))
-    if result.rowcount == 0:
-        raise not_found("Person does not exist or is not accessible.")
+        if result.rowcount == 0:
+            raise not_found("Person does not exist or is not accessible.")
     return Response(status_code=204)
 
 

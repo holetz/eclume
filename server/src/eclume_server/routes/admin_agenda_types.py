@@ -12,7 +12,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import delete, insert, select, tuple_, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agenda_types import (
     DefaultAgendaTypeCreate,
@@ -26,6 +25,7 @@ from eclume_server.auth import Admin
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.db.violations import refusing
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.problems import conflict, invalid_field, not_found
 
@@ -52,7 +52,7 @@ async def list_default_agenda_types(_: Admin, ctx: Ctx, cursor: Cursor = None, l
 async def create_default_agenda_type(body: DefaultAgendaTypeCreate, _: Admin, ctx: Ctx) -> dict[str, Any]:
     """Create a default type; it applies to accounts created afterwards."""
     values = create_values(body)
-    try:
+    with refusing("default_agenda_types_name_key", conflict(NAME_TAKEN)):
         async with system_tx(ctx.engine) as conn:
             if values["position"] is None:
                 values["position"] = await next_position(conn, t.default_agenda_types)
@@ -61,8 +61,6 @@ async def create_default_agenda_type(body: DefaultAgendaTypeCreate, _: Admin, ct
                 .mappings()
                 .one()
             )
-    except IntegrityError as exc:
-        raise conflict(NAME_TAKEN) from exc
     return default_agenda_type_json(row)
 
 
@@ -72,7 +70,7 @@ async def update_default_agenda_type(
 ) -> dict[str, Any]:
     """Edit the default type; accounts that already copied it keep their copy."""
     values = changes_of(body)
-    try:
+    with refusing("default_agenda_types_name_key", invalid_field("name", NAME_TAKEN)):
         async with system_tx(ctx.engine) as conn:
             row = (
                 (
@@ -86,8 +84,6 @@ async def update_default_agenda_type(
                 .mappings()
                 .first()
             )
-    except IntegrityError as exc:
-        raise invalid_field("name", NAME_TAKEN) from exc
     if row is None:
         raise not_found(MISSING)
     return default_agenda_type_json(row)

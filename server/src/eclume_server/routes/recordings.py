@@ -374,6 +374,7 @@ async def continue_without_names(recording_id: UUID, principal: Writer, ctx: Ctx
         await get_visible(conn, recording_id)
         revision = await release(conn, recording_id, CONTINUED)
         if revision is None:
+            await get_visible(conn, recording_id)  # deleted since it was read, it waits for nothing either
             raise conflict("The recording is not waiting for the speaker names.")
         refreshed = await get_visible(conn, recording_id)
     await ctx.queue.resume_chains([(recording_id, revision)])

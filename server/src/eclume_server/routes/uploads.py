@@ -21,7 +21,6 @@ from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 from sqlalchemy import insert, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server import quotas
@@ -30,6 +29,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
 from eclume_server.input_limits import IN_RANGE
@@ -251,17 +251,21 @@ async def create_upload(
         "request": request_fields,
         "expires_at": expires_at,
     }
-    try:
+    taken = conflict("Another upload of this file started at the same time; try again.")
+    with refusing("uploads_in_progress_idx", taken):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await check_collections(conn, body.collection_ids)
             if body.agenda_type_id is not None and await _agenda_type(conn, body.agenda_type_id) is None:
                 raise invalid_field("agenda_type_id", "agenda type does not exist or is not accessible")
             duplicate = (
                 await conn.execute(
-                    select(t.recordings.c.id).where(
+                    # Held until the commit: a duplicate being deleted is none.
+                    select(t.recordings.c.id)
+                    .where(
                         t.recordings.c.owner_id == principal.user_id,
                         t.recordings.c.content_hash == f"sha256:{body.sha256}",
                     )
+                    .with_for_update(key_share=True)
                 )
             ).scalar()
             if duplicate is not None:
@@ -337,8 +341,6 @@ async def create_upload(
                 .mappings()
                 .one()
             )
-    except IntegrityError as exc:
-        raise conflict("Another upload of this file started at the same time; try again.") from exc
     pending = range(1, min(part_count, FIRST_PART_URLS) + 1)
     return upload_json(row, [], [_part_url(ctx, request, row, n) for n in pending])
 
@@ -495,7 +497,8 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
         except MultipartGoneError:
             await _expire(ctx, upload_id)
             raise _expired() from None
-        try:
+        taken = conflict("Another upload of this content completed at the same time; try again.")
+        with refusing("recordings_owner_id_content_hash_key", taken):
             async with user_tx(ctx.engine, principal.user_id) as conn:
                 row = await _get_upload(conn, upload_id, lock=True)
                 if row["status"] in {"completed", "deduplicated"}:
@@ -504,8 +507,6 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
                     _require_open(row)
                     finished = await _finish(conn, row, principal, actual)
                 recording = await get_visible(conn, finished.recording_id)
-        except IntegrityError as exc:
-            raise conflict("Another upload of this content completed at the same time; try again.") from exc
     if finished.discard:
         await ctx.storage.delete_recording(row["audio_key"], row["new_recording_id"])
     await resume_chains(ctx.queue.pool, finished.released)
@@ -632,9 +633,10 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     await lock_owner_uploads(conn, principal.user_id)
     duplicate = (
         await conn.execute(
-            select(t.recordings.c.id).where(
-                t.recordings.c.owner_id == principal.user_id, t.recordings.c.content_hash == values["content_hash"]
-            )
+            # Held until the commit: a duplicate being deleted is none.
+            select(t.recordings.c.id)
+            .where(t.recordings.c.owner_id == principal.user_id, t.recordings.c.content_hash == values["content_hash"])
+            .with_for_update(key_share=True)
         )
     ).scalar()
     if duplicate is not None:

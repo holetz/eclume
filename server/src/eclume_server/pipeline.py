@@ -97,6 +97,17 @@ async def lock_account(conn: AsyncConnection, owner_id: UUID) -> None:
     )
 
 
+async def hold_user(conn: AsyncConnection, user_id: UUID) -> bool:
+    """Whether the account is there; if it is, its deletion waits for the commit.
+
+    The row is shared as a foreign key shares it. A write that locks a row of the account outside
+    `lock_recording_rows` and then inserts another takes this first: the deletion holds the user and then wants, by
+    cascade, the row already locked.
+    """
+    query = select(t.users.c.id).where(t.users.c.id == user_id).with_for_update(read=True, key_share=True)
+    return (await conn.execute(query)).first() is not None
+
+
 async def recording_exists(conn: AsyncConnection, recording_id: UUID) -> bool:
     """Whether the recording is still there. Under `lock_account`, the account's deletion cannot take it meanwhile."""
     query = select(t.recordings.c.id).where(t.recordings.c.id == recording_id)

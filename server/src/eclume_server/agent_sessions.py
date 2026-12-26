@@ -40,10 +40,13 @@ from eclume_server.agents.agent import AgentContext, AttachedFile, run_agent
 from eclume_server.agents.agent_tools import InputFile, ProposedAction, Skill, skill_name
 from eclume_server.base_chat import BaseTools, ChatError, chat_provider
 from eclume_server.db import tables as t
-from eclume_server.db.session import system_tx, user_tx
+from eclume_server.db.session import account_gone, system_tx, user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.locale import job_locale
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
+from eclume_server.pipeline import hold_user
 from eclume_server.problems import (
+    ApiProblemError,
     conflict,
     invalid_field,
     not_found,
@@ -69,6 +72,7 @@ HISTORY = 10
 STALE_AFTER = timedelta(seconds=CHAT_TIMEOUT_S + 600)
 OPEN = ("queued", "running")
 AGENT_EXPIRED = "agent_expired"
+MISSING = "Conversation does not exist or belongs to another account."
 log = logging.getLogger(__name__)
 
 S, M, F = t.agent_sessions.c, t.agent_messages.c, t.agent_files.c
@@ -145,7 +149,7 @@ async def _session(conn: AsyncConnection, session_id: UUID, *, lock: bool = Fals
         stmt = stmt.with_for_update()
     row = (await conn.execute(stmt)).mappings().first()
     if row is None:
-        raise not_found("Conversation does not exist or belongs to another account.")
+        raise not_found(MISSING)
     return row
 
 
@@ -177,7 +181,9 @@ async def rename_session(conn: AsyncConnection, session_id: UUID, title: str) ->
     """Changes the title (without touching the last activity)."""
     await _session(conn, session_id)
     stmt = update(t.agent_sessions).where(S.id == session_id).values(title=_title(title)).returning(t.agent_sessions)
-    row = (await conn.execute(stmt)).mappings().one()
+    row = (await conn.execute(stmt)).mappings().first()
+    if row is None:  # deleted since it was read
+        raise not_found(MISSING)
     return session_json(row)
 
 
@@ -283,6 +289,8 @@ async def add_input_file(
     data = prepared.data
     if len(data) > MAX_INPUT_BYTES:
         raise payload_too_large(MAX_INPUT_BYTES)
+    if not await hold_user(conn, owner_id):
+        raise account_gone()
     await _session(conn, session_id, lock=True)
     count = (
         await conn.execute(
@@ -363,6 +371,10 @@ class Turn:
     answer_id: UUID
 
 
+def _no_skill(name: str) -> ApiProblemError:
+    return invalid_field("skill", f"skill /{name} does not exist or is turned off")
+
+
 async def _chosen_skill(conn: AsyncConnection, message: str, skill: str | None) -> tuple[Row | None, str]:
     """The requested skill (`skill` or `/name` at the start) and the question without the prefix; 422 if invalid."""
     prefixed, rest = split_prefix(message)
@@ -371,7 +383,7 @@ async def _chosen_skill(conn: AsyncConnection, message: str, skill: str | None) 
         return None, message
     skill_row = await enabled_skill(conn, chosen)
     if skill_row is None:
-        raise invalid_field("skill", f"skill /{chosen} does not exist or is turned off")
+        raise _no_skill(chosen)
     if prefixed is not None:
         message = rest
     if not message.strip():
@@ -424,6 +436,8 @@ async def send_message(  # noqa: PLR0913 — the conversation, the owner, the qu
     that is not from this conversation or was already sent, and on a skill (`skill` or `/name` at the
     start) that does not exist or is disabled.
     """
+    if not await hold_user(conn, owner_id):
+        raise account_gone()
     session = await _session(conn, session_id, lock=True)
     skill_row, message = await _chosen_skill(conn, message, skill)
     await expire_stale(conn)
@@ -434,25 +448,18 @@ async def send_message(  # noqa: PLR0913 — the conversation, the owner, the qu
         raise rate_limited(f"There are already {MAX_OPEN} questions in progress; wait for one to finish.")
     wanted = await _pending_attachments(conn, session_id, attachments)
     text = message.strip()
-    question = (
-        (
-            await conn.execute(
-                insert(t.agent_messages)
-                .values(
-                    session_id=session_id,
-                    owner_id=owner_id,
-                    role="user",
-                    content=text,
-                    status="done",
-                    skill_id=skill_row["id"] if skill_row else None,
-                    skill_name=skill_row["name"] if skill_row else None,
-                )
-                .returning(t.agent_messages)
-            )
-        )
-        .mappings()
-        .one()
+    used = skill_row["name"] if skill_row else None
+    asked = insert(t.agent_messages).values(
+        session_id=session_id,
+        owner_id=owner_id,
+        role="user",
+        content=text,
+        status="done",
+        skill_id=skill_row["id"] if skill_row else None,
+        skill_name=used,
     )
+    with refusing("agent_messages_skill_id_fkey", _no_skill(used or "")):  # deleted since it was read
+        question = (await conn.execute(asked.returning(t.agent_messages))).mappings().one()
     if wanted:
         await conn.execute(update(t.agent_files).where(F.id.in_(wanted)).values(message_id=question["id"]))
     answer = (
@@ -658,6 +665,8 @@ async def _deliver(conn: AsyncConnection, owner_id: UUID, answer: Row, files: li
     and the quota was refunded), which `_Abandoned` drops.
     """
     message_id, session_id = answer["id"], answer["session_id"]
+    if not await hold_user(conn, owner_id):
+        raise _Abandoned
     alive = await conn.execute(
         select(S.id).where(S.id == session_id).with_for_update(key_share=True)
     )  # FOR NO KEY UPDATE

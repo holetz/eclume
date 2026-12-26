@@ -21,9 +21,10 @@ from eclume_server.devices import (
     pairing_code_json,
     redeem_pairing_code,
 )
-from eclume_server.problems import ApiProblemError, not_found, notice_required
+from eclume_server.pipeline import hold_user
+from eclume_server.problems import ApiProblemError, not_found, notice_required, unauthorized
 from eclume_server.ratelimit import PAIR_GLOBAL_FACTOR, attempts, client_ip
-from eclume_server.routes.auth import check_email, user_password_login
+from eclume_server.routes.auth import WRONG_PASSWORD, check_email, user_password_login
 from eclume_server.server_info import server_info
 
 router = APIRouter()
@@ -61,6 +62,8 @@ async def device_login(
     """
     user_id = await user_password_login(ctx, body.email, body.password, client_ip(request))
     async with system_tx(ctx.engine) as conn:
+        if not await hold_user(conn, user_id):  # deleted since the password was checked
+            raise unauthorized(WRONG_PASSWORD)
         accepted = await conn.scalar(select(t.users.c.notice_version).where(t.users.c.id == user_id))
         if accepted != NOTICE_VERSION:
             raise notice_required()

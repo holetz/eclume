@@ -1,7 +1,8 @@
 """The writers of docs/standards/code/server-nucleo.md `§Meeting tracks`, two by two: no pair may deadlock.
 
 Each one is held after the first of its statements that makes the other wait, on real Postgres (holetz/eclume#809).
-A new writer of a recording, or of what hangs from it, goes into `_writers`.
+A new writer of a recording, or of what hangs from it, goes into `_writers`; so does one that locks another row of the
+account and then wants its user row.
 """
 
 from __future__ import annotations
@@ -18,7 +19,18 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from eclume_server import agenda_types, fields, operations, recordings, splits, summaries, summary_chat, transcripts
+from eclume_server import (
+    agenda_types,
+    agent_sessions,
+    devices,
+    fields,
+    operations,
+    recordings,
+    splits,
+    summaries,
+    summary_chat,
+    transcripts,
+)
 from eclume_server.accounts import purge_user
 from eclume_server.agents.base import Completion
 from eclume_server.agents.chat import ChatResult
@@ -136,6 +148,8 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         "tag": new("tags", name="one"),
         "tag_2": new("tags", name="two"),
         "field": new("fields", name="Client", kind="text", instructions="x"),
+        "chat": new("agent/sessions", title="one"),
+        "chat_2": new("agent/sessions", title="two"),
     }
     items = api.get("/api/v1/fields").json()["items"]
     ids |= {f"field_{item['builtin']}": UUID(item["id"]) for item in items if item["builtin"]}
@@ -243,6 +257,15 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         ).scalar_one()
         asked = text("SELECT revision FROM transcription_jobs WHERE recording_id = :id AND state = 'queued'")
         revisions.append((await conn.execute(asked, {"id": again})).scalar_one())
+        ids["answer"] = (
+            await conn.execute(
+                text(
+                    "INSERT INTO agent_messages (owner_id, session_id, role, status) "
+                    "VALUES (:owner, :chat, 'assistant', 'running') RETURNING id"
+                ),
+                {"owner": account.user_id, "chat": ids["chat_2"]},
+            )
+        ).scalar_one()
         ids["reply"] = (
             await conn.execute(
                 text(
@@ -260,7 +283,7 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
     return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts)
 
 
-def _writers(  # noqa: C901 — one small function per writer
+def _writers(  # noqa: C901, PLR0915 — one small function per writer
     scene: Scene, ctx: AppContext
 ) -> dict[str, Writer]:
     """Each writer by name; the ones of the worker with its connection role."""
@@ -319,6 +342,23 @@ def _writers(  # noqa: C901 — one small function per writer
     async def agent_tags() -> None:
         async with user_tx(engine, scene.owner) as conn:
             await operations.edit_tags(conn, scene.owner, low, add=["of the agent"], remove=[])
+
+    async def answer_of_the_agent() -> None:
+        m = t.agent_messages
+        async with system_tx(engine) as conn:
+            answer = (await conn.execute(select(m).where(m.c.id == ids["answer"]))).mappings().one()
+        files = [(uuid4(), SimpleNamespace(name="a.txt", media_type="text/plain", data=b"x"))]
+        result = SimpleNamespace(message="x", sources=[], calls=[], completion=None, proposals=[])
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions._deliver(conn, scene.owner, answer, files, result)  # noqa: SLF001
+
+    async def ask_the_agent() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions.send_message(conn, scene.owner, ids["chat"], "x", [])
+
+    async def pair_a_device() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            await devices.create_pairing_code(conn, scene.owner, "secret", {"url": "x", "ca_sha256": None})
 
     async def new_summary() -> None:
         async with user_tx(engine, scene.owner) as conn:
@@ -407,6 +447,13 @@ def _writers(  # noqa: C901 — one small function per writer
         "delete a summary": lambda: summary_routes.delete_summary(ids["edited"], me, ctx),
         "delete the summaries": lambda: summary_routes.delete_recording_summary(low, me, ctx),
         "adjust the summary": save_chat,
+        # The account, outside its recordings.
+        "ask the agent": ask_the_agent,
+        "answer of the agent": answer_of_the_agent,
+        "pair a device": pair_a_device,
+        "choose how to tag": lambda: tags.patch_tag_assignment(
+            tags.TagAssignmentPatch(mode="fixed", instructions="x"), me, ctx
+        ),
         # A track, before its close.
         "change a track": lambda: meeting_tracks.put_meeting_track(ids["track"], start, me, ctx, SimpleNamespace()),
         "write a part": lambda: meeting_tracks.put_meeting_track_part(ids["track"], 1, part, me, ctx),

@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 
 from arq import Retry
 from sqlalchemy import func, insert, select, text, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents import ProviderError
 from eclume_server.agents.base import (
@@ -31,6 +30,7 @@ from eclume_server.agents.prompting import hms
 from eclume_server.crypto import SecretDecryptError
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.db.violations import refusing
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict
@@ -133,7 +133,8 @@ async def open_request(conn: AsyncConnection, transcript: Row, message: str, use
         .mappings()
         .one()
     )
-    try:
+    busy = conflict("An adjustment request is already in progress on this recording.", code=CHAT_BUSY)
+    with refusing("summary_chat_messages_open_idx", busy):
         async with conn.begin_nested():
             reply = (
                 (
@@ -151,8 +152,6 @@ async def open_request(conn: AsyncConnection, transcript: Row, message: str, use
                 .mappings()
                 .one()
             )
-    except IntegrityError as exc:
-        raise conflict("An adjustment request is already in progress on this recording.", code=CHAT_BUSY) from exc
     return request, reply
 
 

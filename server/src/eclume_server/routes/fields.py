@@ -226,5 +226,8 @@ async def accept_recording_field(recording_id: UUID, field_id: UUID, principal: 
         await _recording(conn, recording_id)
         await get_field(conn, field_id)
         if not await _accept(conn, recording_id, field_id):
+            # Neither may have been deleted since it was read.
+            await _recording(conn, recording_id)
+            await get_field(conn, field_id)
             raise conflict("The field has no automatic value to accept.", "not_auto")
         return await _values(conn, recording_id)

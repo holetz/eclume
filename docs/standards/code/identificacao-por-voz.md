@@ -184,9 +184,10 @@ das pessoas que gravo", which every account gives at sign-up and which replaces 
   either (holetz/eclume#882): linking a speaker to a person and accepting a meeting name with a person share the
   owner's `users` row too, under the owner's RLS (`eclume_app` has `UPDATE` on `users`), after the recording and
   before they write the speaker. The opt-out waits for the confirmation and deletes its sample, or the confirmation
-  waits for the opt-out and keeps none; the link stays in both cases. Proved by
+  waits for the opt-out and keeps none; the link stays in both cases. The first order is proved by
   `test_an_opt_out_while_a_speaker_is_linked_leaves_no_voice` and
-  `test_an_opt_out_while_a_meeting_name_is_accepted_leaves_no_voice`.
+  `test_an_opt_out_while_a_meeting_name_is_accepted_leaves_no_voice`; the second rests on the same row lock and has
+  no test of its own.
 - **The embeddings JSON does not stay in the bucket.** Whether the vector is kept or discarded, ingestion puts the
   `speaker_embeddings.json` of the revision that arrived (the key the job carries) on the bucket's
   deletion queue, in the same transaction; the drain deletes it within a minute. Biometrics live only in the database.
