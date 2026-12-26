@@ -154,6 +154,9 @@ v1) has its own line and each entry cites it.
 - `deploy.sh --plan` also marks the version in production when its Valkey cannot read the data of the version
   being deployed. There is no proved way to run `--rollback` to a marked version, and the script does not
   refuse it: the production runbook says not to, and to revert on `main` and deploy instead (spec 887).
+- `deploy.sh --plan` says `Valkey not checked against <commit>` on a version it calls reachable when the commit
+  in production, or the one being deployed, is not in the checkout. Before, it printed `reachable` with no
+  warning. Treat it as the mark above until you fetch that commit (spec 900).
 
 ## [0.3.0] - 2026-12-16
 

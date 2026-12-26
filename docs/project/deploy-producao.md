@@ -240,7 +240,8 @@ workers and the server need no change: the protocol, arq, the ACL users and ever
   read these lines before counting on a way back.
 - **A version with an older Valkey**, the one in production included, is marked `after setting the
   Valkey data aside`: do not run `--rollback` to it, even when the line says `reachable`
-  ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)).
+  ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)). Treat `Valkey not checked against
+  <commit>` as that mark until you fetch the commit and a new `--plan` no longer says it.
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
