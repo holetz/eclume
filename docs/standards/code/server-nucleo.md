@@ -576,7 +576,8 @@ later: 404 for what is gone, 401 for a gone account, 422 on the field that named
   any other through; no route catches `IntegrityError` to say what it was.
 - **A 409 for something missing** (no transcript, no automatic value, another version) reads the recording again before
   it speaks: a deleted one lacks everything.
-- **The order the other way round** needs nothing: the write holds the row, the deletion waits and then deletes.
+- **The order the other way round** succeeds twice: the write holds the row, the deletion waits and then deletes. It
+  needs the locks in the order of `§Meeting tracks`, the user row included, or the two deadlock.
 
 `test_deleted_meanwhile.py` runs every write route with the deletion after each of its statements, and fails when a new
 route is not in its list.
