@@ -241,7 +241,10 @@ workers and the server need no change: the protocol, arq, the ACL users and ever
 - **A version with an older Valkey**, the one in production included, is marked `after setting the
   Valkey data aside`: do not run `--rollback` to it, even when the line says `reachable`
   ([Rolling back across Valkey 9.2](#rolling-back-across-valkey-92)). Treat `Valkey not checked against
-  <commit>` as that mark until you fetch the commit and a new `--plan` no longer says it.
+  <commit>` as that mark until you fetch the commit and a new `--plan` no longer says it. The plan also reads
+  the image of the `redis` container on the host, running or stopped, so the mark is there after a deploy that
+  started a newer Valkey and stopped before it wrote `deploys.log`. When it cannot read the container, the line
+  says `Valkey not checked against the redis container on the host` and why: treat that as the mark too.
 - **Test branch** is `--off-main "<reason>"`; the next `main` deploy requires descending from
   what is in production, so go back to `main` with `--rollback` or with a `main` commit that already
   contains the branch.
@@ -249,14 +252,16 @@ workers and the server need no change: the protocol, arq, the ACL users and ever
 ### Rolling back across Valkey 9.2
 
 **There is no proved way to do this rollback. Do not run `--rollback` to a version whose line, in `--plan` or in
-the plan a deploy prints, has either of these texts**, even when it also says `reachable` or `images kept`:
+the plan a deploy prints, has any of these texts**, even when it also says `reachable` or `images kept`:
 
 - `after setting the Valkey data aside`: it runs an older Valkey than the one that wrote the data.
 - `Valkey not checked against <commit>`: the plan could not read which Valkey that commit runs, so this version may
   be as unsafe as one with the first text. The ban holds while the line has this text;
   [Tracing, retention and rollback](#tracing-retention-and-rollback) says how to clear it.
+- `Valkey not checked against the redis container on the host`: the plan could not read which Valkey last ran there,
+  and the text ends with why. Fetching a commit does not clear it.
 
-The script refuses neither.
+The script refuses none of them.
 
 Valkey 9.2 rewrites the append-only file in a format 9.1 cannot read: after its first AOF rewrite the
 base file starts with `VALKEY081`, and Valkey 9.1 does not start on it. A rewrite happens on its own as
@@ -265,7 +270,9 @@ the workers depend on it. Setting the data aside first is the idea behind the fi
 for it has passed its checks, so there is none to follow here.
 
 Once a deploy has started Valkey 9.2, even one that did not finish, there is no proved way back to a version
-with an older Valkey, whatever the plan says on its line.
+with an older Valkey, whatever the plan says on its line. The plan marks those versions while the `redis`
+container on the host is the one of that deploy. If the container was replaced since then, for example by a
+`--rollback` that was already tried, the plan may not see that 9.2 ran.
 
 **Go forward instead.** Revert the faulty change on `main` and run a normal [deploy](#deploy), with its
 gate. Leave the `valkey/valkey` image of `deploy/docker-compose.prod.yml` as it is: the stack keeps the
