@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -587,6 +587,34 @@ def recorded_at_source(requested: dict[str, Any], source: str) -> str:
     return "capture" if source in {"desktop", "mobile"} else "user"
 
 
+def _still_taken(row: Row) -> dict[str, Any]:
+    """The stored request without what the create refuses today: a limit newer than the upload never costs its audio."""
+    requested = row["request"]
+    file = {key: row[key] for key in ("filename", "content_type", "size_bytes", "sha256")}
+    refused: set[tuple[int | str, ...]] = set()
+    try:
+        UploadCreate.model_validate({**requested, **file})
+    except ValidationError as exc:
+        refused = {error["loc"][:2] for error in exc.errors() if error["loc"][0] not in file}
+    if not refused:
+        return requested
+    taken: dict[str, Any] = {}
+    for name, value in requested.items():
+        if (name,) in refused:
+            continue
+        if isinstance(value, list):
+            taken[name] = [item for index, item in enumerate(value) if (name, index) not in refused]
+        elif isinstance(value, dict):
+            taken[name] = {key: item for key, item in value.items() if (name, key) not in refused}
+        else:
+            taken[name] = value
+    if "recorded_at" not in taken:
+        # The upload time takes its place, and its source with it.
+        taken.pop("recorded_at_source", None)
+    log.warning("upload %s: left out what is refused today in %s", row["id"], sorted({str(loc[0]) for loc in refused}))
+    return taken
+
+
 @dataclass(frozen=True)
 class _Finished:
     """What a completed upload left to do after the commit."""
@@ -604,7 +632,7 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     """Writes the recording and job of the assembled object with hash `actual`."""
     key = row["audio_key"]
     matches = actual == row["sha256"]
-    requested = row["request"]
+    requested = _still_taken(row)
     recording_id = row["new_recording_id"]
     # Collections requested at creation that the user deleted while the upload ran are left out.
     wanted = [UUID(c) for c in dict.fromkeys(requested.get("collection_ids") or [])]
