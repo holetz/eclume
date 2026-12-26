@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from eclume_server.agents.base import CHAT_TOOL_LIMIT, PROVIDER_BAD_OUTPUT, ProviderError
 from eclume_server.agents.prompting import estimate_tokens, hms, input_budget, output_language
+from eclume_server.input_limits import drop_unstorable
 from eclume_server.locale import DEFAULT as DEFAULT_LOCALE
 
 if TYPE_CHECKING:
@@ -107,6 +108,7 @@ def parse_action(text: str) -> dict[str, Any] | None:
 
 
 def _last_object(text: str) -> dict[str, Any] | None:
+    """The last JSON object of the text, cleaned: reading an escape can bring back what `Completion` took out."""
     decoder = json.JSONDecoder()
     found = None
     index = text.find("{")
@@ -119,7 +121,7 @@ def _last_object(text: str) -> dict[str, Any] | None:
         if isinstance(value, dict):
             found = value
         index = text.find("{", end)
-    return found
+    return drop_unstorable(found)
 
 
 def _valid(action: dict[str, Any]) -> bool:

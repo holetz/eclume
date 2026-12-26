@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from eclume_server.input_limits import drop_unstorable
+
 # Not retryable: trying again gives the same result.
 PROVIDER_AUTH = "provider_auth"
 PROVIDER_BAD_REQUEST = "provider_bad_request"
@@ -39,7 +41,8 @@ class ProviderError(Exception):
     """A provider failure, with a stable `code` (it becomes `Summary.error.code`)."""
 
     def __init__(self, code: str, message: str) -> None:
-        """Error with a code and a message readable by the user."""
+        """Error with a code and a message readable by the user, which may quote what the other side answered."""
+        message = drop_unstorable(message)
         super().__init__(message)
         self.code = code
         self.message = message
@@ -52,10 +55,15 @@ class ProviderError(Exception):
 
 @dataclass(frozen=True)
 class Completion:
-    """Generated text and the model that answered."""
+    """Generated text and the model that answered, both without what the database cannot store."""
 
     text: str
     model: str
+
+    def __post_init__(self) -> None:
+        """Clean here, where every provider's answer passes, so that nothing after it sees those characters."""
+        object.__setattr__(self, "text", drop_unstorable(self.text))
+        object.__setattr__(self, "model", drop_unstorable(self.model))
 
 
 @dataclass(frozen=True)

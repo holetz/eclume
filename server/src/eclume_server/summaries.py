@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import ColumnElement
 
     from eclume_server.agents import Provider
+    from eclume_server.agents.base import Completion
     from eclume_server.auth import Principal
     from eclume_server.config import Settings
     from eclume_server.serialize import Row
@@ -846,6 +847,17 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
     except Exception:
         log.exception("summary %s: unexpected failure", summary_id)
         return await fail_summary(engine, summary_id, INTERNAL_ERROR, "Falha inesperada ao gerar o resumo.", attempts)
+    try:
+        await _store_generated(engine, summary, completion, attempts)
+    except Exception:
+        # `fail_summary` leaves alone a summary already `done`: the commit may have landed and its answer been lost.
+        log.exception("summary %s: generated and not stored", summary_id)
+        return await fail_summary(engine, summary_id, INTERNAL_ERROR, "Falha inesperada ao gravar o resumo.", attempts)
+    return "done"
+
+
+async def _store_generated(engine: AsyncEngine, summary: Row, completion: Completion, attempts: int) -> None:
+    """Writes the generated summary as `done` and closes its step, in one transaction."""
     async with system_tx(engine) as conn:
         await lock_versions(conn, summary["transcript_id"])
         values: dict[str, Any] = {
@@ -864,12 +876,11 @@ async def run_summary(ctx: dict[str, Any], summary_id: UUID) -> str:  # noqa: PL
         if following > summary["version"] + 1 and not await _superseded_automatic(conn, summary):
             values["version"] = following
         finished = await conn.execute(
-            update(t.summaries).where(s.id == summary_id, s.status.in_(["queued", "running"])).values(**values)
+            update(t.summaries).where(s.id == summary["id"], s.status.in_(["queued", "running"])).values(**values)
         )
         if finished.rowcount:
             await touch_recording(conn, summary["transcript_id"])
-        await _finish_step(conn, summary_id, "done", None)
-    return "done"
+        await _finish_step(conn, summary["id"], "done", None)
 
 
 async def _superseded_automatic(conn: AsyncConnection, summary: Row) -> bool:
