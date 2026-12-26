@@ -185,6 +185,27 @@ def test_recent_platform_failures(
     assert "Vai falhar" not in admin.get(URL).text
 
 
+def test_a_job_that_failed_more_than_24h_ago_is_not_counted(
+    admin: Api, as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    recording = upload_file(as_user(make_user()), audio_bytes(1150))
+    before = admin.get(URL).json()["queue"]["failed_last_24h"]
+
+    async def fail(conn: Any) -> None:  # noqa: ANN401
+        for revision, hours in ((2, 25), (3, 23)):
+            await conn.execute(
+                text(
+                    "INSERT INTO transcription_jobs (owner_id, recording_id, revision, state, options, finished_at) "
+                    "SELECT owner_id, id, :revision, 'failed', '{}', now() - make_interval(hours => :hours) "
+                    "FROM recordings WHERE id = :id"
+                ),
+                {"id": recording["id"], "revision": revision, "hours": hours},
+            )
+
+    run(services.sql(fail))
+    assert admin.get(URL).json()["queue"]["failed_last_24h"] == before + 1
+
+
 def test_admin_retries_the_failed_job_of_any_user(
     admin: Api,
     as_user: Callable[[Account], Api],
