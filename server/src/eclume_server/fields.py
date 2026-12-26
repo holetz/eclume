@@ -420,13 +420,18 @@ async def apply_collections(conn: AsyncConnection, recording_id: UUID, chosen: l
     return len(chosen)
 
 
-async def _register(conn: AsyncConnection, recording: Row, new: list[str]) -> bool:
-    """Register the agent's new tags; `False` when the recording, or its account, was deleted meanwhile."""
+async def _adopt_chosen(conn: AsyncConnection, recording: Row, chosen: list[str], new: list[str]) -> list[str] | None:
+    """The agent's tags as the catalog has them now, with the `new` ones registered.
+
+    A tag deleted or renamed while the agent worked is left out, not registered again. `None` when the recording, or
+    its account, was deleted meanwhile.
+    """
     await lock_account(conn, recording["owner_id"])
     if not await recording_exists(conn, recording["id"]):
-        return False
-    await adopt(conn, recording["owner_id"], new, origin="auto")
-    return True
+        return None
+    names = [row["name"] for row in await catalog(conn, recording["owner_id"])]
+    current, _ = resolve(chosen, [*names, *new], allow_new=0, room=0)
+    return await adopt(conn, recording["owner_id"], current, origin="auto")
 
 
 async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int) -> str:
@@ -489,9 +494,10 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             kept, new = resolve(
                 values["tags"], catalog_names, allow_new=tags.allow_new, room=MAX_CATALOG - len(catalog_names)
             )
-            if new and not await _register(conn, recording, new):
+            adopted = await _adopt_chosen(conn, recording, kept, new) if kept else []
+            if adopted is None:
                 return GONE
-            values["tags"] = kept or None
+            values["tags"] = adopted or None
         # After the catalog, and before reading what is still open: the user, or the meeting's title, may have
         # filled a field while the agent worked, and that value stays.
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)

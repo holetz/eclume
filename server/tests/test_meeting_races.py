@@ -577,6 +577,34 @@ def test_an_edit_of_tags_and_the_deletions_of_the_tag_and_of_the_recording_do_no
     assert "gone" not in {item["name"] for item in api.get("/api/v1/tags").json()["items"]}
 
 
+@pytest.mark.usefixtures("platform")
+def test_a_tag_deleted_while_the_agent_works_does_not_come_back(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    account = make_user()
+    api = as_user(account)
+    recording = _upload(api)
+    ids = {name: api.post("/api/v1/tags", json={"name": name}).json()["id"] for name in ("gone", "Stays")}
+    execute_sql(services, "UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id", id=account.user_id)
+    run_gpu(services.settings)
+    gate = Gate(monkeypatch, fields, "call_agent_step", after=True)
+    agents = FakeAgents(replies={"fields": ['{"tags": ["gone", "stays", "new"]}']})
+    _, deleted = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings, agents),
+        lambda: api.delete(f"/api/v1/tags/{ids['gone']}"),
+    )
+    assert deleted.status_code == 204, deleted.text
+    _assert_gone(api, recording, "Stays", "new")
+
+
 def test_two_requests_that_register_the_same_tags_do_not_deadlock(
     make_user: Callable[..., Account], services: Services
 ):
