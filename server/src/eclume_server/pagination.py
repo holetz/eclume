@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
+from eclume_server.input_limits import MAX_BIGINT, MAX_INTEGER, NOT_IN_POSTGRES
 from eclume_server.limits import DEFAULT_LIMIT
 from eclume_server.problems import invalid_field
 
@@ -61,11 +62,6 @@ _JSON_STRING = r'"[^"\\]*(?:\\.[^"\\]*)*"'
 _FLAT_LIST = re.compile(rf"\[\s*{_JSON_STRING}(?:\s*,\s*{_JSON_STRING})*\s*\]", re.DOTALL)
 """Uma lista plana de strings JSON, em tempo linear: qualquer `[` ou `{` fora de string reprova."""
 
-# U+0000 and lone surrogates: a JSON escape writes them, no Postgres text holds them.
-_NOT_IN_POSTGRES = re.compile("[\x00\ud800-\udfff]")
-_MAX_INTEGER = 2**31 - 1
-_MAX_BIGINT = 2**63 - 1
-
 
 def _decode_json(cursor: str) -> object:
     """The JSON inside a base64url cursor; too large, or invalid or nested base64, UTF-8, format or JSON, becomes 422 on the `cursor` field."""
@@ -103,7 +99,7 @@ def decode_position(cursor: str, size: int) -> list[str]:
     values = _decode_json(cursor)
     if not isinstance(values, list) or len(values) != size or not all(isinstance(v, str) for v in values):
         raise invalid_field("cursor", "invalid cursor")
-    if any(map(_NOT_IN_POSTGRES.search, values)):
+    if any(map(NOT_IN_POSTGRES.search, values)):
         raise invalid_field("cursor", "invalid cursor")
     return values
 
@@ -122,14 +118,14 @@ def _number(text: str, lowest: int, highest: int) -> int:
 def decode_offset(cursor: str) -> int:
     """How many rows to skip, in a list with no stable key to go on from."""
     (offset,) = decode_position(cursor, 1)
-    return _number(offset, 0, _MAX_BIGINT)
+    return _number(offset, 0, MAX_BIGINT)
 
 
 def decode_ordered_position(cursor: str) -> tuple[int, UUID]:
     """`(position, id)` position of the lists in the order the user chose."""
     position, row_id = decode_position(cursor, 2)
     try:
-        return _number(position, -_MAX_INTEGER - 1, _MAX_INTEGER), UUID(row_id)
+        return _number(position, -MAX_INTEGER - 1, MAX_INTEGER), UUID(row_id)
     except ValueError as exc:
         raise invalid_field("cursor", "invalid cursor") from exc
 

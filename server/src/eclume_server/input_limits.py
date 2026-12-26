@@ -7,9 +7,12 @@ readable; only new writes are limited.
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, Field
 
 MAX_SEGMENT_TEXT = 20000
 MAX_PERSON_NOTES = 4000
@@ -24,6 +27,33 @@ MAX_METADATA_KEY_LENGTH = 64
 MAX_METADATA_VALUE_LENGTH = 1000
 MAX_ALLOWED_TOOLS = 100
 MAX_TOOL_NAME_LENGTH = 64
+
+# The largest number an `integer` and a `bigint` column hold.
+MAX_INTEGER = 2**31 - 1
+MAX_BIGINT = 2**63 - 1
+# The numbers of a body, a query or a path that go to such a column; the lowest one is the field's own.
+StoredInteger = Annotated[int, Field(le=MAX_INTEGER)]
+StoredBigInt = Annotated[int, Field(le=MAX_BIGINT)]
+
+# U+0000 and lone surrogates: a JSON escape writes them, no Postgres text holds them.
+NOT_IN_POSTGRES = re.compile("[\x00\ud800-\udfff]")
+NOT_STORABLE = "has a character the database cannot store"
+# The text of a body, a query or a path that goes to the database. A pattern stacks with the field's own limits and
+# keeps their messages; pydantic refuses by itself a lone surrogate in a text that has one.
+StoredText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
+
+
+def _storable(value: Any) -> Any:  # noqa: ANN401 — a text, or any value of a JSON column
+    if isinstance(value, str) and NOT_IN_POSTGRES.search(value):
+        raise ValueError(NOT_STORABLE)
+    if isinstance(value, float) and not math.isfinite(value):
+        msg = "must be a finite number"
+        raise ValueError(msg)
+    return value
+
+
+# The same rule where the type is not a plain text, or its published schema stays as it is (the MCP tools).
+STORABLE = AfterValidator(_storable)
 
 
 def _in_range(value: datetime) -> datetime:

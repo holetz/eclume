@@ -29,8 +29,9 @@ from eclume_server.input_limits import (
     MAX_RECORDING_COLLECTIONS,
     MAX_RECORDING_TAG_LENGTH,
     MAX_RECORDING_TAGS,
+    StoredBigInt,
+    StoredText,
 )
-from eclume_server.markers import MAX_AT_MS
 from eclume_server.meeting_tracks import recording_period, settle
 from eclume_server.operations import change_agenda_type, check_collections
 from eclume_server.pagination import Cursor, Limit
@@ -67,25 +68,25 @@ Writer = Annotated[Principal, Depends(requires("recordings:write"))]
 Deleter = Annotated[Principal, Depends(requires("recordings:delete"))]
 # The split deletes the original (and, with `discard_after`, audio): it needs both scopes.
 Splitter = Annotated[Principal, Depends(requires("recordings:write", "recordings:delete"))]
-Many = Annotated[list[str] | None, Query()]
+Many = Annotated[list[StoredText] | None, Query()]
 AUDIO_URL_TTL_SECONDS = 3600
 
 
 class RecordingPatch(BaseModel):
     """Schema `RecordingPatch`."""
 
-    title: str | None = Field(default=None, min_length=1)
+    title: StoredText | None = Field(default=None, min_length=1)
     recorded_at: Annotated[datetime, IN_RANGE] | None = None
     kind: Kind | None = None
     language: str | None = Field(default=None, pattern=LANGUAGE)
-    tags: list[Annotated[str, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]] | None = Field(
+    tags: list[Annotated[StoredText, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]] | None = Field(
         default=None, max_length=MAX_RECORDING_TAGS
     )
     collection_ids: list[UUID] | None = Field(default=None, max_length=MAX_RECORDING_COLLECTIONS)
     metadata: (
         dict[
-            Annotated[str, Field(max_length=MAX_METADATA_KEY_LENGTH)],
-            Annotated[str, Field(max_length=MAX_METADATA_VALUE_LENGTH)],
+            Annotated[StoredText, Field(max_length=MAX_METADATA_KEY_LENGTH)],
+            Annotated[StoredText, Field(max_length=MAX_METADATA_VALUE_LENGTH)],
         ]
         | None
     ) = Field(default=None, max_length=MAX_METADATA_ENTRIES)
@@ -110,7 +111,7 @@ class RetranscribeRequest(BaseModel):
 class RecordingSplitRequest(BaseModel):
     """Schema `RecordingSplitRequest`."""
 
-    at_ms: int = Field(ge=0, le=MAX_AT_MS)
+    at_ms: StoredBigInt = Field(ge=0)
     discard_after: bool = False
 
 

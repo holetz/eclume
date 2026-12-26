@@ -16,6 +16,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import StoredText
 from eclume_server.markers import (
     MAX_BATCH,
     MAX_NOTE,
@@ -39,13 +40,13 @@ class MarkerBatch(BaseModel):
     """Schema `MarkerBatch`."""
 
     markers: list[MarkerInput] = Field(min_length=1, max_length=MAX_BATCH)
-    device_name: str | None = Field(default=None, max_length=200)
+    device_name: StoredText | None = Field(default=None, max_length=200)
 
 
 class MarkerPatch(BaseModel):
     """Schema `MarkerPatch`."""
 
-    note: str | None = Field(max_length=MAX_NOTE)
+    note: StoredText | None = Field(max_length=MAX_NOTE)
 
 
 def _page(rows: list[Any]) -> dict[str, Any]:

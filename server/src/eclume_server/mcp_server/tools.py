@@ -22,7 +22,7 @@ from eclume_server.agenda_types import agenda_type_json
 from eclume_server.db import tables as t
 from eclume_server.db.session import account_gone, user_tx
 from eclume_server.fields import builtin_fields, field_json, get_field, recording_values, set_value, validate_value
-from eclume_server.input_limits import IN_RANGE
+from eclume_server.input_limits import IN_RANGE, STORABLE
 from eclume_server.markers import list_markers, marker_json
 from eclume_server.operations import create_regeneration, prepare_regeneration
 from eclume_server.pagination import decode_offset, encode_position
@@ -169,14 +169,16 @@ def _read_tools(server: MCPServer) -> None:
     )
     async def search_recordings(  # noqa: PLR0913, PLR0917 — the library filters
         ctx: Context,
-        query: Annotated[str | None, Field(description="Texto a buscar nas falas (aspas para frase).")] = None,
+        query: Annotated[
+            Annotated[str, STORABLE] | None, Field(description="Texto a buscar nas falas (aspas para frase).")
+        ] = None,
         started_from: Annotated[
             Annotated[datetime, IN_RANGE] | None, Field(description="Início da gravação a partir de.")
         ] = None,
         started_to: Annotated[
             Annotated[datetime, IN_RANGE] | None, Field(description="Início da gravação antes de.")
         ] = None,
-        tags: Annotated[list[str] | None, Field(description="Qualquer uma destas tags.")] = None,
+        tags: Annotated[list[Annotated[str, STORABLE]] | None, Field(description="Qualquer uma destas tags.")] = None,
         agenda_type: Annotated[list[str] | None, Field(description="Ids de tipos de agenda.")] = None,
         status: Annotated[
             list[Literal["uploading", "queued", "processing", "transcribed", "failed"]] | None,
@@ -399,7 +401,7 @@ def _write_tools(server: MCPServer) -> None:
     )
     async def update_summary(
         recording_id: RecordingId,
-        content_md: Annotated[str, Field(min_length=1, max_length=200_000, description="O resumo inteiro.")],
+        content_md: Annotated[str, Field(min_length=1, max_length=200_000, description="O resumo inteiro."), STORABLE],
         ctx: Context,
     ) -> dict[str, Any]:
         principal = need(ctx, "summaries:read", "summaries:write")
@@ -423,7 +425,8 @@ def _write_tools(server: MCPServer) -> None:
         recording_id: RecordingId,
         ctx: Context,
         instruction: Annotated[
-            str | None, Field(max_length=4000, description="O que mudar no resumo atual (chat de ajuste).")
+            Annotated[str, Field(max_length=4000), STORABLE] | None,
+            Field(description="O que mudar no resumo atual (chat de ajuste)."),
         ] = None,
     ) -> dict[str, Any]:
         principal = need(ctx, "summaries:read", "summaries:write")
@@ -444,8 +447,10 @@ def _write_tools(server: MCPServer) -> None:
     async def update_fields(
         recording_id: RecordingId,
         ctx: Context,
-        title: Annotated[str | None, Field(min_length=1, description="Título novo.")] = None,
-        tags: Annotated[list[str] | None, Field(description="A lista inteira de tags.")] = None,
+        title: Annotated[
+            Annotated[str, Field(min_length=1), STORABLE] | None, Field(description="Título novo.")
+        ] = None,
+        tags: Annotated[list[Annotated[str, STORABLE]] | None, Field(description="A lista inteira de tags.")] = None,
         fields: Annotated[
             dict[str, Any] | None,
             Field(description="Valores por id de campo: texto, uma das opções ou lista de textos; null limpa."),

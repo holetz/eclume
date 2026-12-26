@@ -22,6 +22,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import account_gone, user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import iso
 from eclume_server.pipeline import hold_user, lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
@@ -53,8 +54,8 @@ class TagCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=MAX_TAG)
-    description: str = Field(default="", max_length=MAX_INSTRUCTIONS)
+    name: StoredText = Field(min_length=1, max_length=MAX_TAG)
+    description: StoredText = Field(default="", max_length=MAX_INSTRUCTIONS)
 
 
 class TagPatch(BaseModel):
@@ -62,8 +63,8 @@ class TagPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, min_length=1, max_length=MAX_TAG)
-    description: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
+    name: StoredText | None = Field(default=None, min_length=1, max_length=MAX_TAG)
+    description: StoredText | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
 
 
 class TagMerge(BaseModel):
@@ -80,7 +81,7 @@ class TagAssignmentPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     auto_fill: bool | None = None
-    instructions: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
+    instructions: StoredText | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
     mode: Literal["fixed", "auto"] | None = None
     new_limit: int | None = Field(default=None, ge=1, le=MAX_NEW_LIMIT)
 

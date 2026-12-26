@@ -16,6 +16,7 @@ from sqlalchemy import func, select, update
 from eclume_server.agents.extraction import MAX_INSTRUCTIONS, MAX_TAG, MIN_CONFIDENCE, TypeSpec, detect_type
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.input_limits import MAX_INTEGER, StoredInteger, StoredText
 from eclume_server.pipeline import GONE, STALE, current_revision, get_step, set_step
 from eclume_server.problems import invalid_field, not_found
 from eclume_server.summaries import AgentStep, call_agent_step, load_provider, provider_for, transcript_text
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 
     from eclume_server.serialize import Row
 
-Tag = Annotated[str, Field(min_length=1, max_length=MAX_TAG)]
+Tag = Annotated[StoredText, Field(min_length=1, max_length=MAX_TAG)]
 # The glossary's caps only bound the proper-noun correction's matching cost (`glossary.py`).
 MAX_GLOSSARY_TERMS = 100
 MAX_GLOSSARY_TERM = 80
@@ -39,7 +40,7 @@ def _collapse(value: object) -> object:
     return " ".join(value.split()) if isinstance(value, str) else value
 
 
-GlossaryTerm = Annotated[str, BeforeValidator(_collapse), Field(min_length=1, max_length=MAX_GLOSSARY_TERM)]
+GlossaryTerm = Annotated[StoredText, BeforeValidator(_collapse), Field(min_length=1, max_length=MAX_GLOSSARY_TERM)]
 # Cannot be null in a PATCH (the others accept `null`, which clears).
 REQUIRED = (
     "name",
@@ -61,19 +62,19 @@ class AgendaTypeDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=120)
-    title_pattern: str | None = Field(default=None, max_length=300)
-    title_instructions: str = Field(default="", max_length=MAX_INSTRUCTIONS)
-    identify: str = Field(default="", max_length=MAX_INSTRUCTIONS)
+    name: StoredText = Field(min_length=1, max_length=120)
+    title_pattern: StoredText | None = Field(default=None, max_length=300)
+    title_instructions: StoredText = Field(default="", max_length=MAX_INSTRUCTIONS)
+    identify: StoredText = Field(default="", max_length=MAX_INSTRUCTIONS)
     default_tags: list[Tag] = Field(default_factory=list, max_length=20)
     glossary: list[GlossaryTerm] = Field(default_factory=list, max_length=MAX_GLOSSARY_TERMS)
-    summary_instructions: str = Field(min_length=1, max_length=MAX_INSTRUCTIONS)
+    summary_instructions: StoredText = Field(min_length=1, max_length=MAX_INSTRUCTIONS)
 
 
 class AgendaTypeCreate(AgendaTypeDraft):
     """Schema `AgendaTypeCreate`: without `position`, the type goes to the end of the list."""
 
-    position: int | None = Field(default=None, ge=0)
+    position: StoredInteger | None = Field(default=None, ge=0)
 
 
 class AgendaTypePatch(BaseModel):
@@ -81,14 +82,14 @@ class AgendaTypePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    title_pattern: str | None = Field(default=None, max_length=300)
-    title_instructions: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
-    identify: str | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
+    name: StoredText | None = Field(default=None, min_length=1, max_length=120)
+    title_pattern: StoredText | None = Field(default=None, max_length=300)
+    title_instructions: StoredText | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
+    identify: StoredText | None = Field(default=None, max_length=MAX_INSTRUCTIONS)
     default_tags: list[Tag] | None = Field(default=None, max_length=20)
     glossary: list[GlossaryTerm] | None = Field(default=None, max_length=MAX_GLOSSARY_TERMS)
-    summary_instructions: str | None = Field(default=None, min_length=1, max_length=MAX_INSTRUCTIONS)
-    position: int | None = Field(default=None, ge=0)
+    summary_instructions: StoredText | None = Field(default=None, min_length=1, max_length=MAX_INSTRUCTIONS)
+    position: StoredInteger | None = Field(default=None, ge=0)
 
 
 class DefaultAgendaTypeCreate(AgendaTypeCreate):
@@ -158,12 +159,12 @@ def changes_of(body: AgendaTypePatch) -> dict[str, Any]:
 
 
 async def next_position(conn: AsyncConnection, table: Table) -> int:
-    """One position after the last of the list (the user's, under RLS, or the platform's).
+    """One position after the last of the list (the user's, under RLS, or the platform's), or the highest there is.
 
     Serves the lists ordered by the user: agenda types and fields.
     """
     last = (await conn.execute(select(func.max(table.c.position)))).scalar()
-    return 1 if last is None else last + 1
+    return 1 if last is None else min(last + 1, MAX_INTEGER)
 
 
 async def get_agenda_type(conn: AsyncConnection, agenda_type_id: UUID) -> Row:

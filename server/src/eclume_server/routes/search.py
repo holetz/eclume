@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Query
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
-from eclume_server.input_limits import IN_RANGE
+from eclume_server.input_limits import IN_RANGE, StoredText
 from eclume_server.pagination import Cursor, Limit, decode_offset, encode_position
 from eclume_server.problems import invalid_field
 from eclume_server.search import SearchFilters, search
@@ -25,13 +25,13 @@ Reader = Annotated[Principal, Depends(requires("transcripts:read"))]
 async def search_segments(
     principal: Reader,
     ctx: Ctx,
-    q: str | None = None,
+    q: StoredText | None = None,
     person: UUID | None = None,
     date_from: Annotated[Annotated[datetime, IN_RANGE] | None, Query(alias="from")] = None,
     date_to: Annotated[Annotated[datetime, IN_RANGE] | None, Query(alias="to")] = None,
-    tag: str | None = None,
+    tag: StoredText | None = None,
     collection: UUID | None = None,
-    field: Annotated[list[str] | None, Query()] = None,
+    field: Annotated[list[StoredText] | None, Query()] = None,
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> dict[str, Any]:

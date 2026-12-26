@@ -14,6 +14,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from eclume_server.db import tables as t
+from eclume_server.input_limits import StoredBigInt, StoredText  # noqa: TC001 — pydantic reads the annotations
 from eclume_server.pagination import iso
 from eclume_server.pipeline import lock_recording_rows
 
@@ -24,16 +25,14 @@ if TYPE_CHECKING:
 
 MAX_NOTE = 500
 MAX_BATCH = 1000
-# The `bigint` ceiling: above it, 422 instead of a database error.
-MAX_AT_MS = 2**63 - 1
 
 
 class MarkerInput(BaseModel):
     """Schema `MarkerInput`."""
 
     client_id: UUID
-    at_ms: int = Field(ge=0, le=MAX_AT_MS)
-    note: str | None = Field(default=None, max_length=MAX_NOTE)
+    at_ms: StoredBigInt = Field(ge=0)
+    note: StoredText | None = Field(default=None, max_length=MAX_NOTE)
 
 
 def marker_json(row: Row) -> dict[str, Any]:

@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from eclume_server.audio_retention import MAX_DAYS, MIN_DAYS
 from eclume_server.db import tables as t
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import iso
 from eclume_server.problems import invalid_field
 from eclume_server.voice import voice_settings
@@ -47,7 +48,7 @@ def _http_url(value: str | None) -> str | None:
     return value
 
 
-BaseUrl = Annotated[str | None, AfterValidator(_http_url)]
+BaseUrl = Annotated[StoredText | None, AfterValidator(_http_url)]
 
 
 def _not_bool(value: object) -> object:
@@ -72,12 +73,12 @@ class AsrPatch(_Block):
     """Block `asr` of the `AdminSettingsPatch`."""
 
     engine: Literal["whisperx-local", "openai-compatible", "cpu"] | None = None
-    model: str | None = Field(default=None, min_length=1)
+    model: StoredText | None = Field(default=None, min_length=1)
     compute_type: Literal[COMPUTE_TYPES] | None = None  # type: ignore[valid-type]
     batch_size: PlainInt | None = Field(default=None, ge=1)
     # `auto`: the engine detects the language of each recording.
     default_language: str | None = Field(default=None, pattern=r"^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})*)$")
-    fallback_model: str | None = Field(default=None, min_length=1)
+    fallback_model: StoredText | None = Field(default=None, min_length=1)
     endpoint_url: BaseUrl = None
     # `sequential` re-decodes a window whose output fails a check (temperature fallback); `null` is refused.
     decoding: Literal["batched", "sequential"] | None = None
