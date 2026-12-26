@@ -4,7 +4,7 @@ title: Agents — providers per purpose, agenda types, summaries, adjustment cha
 description: How the server talks to agents — four providers behind one interface (the server's claude -p with no tools, the Anthropic API, OpenAI-compatible and Ollama only with the GPU queue empty), encrypted API keys, platform providers with one purpose each (summaries, fields, chat, type detection, dictation rewrite), summaries versioned per transcript (generated from the agenda type's instructions in the summarize job, hand-edited with optimistic concurrency, adjusted by the chat) with typed errors and retries, map-reduce for long transcripts the adjustment chat (a JSON tool protocol over the transcript, in the summary_chat job) and the Agent (conversations stored under RLS, attachments with extracted text, generated files to download and an extensible tool registry, in the agent_turn job), the user's skills and the environment actions the agent proposes and the person confirms (agent_action job, through the same operations as the MCP); the matrix of what each provider requires and the optional claude CLI in the image.
 resource: server/src/eclume_server/agents/**, server/src/eclume_server/summaries.py, server/src/eclume_server/crypto.py, server/src/eclume_server/routes/summaries.py, server/src/eclume_server/routes/agent_providers.py, server/src/eclume_server/db/migrations/002_agentes.sql, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/011_plataforma_de_processamento.sql, server/src/eclume_server/db/migrations/014_gravacao_resumo.sql, server/src/eclume_server/summary_chat.py, server/src/eclume_server/routes/summary_chat.py, server/src/eclume_server/resume.py, server/src/eclume_server/privacy.py, server/src/eclume_server/routes/privacy.py, server/src/eclume_server/agent_sessions.py, server/src/eclume_server/agent_files.py, server/src/eclume_server/routes/agent.py, server/src/eclume_server/db/migrations/031_agente_conversas.sql, server/src/eclume_server/agent_skills.py, server/src/eclume_server/agent_actions.py, server/src/eclume_server/operations.py, server/src/eclume_server/routes/agent_skills.py, server/src/eclume_server/db/migrations/032_agente_habilidades_e_acoes.sql
 tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, claude, agente, arquivos, habilidades, acoes]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
 source: holetz/eclume#9, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#34, holetz/eclume#96, holetz/eclume#129, holetz/eclume#99, holetz/eclume#98, holetz/eclume#116, holetz/eclume#142, holetz/eclume#145
@@ -99,6 +99,17 @@ words first and matches `401`, `429` and `529` only as tokens of their own, neve
 chat). The retry rules are a single set (`summaries.next_try`), for the summary and for the
 per-agent steps; the chat has its own (below). `chat_tool_limit` (definitive) is the chat that went past the
 limit of transcript queries.
+
+### What the database cannot store
+
+A person's text with U+0000 or a lone surrogate is refused with 422 ([contract v1](../api/contrato-v1.md)). An agent's is
+cleaned, never refused: nobody can correct it, and the reply is already paid for. `input_limits.drop_unstorable` takes
+out those characters only, where a reply enters, not at each place that stores one: `Completion` (the text and the model of
+every provider), `ProviderError` (its message may quote the other side) and the two readers of a reply's JSON,
+`extraction.parse_object` and `chat._last_object`, because the escape of such a character is plain text until it is read.
+So the check for an empty value, the cut by length, the match with an option and the agent's own searches see the
+text that is stored. A provider returns a `Completion`; a new reader of a reply's JSON calls the function
+(`server/tests/test_agent_reply_text.py`).
 
 ### Where the text goes: each provider's destination
 
@@ -320,7 +331,7 @@ said**.
   `chat` version (`chat_message_id` = the reply) under the transcript lock **if the current one is still the
   base one**; if it changed, the reply ends `done` with `error.code = summary_changed` and no version. A transient
   failure (`provider_timeout`, `provider_rate_limited`, `provider_unavailable`) gets **one** new
-  attempt after 10 s; `gpu_busy` fails at once ("A GPU está transcrevendo; tente em instantes"),
+  attempt after 10 s; an answer whose write fails ends the reply `failed` (`internal_error`) at once; `gpu_busy` fails at once ("A GPU está transcrevendo; tente em instantes"),
   because a chat does not wait hours. A deleted message (summary or recording deleted) → the job ends
   without calling the agent.
 - **A reply nobody will finish:** if enqueuing fails, the route moves the reply to
@@ -488,7 +499,8 @@ ingestion, on `eclume:default`, never waits behind them (holetz/eclume#96).
 An arq function of the agent worker with a `timeout` of 30 min and a high `max_tries`: what counts the attempts is
 `summaries.attempts`. It reads the transcript from the database with the system role, marks `running`, calls the
 provider and stores `done` (with `content_md` and the `model` that answered) or `failed` (with `error`).
-An internal ceiling of 25 min guarantees `failed` instead of an eternal `running`. A summary deleted or already
+An internal ceiling of 25 min guarantees `failed` instead of an eternal `running`, and so does a write of the
+generated summary that fails (`internal_error`, not retried). A summary deleted or already
 completed → the job does nothing.
 
 ## Long transcripts

@@ -25,6 +25,9 @@ v1) has its own line and each entry cites it.
 - A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
   the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
   still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
+- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
+  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
+  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
 
 ## [0.4.0] - 2026-12-26
 
