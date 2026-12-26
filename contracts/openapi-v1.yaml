@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.3
+  version: 2.42.4
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: |
     Source of truth between the eclume server and its clients: the web frontend, the desktop
@@ -10,6 +10,10 @@ info:
     **Conventions** (detail in `docs/standards/api/contrato-v1.md`):
 
     - Everything under `/api/v1`. Dates in RFC 3339 (UTC), durations in milliseconds, ids in UUID.
+    - **Numbers and text taken** (since 2.42.4): a number above the `maximum` of its field, and a
+      text the database cannot store (one with U+0000 or a lone surrogate), are 422 on the field, in
+      a body, a query or a path. A text that is not stored as sent (a password, a code, a secret,
+      an API key) is not refused for U+0000.
     - Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;
       `next_cursor: null` is the last page.
     - Errors in `application/problem+json` (RFC 9457) with the stable `code` field. Since 2.14.0,
@@ -7239,10 +7243,11 @@ components:
         content_type:
           description: "File type, with optional parameters (`audio/ogg; codecs=opus`, the browser output; `audio/webm`; `video/mp4`)."
           type: string
-          pattern: "^(audio|video)/[A-Za-z0-9.+-]+(\\s*;.*)?$"
+          pattern: "^(audio|video)/[A-Za-z0-9.+-]+(\\s*;[^\\n\\x00]*)?$"
         size_bytes:
           type: integer
           minimum: 1
+          maximum: 9223372036854775807
         sha256:
           description: SHA-256 of the whole file, in lowercase hex.
           type: string
@@ -7280,6 +7285,7 @@ components:
         duration_ms:
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         language:
           description: >-
             Expected language (BCP 47) or, since 2.20.0, `auto` (the engine detects it and the recording stores
@@ -8052,6 +8058,7 @@ components:
             (`at_ms` ≥ 30000 and `duration_ms` − `at_ms` ≥ 30000); outside that, 422.
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         discard_after:
           description: |
             `true` keeps only the part before the cut (a recording left running after the meeting);
@@ -8918,6 +8925,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
 
     AgendaTypePatch:
       type: object
@@ -8972,6 +8980,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
 
     AgendaTypePage:
       type: object
@@ -9108,6 +9117,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
         include_for_new_users:
           description: Without a value, `true`.
           type: boolean
@@ -9165,6 +9175,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
         include_for_new_users:
           description: Copied to each account created afterwards.
           type: boolean
@@ -9282,6 +9293,7 @@ components:
           description: Without a value, the end of the list.
           type: integer
           minimum: 0
+          maximum: 2147483647
 
     FieldPatch:
       type: object
@@ -9312,6 +9324,7 @@ components:
         position:
           type: integer
           minimum: 0
+          maximum: 2147483647
 
     FieldPage:
       type: object
@@ -10280,6 +10293,7 @@ components:
           description: Instant since the start of the recording.
           type: integer
           minimum: 0
+          maximum: 9223372036854775807
         note:
           type: [string, "null"]
           maxLength: 500

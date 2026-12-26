@@ -15,7 +15,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.db.violations import refusing
-from eclume_server.input_limits import MAX_EMAIL, MAX_PERSON_NOTES
+from eclume_server.input_limits import MAX_EMAIL, MAX_PERSON_NOTES, StoredText
 from eclume_server.pagination import Cursor, Limit, decode_cursor, decode_named_position, encode_position, page
 from eclume_server.people import (
     MAX_PERSON_TAG,
@@ -47,9 +47,9 @@ TranscriptReader = Annotated[Principal, Depends(requires("people:read", "transcr
 EMAIL_TAKEN = "You already have a person with this e-mail."
 
 
-PersonTag = Annotated[str, Field(min_length=1, max_length=MAX_PERSON_TAG)]
+PersonTag = Annotated[StoredText, Field(min_length=1, max_length=MAX_PERSON_TAG)]
 MAX_PERSON_NAME = 200
-Attribute = Annotated[str | None, Field(max_length=120)]
+Attribute = Annotated[StoredText | None, Field(max_length=120)]
 
 
 def _optional_email(value: str | None) -> str | None:
@@ -63,13 +63,13 @@ def _clean_tags(value: list[str] | None) -> list[str] | None:
 class PersonCreate(BaseModel):
     """Schema `PersonCreate`."""
 
-    name: str = Field(min_length=1, max_length=MAX_PERSON_NAME)
-    email: str | None = Field(default=None, max_length=MAX_EMAIL)
-    notes: str | None = Field(default=None, max_length=MAX_PERSON_NOTES)
+    name: StoredText = Field(min_length=1, max_length=MAX_PERSON_NAME)
+    email: StoredText | None = Field(default=None, max_length=MAX_EMAIL)
+    notes: StoredText | None = Field(default=None, max_length=MAX_PERSON_NOTES)
     company: Attribute = None
     department: Attribute = None
     job_title: Attribute = None
-    phone: str | None = Field(default=None, max_length=40)
+    phone: StoredText | None = Field(default=None, max_length=40)
     tags: list[PersonTag] = Field(default_factory=list, max_length=MAX_PERSON_TAGS)
 
     _email = field_validator("email")(_optional_email)
@@ -80,13 +80,13 @@ class PersonCreate(BaseModel):
 class PersonPatch(BaseModel):
     """Schema `PersonPatch`."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=MAX_PERSON_NAME)
-    email: str | None = Field(default=None, max_length=MAX_EMAIL)
-    notes: str | None = Field(default=None, max_length=MAX_PERSON_NOTES)
+    name: StoredText | None = Field(default=None, min_length=1, max_length=MAX_PERSON_NAME)
+    email: StoredText | None = Field(default=None, max_length=MAX_EMAIL)
+    notes: StoredText | None = Field(default=None, max_length=MAX_PERSON_NOTES)
     company: Attribute = None
     department: Attribute = None
     job_title: Attribute = None
-    phone: str | None = Field(default=None, max_length=40)
+    phone: StoredText | None = Field(default=None, max_length=40)
     tags: list[PersonTag] | None = Field(default=None, max_length=MAX_PERSON_TAGS)
 
     _email = field_validator("email")(_optional_email)
@@ -96,7 +96,7 @@ class PersonPatch(BaseModel):
 
 @router.get("/people")
 async def list_people(
-    principal: Reader, ctx: Ctx, cursor: Cursor = None, limit: Limit = 50, q: str | None = None
+    principal: Reader, ctx: Ctx, cursor: Cursor = None, limit: Limit = 50, q: StoredText | None = None
 ) -> dict[str, Any]:
     """People in alphabetical order (accent-insensitive); `q` filters by name or e-mail prefix."""
     c = t.people.c

@@ -21,6 +21,7 @@ from eclume_server.devices import (
     pairing_code_json,
     redeem_pairing_code,
 )
+from eclume_server.input_limits import StoredText
 from eclume_server.pipeline import hold_user
 from eclume_server.problems import ApiProblemError, not_found, notice_required, unauthorized
 from eclume_server.ratelimit import PAIR_GLOBAL_FACTOR, attempts, client_ip
@@ -36,9 +37,9 @@ Platform = Literal["windows", "macos", "linux", "ios", "android"]
 class DeviceLogin(BaseModel):
     """Schema `DeviceLogin`."""
 
-    email: str
+    email: StoredText
     password: str = Field(min_length=1, max_length=1024)
-    device_name: str = Field(min_length=1, max_length=100)
+    device_name: StoredText = Field(min_length=1, max_length=100)
     platform: Platform
 
     _email = field_validator("email")(check_email)
@@ -48,7 +49,7 @@ class DevicePair(BaseModel):
     """Schema `DevicePair`."""
 
     code: str = Field(min_length=1, max_length=32)
-    device_name: str = Field(min_length=1, max_length=100)
+    device_name: StoredText = Field(min_length=1, max_length=100)
     platform: Platform
 
 

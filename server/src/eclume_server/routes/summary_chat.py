@@ -16,6 +16,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import Cursor, Limit, decode_cursor, page
 from eclume_server.problems import not_found
 from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
@@ -32,7 +33,7 @@ Writer = Annotated[Principal, Depends(requires("summaries:write"))]
 class SummaryChatRequest(BaseModel):
     """Schema `SummaryChatRequest`."""
 
-    message: str = Field(min_length=1, max_length=4000)
+    message: StoredText = Field(min_length=1, max_length=4000)
 
 
 @router.post("/recordings/{recording_id}/summary/chat", status_code=202)

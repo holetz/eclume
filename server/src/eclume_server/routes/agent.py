@@ -42,6 +42,7 @@ from eclume_server.agent_sessions import (
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db.session import user_tx
+from eclume_server.input_limits import StoredText
 from eclume_server.pagination import Cursor, Limit
 from eclume_server.problems import payload_too_large
 from eclume_server.quotas import agent_limit, committing, refunding, take_agent_request
@@ -54,22 +55,22 @@ Reader = Annotated[Principal, Depends(requires("summaries:read"))]
 class AgentSessionCreate(BaseModel):
     """Schema `AgentSessionCreate`: the title is optional (the first question provides one)."""
 
-    title: str = Field(default="", max_length=MAX_TITLE)
+    title: StoredText = Field(default="", max_length=MAX_TITLE)
 
 
 class AgentSessionUpdate(BaseModel):
     """Schema `AgentSessionUpdate`."""
 
-    title: str = Field(min_length=1, max_length=MAX_TITLE)
+    title: StoredText = Field(min_length=1, max_length=MAX_TITLE)
 
 
 class AgentMessageCreate(BaseModel):
     """Schema `AgentMessageCreate`: the question and the attachments of this conversation not yet sent."""
 
-    message: str = Field(min_length=1, max_length=MAX_MESSAGE)
+    message: StoredText = Field(min_length=1, max_length=MAX_MESSAGE)
     attachments: list[UUID] = Field(default_factory=list, max_length=MAX_INPUTS_PER_MESSAGE)
     # The name of the skill chosen in the picker; `/name` at the start of the message counts the same.
-    skill: str | None = Field(default=None, max_length=41)
+    skill: StoredText | None = Field(default=None, max_length=41)
 
 
 WRITE_SCOPES = ("summaries:write", "recordings:write")
