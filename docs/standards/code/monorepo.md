@@ -665,49 +665,49 @@ open decision and no longer a cost. The desktop installers come out of the host,
 ### The proof of a spec task before the pull request
 
 The closing gate of a spec is the green CI of the head of its pull request, and `## Validation` names it. The full
-`bash deploy/gate.sh` is therefore never the `verify:` of a task: it refuses a commit that is not on GitHub, and on
-a pushed one it waits for a CI run, which only the pull request starts by itself.
+`bash deploy/gate.sh` is never the `verify:` of a task: until the pull request exists, the commit is not on GitHub or
+no CI run has tested it.
 
-A task names the narrowest command that covers its files and runs in the worktree, such as the tests of what it
-changes or `python3 deploy/docs_check.py`. Two proofs do not run there:
+A task names the narrowest command that covers its files and runs in the worktree. Two kinds do not run there:
 
-- **What only CI builds** (Rust, the APK): push the branch, start CI on it with
-  `gh workflow run ci.yml --ref <branch>` and read the conclusion of the job.
-- **`claude` and `gpu-e2e`**, which no pull request runs: `bash deploy/gate.sh --pillars <pillar>`. It takes a commit
-  that is only local, runs on the GPU host and publishes no status.
+- **Rust and the APK**, built in CI by rule (`AGENTS.md`): push the branch, run CI on it by hand and read the job.
+- **`claude` and `gpu-e2e`**, which no pull request runs: `bash deploy/gate.sh --pillars <pillar>`, which also takes a
+  commit that is only local.
 
 ### A Rust test shown failing without its fix
 
-The failure is shown in CI, on a throwaway branch: `origin/main` plus the tests, without the fix. It has no pull
-request and is never merged.
+The failure is shown in CI, on a throwaway branch: `origin/main` plus the tests, without the fix. Only for Rust, this
+replaces the RED proof in a local base worktree, and the spec that uses it declares the push of `red/<id>`.
 
 ```bash
 git worktree add --detach .quenching/red origin/main
 # copy in only the tests: a `mod tests` goes into the file as it is on main
-git -C .quenching/red add -A
-git -C .quenching/red commit -m "RED proof of <id>, never merged"
-git -C .quenching/red push origin HEAD:refs/heads/red/<id>
-gh workflow run ci.yml --ref red/<id>
+test -f .quenching/red/.git &&                         # a worktree, not a folder of the spec's branch
+  git -C .quenching/red add -A &&
+  git -C .quenching/red commit -m "RED proof of <id>, never merged" &&
+  git -C .quenching/red push origin HEAD:refs/heads/red/<id> &&
+  gh workflow run ci.yml --ref red/<id>
 gh run list -w ci.yml -b red/<id> -L 1                 # the run
 gh run view <run> --json jobs --jq '.jobs[] | select(.name == "desktop") | "\(.databaseId) \(.conclusion)"'
-gh run cancel <run>                                    # once that job ended, if others still run
+gh run cancel <run>                                    # once that job ended
 gh run view --job <job> --log-failed
 ```
 
-The job is `desktop`, or `mobile` for a test in `mobile/`. Two things can hide the failure:
+The job is `desktop`, or `mobile` for a test in `mobile/`. It can fail without having run the test:
 
-- A test that does not compile also ends the job with exit code 101, and proves nothing. When it needs a name the fix
-  adds, the throwaway commit adds that name with the behaviour of `main`.
-- `cargo test` stops at the first test binary that fails (spec 640). With tests in more than one, the throwaway
-  commit, and only it, adds `--no-fail-fast` to the `cargo test` of the pillar in `deploy/pillars.sh`.
+- `cargo fmt --check` and `clippy -D warnings` come before `cargo test`, which itself ends on a test that does not
+  compile. A name the test needs from the fix goes in the throwaway commit with the behaviour of `main` and
+  `#[allow(dead_code)]`, or clippy may refuse it as unused.
+- `cargo test` stops at the first test binary that fails (spec 640). With tests in more than one, only the
+  throwaway commit adds `--no-fail-fast` to the `cargo test` of the pillar in `deploy/pillars.sh`.
 
-**Evidence** is the name of each test that failed, its assertion or panic, and the exit code of the job, with no
-failure besides the new tests. It goes in the `## Discoveries` of the spec, because GitHub deletes the log after 90
-days: `RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
+**Evidence** is each failed test by name, its assertion or panic, and the exit code of the job, with only the new tests
+failing. GitHub deletes the log after 90 days, so the spec keeps it in `## Discoveries`:
+`RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
 
-**Afterwards** remove the branch and the worktree; the run stays readable without them:
+**Afterwards** (`rmdir` leaves a folder that holds something else):
 
 ```bash
 git push origin --delete red/<id>
-git worktree remove .quenching/red
+git worktree remove .quenching/red && rmdir .quenching
 ```
