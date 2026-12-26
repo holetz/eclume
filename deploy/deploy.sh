@@ -407,28 +407,56 @@ valkey_of() {
   found="$(sed -n 's|^[[:space:]]*image:[[:space:]]*valkey/valkey:\([0-9]*\.[0-9]*\).*|\1|p' <<< "$compose" | head -n 1 || true)"
   echo "${found:-0}"
 }
+# major.minor of the newest Valkey among the stack's redis containers that ran, stopped ones included
+# (0 for a Redis): a deploy that stops before it writes deploys.log leaves its Valkey there. When it
+# cannot tell, it prints why and fails.
+container_valkey() {
+  local ids containers state image newest="" version
+  ids="$(docker ps -aq --filter label=com.docker.compose.project=eclume --filter label=com.docker.compose.service=redis \
+    --filter label=com.docker.compose.oneoff=False 2>/dev/null)" || { echo "docker did not list it"; return 1; }
+  [[ -n "$ids" ]] || { echo "there is none"; return 1; }
+  # shellcheck disable=SC2086 # one word per container
+  containers="$(docker inspect --format '{{.State.Status}} {{.Config.Image}}' $ids 2>/dev/null)" \
+    || { echo "docker did not inspect it"; return 1; }
+  while read -r state image; do
+    # Created and never started: it wrote nothing.
+    [[ "$state" != created ]] || continue
+    if [[ "$image" =~ ^valkey/valkey:([0-9]+\.[0-9]+) ]]; then version="${BASH_REMATCH[1]}"
+    elif [[ "$image" == redis:* ]]; then version=0
+    else echo "its image is ${image:-unknown}"; return 1; fi
+    newest="$(printf '%s\n' "$newest" "$version" | sort -V | tail -n 1)"
+  done <<< "$containers"
+  [[ -n "$newest" ]] || { echo "it never started"; return 1; }
+  echo "$newest"
+}
 rollback_reach() {
-  local sha image reason missing names newest="0" valkey unread="" reached=0
+  local sha image reason missing names newest="0" valkey unread="" container_unread="" reached=0
   local -a window=()
   mapfile -t window < <("$PYTHON" deploy/deploy_lib.py kept "$work/deploys.log" "$KEPT" | sed -n 's/^keep\t//p')
-  # The data on the host was written by the newest Valkey that ran: production's, then the target's.
+  # The data on the host was written by the newest Valkey that ran: production's, the one of the redis
+  # container (newer than production's after a deploy that stopped halfway), then the target's.
   for sha in "$PROD_SHA" "$SHA"; do
     [[ -n "$sha" ]] || continue
     valkey="$(valkey_of "$sha")"
     if [[ -n "$valkey" ]]; then newest="$(printf '%s\n' "$newest" "$valkey" | sort -V | tail -n 1)"
     elif [[ "$unread" != "$sha" ]]; then unread+="${unread:+ and }$sha"; fi
   done
+  if valkey="$(container_valkey)"; then newest="$(printf '%s\n' "$newest" "$valkey" | sort -V | tail -n 1)"
+  else container_unread="$valkey"; fi
   echo "Rollback reach (kept deploys, newest first):" >&2
   [[ -n "$pg" ]] || echo "  (database down: migrations not checked)" >&2
   # The note of a version whose Valkey cannot read that data, or was not checked against all of it;
   # empty when it can.
   valkey_note() {
+    local note=""
     valkey="$(valkey_of "$1")"
     if [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" != "$valkey" ]]; then
       echo ", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
-    elif [[ -n "$unread" ]]; then
-      echo ", Valkey not checked against $unread: commit or compose not in this checkout (git fetch origin <commit>)"
+      return
     fi
+    [[ -z "$unread" ]] || note=", Valkey not checked against $unread: commit or compose not in this checkout (git fetch origin <commit>)"
+    [[ -z "$container_unread" ]] || note+=", Valkey not checked against the redis container on the host: $container_unread"
+    echo "$note"
   }
   for sha in "${window[@]}"; do
     names="$(images_of "$sha")"
