@@ -23,16 +23,23 @@ MAIN, HEAD, MERGE, TESTED = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 TREE, OTHER_TREE = "1" * 40, "2" * 40
 FORK = "someone/eclume"
 TODAY, YESTERDAY = "2026-12-22", "2026-12-21"
-# The answers are by path; of the query only the head of the runs matters.
+# The answers are by path; of the query only the head of the runs and the filter of the jobs matter. Without
+# `filter=all`, GitHub lists the jobs of the latest attempt alone.
 GH = f"""#!{sys.executable}
 import json, os, sys
 from urllib.parse import parse_qs, urlsplit
 answers = json.load(open(os.environ["ANSWERS"], encoding="utf-8"))
 url = urlsplit(sys.argv[2])
-key = " ".join([url.path, *parse_qs(url.query).get("head_sha", [])])
+query = parse_qs(url.query)
+key = " ".join([url.path, *query.get("head_sha", [])])
 if key not in answers:
     sys.exit("HTTP 404")
-print(json.dumps(answers[key]))
+answer = answers[key]
+attempts = {{job["run_attempt"] for job in answer.get("jobs", [])}}
+if len(attempts) > 1 and query.get("filter") != ["all"]:
+    latest = [job for job in answer["jobs"] if job["run_attempt"] == max(attempts)]
+    answer = {{"total_count": len(latest), "jobs": latest}}
+print(json.dumps(answer))
 """
 
 
@@ -54,10 +61,17 @@ def own_run(**changes: object) -> dict[str, Any]:
     return pr_run(**run) | {"run_started_at": f"{TODAY}T00:00:08Z"} | changes
 
 
-def jobs(*, day: str = TODAY, at: str = "00:00:01", **conclusions: str) -> dict[str, Any]:
-    """The jobs of a run, with when each one started and how it ended."""
+def jobs(*, day: str = TODAY, at: str = "00:00:01", attempt: int = 1, **conclusions: str) -> dict[str, Any]:
+    """The jobs of one attempt of a run, with when each one started and how it ended."""
     names = {name.replace("_", "-"): conclusion for name, conclusion in conclusions.items()}
-    return {"jobs": [{"name": n, "conclusion": c, "started_at": f"{day}T{at}Z"} for n, c in names.items()]}
+    same = {"started_at": f"{day}T{at}Z", "run_attempt": attempt}
+    return {"jobs": [{"name": n, "conclusion": c, **same} for n, c in names.items()]}
+
+
+def listed(*parts: dict[str, Any]) -> dict[str, Any]:
+    """The jobs of every attempt of a run, in one list."""
+    together = [job for part in parts for job in part["jobs"]]
+    return {"total_count": len(together), "jobs": together}
 
 
 def answers(**changes: object) -> dict[str, object]:
@@ -326,9 +340,58 @@ def test_an_older_green_does_not_outlive_a_newer_red(tmp_path: Path) -> None:
 
 
 def test_a_run_that_is_run_again_proves_nothing_to_itself(tmp_path: Path) -> None:
-    """The red of its earlier attempt is not listed: an older green must not stand in for it."""
-    github = answers(own_runs=runs(own_run(**ASKING)))
+    """It has not ended, so the red of its earlier attempt is not read: an older green must not stand in for it."""
+    red = listed(jobs(at="00:00:09", python="failure"), jobs(at="00:00:10", attempt=2, changes="success"))
+    github = answers(own_runs=runs(own_run(**ASKING))) | {f"repos/{REPO}/actions/runs/9/jobs": red}
     assert proved(tmp_path, github, RUNNER | {"GITHUB_RUN_ATTEMPT": "2"}) == []
+
+
+# --- the attempts of a run --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ended", ["cancelled", "failure"])
+def test_a_run_again_that_skips_a_job_does_not_hide_its_red(tmp_path: Path, ended: str) -> None:
+    """The second attempt stopped in `changes`: the red of the first is still the newest result of the job."""
+    attempts = listed(
+        jobs(at="00:00:08", changes="success", python="failure", docs="skipped"),
+        jobs(at="00:00:09", attempt=2, changes=ended, python="skipped", docs="skipped"),
+    )
+    github = answers(own_runs=runs(own_run(run_attempt=2, conclusion=ended)), own_jobs=attempts)
+    assert proved(tmp_path, github, RUNNER) == ["docs"]
+    code, verdicts = asked(tmp_path, github, "python", "docs")
+    assert code == SETTLED
+    assert verdicts["python"] == ["failed", f"{TODAY}T00:00:08Z", "https://run/8", "the job failed"]
+    assert verdicts["docs"][0] == "proved"
+
+
+def test_a_job_kept_by_a_run_again_counts_once_with_its_own_start(tmp_path: Path) -> None:
+    """GitHub lists it again in the new attempt, with the start it had; the job that did run again is newer."""
+    attempts = listed(
+        jobs(python="failure", docs="success"),
+        jobs(attempt=2, docs="success"),
+        jobs(at="00:00:09", attempt=2, python="success"),
+    )
+    again = {"runs": runs(pr_run(run_attempt=2, run_started_at=f"{TODAY}T00:00:09Z")), "jobs": attempts}
+    assert proved(tmp_path, answers(**again)) == ["docs", "python"]
+    # A red between the two attempts is newer than the job that was kept, and older than the one that ran.
+    red = {"own_runs": runs(own_run(conclusion="failure"))}
+    red |= {"own_jobs": jobs(at="00:00:05", docs="failure", python="failure")}
+    github = answers(**again, **red)
+    assert proved(tmp_path, github) == ["python"]
+    code, verdicts = asked(tmp_path, github, "python", "docs")
+    assert code == SETTLED
+    assert verdicts["python"][:3] == ["proved", f"{TODAY}T00:00:09Z", "https://run/7"]
+    assert verdicts["docs"][:3] == ["failed", f"{TODAY}T00:00:05Z", "https://run/8"]
+
+
+def test_the_jobs_of_every_attempt_count_for_a_cut_list(tmp_path: Path) -> None:
+    """The latest attempt alone would fit; the red may be among the jobs of the others that were not listed."""
+    attempts = listed(jobs(python="success"), jobs(at="00:00:09", attempt=2, python="success"))
+    github = answers(runs=runs(pr_run(run_attempt=2)), jobs=attempts | {"total_count": 101})
+    assert proved(tmp_path, github) == []
+    code, verdicts = asked(tmp_path, github, "python")
+    assert code == SETTLED
+    assert verdicts["python"] == ["unproved", "-", "-", "GitHub listed only 2 of 101 jobs"]
 
 
 # --- ci.yml -----------------------------------------------------------------------------------------
