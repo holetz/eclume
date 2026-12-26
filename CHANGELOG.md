@@ -15,6 +15,10 @@ v1) has its own line and each entry cites it.
 - A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
   ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
   exists or, with nothing left to change, may answer as done (spec 869).
+- `deploy.sh --plan` marks the versions with an older Valkey also after a deploy that started a newer one and
+  stopped before it finished. Before, it printed `reachable` with no warning. It reads the image of the `redis`
+  container on the host and, when it cannot, says `Valkey not checked against the redis container on the host`
+  and why: treat that as the mark (spec 905).
 
 ## [0.4.0] - 2026-12-26
 
