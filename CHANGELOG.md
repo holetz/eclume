@@ -10,6 +10,12 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
+  ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
+  exists or, with nothing left to change, may answer as done (spec 869).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

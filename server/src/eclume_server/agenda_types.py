@@ -32,6 +32,7 @@ Tag = Annotated[str, Field(min_length=1, max_length=MAX_TAG)]
 # The glossary's caps only bound the proper-noun correction's matching cost (`glossary.py`).
 MAX_GLOSSARY_TERMS = 100
 MAX_GLOSSARY_TERM = 80
+MISSING = "Agenda type does not exist or is not accessible."
 
 
 def _collapse(value: object) -> object:
@@ -169,7 +170,7 @@ async def get_agenda_type(conn: AsyncConnection, agenda_type_id: UUID) -> Row:
     """The transaction user's type (RLS only shows theirs), or 404."""
     row = (await conn.execute(select(t.agenda_types).where(t.agenda_types.c.id == agenda_type_id))).mappings().first()
     if row is None:
-        raise not_found("Agenda type does not exist or is not accessible.")
+        raise not_found(MISSING)
     return row
 
 

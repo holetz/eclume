@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 
 from eclume_server.agenda_types import apply_type
 from eclume_server.db import tables as t
+from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields, set_value, validate_value
 from eclume_server.pipeline import current_revision
 from eclume_server.problems import invalid_field
@@ -149,15 +150,17 @@ async def change_agenda_type(
     Under the owner's RLS a finished summary of the type cannot be promoted here: it lands in `deferred`
     (`(summary_id, revision)`), and the caller runs `promote_done_summaries` after the transaction commits.
     """
+    missing = invalid_field("agenda_type_id", "agenda type does not exist or is not accessible")
     agenda_type = None
     if agenda_type_id is not None:
         agenda_type = (
             (await conn.execute(select(t.agenda_types).where(t.agenda_types.c.id == agenda_type_id))).mappings().first()
         )
         if agenda_type is None:
-            raise invalid_field("agenda_type_id", "agenda type does not exist or is not accessible")
+            raise missing
     current = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().one()
-    await apply_type(conn, current, agenda_type, "edited" if agenda_type is not None else None)
+    with refusing("recordings_agenda_type_fk", missing):  # deleted since it was read
+        await apply_type(conn, current, agenda_type, "edited" if agenda_type is not None else None)
     revision = await current_revision(conn, recording_id)
     if agenda_type is None or current["status"] != "transcribed" or revision is None:
         return None

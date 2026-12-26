@@ -464,7 +464,8 @@ def test_cancel_the_running_transcription(
     rid = recording["id"]
     # The GPU worker is preprocessing this revision.
     redis.Redis.from_url(services.settings.redis_url).hset(
-        f"eclume:progress:{rid}", mapping={"revision": "1", "stage": "preprocess", "pct": "5", "updated_at": "agora"}
+        f"eclume:progress:{rid}",
+        mapping={"revision": "1", "stage": "preprocess", "pct": "5", "updated_at": "2026-09-18T14:09:35Z"},
     )
     assert api.pat("recordings:read").post(f"/api/v1/recordings/{rid}/cancel").status_code == 403
 

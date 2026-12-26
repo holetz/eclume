@@ -112,7 +112,8 @@ async def fake_transcribe(ctx: dict[str, Any], recording_id: str, audio_key: str
     redis = ctx["redis"]
     legacy = bool(ctx.get("legacy"))
     revision = int(str(ctx["job_id"]).rsplit(":", 1)[1])
-    progress = {"stage": "upload", "pct": "100", "updated_at": "agora"} | ({} if legacy else {"revision": revision})
+    progress = {"stage": "upload", "pct": "100", "updated_at": datetime.now(UTC).isoformat()}
+    progress |= {} if legacy else {"revision": revision}
     await redis.hset(progress_key(recording_id), mapping=progress)
     await redis.expire(progress_key(recording_id), 86400)
     if ctx.get("fail"):

@@ -13,7 +13,10 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from eclume_server.db import tables as t
+from eclume_server.db.session import account_gone
+from eclume_server.db.violations import broken_constraint
 from eclume_server.pagination import iso
+from eclume_server.pipeline import hold_user
 from eclume_server.routes.tokens import token_json
 from eclume_server.security import new_pairing_code, new_pat, normalize_pairing_code, sha256_hex, sign
 
@@ -81,6 +84,8 @@ async def create_pairing_code(
     """New code for the user (expires the previous still pending ones), with the QR link."""
     now = datetime.now(UTC)
     codes = t.pairing_codes
+    if not await hold_user(conn, user_id):
+        raise account_gone()
     await conn.execute(
         update(codes)
         .where(codes.c.user_id == user_id, codes.c.used_at.is_(None), codes.c.expires_at > now)
@@ -104,7 +109,9 @@ async def create_pairing_code(
                     .one()
                 )
             break
-        except IntegrityError:
+        except IntegrityError as exc:
+            if broken_constraint(exc) != "pairing_codes_pending_idx":
+                raise
             # Collision with a code not used yet (of any account): draw another.
             continue
     query = {"codigo": code} | ({"ca": server["ca_sha256"]} if server["ca_sha256"] else {})
@@ -118,20 +125,17 @@ async def create_pairing_code(
 async def redeem_pairing_code(conn: AsyncConnection, raw: str, secret_key: str) -> Row | None:
     """Mark the code as used, atomically; `None` if nonexistent, expired, used or of an inactive account."""
     codes = t.pairing_codes
+    valid = (
+        codes.c.code_hmac == _code_hmac(secret_key, normalize_pairing_code(raw)),
+        codes.c.used_at.is_(None),
+        codes.c.expires_at > datetime.now(UTC),
+        codes.c.user_id.in_(select(t.users.c.id).where(t.users.c.active)),
+    )
+    owner = (await conn.execute(select(codes.c.user_id).where(*valid))).scalar()
+    if owner is None or not await hold_user(conn, owner):
+        return None
     return (
-        (
-            await conn.execute(
-                update(codes)
-                .where(
-                    codes.c.code_hmac == _code_hmac(secret_key, normalize_pairing_code(raw)),
-                    codes.c.used_at.is_(None),
-                    codes.c.expires_at > datetime.now(UTC),
-                    codes.c.user_id.in_(select(t.users.c.id).where(t.users.c.active)),
-                )
-                .values(used_at=datetime.now(UTC))
-                .returning(codes)
-            )
-        )
+        (await conn.execute(update(codes).where(*valid).values(used_at=datetime.now(UTC)).returning(codes)))
         .mappings()
         .first()
     )

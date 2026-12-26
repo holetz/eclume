@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 
 from eclume_server.db import tables as t
+from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields
 from eclume_server.meeting_tracks import (
     DEFAULT_LABEL,
@@ -122,20 +123,22 @@ async def accept_name(  # noqa: PLR0913, PLR0917
             return None
         raise _gone()
     people = {person["id"]: person["name"] for person in await people_named(conn, owner_id, suggested)}
+    nobody = invalid_field("person_id", "person does not have the suggested name")
     if person_id is None:
         if people:
             raise _gone()
         label = suggested
     else:
         if person_id not in people:
-            raise invalid_field("person_id", "person does not have the suggested name")
+            raise nobody
         label = people[person_id]
     sp = t.speakers.c
-    await conn.execute(
-        update(t.speakers)
-        .where(sp.transcript_id == opened.transcript_id, sp.speaker_id == speaker_id)
-        .values(person_id=person_id, label=label, auto_score=None, meeting_name=suggested)
-    )
+    with refusing("speakers_person_fk", nobody):  # deleted since it was read
+        await conn.execute(
+            update(t.speakers)
+            .where(sp.transcript_id == opened.transcript_id, sp.speaker_id == speaker_id)
+            .values(person_id=person_id, label=label, auto_score=None, meeting_name=suggested)
+        )
     return Accepted(opened.transcript_id, person_id)
 
 

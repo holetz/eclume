@@ -187,12 +187,13 @@ async def merge_collection(collection_id: UUID, body: CollectionMerge, principal
     r = t.recordings.c
     now = datetime.now(UTC)
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        # First: under the account lock neither of the two is deleted.
+        await _lock_recordings(conn, principal.user_id, collection_id)
         await _get(conn, collection_id)
         try:
             await _get(conn, body.into)
         except ApiProblemError as exc:
             raise invalid_field("into", "collection does not exist") from exc
-        await _lock_recordings(conn, principal.user_id, collection_id)
         without = func.array_remove(r.collection_ids, collection_id, type_=r.collection_ids.type)
         # The destination is the agent's only if the source was and the destination is absent or already its
         # own: a collection the user chose makes the merged one the user's, so a later run never drops it.

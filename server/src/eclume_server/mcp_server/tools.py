@@ -20,7 +20,7 @@ from sqlalchemy import select, text
 
 from eclume_server.agenda_types import agenda_type_json
 from eclume_server.db import tables as t
-from eclume_server.db.session import user_tx
+from eclume_server.db.session import account_gone, user_tx
 from eclume_server.fields import builtin_fields, field_json, get_field, recording_values, set_value, validate_value
 from eclume_server.input_limits import IN_RANGE
 from eclume_server.markers import list_markers, marker_json
@@ -463,6 +463,8 @@ def _write_tools(server: MCPServer) -> None:
             async with user_tx(app_of(ctx).engine, principal.user_id) as conn:
                 await get_visible(conn, rid)
                 builtins = await builtin_fields(conn, principal.user_id)
+                if not builtins:  # every account has them
+                    raise account_gone()
                 changes = [(builtins["title"], title), (builtins["tags"], tags)]
                 changes = [(field, value) for field, value in changes if value is not None]
                 for field_id, value in (fields or {}).items():

@@ -11,11 +11,11 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, insert, select, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents.agent import MAX_LISTED_SKILLS
 from eclume_server.agents.agent_tools import Skill, default_registry, skill_name
 from eclume_server.db import tables as t
+from eclume_server.db.violations import refusing
 from eclume_server.pagination import iso
 from eclume_server.problems import conflict, invalid_field, not_found
 
@@ -31,6 +31,7 @@ MAX_NAME = 40
 MAX_DESCRIPTION = 300
 MAX_INSTRUCTIONS = 8000
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+MISSING = "Skill does not exist or is not accessible."
 SKILL_TAKEN = "A skill with this name already exists."
 # `/name` at the start of the message picks the skill; the rest is the question.
 _PREFIX = re.compile(r"^/([a-z0-9][a-z0-9-]{1,39})(?:\s+|$)", re.IGNORECASE)
@@ -84,7 +85,7 @@ def _text(field: str, value: str, limit: int) -> str:
 async def _get(conn: AsyncConnection, skill_id: UUID) -> Row:
     row = (await conn.execute(select(t.agent_skills).where(K.id == skill_id))).mappings().first()
     if row is None:
-        raise not_found("Skill does not exist or is not accessible.")
+        raise not_found(MISSING)
     return row
 
 
@@ -112,12 +113,10 @@ async def create_skill(conn: AsyncConnection, owner_id: UUID, values: dict[str, 
         "allowed_tools": check_tools(values.get("allowed_tools")),
         "enabled": values.get("enabled", True),
     }
-    try:
+    with refusing("agent_skills_owner_id_name_key", conflict(SKILL_TAKEN, "skill_exists")):
         async with conn.begin_nested():
             stmt = insert(t.agent_skills).values(**row).returning(t.agent_skills)
             created = (await conn.execute(stmt)).mappings().one()
-    except IntegrityError as exc:
-        raise conflict(SKILL_TAKEN, "skill_exists") from exc
     return skill_json(created)
 
 
@@ -137,7 +136,7 @@ async def update_skill(conn: AsyncConnection, skill_id: UUID, values: dict[str, 
         changes["enabled"] = bool(values["enabled"])
     if not changes:
         raise invalid_field("body", "send at least one field")
-    try:
+    with refusing("agent_skills_owner_id_name_key", conflict(SKILL_TAKEN, "skill_exists")):
         async with conn.begin_nested():
             row = (
                 (
@@ -149,10 +148,10 @@ async def update_skill(conn: AsyncConnection, skill_id: UUID, values: dict[str, 
                     )
                 )
                 .mappings()
-                .one()
+                .first()
             )
-    except IntegrityError as exc:
-        raise conflict(SKILL_TAKEN, "skill_exists") from exc
+    if row is None:  # deleted since it was read
+        raise not_found(MISSING)
     return skill_json(row)
 
 

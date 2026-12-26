@@ -15,7 +15,6 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 from sqlalchemy import delete, func, insert, select, text, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server import dictation
 from eclume_server import locale as product_locale
@@ -23,6 +22,7 @@ from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.limits import DICTATION_AUDIO_LIMIT
 from eclume_server.pagination import iso
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, unsupported_media_type
@@ -140,8 +140,8 @@ async def create_dictation_transcription(
             # outage as below, not an error of its own.
             unanswered = isinstance(exc.__cause__, (RedisError, OSError))
             error = "rewrite_unavailable" if unanswered else exc.code
-        except (RedisError, OSError) as exc:  # nor with a Redis that stops answering during the rewrite
-            log.warning("rewrite unavailable, Redis did not answer: %r", exc)
+        except (RedisError, OSError) as exc:  # nor with a Redis or a database that stops answering meanwhile
+            log.warning("rewrite unavailable, a service did not answer: %r", exc)
             error = "rewrite_unavailable"
     return {
         "text": said,
@@ -187,7 +187,7 @@ async def create_dictation_template(body: TemplateCreate, principal: Writer, ctx
     """Creates a template; without `position`, it goes last."""
     values = _stripped(body.model_dump())
     d = t.dictation_templates.c
-    try:
+    with refusing("dictation_templates_shortcut_idx", conflict(SHORTCUT_TAKEN, "shortcut_taken")):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             # Serializes the account's creations, so the ceiling holds.
             lock = text("SELECT pg_advisory_xact_lock(hashtext(:key))")
@@ -199,8 +199,6 @@ async def create_dictation_template(body: TemplateCreate, principal: Writer, ctx
                 values["position"] = 0 if last is None else min(last + 1, dictation.MAX_POSITION)
             query = insert(t.dictation_templates).values(owner_id=principal.user_id, **values)
             row = (await conn.execute(query.returning(t.dictation_templates))).mappings().one()
-    except IntegrityError as exc:
-        raise conflict(SHORTCUT_TAKEN, "shortcut_taken") from exc
     return template_json(row)
 
 
@@ -215,7 +213,7 @@ async def update_dictation_template(
     if any(value is None for key, value in values.items() if key != "shortcut"):
         raise invalid_field("body", "only shortcut accepts null")
     values = _stripped(values)
-    try:
+    with refusing("dictation_templates_shortcut_idx", conflict(SHORTCUT_TAKEN, "shortcut_taken")):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await dictation.get_template(conn, template_id)
             await conn.execute(
@@ -224,8 +222,6 @@ async def update_dictation_template(
                 .values(**values, updated_at=datetime.now(UTC))
             )
             return template_json(await dictation.get_template(conn, template_id))
-    except IntegrityError as exc:
-        raise conflict(SHORTCUT_TAKEN, "shortcut_taken") from exc
 
 
 @router.delete("/dictation/templates/{template_id}", status_code=204)

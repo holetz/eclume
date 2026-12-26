@@ -15,9 +15,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, insert, select, tuple_, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agenda_types import (
+    MISSING,
     AgendaTypeCreate,
     AgendaTypeDraft,
     AgendaTypePatch,
@@ -32,10 +32,11 @@ from eclume_server.auth import Principal, requires, requires_any
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.pagination import Cursor, Limit, decode_ordered_position, encode_position
 from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.previews import create_preview
-from eclume_server.problems import conflict, invalid_field
+from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.quotas import agent_limit
 from eclume_server.routes.previews import check_transcribed
 from eclume_server.tags import adopt
@@ -68,7 +69,7 @@ async def list_agenda_types(
 async def create_agenda_type(body: AgendaTypeCreate, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Create a type; a name repeated among the user's types is 409."""
     values = create_values(body)
-    try:
+    with refusing("agenda_types_owner_id_name_key", conflict(NAME_TAKEN)):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             if values["position"] is None:
                 values["position"] = await next_position(conn, t.agenda_types)
@@ -83,8 +84,6 @@ async def create_agenda_type(body: AgendaTypeCreate, principal: Writer, ctx: Ctx
                 .mappings()
                 .one()
             )
-    except IntegrityError as exc:
-        raise conflict(NAME_TAKEN) from exc
     return agenda_type_json(row)
 
 
@@ -126,7 +125,8 @@ async def update_agenda_type(
 ) -> dict[str, Any]:
     """Edit the type; it applies to future detections and summaries (those already made stay as they are)."""
     values = changes_of(body)
-    try:
+    # The contract declares no 409 on PATCH: a repeated name is an invalid field.
+    with refusing("agenda_types_owner_id_name_key", invalid_field("name", NAME_TAKEN)):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await get_agenda_type(conn, agenda_type_id)
             if "default_tags" in values:
@@ -141,11 +141,10 @@ async def update_agenda_type(
                     )
                 )
                 .mappings()
-                .one()
+                .first()
             )
-    except IntegrityError as exc:
-        # The contract declares no 409 on PATCH: a repeated name is an invalid field.
-        raise invalid_field("name", NAME_TAKEN) from exc
+            if row is None:  # deleted since it was read
+                raise not_found(MISSING)
     return agenda_type_json(row)
 
 

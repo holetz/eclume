@@ -1,7 +1,8 @@
 """The writers of docs/standards/code/server-nucleo.md `§Meeting tracks`, two by two: no pair may deadlock.
 
 Each one is held after the first of its statements that makes the other wait, on real Postgres (holetz/eclume#809).
-A new writer of a recording, or of what hangs from it, goes into `_writers`.
+A new writer of a recording, or of what hangs from it, goes into `_writers`; so does one that locks another row of the
+account and then wants its user row.
 """
 
 from __future__ import annotations
@@ -18,7 +19,19 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from eclume_server import agenda_types, fields, operations, recordings, splits, summaries, summary_chat, transcripts
+from eclume_server import (
+    accounts,
+    agenda_types,
+    agent_sessions,
+    devices,
+    fields,
+    operations,
+    recordings,
+    splits,
+    summaries,
+    summary_chat,
+    transcripts,
+)
 from eclume_server.accounts import purge_user
 from eclume_server.agents.base import Completion
 from eclume_server.agents.chat import ChatResult
@@ -28,8 +41,10 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.meeting_tracks import TrackComplete, TrackPart, TrackStart
 from eclume_server.pipeline import lock_account, lock_recording_rows
+from eclume_server.routes import admin as admin_routes
 from eclume_server.routes import agenda_types as type_routes
 from eclume_server.routes import collections, markers, meeting_tracks, people, speaker_naming, tags, uploads, voice
+from eclume_server.routes import devices as device_routes
 from eclume_server.routes import fields as field_routes
 from eclume_server.routes import recordings as recording_routes
 from eclume_server.routes import summaries as summary_routes
@@ -79,6 +94,9 @@ class Scene:
     version: int
     asked_again: int
     split_parts: list[Path]
+    # Not used yet.
+    pairing_code: str
+    reset_link: str
 
 
 def _scene(  # noqa: PLR0915 — one thing after another, for each writer to write
@@ -136,6 +154,8 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         "tag": new("tags", name="one"),
         "tag_2": new("tags", name="two"),
         "field": new("fields", name="Client", kind="text", instructions="x"),
+        "chat": new("agent/sessions", title="one"),
+        "chat_2": new("agent/sessions", title="two"),
     }
     items = api.get("/api/v1/fields").json()["items"]
     ids |= {f"field_{item['builtin']}": UUID(item["id"]) for item in items if item["builtin"]}
@@ -243,6 +263,15 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
         ).scalar_one()
         asked = text("SELECT revision FROM transcription_jobs WHERE recording_id = :id AND state = 'queued'")
         revisions.append((await conn.execute(asked, {"id": again})).scalar_one())
+        ids["answer"] = (
+            await conn.execute(
+                text(
+                    "INSERT INTO agent_messages (owner_id, session_id, role, status) "
+                    "VALUES (:owner, :chat, 'assistant', 'running') RETURNING id"
+                ),
+                {"owner": account.user_id, "chat": ids["chat_2"]},
+            )
+        ).scalar_one()
         ids["reply"] = (
             await conn.execute(
                 text(
@@ -257,15 +286,18 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
     # A query that reads the waiting steps as they are stored takes the higher recording first.
     store_last(services, "pipeline_steps", "recording_id", low)
     owner, version = UUID(str(account.user_id)), edited.json()["version"]
-    return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts)
+    code = api.post("/api/v1/devices/pairing-codes").json()["code"]
+    link = admin.post(f"/api/v1/admin/users/{owner}/password-reset").json()["url"].rsplit("#", 1)[1]
+    return Scene(owner, low, high, arriving, again, transcript, ids, version, revisions[0], split_parts, code, link)
 
 
-def _writers(  # noqa: C901 — one small function per writer
+def _writers(  # noqa: C901, PLR0915 — one small function per writer
     scene: Scene, ctx: AppContext
 ) -> dict[str, Writer]:
     """Each writer by name; the ones of the worker with its connection role."""
     ids, engine, low, high, transcript = scene.ids, ctx.engine, scene.low, scene.high, scene.transcript
     me = Principal(scene.owner, "session", ("*",))
+    asked = SimpleNamespace(base_url="https://testserver/")
     agents = FakeAgents()
     worker = {"engine": engine, "settings": ctx.settings, "redis": ctx.queue.pool, "provider_factory": agents}
     worker |= {"storage": ctx.storage}
@@ -319,6 +351,28 @@ def _writers(  # noqa: C901 — one small function per writer
     async def agent_tags() -> None:
         async with user_tx(engine, scene.owner) as conn:
             await operations.edit_tags(conn, scene.owner, low, add=["of the agent"], remove=[])
+
+    async def answer_of_the_agent() -> None:
+        m = t.agent_messages
+        async with system_tx(engine) as conn:
+            answer = (await conn.execute(select(m).where(m.c.id == ids["answer"]))).mappings().one()
+        files = [(uuid4(), SimpleNamespace(name="a.txt", media_type="text/plain", data=b"x"))]
+        result = SimpleNamespace(message="x", sources=[], calls=[], completion=None, proposals=[])
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions._deliver(conn, scene.owner, answer, files, result)  # noqa: SLF001
+
+    async def ask_the_agent() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions.send_message(conn, scene.owner, ids["chat"], "x", [])
+
+    async def show_a_pairing_code() -> None:
+        async with user_tx(engine, scene.owner) as conn:
+            await devices.create_pairing_code(conn, scene.owner, "secret", {"url": "x", "ca_sha256": None})
+
+    async def attach_a_file() -> None:
+        file = await agent_sessions.prepare_input_file("a.txt", b"x")
+        async with user_tx(engine, scene.owner) as conn:
+            await agent_sessions.add_input_file(conn, ctx.storage, scene.owner, ids["chat"], file)
 
     async def new_summary() -> None:
         async with user_tx(engine, scene.owner) as conn:
@@ -407,6 +461,21 @@ def _writers(  # noqa: C901 — one small function per writer
         "delete a summary": lambda: summary_routes.delete_summary(ids["edited"], me, ctx),
         "delete the summaries": lambda: summary_routes.delete_recording_summary(low, me, ctx),
         "adjust the summary": save_chat,
+        # The account, outside its recordings.
+        "ask the agent": ask_the_agent,
+        "answer of the agent": answer_of_the_agent,
+        "attach a file": attach_a_file,
+        "show a pairing code": show_a_pairing_code,
+        "pair a device": lambda: device_routes.pair_device(
+            device_routes.DevicePair(code=scene.pairing_code, device_name="x", platform="linux"), asked, ctx, None
+        ),
+        "send a reset link": lambda: admin_routes.create_user_password_reset(
+            scene.owner, asked, SimpleNamespace(admin_id=None), ctx
+        ),
+        "reset the password": lambda: accounts.reset_password(engine, scene.reset_link, "x"),
+        "choose how to tag": lambda: tags.patch_tag_assignment(
+            tags.TagAssignmentPatch(mode="fixed", instructions="x"), me, ctx
+        ),
         # A track, before its close.
         "change a track": lambda: meeting_tracks.put_meeting_track(ids["track"], start, me, ctx, SimpleNamespace()),
         "write a part": lambda: meeting_tracks.put_meeting_track_part(ids["track"], 1, part, me, ctx),
@@ -441,6 +510,7 @@ def test_no_two_writers_deadlock(  # noqa: PLR0913, PLR0917
     install(monkeypatch)
     monkeypatch.setattr(recordings, "render", AsyncMock(return_value=[{}]))
     monkeypatch.setattr(recording_routes, "render", AsyncMock(return_value=[{}]))
+    monkeypatch.setattr(accounts, "new_password_hash", AsyncMock(return_value="x"))  # slow, and locks nothing
 
     async def go() -> list[str]:
         # Without index scans Postgres reads rows as they are stored, which here is the descending order of their ids.

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import redis as redis_sync
 from redis.asyncio import Redis
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from eclume_engines import rpc
@@ -349,6 +349,27 @@ def test_rewrite(api: Api, services: Services):
     assert _agent_requests(api) == 1
     for body in ({"template_id": template["id"], "text": " "}, {"template_id": template["id"], "text": "x" * 20001}):
         assert api.post(REWRITE, json=body).status_code == 422
+
+
+def test_a_database_that_refuses_the_connection_keeps_the_text_and_is_not_called_redis(
+    api: Api, services: Services, client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    template = _templates(api)[0]
+    nowhere = make_url(services.settings.database_url).set(port=1)
+    closed = make_engine(nowhere.render_as_string(hide_password=False))
+
+    class LosesTheDatabase(Gpu):
+        async def handle(self, header: dict[str, Any], body: bytes) -> dict[str, Any]:
+            monkeypatch.setattr(client.app.state.ctx, "engine", closed)
+            return await super().handle(header, body)
+
+    with listening(services.settings, gpu=LosesTheDatabase()):
+        response = api.post(f"{TRANSCRIPTIONS}?template_id={template['id']}", content=CLIP, headers=WAV)
+    assert response.status_code == 200, response.text
+    assert (response.json()["text"], response.json()["rewrite_error"]) == (SAID, "rewrite_unavailable")
+    [line] = [record.getMessage() for record in caplog.records if "rewrite unavailable" in record.getMessage()]
+    assert "Connect" in line
+    assert "Redis" not in line
 
 
 def test_rewrite_without_listener_or_provider_or_quota(api: Api, admin: Api, services: Services):

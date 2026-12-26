@@ -163,10 +163,9 @@ async def delete_summary(summary_id: UUID, principal: Writer, ctx: Ctx) -> Respo
                 delete(t.summaries).where(t.summaries.c.id == summary_id).returning(t.summaries.c.transcript_id)
             )
         ).scalar_one_or_none()
-        if transcript_id is not None:
-            await touch_recording(conn, transcript_id)
-    if transcript_id is None:
-        raise not_found("Summary does not exist or is not accessible.")
+        if transcript_id is None:
+            raise not_found("Summary does not exist or is not accessible.")
+        await touch_recording(conn, transcript_id)
     return Response(status_code=204)
 
 

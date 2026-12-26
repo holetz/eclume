@@ -14,16 +14,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import any_, delete, func, insert, select, update
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.agents.extraction import MAX_INSTRUCTIONS, MAX_TAG
 from eclume_server.auth import Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
-from eclume_server.db.session import user_tx
+from eclume_server.db.session import account_gone, user_tx
+from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields
 from eclume_server.pagination import iso
-from eclume_server.pipeline import lock_account
+from eclume_server.pipeline import hold_user, lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.tags import MAX_CATALOG, MAX_NEW_LIMIT, replace_everywhere
 
@@ -122,7 +122,7 @@ async def create_tag(body: TagCreate, principal: Writer, ctx: Ctx) -> dict[str, 
     name = body.name.strip()
     if not name:
         raise invalid_field("name", "cannot be empty")
-    try:
+    with refusing("tags_owner_name_idx", conflict(TAG_TAKEN, "tag_exists")):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             tag_id = (
                 await conn.execute(
@@ -132,8 +132,6 @@ async def create_tag(body: TagCreate, principal: Writer, ctx: Ctx) -> dict[str, 
                 )
             ).scalar_one()
             return tag_json(await _get(conn, tag_id))
-    except IntegrityError as exc:
-        raise conflict(TAG_TAKEN, "tag_exists") from exc
 
 
 @router.patch("/tags/{tag_id}")
@@ -147,7 +145,7 @@ async def update_tag(tag_id: UUID, body: TagPatch, principal: Writer, ctx: Ctx) 
     values = {key: value.strip() for key, value in values.items()}
     if values.get("name") == "":
         raise invalid_field("name", "cannot be empty")
-    try:
+    with refusing("tags_owner_name_idx", conflict(TAG_TAKEN, "tag_exists")):
         async with user_tx(ctx.engine, principal.user_id) as conn:
             await lock_account(conn, principal.user_id)
             current = await _get(conn, tag_id)
@@ -157,8 +155,6 @@ async def update_tag(tag_id: UUID, body: TagPatch, principal: Writer, ctx: Ctx) 
             if "name" in values and values["name"] != current["name"]:
                 await replace_everywhere(conn, current["name"], values["name"])
             return tag_json(await _get(conn, tag_id))
-    except IntegrityError as exc:
-        raise conflict(TAG_TAKEN, "tag_exists") from exc
 
 
 @router.post("/tags/{tag_id}/merge")
@@ -225,6 +221,8 @@ async def patch_tag_assignment(body: TagAssignmentPatch, principal: Member, ctx:
     if any(value is None for value in values.values()):
         raise invalid_field("body", "the fields do not accept null")
     async with user_tx(ctx.engine, principal.user_id) as conn:
+        if not await hold_user(conn, principal.user_id):
+            raise account_gone()
         field = (await builtin_fields(conn, principal.user_id))["tags"]
         own = {key: values[key] for key in ("auto_fill", "instructions") if key in values}
         if own:

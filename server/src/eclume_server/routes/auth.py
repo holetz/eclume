@@ -32,9 +32,10 @@ from eclume_server.auth import CSRF_COOKIE, SESSION_COOKIE, Principal, requires
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.contract import CONTRACT_VERSION
 from eclume_server.db import tables as t
-from eclume_server.db.session import system_tx, user_tx
+from eclume_server.db.session import account_first, system_tx, user_tx
 from eclume_server.health import readiness
 from eclume_server.locale import parse_accept_language
+from eclume_server.pipeline import hold_user
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, unauthorized
 from eclume_server.quotas import agent_requests_used, usage_stored
 from eclume_server.ratelimit import (
@@ -124,6 +125,8 @@ async def login(
     """Opens a session and sets `eclume_session` (HttpOnly) and `eclume_csrf` (readable)."""
     user_id = await user_password_login(ctx, body.email, body.password, client_ip(request))
     async with system_tx(ctx.engine) as conn:
+        if not await hold_user(conn, user_id):  # deleted since the password was checked
+            raise unauthorized(WRONG_PASSWORD)
         return await _open_session(conn, ctx, user_id, datetime.now(UTC))
 
 
@@ -281,18 +284,19 @@ async def change_own_password(
 
     With `revoke_tokens`, the account's device credentials and PATs are revoked too.
     """
-    try:
-        await confirm_password(ctx.engine, principal.user_id, body.current_password, "senha atual incorreta")
-        await change_password(
-            ctx.engine,
-            principal.user_id,
-            body.new_password,
-            keep_session=principal.session_id,
-            revoke_tokens=body.revoke_tokens,
-        )
-    except AccountError as exc:
-        field = "current_password" if isinstance(exc, WrongPasswordError) else "new_password"
-        raise invalid_field(field, str(exc)) from exc
+    async with account_first(ctx.engine, principal.user_id):
+        try:
+            await confirm_password(ctx.engine, principal.user_id, body.current_password, "senha atual incorreta")
+            await change_password(
+                ctx.engine,
+                principal.user_id,
+                body.new_password,
+                keep_session=principal.session_id,
+                revoke_tokens=body.revoke_tokens,
+            )
+        except AccountError as exc:
+            field = "current_password" if isinstance(exc, WrongPasswordError) else "new_password"
+            raise invalid_field(field, str(exc)) from exc
     return Response(status_code=204)
 
 
@@ -301,10 +305,11 @@ async def delete_own_account(
     body: AccountDeletion, principal: Member, ctx: Ctx, _: Annotated[None, Depends(attempts("me_delete"))]
 ) -> Response:
     """Deletes the account and all its data; the objects leave the bucket through the deletion queue. Ends the session."""
-    try:
-        await confirm_password(ctx.engine, principal.user_id, body.password)
-    except AccountError as exc:
-        raise invalid_field("password", str(exc)) from exc
+    async with account_first(ctx.engine, principal.user_id):
+        try:
+            await confirm_password(ctx.engine, principal.user_id, body.password)
+        except AccountError as exc:
+            raise invalid_field("password", str(exc)) from exc
     async with system_tx(ctx.engine) as conn:
         open_jobs = await open_jobs_of(conn, principal.user_id)
         await purge_user(conn, principal.user_id)

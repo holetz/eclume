@@ -24,7 +24,13 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.locale import job_locale
 from eclume_server.pagination import iso
-from eclume_server.pipeline import UNSUMMARIZED, lock_recording_rows, mark_recording_changed, set_step
+from eclume_server.pipeline import (
+    UNSUMMARIZED,
+    lock_recording_rows,
+    mark_recording_changed,
+    recording_exists,
+    set_step,
+)
 from eclume_server.problems import ApiProblemError, conflict, invalid_field, not_found, unauthorized
 from eclume_server.queue import GPU_QUEUE
 from eclume_server.settings_admin import ANTHROPIC_API_KEY, secret_encrypted
@@ -121,8 +127,8 @@ async def deletion_first(
 
     Wrap the whole request, the refund included. After a failure, a new transaction looks again: an account
     that is gone is 401; `reread`, the request's own first read, raises its own 404. What still exists leaves
-    the failure as it was. The deletion shows as a foreign key violation on the insert, or as whatever a later
-    read makes of the missing rows. That second look runs in one `REPEATABLE READ` snapshot, so it sees all of a
+    the failure as it was. The deletion shows as what `user_tx` answers for it, or as whatever a later read
+    makes of the missing rows. That second look runs in one `REPEATABLE READ` snapshot, so it sees all of a
     deletion or none of it, never an account that is there and then a recording or a transcript that is not.
     """
     try:
@@ -227,8 +233,15 @@ async def recording_transcript(conn: AsyncConnection, recording_id: UUID) -> Row
         .first()
     )
     if transcript is None:
+        await still_there(conn, recording_id)
         raise conflict("The recording has no transcript yet.", code=TRANSCRIPT_MISSING)
     return transcript
+
+
+async def still_there(conn: AsyncConnection, recording_id: UUID) -> None:
+    """404 for a recording deleted since it was read; before a refusal for something it does not have."""
+    if not await recording_exists(conn, recording_id):
+        raise not_found("Recording does not exist or is not accessible.")
 
 
 async def summary_provider(conn: AsyncConnection, provider_id: UUID | None) -> Row:
@@ -358,6 +371,7 @@ async def edit_summary(
     await lock_versions(conn, transcript["id"])
     current = await current_version(conn, transcript["id"])
     if base_version != (current["version"] if current else 0):
+        await still_there(conn, transcript["recording_id"])
         raise conflict(
             "The summary changed since the opened version; open the current one and edit again.", code=SUMMARY_CHANGED
         )
@@ -380,6 +394,7 @@ async def revert_summary(conn: AsyncConnection, transcript: Row, created_by: UUI
     await lock_versions(conn, transcript["id"])
     generated = await generated_version(conn, transcript["id"])
     if generated is None:
+        await still_there(conn, transcript["recording_id"])
         raise conflict("There is no generated version to go back to.", code=SUMMARY_MISSING)
     return await add_version(
         conn,

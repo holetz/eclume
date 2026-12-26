@@ -10,7 +10,7 @@ from sqlalchemy import ColumnElement, and_, delete, exists, func, insert, select
 
 from eclume_server import queue_status, quotas
 from eclume_server.db import tables as t
-from eclume_server.db.session import system_tx, user_tx
+from eclume_server.db.session import account_first, system_tx, user_tx
 from eclume_server.fields import field_filters
 from eclume_server.meeting_tracks import recording_period, settle
 from eclume_server.pagination import decode_cursor, encode_cursor, iso
@@ -230,7 +230,7 @@ async def cancel_transcription(ctx: AppContext, user_id: UUID, recording_id: UUI
         _log.warning("transcription cancelled without its progress, Redis did not answer: %r", exc.__cause__)
         raw = {}
     progress = raw.get(recording_id)
-    async with system_tx(ctx.engine) as conn:
+    async with account_first(ctx.engine, user_id), system_tx(ctx.engine) as conn:
         row = await lock_recording(conn, recording_id)
         revision = await cancel_open_job(conn, row, progress)
         if revision is None:
