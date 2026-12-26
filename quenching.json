@@ -1,0 +1,19 @@
+{
+  "specs": {
+    "workItemTypes": {
+      "epic": {
+        "description": "Groups specs into dependency waves; the record of one round of work."
+      },
+      "feature": {
+        "description": "A new capability or a new proof (pillar, end-to-end test)."
+      },
+      "bug": {
+        "description": "Wrong behavior in existing code."
+      },
+      "chore": {
+        "description": "Maintenance, tests and hygiene with no user-facing behavior change.",
+        "default": true
+      }
+    }
+  }
+}
