@@ -246,7 +246,9 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 ```
 
 `deploy/docker-compose.test.yml` brings up the same three services for the server suite, with data in
-`tmpfs` and its own ports (`55532`, `56479`, `59100`); always run it with `-p eclume-test`.
+`tmpfs` and its own ports (`25532`, `26479`, `29100`); always run it with `-p eclume-test`. Its default ports
+stay below 32768, where Linux's ephemeral range begins: an outgoing connection may hold a higher one, and the
+services then fail to start (`deploy/test_compose_test_ports.py`).
 
 ## Toolchains, pins and updates
 
