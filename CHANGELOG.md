@@ -32,6 +32,9 @@ v1) has its own line and each entry cites it.
   session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
   than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
   has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
+- An upload with a tag of more than 64 characters is refused before its audio is sent. Before, the whole audio went up
+  and no recording was created. An upload that was already open with such a tag, or with a date, a duration or a marker
+  outside the limits of today, now becomes a recording without that value (contract 2.42.6, spec 917).
 
 ## [0.4.0] - 2026-12-26
 
