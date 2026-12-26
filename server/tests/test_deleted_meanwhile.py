@@ -116,7 +116,7 @@ CASES = [
     Case("PATCH /admin/users/{account}", {"active": False}, by="admin"),
     Case("POST /admin/users/{account}/password-reset", by="admin"),
     Case("DELETE /admin/users/{account}", by="admin"),
-    Case("POST /uploads", "{new_file}"),
+    Case("POST /uploads", "{new_file}", ("type", "collection")),
     Case("POST /uploads", "{same_file}", ("recording",)),
     Case("DELETE /uploads/{open_upload}", None, ("open_upload",)),
     Case("POST /uploads/{open_upload}/part-urls", {"part_numbers": [1]}, ("open_upload",)),
@@ -165,6 +165,7 @@ CASES = [
     Case(f"PATCH {TR}/speakers/S2", {"label": "x"}, ("recording",)),
     Case(f"DELETE {TR}/speakers/S2/suggestions/{{person}}", None, ("recording", "person")),
     Case(f"POST {TR}/speakers/merge", {"source_speaker_ids": ["S2"], "target_speaker_id": "S1"}, ("recording",)),
+    Case(f"POST {TR}/speakers/merge", {"source_speaker_ids": ["S3"], "target_speaker_id": "S2"}, ("person",)),
     Case(f"PATCH {SEGMENT}", {"text": "x", "speaker_id": "S3"}, ("recording",)),
     Case(f"POST {SEGMENT}/split", {"base_revision": "{revision}", "at_word": 1}, ("recording",)),
     Case(f"POST {TR}/summaries", {"agenda_type_id": "{type}"}, ("recording", "type")),
@@ -449,7 +450,8 @@ def _scene(services: Services, account: Account, api: Api, admin: Api) -> Scene:
             Bucket=bucket, Key=keys[0], Body=twin
         )
     }
-    token = api.pat("recordings:read", "recordings:write", "transcripts:read", "summaries:read", "summaries:write")
+    scopes = ("recordings:read", "recordings:write", "recordings:delete", "transcripts:read", "summaries:read")
+    token = api.pat(*scopes, "summaries:write")
     apis = {"session": api, "token": token, "admin": admin, "nobody": Api(api.client)}
     return Scene(account, ids, apis, keep(services, account.user_id), again)
 
@@ -476,6 +478,7 @@ TOOLS = {
     "update_summary": {"content_md": "x"},
     "update_fields": {"title": "x", "tags": ["novo"]},
     "request_summary": {"instruction": "x"},
+    "delete_recording": {},
 }
 
 
