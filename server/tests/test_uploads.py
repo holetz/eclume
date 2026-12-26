@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 
 import redis
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 
 from eclume_server.worker import expire_uploads, shutdown, startup
 from eclume_server_testing.api import audio_bytes, put_parts, upload_file
@@ -17,6 +16,8 @@ from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -437,8 +438,9 @@ def test_complete_unique_violation_is_409_not_500(
     upload = api.post("/api/v1/uploads", json=_body(data)).json()
     sent = put_parts(api, upload, data)
 
-    async def collide(*_args: object, **_kwargs: object) -> None:
-        raise IntegrityError("insert", {}, Exception("recordings_owner_id_content_hash_key"))
+    async def collide(conn: AsyncConnection, *_args: object) -> None:
+        name = "recordings_owner_id_content_hash_key"
+        await conn.execute(text(f"DO $$ BEGIN RAISE unique_violation USING CONSTRAINT = '{name}'; END $$"))
 
     monkeypatch.setattr("eclume_server.routes.uploads._finish", collide)
     response = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
