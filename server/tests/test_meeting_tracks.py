@@ -133,9 +133,17 @@ def test_unmatched_tracks_expire(
     api.put(url, json=START)
     api.put(f"{url}/parts/1", json={"turns": [turn_of()]})
     now = datetime.now(UTC)
-    run(services.sql(lambda conn: purge_stale_rows(conn, now + timedelta(days=6))))
+
+    async def purge(days: int) -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            await purge_stale_rows(engine, now + timedelta(days=days))
+        finally:
+            await engine.dispose()
+
+    run(purge(6))
     assert api.get(url).status_code == 200
-    run(services.sql(lambda conn: purge_stale_rows(conn, now + timedelta(days=8))))
+    run(purge(8))
     assert api.get(url).status_code == 404
 
 

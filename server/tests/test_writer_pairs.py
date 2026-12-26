@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -23,6 +23,7 @@ from eclume_server import (
     accounts,
     agenda_types,
     agent_sessions,
+    audio_retention,
     devices,
     fields,
     operations,
@@ -31,6 +32,7 @@ from eclume_server import (
     summaries,
     summary_chat,
     transcripts,
+    worker,
 )
 from eclume_server.accounts import purge_user
 from eclume_server.agents.base import Completion
@@ -239,6 +241,20 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
             {"low": low, "high": high, "again": again, "person": ids["person"]},
         )
         assert suggested.rowcount == 3
+        # What the nightly crons remove: a session, an upload and a track of this account, and the audio of `low`.
+        await conn.execute(
+            text(
+                "INSERT INTO sessions (token_hash, csrf_token, user_id, expires_at) "
+                "VALUES ('expired of ' || :id, 'x', CAST(:id AS uuid), now() - interval '3 days')"
+            ),
+            {"id": str(account.user_id)},
+        )
+        for sql, row in (
+            ("UPDATE uploads SET created_at = now() - interval '40 days' WHERE recording_id = :id", again),
+            ("UPDATE meeting_tracks SET updated_at = now() - interval '8 days' WHERE id = :id", ids["track"]),
+            ("UPDATE users SET audio_retention_days = 1 WHERE id = :id", account.user_id),
+        ):
+            assert (await conn.execute(text(sql), {"id": row})).rowcount == 1
         # What automatic work may still replace, and the mode where it registers tags.
         await conn.execute(
             text("UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id"), {"id": account.user_id}
@@ -299,8 +315,8 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
     me = Principal(scene.owner, "session", ("*",))
     asked = SimpleNamespace(base_url="https://testserver/")
     agents = FakeAgents()
-    worker = {"engine": engine, "settings": ctx.settings, "redis": ctx.queue.pool, "provider_factory": agents}
-    worker |= {"storage": ctx.storage}
+    job = {"engine": engine, "settings": ctx.settings, "redis": ctx.queue.pool, "provider_factory": agents}
+    job |= {"storage": ctx.storage}
 
     def as_worker(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Writer:  # noqa: ANN401
         async def go() -> None:
@@ -318,12 +334,12 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
 
     async def fill_new_tag() -> None:
         agents.replies["fields"] = ['{"titulo": "Filled", "tags": ["one", "found"]}']
-        await fields.run_fill_fields(worker, low, 1)
+        await fields.run_fill_fields(job, low, 1)
 
     async def ingest_into(recording: UUID, **changes: Any) -> None:  # noqa: ANN401
-        job = {"transcript_key": "t", "embeddings_key": None, "engine_info": dict(ENGINE_INFO), "revision": 1}
+        result = {"transcript_key": "t", "embeddings_key": None, "engine_info": dict(ENGINE_INFO), "revision": 1}
         async with system_tx(engine) as conn:
-            done = await transcripts.ingest(conn, ctx.storage, recording, **job | changes)
+            done = await transcripts.ingest(conn, ctx.storage, recording, **result | changes)
         assert done.persisted, done.message
 
     async def finish_upload() -> None:
@@ -432,7 +448,7 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         "accept the fields": lambda: field_routes.accept_recording_fields(low, me, ctx),
         "agent's tags": agent_tags,
         "fill the fields": fill_new_tag,
-        "detect the type": lambda: agenda_types.run_detect(worker, low, 1),
+        "detect the type": lambda: agenda_types.run_detect(job, low, 1),
         "link a speaker": lambda: transcript_routes.update_speaker(
             transcript, "S1", transcript_routes.SpeakerPatch(person_id=ids["person"]), me, ctx
         ),
@@ -453,7 +469,7 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         "edit a marker": lambda: markers.patch_marker(ids["marker"], markers.MarkerPatch(note="z"), me, ctx),
         "delete a marker": lambda: markers.delete_marker(ids["marker"], me, ctx),
         "ask for a summary": new_summary,
-        "finish a summary": lambda: summaries.run_summary(worker, ids["summary"]),
+        "finish a summary": lambda: summaries.run_summary(job, ids["summary"]),
         "fail a summary": lambda: summaries.fail_summary(engine, ids["summary"], "x", "y", 1),
         "edit the summary": lambda: summary_routes.put_recording_summary(
             low, summary_routes.SummaryEdit(content_md="y", base_version=scene.version), me, ctx
@@ -476,6 +492,9 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         "choose how to tag": lambda: tags.patch_tag_assignment(
             tags.TagAssignmentPatch(mode="fixed", instructions="x"), me, ctx
         ),
+        # The nightly crons.
+        "purge the expired rows": lambda: worker.purge_expired(job),
+        "purge the audio": lambda: audio_retention._purge_one(engine, low, datetime.now(UTC)),  # noqa: SLF001
         # A track, before its close.
         "change a track": lambda: meeting_tracks.put_meeting_track(ids["track"], start, me, ctx, SimpleNamespace()),
         "write a part": lambda: meeting_tracks.put_meeting_track_part(ids["track"], 1, part, me, ctx),
