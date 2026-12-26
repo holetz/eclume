@@ -1,7 +1,6 @@
 //! The dictation indicator: a small window near the clock that answers, from the first word to the
-//! result, whether the microphone hears, for how long, which template applies, what is happening
-//! and how it ended (spec 627, epic holetz/eclume#630). It never takes the focus, because the paste
-//! key goes to whatever has it.
+//! result, whether the microphone hears, for how long, what is happening and how it ended (spec 627,
+//! epic holetz/eclume#630). It never takes the focus, because the paste key goes to whatever has it.
 //!
 //! Every decision is a pure function here (where it is available, where it goes, which notices it
 //! replaces); the Tauri part only builds the window once, hidden, and shows or hides it on the main
@@ -107,17 +106,14 @@ pub enum Notice {
     Busy,
     Pasted,
     NoSpeech,
-    RewriteFailed,
     Copied,
     Failed,
-    NoTemplate,
 }
 
 /// Whether a notice still goes to the notification centre. With the indicator shown it replaces
-/// the start, busy, pasted, no-speech and rewrite-failed notices; a failure and the copied-only
-/// notice still go, because they leave something for the person to do (epic #630).
+/// the start, busy, pasted and no-speech notices; a failure and the copied-only notice still go, because they leave something for the person to do (epic #630).
 fn notify_too(notice: Notice, indicator: bool) -> bool {
-    !indicator || matches!(notice, Notice::Copied | Notice::Failed | Notice::NoTemplate)
+    !indicator || matches!(notice, Notice::Copied | Notice::Failed)
 }
 
 fn is_gnome_desktop() -> bool {
@@ -562,10 +558,8 @@ mod tests {
             Notice::Busy,
             Notice::Pasted,
             Notice::NoSpeech,
-            Notice::RewriteFailed,
             Notice::Copied,
             Notice::Failed,
-            Notice::NoTemplate,
         ];
         for notice in all {
             assert!(
@@ -579,7 +573,7 @@ mod tests {
             .collect();
         assert_eq!(
             kept,
-            [Notice::Copied, Notice::Failed, Notice::NoTemplate],
+            [Notice::Copied, Notice::Failed],
             "with the indicator only what leaves something to do still notifies"
         );
     }

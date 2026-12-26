@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager, Wry};
 use crate::dictation::Phase;
 use crate::i18n::{fill, Locale};
 use crate::recent::{TrayAction, TraySection};
-use crate::shortcuts::{DictationAction, Shortcuts};
+use crate::shortcuts::Shortcuts;
 use crate::state::{AppState, AppStatus, StatusView};
 
 const TRAY_ID: &str = "eclume";
@@ -170,12 +170,10 @@ pub struct SplitLines {
 /// What the menu shows of dictation while it is on: the window item, during a dictation Cancel,
 /// and, while an undelivered clip is kept, "Retry the last dictation". Only `active` is kept, not
 /// the phase, so a dictation rebuilds the menu once on the way in and once on the way out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DictationLines {
     /// A dictation is recording or being worked on.
     pub active: bool,
-    /// The combination of the dictation window shortcut.
-    pub window: String,
     /// A clip that was not delivered waits in memory to be sent again.
     pub retry: bool,
 }
@@ -252,7 +250,7 @@ pub fn menu_lines(
         lines.push(item(
             MENU_DICTATION_WINDOW,
             texts.dictation_open_window,
-            Some(&dictation.window),
+            None,
         ));
         if dictation.active {
             lines.push(item(MENU_DICTATION_CANCEL, texts.dictation_cancel, None));
@@ -523,7 +521,6 @@ fn dictation_lines(app: &AppHandle) -> Option<DictationLines> {
     let config = app.state::<AppState>().dictation_shortcuts().ok()?;
     config.enabled.then(|| DictationLines {
         active: crate::dictation::phase(app) != Phase::Idle,
-        window: config.shortcuts.get(DictationAction::Window),
         retry: crate::dictation::has_kept(app),
     })
 }
@@ -1092,7 +1089,6 @@ mod tests {
         };
         let mut dictation = DictationLines {
             active: false,
-            window: "Ctrl+Alt+0".into(),
             retry: false,
         };
         let idle = labels(&menu_lines(
@@ -1107,12 +1103,7 @@ mod tests {
         ));
         assert_eq!(
             idle[4..8],
-            [
-                "Importar arquivo…",
-                "—",
-                "Abrir a janela de ditado [Ctrl+Alt+0]",
-                "—",
-            ]
+            ["Importar arquivo…", "—", "Abrir a janela de ditado", "—",]
         );
         dictation.active = true;
         let active = labels(&menu_lines(
@@ -1130,7 +1121,7 @@ mod tests {
             [
                 "Import file…",
                 "—",
-                "Open the dictation window [Ctrl+Alt+0]",
+                "Open the dictation window",
                 "Cancel the dictation",
                 "—",
             ]
@@ -1151,7 +1142,7 @@ mod tests {
         assert_eq!(
             kept[6..9],
             [
-                "Abrir a janela de ditado [Ctrl+Alt+0]",
+                "Abrir a janela de ditado",
                 "Tentar o último ditado de novo",
                 "—",
             ]

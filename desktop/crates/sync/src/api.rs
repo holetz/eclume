@@ -606,37 +606,6 @@ mod tests {
     }
 }
 
-/// A dictation rewrite template (`/dictation/templates`, contract 2.32.0). `shortcut` is the
-/// slot (2 to 9) the desktop's `Ctrl+Alt+<n>` shortcut applies.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DictationTemplate {
-    pub id: String,
-    pub name: String,
-    pub instruction: String,
-    #[serde(default)]
-    pub shortcut: Option<u8>,
-    #[serde(default)]
-    pub position: i64,
-}
-
-/// A page of `GET /api/v1/dictation/templates`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct DictationTemplatePage {
-    #[serde(default)]
-    pub items: Vec<DictationTemplate>,
-    #[serde(default)]
-    pub next_cursor: Option<String>,
-}
-
-/// The body of `POST` and `PATCH /api/v1/dictation/templates`: `shortcut` `None` leaves the
-/// template without a slot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DictationTemplateInput {
-    pub name: String,
-    pub instruction: String,
-    pub shortcut: Option<u8>,
-}
-
 /// The reply of `POST /api/v1/dictation/warm-up` (contract 2.40.0).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DictationWarmUp {
@@ -651,7 +620,8 @@ impl DictationWarmUp {
     }
 }
 
-/// `POST /api/v1/dictation/transcriptions`.
+/// The reply of `POST /api/v1/dictation/transcriptions`. The server also answers the fields of its
+/// templates, which this app does not use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DictationTranscription {
     pub text: String,
@@ -661,25 +631,4 @@ pub struct DictationTranscription {
     pub duration_ms: u64,
     #[serde(default)]
     pub processing_ms: u64,
-    #[serde(default)]
-    pub template_id: Option<String>,
-    #[serde(default)]
-    pub rewritten_text: Option<String>,
-    /// `rewrite_unavailable`, `rewrite_failed` or `quota_exceeded` when the rewrite failed and
-    /// the raw text still came back.
-    #[serde(default)]
-    pub rewrite_error: Option<String>,
-}
-
-/// `POST /api/v1/dictation/rewrite`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DictationRewriteRequest<'a> {
-    pub template_id: &'a str,
-    pub text: &'a str,
-}
-
-/// The reply of `POST /api/v1/dictation/rewrite`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct DictationRewrite {
-    pub text: String,
 }

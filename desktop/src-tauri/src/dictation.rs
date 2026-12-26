@@ -2,11 +2,10 @@
 //!
 //! The shortcut layer ([`crate::shortcuts`]) hands this module [`DictationEvent`]s; the session
 //! captures a short clip from the microphone, sends it to the server's dictation endpoint, copies
-//! the raw text first (a slow rewrite never loses it), rewrites with the slot's template and pastes
-//! the result with the configured key, then puts the clipboard text from before back. The order of
-//! those steps lives in `eclume_dictation::flow`; here are the pieces that need the system: the
-//! microphone, the clipboard, the injected key, the notices, the small window and the commands it
-//! calls.
+//! the text as it came and pastes it with the configured key, then puts the clipboard text from
+//! before back. The order of those steps lives in `eclume_dictation::flow`; here are the pieces
+//! that need the system: the microphone, the clipboard, the injected key, the notices, the small
+//! window and the commands it calls.
 //!
 //! A dictation that was not delivered (it failed, or the person cancelled it) leaves its clip in
 //! memory for [`eclume_dictation::kept::KEEP_FOR_MS`], so [`retry`] can send it again without
@@ -17,19 +16,17 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use eclume_audio_capture::AudioSource;
 use eclume_dictation::clip::{self, Clip, Control, Ended, Reading, MAX_CLIP};
 use eclume_dictation::cue::{self, Cue};
-use eclume_dictation::flow::{self, Cancelled, Delivery, Outcome, Template, Transcriber};
+use eclume_dictation::flow::{self, Cancelled, Delivery, Outcome, Transcriber};
 use eclume_dictation::history::{Entry, History};
-use eclume_dictation::kept::{Keeper, Kept, KEEP_FOR_MS, UNDO_MIN_MS};
+use eclume_dictation::kept::{Keeper, KEEP_FOR_MS, UNDO_MIN_MS};
 use eclume_dictation::paste::PasteKey;
 use eclume_dictation::wav;
-use eclume_sync::api::{DictationTemplate, DictationTemplateInput};
 use eclume_sync::Client;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -38,7 +35,7 @@ use crate::gnome_extension;
 use crate::i18n::{self, Locale, Texts};
 use crate::indicator::{self, Notice};
 use crate::notify;
-use crate::shortcuts::{self, DictationAction, DictationEvent};
+use crate::shortcuts::{self, DictationEvent};
 use crate::state::AppState;
 
 /// The label of the small dictation window.
@@ -72,7 +69,7 @@ pub enum Phase {
     Idle,
     /// The microphone is open and the shortcut is held (or toggled on).
     Recording,
-    /// Transcribing, rewriting or pasting: one dictation at a time.
+    /// Transcribing or pasting: one dictation at a time.
     Working,
 }
 
@@ -87,7 +84,6 @@ pub enum Stage {
     Transcribing,
     /// Still transcribing, but the model was not loaded when the capture started: the wait is long.
     LoadingModel,
-    Rewriting,
     Pasting,
 }
 
@@ -95,8 +91,6 @@ pub enum Stage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub phase: Phase,
-    /// 1 is the raw text, 2 to 9 a template slot.
-    pub slot: Option<u8>,
     /// The shortcut is being held (it stops on release) rather than toggled.
     pub hold: bool,
     pub stage: Option<Stage>,
@@ -105,8 +99,6 @@ pub struct Status {
     pub listening_since_ms: Option<u64>,
     /// The longest clip, in milliseconds.
     pub max_ms: u64,
-    /// The slot's template name, once it is known.
-    pub template: Option<String>,
 }
 
 /// How a dictation ended.
@@ -128,8 +120,6 @@ pub struct OutcomeEvent {
     pub kind: OutcomeKind,
     /// The clip stopped because it reached the cap.
     pub max_duration: bool,
-    /// The rewrite failed and the raw text was delivered instead.
-    pub rewrite_failed: bool,
     /// The label of the key to press, when the text only waits on the clipboard.
     pub paste_key: Option<String>,
     /// Why it failed.
@@ -149,7 +139,6 @@ fn outcome_event(
     let mut event = OutcomeEvent {
         kind: OutcomeKind::Cancelled,
         max_duration,
-        rewrite_failed: false,
         paste_key: None,
         message: None,
         retry,
@@ -160,7 +149,6 @@ fn outcome_event(
     match result {
         Ok(Outcome::NoSpeech) => event.kind = OutcomeKind::NoSpeech,
         Ok(Outcome::Delivered(done)) => {
-            event.rewrite_failed = done.rewrite_failed;
             if done.pasted {
                 event.kind = OutcomeKind::Pasted;
             } else {
@@ -218,10 +206,8 @@ struct Inner {
     control: Option<Control>,
     hold: bool,
     started: Option<Instant>,
-    slot: Option<u8>,
     stage: Option<Stage>,
     listening_since_ms: Option<u64>,
-    template: Option<String>,
     /// Set by this session's [`warm_up`] when the server says the model is loading. One per
     /// session: an answer that arrives late reaches the session it was asked for, never the next.
     model_loading: Arc<AtomicBool>,
@@ -255,7 +241,7 @@ enum NoRetry {
 impl Dictation {
     /// Moves the idle session to Working with the kept clip, so a dictation that starts now gets
     /// the busy answer.
-    fn begin_retry(&self, now_ms: u64) -> Result<Kept, NoRetry> {
+    fn begin_retry(&self, now_ms: u64) -> Result<Clip, NoRetry> {
         let mut inner = locked(&self.inner);
         if inner.phase != Phase::Idle {
             return Err(NoRetry::Busy);
@@ -267,11 +253,10 @@ impl Dictation {
         self.cancelled.store(false, Ordering::SeqCst);
         *inner = Inner {
             phase: Phase::Working,
-            slot: Some(kept.slot),
             stage: Some(Stage::Transcribing),
             ..Inner::default()
         };
-        Ok(kept)
+        Ok(kept.clip)
     }
 
     /// Moves the session to Working to send a clip. A capture starts it uncancelled, unless the
@@ -334,17 +319,6 @@ fn on_release(hold: bool, held_for: Duration) -> Release {
     } else {
         Release::Stop
     }
-}
-
-/// The template a slot picks: the account's template whose `shortcut` is the slot.
-fn template_for_slot(templates: &[DictationTemplate], slot: u8) -> Option<Template> {
-    templates
-        .iter()
-        .find(|template| template.shortcut == Some(slot))
-        .map(|template| Template {
-            id: template.id.clone(),
-            name: template.name.clone(),
-        })
 }
 
 /// A key of the paste combination, independent of the library that sends it.
@@ -578,14 +552,6 @@ impl Transcriber for GuardedTranscriber<'_> {
         }
         Ok(text)
     }
-
-    fn rewrite(&self, template_id: &str, text: &str) -> Result<String> {
-        let rewritten = self.inner.rewrite(template_id, text)?;
-        if is_cancelled(self.cancelled) {
-            return Err(Cancelled.into());
-        }
-        Ok(rewritten)
-    }
 }
 
 /// The delivery, which writes and pastes nothing once the person cancelled.
@@ -706,11 +672,7 @@ struct Server {
 
 impl Transcriber for Server {
     fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
-        Ok(self.client.dictate(wav, "audio/wav", None)?.text)
-    }
-
-    fn rewrite(&self, template_id: &str, text: &str) -> Result<String> {
-        self.client.rewrite(template_id, text)
+        Ok(self.client.dictate(wav, "audio/wav")?.text)
     }
 }
 
@@ -770,12 +732,10 @@ fn status(app: &AppHandle) -> Status {
     let inner = locked(&dictation.inner);
     Status {
         phase: inner.phase,
-        slot: inner.slot,
         hold: inner.hold,
         stage: inner.stage,
         listening_since_ms: inner.listening_since_ms,
         max_ms: MAX_CLIP.as_millis() as u64,
-        template: inner.template.clone(),
     }
 }
 
@@ -800,8 +760,8 @@ fn notice(app: &AppHandle, kind: Notice, title: &str, body: &str) {
     }
 }
 
-/// Moves the working session to `stage`; `template` is the name a rewrite is applying.
-fn set_stage(app: &AppHandle, stage: Stage, template: Option<String>) {
+/// Moves the working session to `stage`.
+fn set_stage(app: &AppHandle, stage: Stage) {
     {
         let dictation = app.state::<Dictation>();
         let mut inner = locked(&dictation.inner);
@@ -809,9 +769,6 @@ fn set_stage(app: &AppHandle, stage: Stage, template: Option<String>) {
             return;
         }
         inner.stage = Some(stage);
-        if template.is_some() {
-            inner.template = template;
-        }
     }
     emit_status(app);
 }
@@ -891,9 +848,9 @@ pub fn init(app: &AppHandle) {
 
 fn handle(app: &AppHandle, event: DictationEvent) {
     match event {
-        DictationEvent::Press(action) => start(app, action, true),
-        DictationEvent::Release(action) => release(app, action),
-        DictationEvent::Toggle(action) => toggle(app, action),
+        DictationEvent::Press => start(app, true),
+        DictationEvent::Release => release(app),
+        DictationEvent::Toggle => toggle(app),
         DictationEvent::Cancel => cancel(app),
         DictationEvent::Retry => retry(app),
         DictationEvent::OpenWindow => open_window(app),
@@ -906,9 +863,8 @@ fn enabled(app: &AppHandle) -> bool {
         .is_ok_and(|config| config.enabled)
 }
 
-/// Starts capturing for the action's slot; `hold` is a shortcut whose release is known.
-fn start(app: &AppHandle, action: DictationAction, hold: bool) {
-    let Some(slot) = action.slot() else { return };
+/// Starts capturing; `hold` is a shortcut whose release is known.
+fn start(app: &AppHandle, hold: bool) {
     if !enabled(app) {
         return;
     }
@@ -931,7 +887,6 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
             control: Some(control.clone()),
             hold,
             started: Some(Instant::now()),
-            slot: Some(slot),
             stage: Some(Stage::Opening),
             ..Inner::default()
         };
@@ -941,19 +896,14 @@ fn start(app: &AppHandle, action: DictationAction, hold: bool) {
     locked(&app.state::<Dictation>().kept).clear();
     emit_status(app);
     let app = app.clone();
-    std::thread::spawn(move || capture(&app, slot, hold, &control));
+    std::thread::spawn(move || capture(&app, hold, &control));
 }
 
-fn release(app: &AppHandle, action: Option<DictationAction>) {
+fn release(app: &AppHandle) {
     let dictation = app.state::<Dictation>();
     let mut inner = locked(&dictation.inner);
     if inner.phase != Phase::Recording {
         return;
-    }
-    if let Some(action) = action {
-        if action.slot() != inner.slot {
-            return;
-        }
     }
     let held_for = inner
         .started
@@ -978,11 +928,11 @@ fn release(app: &AppHandle, action: Option<DictationAction>) {
     }
 }
 
-fn toggle(app: &AppHandle, action: DictationAction) {
+fn toggle(app: &AppHandle) {
     let phase = locked(&app.state::<Dictation>().inner).phase;
     match phase {
         Phase::Recording => release_now(app),
-        Phase::Idle => start(app, action, false),
+        Phase::Idle => start(app, false),
         Phase::Working => notice(app, Notice::Busy, texts(app).dictation_busy, ""),
     }
 }
@@ -1013,18 +963,7 @@ fn open_mic(app: &AppHandle) -> Result<Box<dyn AudioSource>> {
         .ok_or_else(|| anyhow!(texts(app).dictation_failed))
 }
 
-type Templates = JoinHandle<Result<Vec<DictationTemplate>>>;
-
-/// While the person speaks, fetch the account's templates, so a slot costs no extra wait.
-fn prefetch_templates(app: &AppHandle, slot: u8) -> Option<Templates> {
-    if slot < 2 {
-        return None;
-    }
-    let client = client(app).ok()?;
-    Some(std::thread::spawn(move || client.dictation_templates()))
-}
-
-fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
+fn capture(app: &AppHandle, hold: bool, control: &Control) {
     let mut source = match open_mic(app) {
         Ok(source) => source,
         Err(err) => {
@@ -1037,7 +976,6 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
                 &OutcomeEvent {
                     kind: OutcomeKind::Failed,
                     max_duration: false,
-                    rewrite_failed: false,
                     paste_key: None,
                     message: Some(message),
                     retry: false,
@@ -1046,7 +984,6 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
             return;
         }
     };
-    let templates = prefetch_templates(app, slot);
     if app
         .get_webview_window(WINDOW)
         .is_none_or(|window| !window.is_visible().unwrap_or(false))
@@ -1081,14 +1018,14 @@ fn capture(app: &AppHandle, slot: u8, hold: bool, control: &Control) {
     }
     // A cancel that landed after `record` returned (the #639 window) is still a cancel: no stop
     // cue, a Cancelled outcome and the clip kept for Undo.
-    finish(app, slot, clip.honoring_cancel(control), templates);
+    finish(app, clip.honoring_cancel(control));
 }
 
 fn locale(app: &AppHandle) -> Locale {
     app.state::<AppState>().locale().unwrap_or(Locale::En)
 }
 
-fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
+fn finish(app: &AppHandle, clip: Clip) {
     if let Some(cue) = cue::cue_for_capture(clip.ended, clip.is_usable()) {
         play_cue(app, cue);
     }
@@ -1107,13 +1044,12 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         };
         let duration_ms = clip.duration_ms();
         // A cancelled capture keeps what was said, so a slip of the Esc key can be undone.
-        let kept = cancelled && keep(app, clip, slot);
+        let kept = cancelled && keep(app, clip);
         end_with(
             app,
             &OutcomeEvent {
                 kind,
                 max_duration: false,
-                rewrite_failed: false,
                 paste_key: None,
                 message: None,
                 retry: offers_retry(kept, cancelled, duration_ms),
@@ -1121,15 +1057,15 @@ fn finish(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         );
         return;
     }
-    work(app, slot, clip, templates);
+    work(app, clip);
 }
 
 /// Sends a usable clip to the server and delivers the text. A clip that was not delivered stays
 /// in memory for [`retry`]; a delivered one (or one with no speech) is dropped.
-fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
+fn work(app: &AppHandle, clip: Clip) {
     app.state::<Dictation>().begin_work();
     emit_status(app);
-    let result = deliver(app, slot, &clip, templates);
+    let result = deliver(app, &clip);
     let cancelled = cancelled_outcome(&result, is_cancelled(&app.state::<Dictation>().cancelled));
     let config = app
         .state::<AppState>()
@@ -1145,7 +1081,7 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
         play_cue(app, cue);
     }
     let kept = if result.is_err() {
-        keep(app, clip, slot)
+        keep(app, clip)
     } else {
         locked(&app.state::<Dictation>().kept).clear();
         false
@@ -1170,14 +1106,6 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
     match result {
         Ok(Outcome::NoSpeech) => notice(app, Notice::NoSpeech, texts.dictation_no_speech, ""),
         Ok(Outcome::Delivered(done)) => {
-            if done.rewrite_failed {
-                notice(
-                    app,
-                    Notice::RewriteFailed,
-                    texts.dictation_rewrite_failed,
-                    "",
-                );
-            }
             if !done.pasted {
                 // The person still has to paste: this notice is never turned off.
                 let body = i18n::fill(
@@ -1208,8 +1136,8 @@ fn work(app: &AppHandle, slot: u8, clip: Clip, templates: Option<Templates>) {
 }
 
 /// Keeps an undelivered clip in memory (never on disk) and arms its expiry; whether it was kept.
-fn keep(app: &AppHandle, clip: Clip, slot: u8) -> bool {
-    let kept = locked(&app.state::<Dictation>().kept).keep(clip, slot, now_ms());
+fn keep(app: &AppHandle, clip: Clip) -> bool {
+    let kept = locked(&app.state::<Dictation>().kept).keep(clip, now_ms());
     if kept {
         let app = app.clone();
         std::thread::spawn(move || {
@@ -1240,13 +1168,13 @@ pub fn forget_if_disabled(app: &AppHandle) {
 }
 
 /// The retry button, `--dictate-retry` or the tray: sends the kept clip again through the same
-/// path, with the same slot (its template is looked up again), history and paste rules.
+/// path, with the same history and paste rules.
 pub fn retry(app: &AppHandle) {
     if !enabled(app) {
         return;
     }
-    let kept = match app.state::<Dictation>().begin_retry(now_ms()) {
-        Ok(kept) => kept,
+    let clip = match app.state::<Dictation>().begin_retry(now_ms()) {
+        Ok(clip) => clip,
         Err(NoRetry::Busy) => {
             notice(app, Notice::Busy, texts(app).dictation_busy, "");
             return;
@@ -1256,24 +1184,18 @@ pub fn retry(app: &AppHandle) {
             return;
         }
     };
-    // A tray click or the command runs on the caller's thread: the keyring read and the template
-    // lookup wait on this one instead.
+    // A tray click or the command runs on the caller's thread: the keyring read waits on this one
+    // instead.
     let app = app.clone();
     std::thread::spawn(move || {
         emit_status(&app);
         // The clip itself loads the model; this answer names the wait.
         warm_up(&app);
-        let templates = prefetch_templates(&app, kept.slot);
-        work(&app, kept.slot, kept.clip, templates);
+        work(&app, clip);
     });
 }
 
-fn deliver(
-    app: &AppHandle,
-    slot: u8,
-    clip: &Clip,
-    templates: Option<Templates>,
-) -> Result<Outcome> {
+fn deliver(app: &AppHandle, clip: &Clip) -> Result<Outcome> {
     let server = Server {
         client: client(app)?,
     };
@@ -1289,40 +1211,9 @@ fn deliver(
         cancelled,
     };
     let config = app.state::<AppState>().dictation_shortcuts()?;
-    let template = match templates {
-        None => None,
-        Some(handle) => {
-            let listed = handle
-                .join()
-                .map_err(|_| anyhow!("the template lookup panicked"))
-                .and_then(|result| result);
-            match listed {
-                Ok(templates) => {
-                    let found = template_for_slot(&templates, slot);
-                    if found.is_none() {
-                        notice(
-                            app,
-                            Notice::NoTemplate,
-                            &i18n::fill(
-                                texts(app).dictation_no_template,
-                                &[("slot", &slot.to_string())],
-                            ),
-                            "",
-                        );
-                    }
-                    found
-                }
-                Err(err) => {
-                    log::warn!("could not list the dictation templates: {err:#}");
-                    None
-                }
-            }
-        }
-    };
     let mut history = history(app)?;
     flow::run(
         clip.to_wav(),
-        template.as_ref(),
         config.paste_key,
         config.restore_clipboard,
         &transcriber,
@@ -1331,11 +1222,10 @@ fn deliver(
         now_ms(),
         &mut |stage| match stage {
             flow::Stage::Transcribing => {
-                set_stage(app, Stage::Transcribing, None);
+                set_stage(app, Stage::Transcribing);
                 watch_model_load(app);
             }
-            flow::Stage::Rewriting(name) => set_stage(app, Stage::Rewriting, Some(name)),
-            flow::Stage::Pasting => set_stage(app, Stage::Pasting, None),
+            flow::Stage::Pasting => set_stage(app, Stage::Pasting),
         },
     )
 }
@@ -1414,61 +1304,6 @@ pub fn dictation_clear_history(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn dictation_templates(app: AppHandle) -> Result<Vec<DictationTemplate>, String> {
-    to_js(client(&app).and_then(|client| client.dictation_templates()))
-}
-
-/// Creates a template, or saves `id`; the slot (`shortcut`) is the server's to keep unique.
-#[tauri::command(async)]
-pub fn dictation_save_template(
-    app: AppHandle,
-    id: Option<String>,
-    name: String,
-    instruction: String,
-    shortcut: Option<u8>,
-) -> Result<DictationTemplate, String> {
-    let input = DictationTemplateInput {
-        name,
-        instruction,
-        shortcut,
-    };
-    to_js(client(&app).and_then(|client| match id {
-        Some(id) => client.update_dictation_template(&id, &input),
-        None => client.create_dictation_template(&input),
-    }))
-}
-
-#[tauri::command(async)]
-pub fn dictation_delete_template(app: AppHandle, id: String) -> Result<(), String> {
-    to_js(client(&app).and_then(|client| client.delete_dictation_template(&id)))
-}
-
-/// Rewrites a history entry's raw text with another template.
-#[tauri::command(async)]
-pub fn dictation_apply(app: AppHandle, entry: u64, template_id: String) -> Result<Entry, String> {
-    to_js((|| {
-        let mut history = history(&app)?;
-        let raw = history
-            .get(entry)
-            .map(|found| found.raw.clone())
-            .ok_or_else(|| anyhow!("ditado não encontrado"))?;
-        let client = client(&app)?;
-        let name = client
-            .dictation_templates()?
-            .into_iter()
-            .find(|template| template.id == template_id)
-            .map(|template| template.name)
-            .ok_or_else(|| anyhow!("modelo não encontrado"))?;
-        let text = client.rewrite(&template_id, &raw)?;
-        history.set_result(entry, Some(&text), Some((&template_id, &name)))?;
-        history
-            .get(entry)
-            .cloned()
-            .ok_or_else(|| anyhow!("ditado não encontrado"))
-    })())
-}
-
-#[tauri::command(async)]
 pub fn dictation_copy(
     app: AppHandle,
     dictation: State<'_, Dictation>,
@@ -1522,16 +1357,6 @@ pub fn dictation_close_window(app: AppHandle) {
 mod tests {
     use super::*;
 
-    fn template(id: &str, shortcut: Option<u8>) -> DictationTemplate {
-        DictationTemplate {
-            id: id.into(),
-            name: format!("modelo {id}"),
-            instruction: "Reescreva".into(),
-            shortcut,
-            position: 0,
-        }
-    }
-
     #[test]
     fn dictation_a_tap_becomes_a_toggle_and_a_hold_stops() {
         assert_eq!(
@@ -1542,22 +1367,6 @@ mod tests {
         assert_eq!(on_release(true, Duration::from_secs(5)), Release::Stop);
         // A toggled capture (no release known) never converts again.
         assert_eq!(on_release(false, Duration::from_millis(10)), Release::Stop);
-    }
-
-    #[test]
-    fn dictation_slot_picks_the_template_with_that_shortcut() {
-        let templates = [
-            template("a", Some(2)),
-            template("b", None),
-            template("c", Some(5)),
-        ];
-        let picked = template_for_slot(&templates, 5).unwrap();
-        assert_eq!(
-            (picked.id.as_str(), picked.name.as_str()),
-            ("c", "modelo c")
-        );
-        assert_eq!(template_for_slot(&templates, 3), None);
-        assert_eq!(template_for_slot(&[], 2), None);
     }
 
     #[test]
@@ -1591,51 +1400,42 @@ mod tests {
     fn dictation_status_is_what_the_window_reads() {
         let status = Status {
             phase: Phase::Recording,
-            slot: Some(2),
             hold: true,
             stage: Some(Stage::Listening),
             listening_since_ms: Some(1_700_000_000_000),
             max_ms: 100_000,
-            template: Some("E-mail".into()),
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             serde_json::json!({
                 "phase": "recording",
-                "slot": 2,
                 "hold": true,
                 "stage": "listening",
                 "listening_since_ms": 1_700_000_000_000_u64,
-                "max_ms": 100_000,
-                "template": "E-mail"
+                "max_ms": 100_000
             })
         );
         let idle = Status {
             phase: Phase::Idle,
-            slot: None,
             hold: false,
             stage: None,
             listening_since_ms: None,
             max_ms: 100_000,
-            template: None,
         };
         assert_eq!(
             serde_json::to_value(&idle).unwrap(),
             serde_json::json!({
                 "phase": "idle",
-                "slot": null,
                 "hold": false,
                 "stage": null,
                 "listening_since_ms": null,
-                "max_ms": 100_000,
-                "template": null
+                "max_ms": 100_000
             })
         );
         for (stage, name) in [
             (Stage::Opening, "opening"),
             (Stage::Transcribing, "transcribing"),
             (Stage::LoadingModel, "loading_model"),
-            (Stage::Rewriting, "rewriting"),
             (Stage::Pasting, "pasting"),
         ] {
             assert_eq!(
@@ -1668,28 +1468,25 @@ mod tests {
         assert!(passed <= 31, "{passed} events in one second");
     }
 
-    fn delivered(pasted: bool, rewrite_failed: bool) -> Result<Outcome> {
+    fn delivered(pasted: bool) -> Result<Outcome> {
         Ok(Outcome::Delivered(flow::Delivered {
             entry: 1,
-            raw: "texto ditado secreto".into(),
-            rewritten: None,
             text: "texto ditado secreto".into(),
             pasted,
             restored: false,
-            rewrite_failed,
         }))
     }
 
     #[test]
     fn dictation_outcome_says_how_it_ended_and_never_carries_the_text() {
         let key = PasteKey::CtrlShiftV;
-        let pasted = outcome_event(&delivered(true, false), false, false, key, false);
+        let pasted = outcome_event(&delivered(true), false, false, key, false);
         assert_eq!(pasted.kind, OutcomeKind::Pasted);
         assert_eq!(pasted.paste_key, None);
 
-        let copied = outcome_event(&delivered(false, true), false, true, key, false);
+        let copied = outcome_event(&delivered(false), false, true, key, false);
         assert_eq!(copied.kind, OutcomeKind::Copied);
-        assert!(copied.rewrite_failed && copied.max_duration);
+        assert!(copied.max_duration);
         assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
 
         let quiet = outcome_event(&Ok(Outcome::NoSpeech), false, false, key, false);
@@ -1718,7 +1515,6 @@ mod tests {
             serde_json::json!({
                 "kind": "copied",
                 "max_duration": true,
-                "rewrite_failed": true,
                 "paste_key": "Ctrl+Shift+V",
                 "message": null,
                 "retry": false
@@ -1743,7 +1539,6 @@ mod tests {
     enum CancelAt {
         Never,
         Transcribe,
-        Rewrite,
         /// Once the text is on the clipboard, right before the paste key.
         AfterCopy,
         /// Right after the paste key was sent.
@@ -1759,8 +1554,8 @@ mod tests {
         clipboard: std::cell::RefCell<Option<String>>,
         /// What each dictation read as "the clipboard from before".
         before: std::cell::RefCell<Vec<Option<String>>>,
-        /// A text the person copies while the template is being applied.
-        copied_while_rewriting: std::cell::Cell<Option<&'static str>>,
+        /// A text the person copies right after the dictation copied its own.
+        copied_since: std::cell::Cell<Option<&'static str>>,
     }
 
     impl Fake {
@@ -1776,20 +1571,13 @@ mod tests {
             self.land(CancelAt::Transcribe);
             Ok(self.text.into())
         }
-
-        fn rewrite(&self, _id: &str, text: &str) -> Result<String> {
-            if let Some(copy) = self.copied_while_rewriting.get() {
-                *self.clipboard.borrow_mut() = Some(copy.to_string());
-            }
-            self.land(CancelAt::Rewrite);
-            Ok(format!("Prezados, {text}"))
-        }
     }
 
     impl Delivery for Fake {
         fn set_text(&self, text: &str) -> Result<()> {
             self.log.borrow_mut().push(format!("set {text}"));
-            *self.clipboard.borrow_mut() = Some(text.to_string());
+            let held = self.copied_since.get().unwrap_or(text);
+            *self.clipboard.borrow_mut() = Some(held.to_string());
             self.land(CancelAt::AfterCopy);
             Ok(())
         }
@@ -1820,7 +1608,6 @@ mod tests {
         name: &str,
         flag: &'static AtomicBool,
         cancel_at: CancelAt,
-        template: Option<&Template>,
     ) -> (usize, Vec<String>, Result<Outcome>) {
         let dir = std::env::temp_dir().join(format!("eclume-cancel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1832,7 +1619,7 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
-            copied_while_rewriting: Default::default(),
+            copied_since: Default::default(),
         };
         let transcriber = GuardedTranscriber {
             inner: &fake,
@@ -1844,7 +1631,6 @@ mod tests {
         };
         let outcome = flow::run(
             vec![],
-            template,
             PasteKey::ShiftInsert,
             false,
             &transcriber,
@@ -1862,7 +1648,7 @@ mod tests {
     #[test]
     fn dictation_cancelled_while_working_pastes_and_saves_nothing() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let (entries, log, outcome) = run_guarded("mid", &FLAG, CancelAt::Transcribe, None);
+        let (entries, log, outcome) = run_guarded("mid", &FLAG, CancelAt::Transcribe);
         assert!(outcome.is_err(), "a cancelled dictation ends as an error");
         assert!(outcome.unwrap_err().downcast_ref::<Cancelled>().is_some());
         assert_eq!(entries, 0, "nothing goes to the history");
@@ -1872,29 +1658,21 @@ mod tests {
     #[test]
     fn dictation_not_cancelled_still_delivers() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let (entries, log, outcome) = run_guarded("ok", &FLAG, CancelAt::Never, None);
+        let (entries, log, outcome) = run_guarded("ok", &FLAG, CancelAt::Never);
         assert!(matches!(outcome, Ok(Outcome::Delivered(_))));
         assert_eq!(entries, 1);
         assert_eq!(log, ["set oi time", "paste"]);
     }
 
     #[test]
-    fn dictation_cancelled_while_rewriting_keeps_the_clip_and_offers_undo() {
+    fn dictation_cancelled_right_before_the_paste_keeps_the_clip() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let email = Template {
-            id: "t1".into(),
-            name: "E-mail".into(),
-        };
-        let (_, log, outcome) = run_guarded("rewrite", &FLAG, CancelAt::Rewrite, Some(&email));
+        let (_, log, outcome) = run_guarded("paste", &FLAG, CancelAt::AfterCopy);
         assert!(
             outcome.as_ref().is_err_and(|err| err.is::<Cancelled>()),
-            "a cancel while rewriting is a cancel, never a failed rewrite: {outcome:?}"
+            "a paste key the cancel held back is a cancel: {outcome:?}"
         );
-        assert_eq!(
-            log,
-            ["set oi time"],
-            "the rewrite is neither copied nor pasted"
-        );
+        assert_eq!(log, ["set oi time"], "the paste key is not sent");
         // `work` keeps the clip of an error and offers "Desfazer" from 5 s on.
         let event = outcome_event(
             &outcome,
@@ -1907,24 +1685,8 @@ mod tests {
         assert!(event.retry);
     }
 
-    #[test]
-    fn dictation_cancelled_right_before_the_paste_keeps_the_clip() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let (_, log, outcome) = run_guarded("paste", &FLAG, CancelAt::AfterCopy, None);
-        assert!(
-            outcome.as_ref().is_err_and(|err| err.is::<Cancelled>()),
-            "a paste key the cancel held back is a cancel: {outcome:?}"
-        );
-        assert_eq!(log, ["set oi time"], "the paste key is not sent");
-    }
-
     /// One dictation through the session's guards, over a history and a clipboard the caller keeps.
-    fn guarded_run(
-        fake: &Fake,
-        history: &mut History,
-        template: Option<&Template>,
-        now_ms: u64,
-    ) -> Result<Outcome> {
+    fn guarded_run(fake: &Fake, history: &mut History, now_ms: u64) -> Result<Outcome> {
         let transcriber = GuardedTranscriber {
             inner: fake,
             cancelled: fake.flag,
@@ -1935,7 +1697,6 @@ mod tests {
         };
         flow::run(
             vec![],
-            template,
             PasteKey::ShiftInsert,
             true,
             &transcriber,
@@ -1955,30 +1716,22 @@ mod tests {
             cancel_at: std::cell::Cell::new(cancel_at),
             clipboard: std::cell::RefCell::new(Some("antes".into())),
             before: Default::default(),
-            copied_while_rewriting: Default::default(),
-        }
-    }
-
-    fn email() -> Template {
-        Template {
-            id: "t1".into(),
-            name: "E-mail".into(),
+            copied_since: Default::default(),
         }
     }
 
     #[test]
     fn dictation_cancelled_while_working_leaves_no_history_and_the_clipboard_as_it_was() {
-        let email = email();
-        for (name, at, template) in [
-            ("leave-rewrite", CancelAt::Rewrite, Some(&email)),
-            ("leave-paste", CancelAt::AfterCopy, None),
+        for (name, at) in [
+            ("leave-transcribe", CancelAt::Transcribe),
+            ("leave-paste", CancelAt::AfterCopy),
         ] {
             static FLAG: AtomicBool = AtomicBool::new(false);
             let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let mut history = History::open(&dir, 20);
             let fake = guarded_fake(&FLAG, at);
-            let outcome = guarded_run(&fake, &mut history, template, 1);
+            let outcome = guarded_run(&fake, &mut history, 1);
             assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{name}");
             assert!(history.entries().is_empty(), "{name}: nothing is saved");
             assert_eq!(
@@ -1992,10 +1745,9 @@ mod tests {
 
     #[test]
     fn dictation_cancelled_with_no_clipboard_text_before_leaves_it_empty() {
-        let email = email();
-        for (name, at, template) in [
-            ("empty-rewrite", CancelAt::Rewrite, Some(&email)),
-            ("empty-paste", CancelAt::AfterCopy, None),
+        for (name, at) in [
+            ("empty-transcribe", CancelAt::Transcribe),
+            ("empty-paste", CancelAt::AfterCopy),
         ] {
             static FLAG: AtomicBool = AtomicBool::new(false);
             let dir = std::env::temp_dir().join(format!("eclume-{name}-{}", std::process::id()));
@@ -2003,7 +1755,7 @@ mod tests {
             let mut history = History::open(&dir, 20);
             let fake = guarded_fake(&FLAG, at);
             *fake.clipboard.borrow_mut() = None;
-            let outcome = guarded_run(&fake, &mut history, template, 1);
+            let outcome = guarded_run(&fake, &mut history, 1);
             assert!(outcome.is_err_and(|err| err.is::<Cancelled>()), "{name}");
             assert!(history.entries().is_empty(), "{name}: nothing is saved");
             assert_eq!(
@@ -2021,10 +1773,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eclume-kept-copy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut history = History::open(&dir, 20);
-        let fake = guarded_fake(&FLAG, CancelAt::Rewrite);
+        let fake = guarded_fake(&FLAG, CancelAt::AfterCopy);
         *fake.clipboard.borrow_mut() = None;
-        fake.copied_while_rewriting.set(Some("copiado depois"));
-        let outcome = guarded_run(&fake, &mut history, Some(&email()), 1);
+        fake.copied_since.set(Some("copiado depois"));
+        let outcome = guarded_run(&fake, &mut history, 1);
         assert!(outcome.is_err_and(|err| err.is::<Cancelled>()));
         assert_eq!(
             fake.clipboard.borrow().as_deref(),
@@ -2042,7 +1794,7 @@ mod tests {
         let mut history = History::open(&dir, 20);
         let fake = guarded_fake(&FLAG, CancelAt::Never);
         *fake.clipboard.borrow_mut() = None;
-        let outcome = guarded_run(&fake, &mut history, None, 1);
+        let outcome = guarded_run(&fake, &mut history, 1);
         assert!(matches!(outcome, Ok(Outcome::Delivered(_))));
         assert_eq!(
             fake.clipboard.borrow().as_deref(),
@@ -2058,20 +1810,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eclume-undo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut history = History::open(&dir, 20);
-        let fake = guarded_fake(&FLAG, CancelAt::Rewrite);
-        let first = guarded_run(&fake, &mut history, Some(&email()), 1);
+        let fake = guarded_fake(&FLAG, CancelAt::AfterCopy);
+        let first = guarded_run(&fake, &mut history, 1);
         assert!(first.is_err_and(|err| err.is::<Cancelled>()));
 
         // "Desfazer": the retry runs the same clip again, uncancelled.
         FLAG.store(false, Ordering::SeqCst);
         fake.cancel_at.set(CancelAt::Never);
-        let second = guarded_run(&fake, &mut history, Some(&email()), 2);
+        let second = guarded_run(&fake, &mut history, 2);
         assert!(matches!(second, Ok(Outcome::Delivered(_))));
         assert_eq!(history.entries().len(), 1, "one entry for one speech");
         assert_eq!(
             *fake.before.borrow(),
             [Some("antes".to_string()), Some("antes".to_string())],
-            "the retry reads what the person had copied, not the cancelled raw text"
+            "the retry reads what the person had copied, not the cancelled one"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2083,7 +1835,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut history = History::open(&dir, 20);
         let fake = guarded_fake(&FLAG, CancelAt::AfterPaste);
-        let outcome = guarded_run(&fake, &mut history, None, 1);
+        let outcome = guarded_run(&fake, &mut history, 1);
         assert!(is_cancelled(&FLAG), "the cancel landed");
         assert!(matches!(&outcome, Ok(Outcome::Delivered(done)) if done.pasted));
         assert!(!cancelled_outcome(&outcome, true));
@@ -2096,7 +1848,7 @@ mod tests {
     #[test]
     fn dictation_outcome_reports_a_delivery_as_such_whatever_the_cancel_flag() {
         let key = PasteKey::CtrlShiftV;
-        let copied = outcome_event(&delivered(false, false), true, false, key, false);
+        let copied = outcome_event(&delivered(false), true, false, key, false);
         assert_eq!(copied.kind, OutcomeKind::Copied);
         assert_eq!(copied.paste_key.as_deref(), Some("Ctrl+Shift+V"));
         let quiet = outcome_event(&Ok(Outcome::NoSpeech), true, false, key, false);
@@ -2116,9 +1868,9 @@ mod tests {
     fn dictation_a_cancel_right_after_a_retry_is_never_lost() {
         let dictation = Dictation::default();
         assert_eq!(dictation.begin_retry(0).unwrap_err(), NoRetry::NothingKept);
-        locked(&dictation.kept).keep(clip(6_000), 2, 0);
-        let kept = dictation.begin_retry(1).expect("a kept clip is retried");
-        assert_eq!(kept.slot, 2);
+        locked(&dictation.kept).keep(clip(6_000), 0);
+        let retried = dictation.begin_retry(1).expect("a kept clip is retried");
+        assert_eq!(retried, clip(6_000));
         assert_eq!(locked(&dictation.inner).phase, Phase::Working);
         assert!(!is_cancelled(&dictation.cancelled));
         // The ✕ or the tray lands before the spawned thread starts sending the clip.
@@ -2164,7 +1916,7 @@ mod tests {
         assert!(dictation.name_model_load(&model_loading));
         assert_eq!(locked(&dictation.inner).stage, Some(Stage::LoadingModel));
 
-        locked(&dictation.inner).stage = Some(Stage::Rewriting);
+        locked(&dictation.inner).stage = Some(Stage::Pasting);
         assert!(
             !dictation.name_model_load(&model_loading),
             "the text is back"
