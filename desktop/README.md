@@ -82,7 +82,7 @@ microphone, the shortcuts, the stop on silence and retention are configured thro
 credential, in the OS keychain. Without touching the file, `ECLUME_WEB_URL`, `ECLUME_API_URL` and
 `ECLUME_PAT` override the server, the API and the credential (dev and tests).
 
-The tray icons (`tray-*.png`, one per state) come from the brand through
+The tray icons (`tray-*.png`, one per state, plus the levels of a dictation) come from the brand through
 `uv run --with pillow python scripts/tray_icons.py`. The bundle's icons are generated from
 `src-tauri/icons/icon.svg`:
 

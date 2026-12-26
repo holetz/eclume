@@ -367,9 +367,8 @@ Implemented by `holetz/eclume#13`; the detail is in
   `has_queued()` says the source keeps what follows apart (a microphone that changed or came back), so
   the clip ends with the new device's audio. At most 8 of those further reads, so a source that always
   says so cannot hold the dictation; the 300 s cap applies to them too, and a cancel still discards.
-- **Delivery.** The raw text is transcribed first and copied (CLIPBOARD, and PRIMARY on X11), then the
-  slot's template rewrites it and the result replaces the clipboard before the paste key is sent. A
-  failed rewrite pastes the raw text and says so: the dictation is never lost. Paste keys:
+- **Delivery.** The text is transcribed and copied as it came (CLIPBOARD, and PRIMARY on X11), then the
+  paste key is sent. Paste keys:
   `shift-insert` (default), `ctrl-v`, `ctrl-shift-v`, `none` (the config ids and the Settings
   values are the same kebab-case strings); macOS always sends Cmd+V.
 - **Restore.** With `restore_clipboard` on (the default), the CLIPBOARD text is read before the
@@ -386,11 +385,10 @@ Implemented by `holetz/eclume#13`; the detail is in
 - **Notices.** Every delivered dictation raises one notice: "Texto copiado — cole com …" when the
   key was not sent (always shown: the person still has to paste), or "Ditado colado" when it was,
   saying whether the clipboard was restored or also holds the text (shown when `notify_ready` is
-  on, the default). A failed rewrite has its own notice. While the dictation indicator is shown
+  on, the default). While the dictation indicator is shown
   ([desktop-interface.md](desktop-interface.md#dictation-shortcuts)), it replaces the start,
-  toggle hint, busy, pasted, no-speech and rewrite-failed notices; "Texto copiado" and a failure
-  still go to the notification centre, because they leave something for the person to do, and so
-  does the no-template notice. Where the indicator is unavailable, switched off or its window
+  toggle hint, busy, pasted and no-speech notices; "Texto copiado" and a failure
+  still go to the notification centre, because they leave something for the person to do. Where the indicator is unavailable, switched off or its window
   cannot be built, every notice stays as above.
 - **Injection** uses `enigo` on X11, Windows and macOS. On GNOME Wayland the app asks the Shell
   extension to type the key (`Paste` on its session bus name, see
@@ -401,10 +399,9 @@ Implemented by `holetz/eclume#13`; the detail is in
 - **Progress.** The session reports where a dictation is, so a surface can answer "what is
   happening" without guessing. `dictation-changed` carries the `Status`: `phase` (`idle`,
   `recording`, `working`), `stage` (`opening` while the microphone is being opened, `listening`
-  from the first audio, then `transcribing`, `loading_model`, `rewriting`, `pasting`; none while idle),
-  `listening_since_ms` (Unix milliseconds of the first audio, so elapsed time is now minus it),
-  `max_ms` (the 300 s cap, so the time left is `max_ms` minus the elapsed) and `template` (the
-  slot's template name once it is known). Stage and level are measured, never inferred: the
+  from the first audio, then `transcribing`, `loading_model`, `pasting`; none while idle),
+  `listening_since_ms` (Unix milliseconds of the first audio, so elapsed time is now minus it) and
+  `max_ms` (the 300 s cap, so the time left is `max_ms` minus the elapsed). Stage and level are measured, never inferred: the
   capture thread computes the level from the samples it already reads (RMS from -60..0 dBFS
   mapped to 0..1, read every 50 ms), and no second stream is opened.
 - **Warm-up.** Starting a capture, or a retry, sends `POST /dictation/warm-up` from a thread of its own
@@ -418,26 +415,24 @@ Implemented by `holetz/eclume#13`; the detail is in
   30 times a second with `emit_to` only to the dictation windows (`dictation` and
   `dictation-indicator`), never broadcast: unthrottled events grew WebKit memory in Handy #1279.
   `dictation-outcome` says how the dictation ended — `kind` (`pasted`, `copied`, `no_speech`,
-  `failed`, `cancelled`), `max_duration`, `rewrite_failed`, the paste key label (when the text
+  `failed`, `cancelled`), `max_duration`, the paste key label (when the text
   only waits on the clipboard) and the error message — and is emitted right before the final
   `dictation-changed` to idle. **Neither event carries dictated text or audio**; the text stays in
   the clipboard and the local history.
 - **Retry** (spec 628). The session keeps, **in memory only**, the last usable clip that was not
   delivered — one whose dictation failed (the server was unavailable, the 300 s timeout, the rate
-  limit, a network drop) or that the person cancelled while recording or working — with its slot
-  (`eclume_dictation::kept::Keeper`, held by the session; the template is looked up again from the
-  slot). It is never written to disk and the server stores nothing. It is dropped when a dictation
+  limit, a network drop) or that the person cancelled while recording or working
+  (`eclume_dictation::kept::Keeper`, held by the session). It is never written to disk and the server stores nothing. It is dropped when a dictation
   is delivered (or finds no speech), when a new dictation starts recording, when dictation is turned
   off in the settings, 10 minutes after it was kept (an expiry timer, plus a check on every read) and
   when the app quits. A retry (`dictation::retry`) sends the same clip through the same `deliver` →
-  `flow::run`: same slot and template, same history and paste rules, and a retry that fails keeps the
+  `flow::run`: same history and paste rules, and a retry that fails keeps the
   clip again. Another dictation in progress gets the busy answer, and no clip kept gets a "No
   dictation to retry" notice. The caller's thread (a tray click, the command) only takes the kept
-  clip and moves the session to Working; the status, the keyring read and the template lookup run
-  on the retry's own thread. A dictation cancelled while rewriting or pasting keeps its clip like
+  clip and moves the session to Working; the status and the keyring read run
+  on the retry's own thread. A dictation cancelled while pasting keeps its clip like
   one cancelled while transcribing (spec 637): `flow::run` ends it as `eclume_dictation::flow::Cancelled`
-  when the rewrite was cancelled or the cancel held the paste key back, never as a failed rewrite
-  or as text waiting on the clipboard; a paste key already sent stays a delivery, because the text
+  when the cancel held the paste key back, never as text waiting on the clipboard; a paste key already sent stays a delivery, because the text
   is in the app. Such a cancel leaves what one while transcribing leaves (specs 645 and 649): the
   history, CLIPBOARD and PRIMARY exactly as before the run, and the clip kept for "Desfazer".
   `flow::run` takes the history entry back with `History::undo_push`, which also puts back the
@@ -475,7 +470,8 @@ Implemented by `holetz/eclume#13`; the detail is in
   device that cannot play is logged and never blocks a dictation. The peak is the volume's gain:
   `low` 0.12 (the default), `medium` 0.3, `high` 0.6.
 - **History** is a local file in the app data folder, newest first, trimmed to `history_size`
-  (20 by default, 1 to 100); the window can clear it. The server stores neither audio nor text.
+  (20 by default, 1 to 100); the window can clear it. An entry of 0.13 and before may carry the text a template
+  made (`rewritten`): the window still shows, copies and pastes that one. The server stores neither audio nor text.
 - The code is the `eclume-dictation` crate (WAV, clip, paste key, history, flow) plus
   `src-tauri/src/dictation.rs` (session, clipboard, injection, window and commands); the server
   contract is [dictation.md](../api/dictation.md).
@@ -501,16 +497,27 @@ Implemented by `holetz/eclume#13`; the detail is in
   remoto>`, `recent-open:<id remoto>`, `recent-retry:<id local>`, `recent-show:<chave>`). Copy
   reads the API on a thread and reports through a notification ("Resumo copiado" or the failure),
   the only feedback the tray has; Try now calls `sync_now` on a thread.
-- **Dictation in the tray** (spec 462): with dictation on, "Abrir a janela de ditado" (with the
-  window shortcut as accelerator) follows "Importar arquivo…", and "Cancelar o ditado" joins it
+- **Dictation in the tray** (specs 462 and 902): with dictation on, "Abrir a janela de ditado"
+  follows "Importar arquivo…", and "Cancelar o ditado" joins it
   while a dictation records or is being worked on. During a dictation the status line carries
-  "Ditando…" or "Processando o ditado…" right after the app's state, the label beside the icon
-  says "Ditado" (unless a voice note shows its clock), and the icon is the recording one while
-  the microphone is open and the syncing one while the server works on it; a meeting or voice
-  note being recorded keeps its own icon. Every change of the dictation session calls
-  `tray::refresh`. The tray is the dictation state on every system; where the system allows it,
+  "Ditando…", "Transcrevendo…" or "Carregando o modelo…" right after the app's state. While the
+  microphone listens, the icon shows its level and the label beside it the elapsed time ("0:42"), then
+  the time left in the last 15 s; before that the label says "Ditado" with the recording icon, and
+  while the server works it says what it waits for, with the syncing icon. After 3 s with every level under 0.05, the
+  indicator's rule, the icon has no lit bar and the status line says "Nada ouvido: confira o microfone".
+  Windows has no label beside an icon, so there the time is in the tooltip. A meeting or voice
+  note being recorded keeps its own icon and label. The tray is the dictation state on every system; where the system allows it,
   the dictation indicator window near the clock also shows it live (`indicator.rs`,
   [desktop-interface.md](desktop-interface.md#dictation-shortcuts)).
+- **The live tray has a light path of its own.** `tray::Meter` turns the readings the capture thread
+  already takes into at most one change each 250 ms, and only when the step or the shown second
+  changed; a step (four, from the loudest reading of the window) changes only 0.04 past its edge, so a
+  level on an edge does not alternate. `tray::tick` then draws on the main thread over the state
+  `apply` last read: the icon, the label and the tooltip, each only when it changes, and never the
+  menu, which closes when rebuilt. Every other change of the session, silence included, calls
+  `tray::refresh`. An icon change writes a PNG on Linux, to `$XDG_RUNTIME_DIR/tray-icon`, which is
+  memory: that is why a dictation, 300 s at most, may follow the level and a meeting may not
+  ([desktop-distribuicao.md](desktop-distribuicao.md)).
 - **The menu is only rebuilt when it changes.** `tray::apply` builds the section on every update
   and only calls `set_menu` when the question, the recording, the shortcuts, the Recentes
   section or whether a dictation is in progress changed; progress does not enter the section, so transcription progress does not

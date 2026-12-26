@@ -159,34 +159,37 @@ In the order of `index.html`:
 
 ### Dictation shortcuts
 
-- **Slots.** `Ctrl+Alt+1` dictates the raw text; `Ctrl+Alt+2` to `Ctrl+Alt+9` dictate and apply the
-  server template whose `shortcut` is that number (the desktop keeps no slot map);
-  `Ctrl+Alt+0` opens the dictation window. The combinations live in `config.json`
+- **One shortcut** (spec 902). `Ctrl+Alt+1` (`DictationAction::Raw`, id `dictate-raw`) dictates, and
+  the text is pasted as it came: the app has no template, and the dictation window opens from the
+  tray menu. An id the app does not have, such as the `dictate-2` to `dictate-9` and
+  `dictate-window` of 0.13 and before, is dropped when `config.json` is read, never refused:
+  refusing it would lock the settings of whoever had changed one. The combination lives in `config.json`
   (`dictation: {enabled, paste_key, history_size, restore_clipboard, notify_ready, indicator,
-  sounds, sound_volume, shortcuts}`; `shortcuts` holds only the combinations the person changed, a file from before
-  dictation gets every default, and one from before the booleans gets them `true`) and change in
+  sounds, sound_volume, shortcuts}`; `shortcuts` holds the combination only when the person changed it, a file from before
+  dictation gets every default, and one from before the booleans gets them `true`) and changes in
   Settings · Ditado, with the same capture as the meeting ones; the tab also carries the
   "Restaurar a área de transferência", "Avisar quando o ditado ficar pronto" and "Mostrar o
   indicador durante o ditado" switches, the "Tocar sons no ditado" switch
   (`dictation.sounds`, on by default) and the "Volume dos sons" select (`dictation.sound_volume`:
   low by default, medium, high; off while the sounds are)
-  ([desktop-gravacao.md](desktop-gravacao.md#dictation)). A combination that repeats another
-  one, meeting shortcuts included, is refused on save.
+  ([desktop-gravacao.md](desktop-gravacao.md#dictation)). A combination that repeats a
+  meeting shortcut is refused on save.
 - **Hold to talk.** In `global` mode the plugin's `Pressed` starts and `Released` stops; the portal
   does the same with `Activated` and `Deactivated`. A hold shorter than 400 ms is a tap and the
   shortcut then works as start/stop. Key auto-repeat is ignored.
 - **Control surface** (`system` mode, and the GNOME Shell extension of spec 435): the single
-  instance takes `--dictate-start <slot>`, `--dictate-stop`, `--dictate-toggle <slot>`,
-  `--dictate-cancel`, `--dictate-retry` (send the kept undelivered clip again) and `--dictate-window`;
-  slot 1 is the raw text. GNOME shortcuts are written as
-  `eclume-dictate-…` custom keybindings calling `--dictate-toggle`. There is no D-Bus name on the
+  instance takes `--dictate-start`, `--dictate-stop`, `--dictate-toggle`,
+  `--dictate-cancel`, `--dictate-retry` (send the kept undelivered clip again) and `--dictate-window`.
+  Start and toggle still accept the slot of 0.13 and before, 1 to 9, and any of them is the one
+  dictation, because GNOME Shell runs the extension it loaded until the next log-in. The GNOME
+  shortcut is written as the `eclume-dictate-raw` custom keybinding calling `--dictate-toggle`, and a
+  registration drops the other `eclume-…` ones it no longer has, never another program's. There is no D-Bus name on the
   app: the extension calls it through this command line, and it answers the extension's own bus
   name (below).
 - **Window.** A second Tauri window labelled `dictation` (frameless, always on top, 420 × 520, near
-  the clock), with the session state, the local history (copy, paste again, apply another template
-  to the raw text), and the template list and editor. `Esc` cancels a capture or closes it. A
+  the clock), with the session state and the local history (copy, paste again). `Esc` cancels a capture or closes it. A
   history entry is a block of text, not a settings row (`.dictation-entry`): the text spans the
-  window in the body font at regular weight and wraps by word, with the template label and the
+  window in the body font at regular weight and wraps by word, with the
   actions below it — the settings `.list-row` grid would squeeze it beside the actions.
 - **Indicator** (spec 627). A third Tauri window labelled `dictation-indicator` and titled exactly
   `eclume · ditado · indicador` (the page's `<title>` is the same; the title is the contract with
@@ -217,17 +220,17 @@ In the order of `index.html`:
     `.dictation-indicator` block of `app.css`) listens only to `dictation-changed`,
     `dictation-level` and `dictation-outcome` and sets `data-state`: `opening` (grey dot),
     `listening` (a `--color-rec` dot, 12 square bars lit by `round(level × 12)`, an `m:ss` timer
-    from `listening_since_ms`, the template name), `data-silent` after 3 s with every level under
+    from `listening_since_ms`), `data-silent` after 3 s with every level under
     0.05 ("Nada ouvido: confira o microfone"), `data-countdown` in the last 15 s (the timer then
-    shows the time left), `transcribing`, `rewriting`, `pasting`, then the result: `pasted`,
-    `copied` (with the paste key), `no_speech`, `rewrite_failed`, `failed` (with the message).
+    shows the time left), `transcribing`, `loading_model`, `pasting`, then the result: `pasted`,
+    `copied` (with the paste key), `no_speech`, `failed` (with the message).
     The ✕ calls `dictation_cancel`. When the outcome carries `retry` (a clip was kept, spec 628), a
     result button calls `dictation_retry`: "Tentar de novo" on `failed`, and "Desfazer" on a
     `cancelled` result, which is then shown for 5 s instead of hiding at once (a cancel that kept
     nothing still hides at once); the button goes away on click and the session's next status clears
     the result. The theme follows the system (`prefers-color-scheme`).
-  - **Hiding.** The page keeps the result on screen — Pasted 1.5 s, Copied 5 s, No speech and
-    Rewrite failed 3 s, Failed 6 s, Cancelled at once (5 s when it offers "Desfazer") — then calls
+  - **Hiding.** The page keeps the result on screen — Pasted 1.5 s, Copied 5 s, No speech
+    3 s, Failed 6 s, Cancelled at once (5 s when it offers "Desfazer") — then calls
     `dictation_indicator_hide`, which hides it only while the session is idle (a new dictation
     keeps it). Rust also hides it 8 s after idle, guarded by a show counter, so a page that never
     loaded cannot leave it on screen.
@@ -241,19 +244,18 @@ cannot place its own, so `desktop/gnome-extension/` (uuid `dictation@eclume.hole
 integration is on ([the Integrations tab](#the-integrations-tab)), and Wayland only loads it after one
 log-out and in. The AppImage does not carry it.
 
-- **Bindings.** The extension reads `dictation.enabled` and `dictation.shortcuts` from the app's
-  `config.json` (`$XDG_CONFIG_HOME/io.github.holetz.eclume/`), with the app's defaults
-  (`Ctrl+Alt+1` raw, `2` to `9` templates, `0` window), and watches the file, so a changed
-  combination applies without a new session. Each one is taken with the Shell's accelerator grab
+- **Binding.** The extension reads `dictation.enabled` and `dictation.shortcuts` from the app's
+  `config.json` (`$XDG_CONFIG_HOME/io.github.holetz.eclume/`), with the app's default
+  (`dictate-raw`, `Ctrl+Alt+1`; any other id is ignored), and watches the file, so a changed
+  combination applies without a new session. It is taken with the Shell's accelerator grab
   (`global.display.grab_accelerator`); a combination another component owns is skipped with a
-  warning. An invalid combination is left out, never replaced by another key. Each grabbed
+  warning. An invalid combination is left out, never replaced by another key. The grabbed
   accelerator is then allowed in the Shell's keybinding filter for the normal, overview and popup
   action modes (`Main.wm.allowKeybinding`, as the Shell's own D-Bus `GrabAccelerator` does), and
   reset to no mode before it is ungrabbed: the Shell drops every non-builtin binding that is not
   allowed for the current mode, so without it `accelerator-activated` never fires.
-- **Hold to talk.** Key down runs `eclume-desktop --dictate-start <slot>`; key up runs
-  `--dictate-stop`; `Esc` during the hold runs `--dictate-cancel`; the window key runs
-  `--dictate-window` (spawned without a shell). Release is not reported to a binding, so while one
+- **Hold to talk.** Key down runs `eclume-desktop --dictate-start`; key up runs
+  `--dictate-stop`; `Esc` during the hold runs `--dictate-cancel` (spawned without a shell). Release is not reported to a binding, so while one
   is held the extension takes a modal grab and listens for the key coming up, polls the modifier
   mask every 50 ms as the second witness, and a 305 s watchdog ends any hold: the grab never
   outlives a dictation. The decisions are a pure state machine (`lib/hold.js`), proved in
@@ -268,8 +270,8 @@ log-out and in. The AppImage does not carry it.
   The app calls `Paste` with `gdbus` (`gnome_extension.rs`) before its own injection. The
   extension absent, or answering `false`, leaves the text on the clipboard with the notice.
 - **Single owner of the keys.** With the extension present the app writes no dictation custom
-  keybindings in GNOME (the ones already written are dropped on the next registration) and the
-  Ditado tab reports the dictation shortcuts as registered.
+  keybinding in GNOME (one already written is dropped on the next registration) and the
+  Ditado tab reports the dictation shortcut as registered.
 - **The app's dictation indicator.** The app's indicator window (Tauri label
   `dictation-indicator`) is recognised by its title, exactly `eclume · ditado · indicador`, the
   only contract between the two. GTK3 on Wayland ignores the app's own placement, keep-above and
