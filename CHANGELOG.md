@@ -10,6 +10,12 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
+  ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
+  exists or, with nothing left to change, may answer as done (spec 869).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added
@@ -114,10 +120,6 @@ v1) has its own line and each entry cites it.
 - Asking for a summary, or for an adjustment to it, while the recording or the account is being deleted no
   longer ends in a server error: it answers as if the deletion had come first, and charges nothing
   (web, the MCP and the Agent; spec 848).
-- The same for every other change sent while its recording, its object or the account is being deleted, on the web
-  and the MCP: it answers that the thing, or the account, no longer exists, instead of a server error or a refusal
-  about something else, such as a name already taken. Turning off the mandatory speaker names is saved even if a
-  recording it covers is deleted at that moment (spec 869).
 - The CPU engine (without a GPU) transcribes again: with the `av` that was locked, it failed to open every
   audio. The new `av` also carries the fix for a memory corruption when decoding custom channel layouts
   (spec 789).

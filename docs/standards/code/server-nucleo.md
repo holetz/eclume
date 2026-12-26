@@ -564,8 +564,8 @@ meetings recorded back to back or a recording left running; contract in
 
 ## Something deleted meanwhile
 
-A write whose recording, object or account another request deletes answers what the same request would get a moment
-later: 404 for what is gone, 401 for a gone account, 422 on the field that named it (holetz/eclume#869).
+A write whose recording, object or account is deleted meanwhile is refused as a moment later: 404 for what is gone, 401
+for a gone account, 422 on the field. With nothing left to change it may be 2xx (holetz/eclume#869).
 
 - **`user_tx` answers for the account and the foreign keys** (`account_first`). When its transaction fails with a broken
   foreign key, a missing row, a 404 or a 422, another connection looks for the account after the rollback: gone, 401.
@@ -579,8 +579,8 @@ later: 404 for what is gone, 401 for a gone account, 422 on the field that named
 - **The order the other way round** succeeds twice: the write holds the row, the deletion waits and then deletes. It
   needs the locks in the order of `§Meeting tracks`, the user row included, or the two deadlock.
 
-`test_deleted_meanwhile.py` runs every write route with the deletion after each of its statements, and fails when a new
-route is not in its list.
+`test_deleted_meanwhile.py` deletes after each statement until, in that transaction, the deletion waits. A write route
+must be tried or exempt.
 
 ## Meeting tracks
 
