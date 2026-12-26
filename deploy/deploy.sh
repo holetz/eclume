@@ -399,29 +399,36 @@ images_of() {
   git show "$1:deploy/docker-compose.prod.yml" 2>/dev/null \
     | sed -n 's/^[[:space:]]*image:[[:space:]]*eclume-\([a-z0-9-]*\):prod[[:space:]]*$/\1/p' | sort -u || true
 }
-# major.minor of the Valkey in the SHA's compose; 0 before Valkey (holetz/eclume#324).
+# major.minor of the Valkey in the SHA's compose; 0 before Valkey (holetz/eclume#324); nothing when the
+# commit or its compose cannot be read.
 valkey_of() {
-  local found
-  found="$(git show "$1:deploy/docker-compose.prod.yml" 2>/dev/null \
-    | sed -n 's|^[[:space:]]*image:[[:space:]]*valkey/valkey:\([0-9]*\.[0-9]*\).*|\1|p' | head -n 1 || true)"
+  local compose found
+  compose="$(git show "$1:deploy/docker-compose.prod.yml" 2>/dev/null)" || return 0
+  found="$(sed -n 's|^[[:space:]]*image:[[:space:]]*valkey/valkey:\([0-9]*\.[0-9]*\).*|\1|p' <<< "$compose" | head -n 1 || true)"
   echo "${found:-0}"
 }
 rollback_reach() {
-  local sha image reason missing names newest="0" valkey reached=0
+  local sha image reason missing names newest="0" valkey unread="" reached=0
   local -a window=()
   mapfile -t window < <("$PYTHON" deploy/deploy_lib.py kept "$work/deploys.log" "$KEPT" | sed -n 's/^keep\t//p')
   # The data on the host was written by the newest Valkey that ran: production's, then the target's.
   for sha in "$PROD_SHA" "$SHA"; do
     [[ -n "$sha" ]] || continue
-    newest="$(printf '%s\n' "$newest" "$(valkey_of "$sha")" | sort -V | tail -n 1)"
+    valkey="$(valkey_of "$sha")"
+    if [[ -n "$valkey" ]]; then newest="$(printf '%s\n' "$newest" "$valkey" | sort -V | tail -n 1)"
+    elif [[ "$unread" != "$sha" ]]; then unread+="${unread:+ and }$sha"; fi
   done
   echo "Rollback reach (kept deploys, newest first):" >&2
   [[ -n "$pg" ]] || echo "  (database down: migrations not checked)" >&2
-  # The note of a version whose Valkey cannot read that data; empty when it can.
-  set_aside() {
+  # The note of a version whose Valkey cannot read that data, or was not checked against all of it;
+  # empty when it can.
+  valkey_note() {
     valkey="$(valkey_of "$1")"
-    [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" == "$valkey" ]] \
-      || echo ", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
+    if [[ "$(printf '%s\n' "$valkey" "$newest" | sort -V | tail -n 1)" != "$valkey" ]]; then
+      echo ", after setting the Valkey data aside (it runs an older Valkey than $newest: docs/project/deploy-producao.md)"
+    elif [[ -n "$unread" ]]; then
+      echo ", Valkey not checked against $unread: commit or compose not in this checkout (git fetch origin <commit>)"
+    fi
   }
   for sha in "${window[@]}"; do
     names="$(images_of "$sha")"
@@ -431,7 +438,7 @@ rollback_reach() {
     done
     if [[ "$sha" == "$PROD_SHA" ]]; then
       if [[ -z "$names" ]]; then echo "  $sha (in production): images unknown (commit or compose not in this checkout)" >&2
-      elif [[ -z "$missing" ]]; then echo "  $sha (in production): images kept$(set_aside "$sha")" >&2
+      elif [[ -z "$missing" ]]; then echo "  $sha (in production): images kept$(valkey_note "$sha")" >&2
       else
         echo "  $sha (in production): missing$missing" >&2
         echo "  warning: the images of the version in production are not all kept: after the next deploy there is no --rollback to it" >&2
@@ -445,7 +452,7 @@ rollback_reach() {
         | sed -n 's|.*/\([0-9][0-9][0-9]_.*\)\.sql$|\1|p' | sort > "$work/migrations.kept"
       if reason="$("$PYTHON" deploy/deploy_lib.py rollback "$work/deploys.log" "$sha" "$work/migrations.database" "$work/migrations.kept" --kept "$KEPT")"; then
         reached=1
-        echo "  $sha: reachable$(set_aside "$sha")" >&2
+        echo "  $sha: reachable$(valkey_note "$sha")" >&2
       else
         echo "  $sha: not reachable: $reason" >&2
       fi

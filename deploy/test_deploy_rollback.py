@@ -125,10 +125,15 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(cmd, cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
+BEFORE_VALKEY = "redis"
+
+
 def _compose_text(valkey: str) -> str:
     """The lines of the production compose that the rollback reach reads."""
     lines = [f"  image: eclume-{name}:prod" for name in IMAGES]
-    lines.append(f"  image: valkey/valkey:{valkey}-alpine@sha256:0")
+    lines.append(
+        "  image: redis:7-alpine" if valkey == BEFORE_VALKEY else f"  image: valkey/valkey:{valkey}-alpine@sha256:0"
+    )
     return "services:\n" + "\n".join(lines) + "\n"
 
 
@@ -290,3 +295,87 @@ def test_plan_marks_the_version_in_production_when_the_target_runs_a_newer_valke
     _git(case.repo, "commit", "-q", "--allow-empty", "-am", "target")
     plan = _reach(case)
     assert f"{running} (in production): images kept{note}" in plan
+
+
+NOT_CHECKED = "Valkey not checked against"
+SET_ASIDE = "after setting the Valkey data aside"
+# A commit deployed from another clone: `deploys.log` has it and this checkout does not.
+ELSEWHERE = "d" * 40
+
+
+def _put_in_production(case: Case, sha: str) -> None:
+    """Make `sha` the last deploy of the log, in place of the current one."""
+    log = case.stubs / "deploys.log"
+    *before, _last = log.read_text(encoding="utf-8").splitlines()
+    log.write_text("\n".join([*before, f"2026-10-09T12:00:00Z\t{sha}\t-\t-\t-\t-"]) + "\n", encoding="utf-8")
+
+
+def _commit_without_compose(repo: Path) -> str:
+    _git(repo, "rm", "-q", "deploy/docker-compose.prod.yml")
+    _git(repo, "commit", "-q", "-m", "no compose")
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "revert", "--no-edit", "HEAD")
+    return sha
+
+
+@pytest.mark.parametrize("missing", ["commit", "compose"])
+def test_plan_says_valkey_was_not_checked_against_a_production_it_cannot_read(tmp_path: Path, missing: str) -> None:
+    """The rollback target is on 9.1 and production, on 9.2, is not in this checkout: not plainly reachable."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
+    production = ELSEWHERE if missing == "commit" else _commit_without_compose(case.repo)
+    _put_in_production(case, production)
+    plan = _reach(case, "--rollback", case.kept)
+    assert f"{case.kept}: reachable, {NOT_CHECKED} {production}: " in plan
+    assert "git fetch origin <commit>" in plan
+    assert SET_ASIDE not in plan
+    assert NONE_REACHABLE not in plan
+
+
+def test_plan_keeps_the_mark_alone_when_the_target_already_shows_a_newer_valkey(tmp_path: Path) -> None:
+    """Production cannot be read, but the target's 9.2 is enough to mark the 9.1 version."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=("9.1", "9.2"))
+    _put_in_production(case, ELSEWHERE)
+    plan = _reach(case)
+    assert f"{case.kept}: reachable, {SET_ASIDE} (it runs an older Valkey than 9.2" in plan
+    assert NOT_CHECKED not in plan
+
+
+def test_plan_says_valkey_was_not_checked_against_a_target_it_cannot_read(tmp_path: Path) -> None:
+    """The unread one is the target: the version in production says it too."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True)
+    running = _git(case.repo, "rev-parse", "HEAD")
+    with (case.stubs / "images").open("a", encoding="utf-8") as images:
+        images.write("".join(f"{i}:{running}\n" for i in IMAGES))
+    plan = _reach(case, "--rollback", ELSEWHERE)
+    assert f"{case.kept}: reachable, {NOT_CHECKED} {ELSEWHERE}: " in plan
+    assert f"{running} (in production): images kept, {NOT_CHECKED} {ELSEWHERE}: " in plan
+
+
+@pytest.mark.parametrize(("target", "named"), [("e" * 40, f"{ELSEWHERE} and {'e' * 40}"), (ELSEWHERE, ELSEWHERE)])
+def test_plan_names_each_commit_it_could_not_read_once(tmp_path: Path, target: str, named: str) -> None:
+    """Production and target are both unread, as two commits and as the same one."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True)
+    _put_in_production(case, ELSEWHERE)
+    plan = _reach(case, "--rollback", target)
+    assert f"{case.kept}: reachable, {NOT_CHECKED} {named}: " in plan
+
+
+@pytest.mark.parametrize(
+    ("production", "note"),
+    [("9.2", f", {SET_ASIDE} (it runs an older Valkey than 9.2"), (BEFORE_VALKEY, "\n")],
+)
+def test_plan_reads_a_compose_from_before_valkey_as_the_oldest(tmp_path: Path, production: str, note: str) -> None:
+    """A compose that was read and has no Valkey is not an unread one."""
+    case = _case(tmp_path, database="001_base\n", kept_images=True, valkey=(BEFORE_VALKEY, production))
+    plan = _reach(case, "--rollback", case.kept)
+    assert f"{case.kept}: reachable{note}" in plan
+    assert NOT_CHECKED not in plan
+
+
+def test_plan_of_a_first_deploy_has_no_valkey_to_check(tmp_path: Path) -> None:
+    """Without a deploys.log there is no production commit, and nothing is reported as unread."""
+    case = _case(tmp_path, database="", kept_images=False)
+    (case.stubs / "deploys.log").write_text("", encoding="utf-8")
+    plan = _reach(case)
+    assert "In production: no record" in plan
+    assert NOT_CHECKED not in plan
