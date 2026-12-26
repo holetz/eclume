@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from eclume_server import summaries, summary_chat
 from eclume_server.agents.base import PROVIDER_AUTH, Completion, ProviderError
 from eclume_server.agents.chat import parse_action
 from eclume_server.agents.extraction import FieldSpec, clean, parse_object
@@ -114,3 +115,23 @@ def test_every_place_that_stores_a_reply(user: Api, services: Services):
     assert "auditoria" in answer["actions"][0]["summary"]
     found = user.get(f"/api/v1/base-chat/{question['id']}").json()
     assert (found["status"], found["answer"]) == ("done", "Pronto.")
+
+
+async def _refused(*_: Any, **__: Any) -> None:  # noqa: ANN401
+    raise RuntimeError("the database refused the write")
+
+
+def test_a_write_that_fails_ends_the_summary_and_the_chat_reply(
+    user: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(summaries, "touch_recording", _refused)
+    recording, steps = _process(user, services, FakeAgents())
+    assert steps["summary"] == ("failed", "internal_error")
+    listed = user.get(f"/api/v1/transcripts/{recording['transcript_id']}/summaries").json()["items"]
+    assert [(item["status"], item["error"]["code"]) for item in listed] == [("failed", "internal_error")]
+
+    asked = user.post(f"/api/v1/recordings/{recording['id']}/summary/chat", json={"message": "Encurte"}).json()
+    monkeypatch.setattr(summary_chat, "lock_versions", _refused)
+    run_cpu(services.settings)
+    reply = user.get(f"/api/v1/summary-chat-messages/{asked['reply']['id']}").json()
+    assert (reply["status"], reply["error"]["code"]) == ("failed", "internal_error")
