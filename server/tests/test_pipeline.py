@@ -16,6 +16,7 @@ from eclume_server.queue import Queue, progress_key
 from eclume_server.storage import Storage
 from eclume_server.transcripts import fail, render_markdown
 from eclume_server.worker import INGEST_RETRY_DELAYS_S, ingest_transcript, transcription_failed
+from eclume_server_testing import fakes
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import DEFAULT_VOICES, ENGINE_INFO, contract_transcript, run_cpu, run_gpu
 from eclume_server_testing.harness import run
@@ -548,6 +549,71 @@ def test_failing_ingestion_becomes_retryable_failure(
     run_gpu(services.settings)
     run_cpu(services.settings)
     assert api.get(f"/api/v1/recordings/{recording['id']}").json()["status"] == "transcribed"
+
+
+BAD = "\x00\ud83d"
+
+
+def _spoiled(value: object) -> object:
+    """The JSON with `BAD` inside and after each of its texts, the names of its keys left alone."""
+    if isinstance(value, dict):
+        return {key: _spoiled(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_spoiled(item) for item in value]
+    return value[:1] + BAD + value[1:] + BAD if isinstance(value, str) else value
+
+
+@pytest.mark.usefixtures("platform")
+def test_a_transcript_with_what_the_database_cannot_store_is_the_same_without_it(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    run(services.sql(_voice_on))
+
+    def ingested(seed: int) -> tuple[dict, list[str]]:
+        recording = upload_file(api, audio_bytes(seed))
+        run_gpu(services.settings)
+        run_cpu(services.settings)
+        body = api.get(f"/api/v1/recordings/{recording['id']}").json()
+        assert body["status"] == "transcribed", body["job"]
+        url = f"/api/v1/transcripts/{body['transcript_id']}"
+        transcript = api.get(url, params={"include": "words"}).json()
+        return transcript, _embedded_speakers(services, recording["id"])
+
+    clean, voices = ingested(3600)
+    raw = fakes.raw_transcript()
+    first = raw["segments"][0]
+    spoiled = _spoiled(raw)
+    # A word made only of those characters, between two others, is no word: the rest keeps its place and times.
+    spoiled["segments"][0]["words"].insert(1, {"text": BAD, "start_ms": 3540, "end_ms": 3570, "confidence": 0.1})
+    # A label left with nothing falls back as a missing one does.
+    spoiled["speakers"][1]["label"] = BAD
+    monkeypatch.setattr(fakes, "raw_transcript", lambda: spoiled)
+    monkeypatch.setattr(fakes, "ENGINE_INFO", _spoiled(ENGINE_INFO))
+    stored, spoiled_voices = ingested(3601)
+
+    parts = ("language", "duration_ms", "engine", "segments")
+    assert {part: stored[part] for part in parts} == {part: clean[part] for part in parts}
+    assert [(s["id"], s["label"], s["talk_ms"]) for s in stored["speakers"]] == [
+        (s["id"], s["label"], s["talk_ms"]) for s in clean["speakers"]
+    ]
+    assert len(stored["segments"][0]["words"]) == len(first["words"]) == len(first["text"].split())
+    assert spoiled_voices == voices == ["S1", "S2", "S3"]
+
+
+def test_a_failure_with_what_the_database_cannot_store_closes_the_job(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    recording = upload_file(api, audio_bytes(3602))
+    run_gpu(services.settings, fail=True, failure=("engine_error", f"the engine said {BAD}no"))
+    run_cpu(services.settings)
+    body = api.get(f"/api/v1/recordings/{recording['id']}").json()
+    assert (body["status"], body["job"]["state"]) == ("failed", "failed")
+    assert body["job"]["error"]["message"] == "the engine said no"
 
 
 def _states(body: dict) -> dict[str, str]:
