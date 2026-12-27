@@ -17,10 +17,11 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select, update
 
 from eclume_server.agenda_types import apply_type
+from eclume_server.collection_ids import settled
 from eclume_server.db import tables as t
 from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields, set_value, validate_value
-from eclume_server.pipeline import current_revision, lock_recording_rows
+from eclume_server.pipeline import current_revision, lock_account, lock_recording_rows
 from eclume_server.problems import invalid_field
 from eclume_server.quotas import agent_limit, check_open_summaries, claim_open_summary
 from eclume_server.recordings import get_visible
@@ -109,26 +110,20 @@ async def edit_tags(
     return True
 
 
-async def check_collections(conn: AsyncConnection, collection_ids: list[UUID]) -> None:
-    """422 if some id is not a collection of the transaction's user."""
-    wanted = set(collection_ids)
-    if not wanted:
-        return
-    found = set((await conn.execute(select(t.collections.c.id).where(t.collections.c.id.in_(wanted)))).scalars())
-    if wanted - found:
-        raise invalid_field("collection_ids", "collection does not exist")
-
-
-async def edit_collections(conn: AsyncConnection, recording_id: UUID, *, add: list[UUID], remove: list[UUID]) -> bool:
+async def edit_collections(
+    conn: AsyncConnection, owner_id: UUID, recording_id: UUID, *, add: list[UUID], remove: list[UUID]
+) -> bool:
     """Add the recording to and remove it from existing collections; the collections agent no longer changes them.
 
     422 if some collection of `add` is not the owner's; `False` if nothing changed.
     """
-    await check_collections(conn, add)
-    recording = await get_visible(conn, recording_id)
-    current = list(recording["collection_ids"] or [])
-    wanted = [cid for cid in current if cid not in set(remove)]
-    wanted += [cid for cid in dict.fromkeys(add) if cid not in wanted]
+    if add:
+        await lock_account(conn, owner_id)
+    # Read under its lock: a collection deleted meanwhile is no longer there, and is not written back.
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
+    current = (await get_visible(conn, recording_id))["collection_ids"]
+    kept = [cid for cid in current if cid not in remove]
+    wanted = await settled(conn, [*kept, *add], current)
     if wanted == current:
         return False
     now = datetime.now(UTC)

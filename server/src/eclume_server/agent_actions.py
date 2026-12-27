@@ -549,7 +549,7 @@ async def _apply(  # noqa: PLR0913 — the connection, owner, target, what was c
     if tool == "collect_recordings":
         add = [UUID(item["id"]) for item in params["add"]]
         remove = [UUID(item["id"]) for item in params["remove"]]
-        changed = await edit_collections(conn, rid, add=add, remove=remove)
+        changed = await edit_collections(conn, owner_id, rid, add=add, remove=remove)
         unchanged = {"status": "skipped", "detail": "as coleções já estavam assim"}
         return ({"status": "done"} if changed else unchanged), None
     agenda_type_id = UUID(params["agenda_type"]["id"])

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from eclume_server import quotas
 from eclume_server.agenda_types import apply_type
 from eclume_server.auth import Principal, requires
+from eclume_server.collection_ids import existing, settled
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
@@ -35,7 +36,6 @@ from eclume_server.fields import mark_edited
 from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, RecordingTag, StoredBigInt, StoredText
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import settle_recording
-from eclume_server.operations import check_collections
 from eclume_server.pagination import iso
 from eclume_server.pipeline import lock_account
 from eclume_server.problems import (
@@ -259,7 +259,7 @@ async def create_upload(
     taken = conflict("Another upload of this file started at the same time; try again.")
     with refusing("uploads_in_progress_idx", taken):
         async with user_tx(ctx.engine, principal.user_id) as conn:
-            await check_collections(conn, body.collection_ids)
+            await settled(conn, body.collection_ids)
             if body.agenda_type_id is not None and await _agenda_type(conn, body.agenda_type_id) is None:
                 raise invalid_field("agenda_type_id", "agenda type does not exist or is not accessible")
             duplicate = (
@@ -635,9 +635,6 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     matches = actual == row["sha256"]
     requested = _still_taken(row)
     recording_id = row["new_recording_id"]
-    # Collections requested at creation that the user deleted while the upload ran are left out.
-    wanted = [UUID(c) for c in dict.fromkeys(requested.get("collection_ids") or [])]
-    existing = set((await conn.execute(select(t.collections.c.id).where(t.collections.c.id.in_(wanted)))).scalars())
     now = _now()
     capture = requested.get("capture")
     source = requested.get("source") or ("api" if principal.method == "pat" else "upload")
@@ -658,7 +655,6 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         "content_hash": f"sha256:{actual}",
         "audio_key": key,
         "tags": requested.get("tags") or [],
-        "collection_ids": [c for c in wanted if c in existing],
         "metadata": requested.get("metadata") or {},
         "capture": capture,
     }
@@ -684,6 +680,8 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     # Before the new row is written: every path takes the account, then recording rows.
     await lock_account(conn, principal.user_id)
     values["tags"] = await adopt(conn, principal.user_id, values["tags"])
+    # Collections requested at creation that the user deleted while the upload ran are left out.
+    values["collection_ids"] = await existing(conn, [UUID(c) for c in requested.get("collection_ids") or []])
     await conn.execute(insert(t.recordings).values(**values))
     await _add_markers(conn, recording_id, requested, principal)
     # Title and tags requested in the upload are the user's; with no title (the file name), the automatic one replaces it.
