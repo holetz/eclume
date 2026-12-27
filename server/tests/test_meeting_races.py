@@ -645,6 +645,35 @@ def test_a_collection_deleted_during_an_edit_is_left_on_no_recording(
     assert _collections_left(api) == (set() if edit == "agent-removes" else {kept})
 
 
+@pytest.mark.usefixtures("platform")
+def test_a_collection_deleted_while_the_agent_works_is_left_on_no_recording(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    api = as_user(make_user())
+    rule = {"instructions": "All of them.", "auto_assign": True}
+    gone, kept = (
+        api.post("/api/v1/collections", json={"name": name, **rule}).json()["id"] for name in ("gone", "kept")
+    )
+    _upload(api)
+    run_gpu(services.settings)
+    gate = Gate(monkeypatch, fields, "call_agent_step", after=True)
+    agents = FakeAgents(replies={"fields": ['{"colecoes": ["C1", "C2"]}']})
+    _, deleted = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings, agents),
+        lambda: api.delete(f"/api/v1/collections/{gone}"),
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert _collections_left(api) == {kept}
+
+
 def test_two_requests_that_register_the_same_tags_do_not_deadlock(
     make_user: Callable[..., Account], services: Services
 ):
