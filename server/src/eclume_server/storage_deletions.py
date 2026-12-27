@@ -21,6 +21,7 @@ from sqlalchemy import delete, insert, select, update
 
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
+from eclume_server.logs import describe
 from eclume_server.storage import ARTIFACTS_ROOT, EMBEDDINGS_FILE
 from eclume_server.voice import platform_voice
 
@@ -88,7 +89,7 @@ async def drain(engine: AsyncEngine, storage: Storage, now: datetime | None = No
                     .where(sd.c.id == row["id"])
                     .values(
                         attempts=attempts,
-                        last_error=f"{type(exc).__name__}: {exc}"[:_ERROR_LIMIT],
+                        last_error=describe(exc)[:_ERROR_LIMIT],
                         next_attempt_at=now + retry_delay(attempts),
                     )
                 )

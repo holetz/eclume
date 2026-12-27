@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
-from eclume_engines.registro import configurar_logs, request_id
+from eclume_engines.logs import request_id
 from eclume_server import __version__
 from eclume_server.config import Settings, get_settings
 from eclume_server.context import AppContext
 from eclume_server.db.session import make_runtime_engine
 from eclume_server.limits import BodyLimitMiddleware
+from eclume_server.logs import configure_logs
 from eclume_server.mcp_server.app import mount_mcp
 from eclume_server.problems import install_handlers
 from eclume_server.queue import Queue
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+log = logging.getLogger("eclume_server.app")
 access_log = logging.getLogger("eclume_server.access")
 REQUEST_ID_HEADER = b"x-request-id"
 # The compose probe and the panel hit this all the time: a successful access is not logged.
@@ -69,21 +71,26 @@ class RequestIdMiddleware:
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            # The 500 is answered and logged outside this middleware, in the same context: the id stays for it.
+            token = None
+            raise
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
             path = scope["path"]
             if status >= 400 or not (path == HEALTH_PATH or path.startswith(HEALTH_PATH + "/")):  # noqa: PLR2004
                 access_log.info("%s %s %d %.0fms", scope["method"], path, status, elapsed_ms)
-            request_id.reset(token)
+            if token is not None:
+                request_id.reset(token)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app; without `settings`, read them from the environment."""
+    configure_logs()
     settings = settings or get_settings()
-    configurar_logs()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def resources(app: FastAPI) -> AsyncIterator[None]:
         engine = make_runtime_engine(settings)
         queue = await Queue.connect(settings.redis_url)
         app.state.ctx = AppContext(settings=settings, engine=engine, storage=Storage(settings), queue=queue)
@@ -95,6 +102,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await cancel_late_refunds()
             await queue.close()
             await engine.dispose()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            async with resources(app):
+                yield
+        except Exception:
+            # Starlette hands uvicorn the traceback as text, which the log does not repeat: only here it is an exception.
+            log.exception("the API failed to start or to stop")
+            raise
 
     app = FastAPI(title="eclume API", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     install_handlers(app)

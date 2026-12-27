@@ -400,4 +400,5 @@ async def run_detect(ctx: dict[str, Any], recording_id: UUID, revision: int) -> 
                 "model": outcome.completion.model,
             },
         )
-    return f"tipo: {chosen['name'] if chosen is not None else 'nenhum'}"
+    # The job logs it: the id, because the name is the user's text.
+    return f"tipo: {chosen['id'] if chosen is not None else 'nenhum'}"
