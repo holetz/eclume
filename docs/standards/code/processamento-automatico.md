@@ -231,7 +231,8 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
   removed, even when it is eligible); null (coming from the upload, or still without a choice) → only adds. If it
   chose any, the origin becomes `auto`. The agent's own additions are remembered in the internal column
   `recordings.auto_collection_ids` (never exposed by the API; splits copy it to the parts, like the origin); a row
-  that predates it (NULL) removes nothing. The step stores `collections`.
+  that predates it (NULL) removes nothing. A collection deleted while the agent worked is left out: which ones exist
+  is read again under the account lock. The step stores `collections`.
 - At the end — filled, skipped or failed —, `refresh_title` rebuilds the title from the type's pattern. When it
   finishes, the worker opens the automatic summary.
 - One call for all fields (`agents/extraction.py`), (never one per field),

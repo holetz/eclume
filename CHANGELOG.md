@@ -12,6 +12,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Deleting a collection while a recording is being added to it, by an edit, an upload, the Agent or automatic filling, no
+  longer leaves the deleted collection on the recording. A recording that already had one accepts edits again: before,
+  every edit that sent back its collections was refused; now the deleted one is dropped (spec 910).
 - Deleting a tag while a recording that has it is being edited, or while the agent fills its fields, no longer brings
   the tag back or leaves it only on the recording. Deleting the recording at that same moment no longer ends in a
   server error with the recording still there (spec 911).
