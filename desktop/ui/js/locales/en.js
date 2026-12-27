@@ -214,6 +214,16 @@ export default {
     "queueSummary": {
       "one": "{uploaded} of {count} uploaded",
       "other": "{uploaded} of {count} uploaded"
+    },
+    "leftOut": "Left out, the server refused it: {fields}",
+    "leftOutFields": {
+      "title": "title",
+      "agenda_type_id": "agenda type",
+      "markers": "markers",
+      "language": "language",
+      "recorded_at": "date",
+      "filename": "file name",
+      "capture": "recording context"
     }
   },
   "recent": {

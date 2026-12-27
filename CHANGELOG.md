@@ -39,6 +39,10 @@ v1) has its own line and each entry cites it.
   stopped before it finished. Before, it printed `reachable` with no warning. It reads the image of the `redis`
   container on the host and, when it cannot, says `Valkey not checked against the redis container on the host`
   and why: treat that as the mark (spec 905).
+- A tag is no longer replaced by another one. Two tags with no letter of the Latin alphabet, such as `会議` and `発表`, were
+  taken for the same, and the recording got the one registered first: in an upload, an edit, MCP, an agenda type's default
+  tags and the tags the agent fills, which dropped them. The agent also takes the registered tag it names, not its
+  singular. Tags already replaced stay as they are, because nothing tells which ones they were (spec 925).
 - A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
   the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
   still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).

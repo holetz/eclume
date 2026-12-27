@@ -25,8 +25,12 @@
 //!
 //! Schema v6: `language` is the transcript language chosen for the recording (on mobile, the
 //! "Recording saved" sheet; `auto` requests detection); without it, upload sends the device
-//! language, and without either, the account language applies. A v1 to v5 queue gains the
-//! columns and table on open, without losing rows.
+//! language, and without either, the account language applies.
+//!
+//! Schema v7: `left_out` lists the details the server refused and the upload went without. Opening
+//! an older queue also gives its `failed` recordings a fresh start, once: an app before v7 repeated
+//! a refused request until its attempts ran out. A v1 to v6 queue gains the columns and table on
+//! open, without losing rows.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,7 +40,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRe
 use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
 use serde::Serialize;
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 /// How long a recording with `details_pending` waits for title and type before uploading
 /// without them.
@@ -73,7 +77,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     agenda_type_id     TEXT,
     details_pending    INTEGER NOT NULL DEFAULT 0,
     server_title       TEXT,
-    language           TEXT
+    language           TEXT,
+    left_out           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS recordings_status ON recordings (status, started_at);
 CREATE TABLE IF NOT EXISTS markers (
@@ -86,8 +91,8 @@ CREATE TABLE IF NOT EXISTS markers (
 CREATE INDEX IF NOT EXISTS markers_recording ON markers (recording_id, at_ms);
 ";
 
-/// Columns added by v2 to v6, with their types, to migrate an older queue.
-const ADDED_COLUMNS: [(&str, &str); 16] = [
+/// Columns added by v2 to v7, with their types, to migrate an older queue.
+const ADDED_COLUMNS: [(&str, &str); 17] = [
     ("upload_id", "TEXT"),
     ("sha256", "TEXT"),
     ("next_attempt_at", "INTEGER"),
@@ -104,6 +109,7 @@ const ADDED_COLUMNS: [(&str, &str); 16] = [
     ("details_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("server_title", "TEXT"),
     ("language", "TEXT"),
+    ("left_out", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// An enum stored as text in the queue, read, written and serialized in the contract
@@ -315,12 +321,15 @@ pub struct QueuedRecording {
     /// Transcript language chosen for the recording (`pt`, `auto`…); `None` uses the device
     /// language.
     pub language: Option<String>,
+    /// Details the server refused, by contract field name: the upload goes without them.
+    pub left_out: Vec<String>,
 }
 
 impl QueuedRecording {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<(Self, String)> {
         let status: String = row.get("status")?;
         let path: String = row.get("path")?;
+        let left_out: String = row.get("left_out")?;
         Ok((
             Self {
                 id: row.get("id")?,
@@ -350,6 +359,7 @@ impl QueuedRecording {
                 details_pending: row.get::<_, i64>("details_pending")? != 0,
                 server_title: row.get("server_title")?,
                 language: row.get("language")?,
+                left_out: left_out.split_terminator(',').map(str::to_string).collect(),
             },
             status,
         ))
@@ -519,12 +529,12 @@ impl Queue {
         Ok(())
     }
 
-    /// Returns failures with fewer than `max_attempts` attempts to `pending`, without waiting
-    /// for backoff (the user changed the PAT or requested a retry).
-    pub fn retry_failed(&self, max_attempts: i64) -> Result<usize> {
+    /// Returns every failure to `pending`, without waiting for backoff and whatever its attempts:
+    /// the person asked. Only the automatic [`Queue::retry_due`] has a limit.
+    pub fn retry_failed(&self) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE recordings SET status = 'pending' WHERE status = 'failed' AND attempts < ?1",
-            params![max_attempts],
+            "UPDATE recordings SET status = 'pending' WHERE status = 'failed'",
+            [],
         )?)
     }
 
@@ -583,6 +593,18 @@ impl Queue {
         let changed = self.conn.execute(
             "UPDATE recordings SET upload_id = ?2, sha256 = ?3 WHERE id = ?1",
             params![id, upload_id, sha256],
+        )?;
+        if changed == 0 {
+            bail!("gravação {id} não está na fila");
+        }
+        Ok(())
+    }
+
+    /// Stores the details the upload goes without, by contract field name.
+    pub fn set_left_out(&self, id: &str, fields: &[String]) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE recordings SET left_out = ?2 WHERE id = ?1",
+            params![id, fields.join(",")],
         )?;
         if changed == 0 {
             bail!("gravação {id} não está na fila");
@@ -649,7 +671,7 @@ impl Queue {
     }
 
     /// Saves title, agenda type and language (empty values become `None`) and releases sync. To
-    /// skip, call with all three set to `None`.
+    /// skip, call with all three set to `None`. What the server refused before no longer counts.
     pub fn save_details(
         &self,
         id: &str,
@@ -659,8 +681,8 @@ impl Queue {
     ) -> Result<()> {
         self.ensure_editable(id)?;
         self.conn.execute(
-            "UPDATE recordings SET title = ?2, agenda_type_id = ?3, language = ?4, details_pending = 0
-             WHERE id = ?1",
+            "UPDATE recordings SET title = ?2, agenda_type_id = ?3, language = ?4, details_pending = 0,
+             left_out = '' WHERE id = ?1",
             params![id, filled(title), filled(agenda_type_id), filled(language)],
         )?;
         Ok(())
@@ -910,8 +932,9 @@ fn ensure_changed(id: &str, changed: usize) -> Result<()> {
     Ok(())
 }
 
-/// Adds v2 to v6 columns to an older queue (`CREATE TABLE IF NOT EXISTS` does not change an
-/// existing table; the `markers` table is created in `SCHEMA`).
+/// Adds v2 to v7 columns to an older queue (`CREATE TABLE IF NOT EXISTS` does not change an
+/// existing table; the `markers` table is created in `SCHEMA`), and takes up what was `failed`
+/// before v7.
 fn migrate(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('recordings')")?;
     let existing = stmt
@@ -923,6 +946,13 @@ fn migrate(conn: &Connection) -> Result<()> {
                 "ALTER TABLE recordings ADD COLUMN {column} {kind}"
             ))?;
         }
+    }
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < 7 {
+        conn.execute(
+            "UPDATE recordings SET attempts = 0, next_attempt_at = NULL WHERE status = 'failed'",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -1021,12 +1051,11 @@ mod tests {
         assert_eq!(failed.status, Status::Failed);
         assert_eq!(failed.last_error.as_deref(), Some("rede fora"));
 
-        // A failure only returns to the queue through `retry_failed`, up to the attempt limit.
+        // Without waiting, a failure only returns to the queue through `retry_failed`.
         assert!(queue.claim_next().unwrap().is_none());
-        assert_eq!(queue.retry_failed(3).unwrap(), 1);
+        assert_eq!(queue.retry_failed().unwrap(), 1);
         assert_eq!(queue.claim_next().unwrap().unwrap().id, "nova");
         queue.mark_failed("nova", "de novo").unwrap();
-        assert_eq!(queue.retry_failed(2).unwrap(), 0);
         assert!(queue.claim_next().unwrap().is_none());
 
         let counts = queue.counts().unwrap();
@@ -1102,6 +1131,11 @@ mod tests {
         assert!(again.next_attempt_at.unwrap() - now_ms() > 30_000);
         assert_eq!(queue.retry_due(i64::MAX, 2).unwrap(), 0);
         assert_eq!(queue.retry_due(i64::MAX, 3).unwrap(), 1);
+        // The limit is only for the automatic retries: the person asking always tries again.
+        queue.claim_next().unwrap().unwrap();
+        queue.mark_failed("r", "de novo").unwrap();
+        assert_eq!(queue.retry_due(i64::MAX, 3).unwrap(), 0);
+        assert_eq!(queue.retry_failed().unwrap(), 1);
         assert!(queue.mark_failed("r", "fora de sync").is_err());
     }
 
@@ -1409,6 +1443,58 @@ mod tests {
         let old = queue.get("velha").unwrap().unwrap();
         assert_eq!(old.upload_id.as_deref(), Some("up"));
         assert_eq!(old.server_title.as_deref(), Some("Alinhamento"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queue_keeps_what_was_left_out_until_the_details_change() {
+        let queue = Queue::open_in_memory().unwrap();
+        begin_and_finish(&queue, "g", 1);
+        assert!(queue.get("g").unwrap().unwrap().left_out.is_empty());
+        let fields = [
+            "agenda_type_id".to_string(),
+            "capture.meeting_app".to_string(),
+        ];
+        queue.set_left_out("g", &fields).unwrap();
+        assert_eq!(queue.get("g").unwrap().unwrap().left_out, fields);
+        assert!(queue.set_left_out("nao-existe", &fields).is_err());
+        queue
+            .save_details("g", None, Some("outro-tipo"), None)
+            .unwrap();
+        assert!(queue.get("g").unwrap().unwrap().left_out.is_empty());
+    }
+
+    #[test]
+    fn queue_older_than_v7_takes_up_stopped_recordings_once() {
+        let dir = std::env::temp_dir().join(format!("eclume-queue-v6-{}", now_ms()));
+        let db = dir.join("queue.sqlite");
+        let fail_ten_times = |queue: &mut Queue| {
+            for _ in 0..10 {
+                queue.retry_failed().unwrap();
+                queue.claim_next().unwrap().unwrap();
+                queue.mark_failed("parada", "422").unwrap();
+            }
+            assert_eq!(queue.retry_due(i64::MAX, 10).unwrap(), 0);
+        };
+        {
+            let mut queue = Queue::open(&db).unwrap();
+            begin_and_finish(&queue, "parada", 1);
+            fail_ten_times(&mut queue);
+            // The queue as an app before v7 left it.
+            queue
+                .conn
+                .execute_batch(
+                    "ALTER TABLE recordings DROP COLUMN left_out; PRAGMA user_version = 6;",
+                )
+                .unwrap();
+        }
+        let mut queue = Queue::open(&db).unwrap();
+        assert_eq!(queue.retry_due(now_ms(), 10).unwrap(), 1);
+        fail_ten_times(&mut queue);
+        drop(queue);
+        // Only once: reopening keeps the count.
+        let queue = Queue::open(&db).unwrap();
+        assert_eq!(queue.retry_due(i64::MAX, 10).unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

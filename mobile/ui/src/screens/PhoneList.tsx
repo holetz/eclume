@@ -1,3 +1,4 @@
+import en from '../i18n/en'
 import { useT } from '../i18n'
 import { duration, markers, when } from '../app/formats'
 import type { Badge, LocalRecording } from '../bridge/types'
@@ -25,6 +26,19 @@ function subtitle(recording: LocalRecording, now?: Date): string {
   const parts = [when(recording.iniciada_em, now), duration(recording.duracao_ms)]
   if (recording.marcadores > 0) parts.push(markers(recording.marcadores))
   return parts.join(' · ')
+}
+
+/** The details the server refused, in words: a field unknown here goes by its contract name. */
+export function LeftOut({ fields, className }: { fields: string[]; className: string }) {
+  const t = useT()
+  if (fields.length === 0) return null
+  const names = fields.map((field) => {
+    const name = field.split('.')[0]
+    return Object.hasOwn(en.phoneList.leftOutField, name)
+      ? t(`phoneList.leftOutField.${name as keyof typeof en.phoneList.leftOutField}`)
+      : field
+  })
+  return <span className={className}>{t('phoneList.leftOut', { fields: names.join(', ') })}</span>
 }
 
 /** The phone list: the local recordings, with the sync badge. */
@@ -57,6 +71,7 @@ export function PhoneList({
               <button type="button" className="m-row-button" onClick={() => open(recording.id)}>
                 <span className="m-row-title">{recording.titulo ?? recording.titulo_do_servidor ?? t('phoneList.untitled')}</span>
                 <span className="m-row-sub">{subtitle(recording)}</span>
+                <LeftOut fields={recording.left_out} className="m-row-sub" />
               </button>
               <span className="m-row-end">
                 <RecordingBadge badge={recording.selo} />

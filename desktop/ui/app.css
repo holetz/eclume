@@ -217,7 +217,9 @@
   font-size: 12px;
 }
 
-/* Why an uploaded recording's transcription waits on the server (`Job.queue`). */
+/* The details the upload went without, and why an uploaded recording's transcription waits on the
+   server (`Job.queue`). */
+.queue .queue-left-out,
 .queue .queue-wait {
   grid-column: 1 / -1;
   color: var(--color-text-muted);

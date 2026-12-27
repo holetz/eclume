@@ -168,7 +168,7 @@ pub fn nudge(app: &AppHandle) {
 
 /// Sync now: return failures to the queue without waiting for backoff.
 pub fn sync_now(app: &AppHandle) -> Result<()> {
-    lock(app.state::<AppState>().queue())?.retry_failed(i64::MAX)?;
+    lock(app.state::<AppState>().queue())?.retry_failed()?;
     nudge(app);
     Ok(())
 }

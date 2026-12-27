@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{AgendaType, Server};
 use crate::network::Progress;
 
-/// How many attempts a recording gets before it stays stopped in `failed`.
+/// How many automatic attempts a recording gets before it waits, `failed`, for "Sincronizar agora".
 pub const MAX_ATTEMPTS: i64 = 10;
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 

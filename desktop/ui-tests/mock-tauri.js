@@ -308,6 +308,10 @@
         recording("i", { status: "pending", original_name: "kickoff-guion", duration_ms: 47 * MIN }),
       ];
     },
+    leftOut(e) {
+      e.recordings[0].left_out = ["agenda_type_id", "capture.meeting_app", "consent"];
+      e.recordings[1].left_out = [];
+    },
     titles(e) {
       e.recordings[0].server_title = "Alinhamento semanal";
       e.recordings[1].title = "Ideia do orçamento";

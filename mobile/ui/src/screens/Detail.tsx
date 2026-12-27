@@ -5,7 +5,7 @@ import { PauseIcon, PlayIcon } from '../app/Icons'
 import { Back } from '../app/Back'
 import { errorMessage, useBridge } from '../bridge/bridge'
 import type { LocalDetail, Step } from '../bridge/types'
-import { RecordingBadge } from './PhoneList'
+import { LeftOut, RecordingBadge } from './PhoneList'
 import { stepName, stepStateLabel, reasonText, waitingPhrase } from '../i18n/vocabulary'
 
 const STEPS = ['received', 'preprocessing', 'transcription', 'speakers', 'agenda_type', 'fields', 'summary'] as const
@@ -132,6 +132,7 @@ export function Detail({ id, go }: { id: string; go: (route: string) => void }) 
             <span className="align-start">
               <RecordingBadge badge={recording.selo} />
             </span>
+            <LeftOut fields={recording.left_out} className="text-muted text-13" />
           </div>
           {detail.caminho && (
             <div className="padding-x">

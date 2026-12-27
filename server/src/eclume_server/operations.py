@@ -32,7 +32,7 @@ from eclume_server.summaries import (
     summary_agenda_type,
     summary_provider,
 )
-from eclume_server.tags import adopt
+from eclume_server.tags import adopt, keys, written
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -97,10 +97,12 @@ async def edit_tags(
     # Read under its lock, and never adopted: a tag deleted meanwhile is no longer there, and does not come back.
     await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     current = list((await get_visible(conn, recording_id))["tags"] or [])
-    removed = {tag.casefold() for tag in remove}
-    kept = [tag for tag in current if tag.casefold() not in removed]
-    present = {tag.casefold() for tag in kept}
-    wanted = kept + [tag for tag in added if tag.casefold() not in present]
+    unwanted = [written(tag) for tag in remove]
+    key_of = await keys(conn, [*current, *added, *unwanted])
+    removed = {key_of[tag] for tag in unwanted}
+    kept = [tag for tag in current if key_of[tag] not in removed]
+    present = {key_of[tag] for tag in kept}
+    wanted = kept + [tag for tag in added if key_of[tag] not in present]
     if wanted == current:
         return False
     await set_value(conn, recording_id, field, validate_value(field, wanted), "edited")

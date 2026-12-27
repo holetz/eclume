@@ -43,6 +43,14 @@ describe('home', () => {
     expect(bridge.syncNow).toHaveBeenCalled()
   })
 
+  it('says on the row which details the server refused', async () => {
+    openApp(baseState(), (p) => {
+      p.list = [localRecording({ left_out: ['capture.meeting_app'] }), localRecording({ id: 'g2' })]
+    })
+    expect(await screen.findAllByText(/^Ficou de fora/)).toHaveLength(1)
+    expect(screen.getByText('Ficou de fora, o servidor recusou: contexto da gravação')).toBeInTheDocument()
+  })
+
   it('off the network, shows how many wait and that it syncs on the server Wi-Fi', async () => {
     openApp(baseState({ rede: { estado: 'away' }, pendentes: 2 }))
     expect(await screen.findByText('Fora da rede do eclume')).toBeInTheDocument()
