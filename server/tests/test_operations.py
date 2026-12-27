@@ -69,11 +69,16 @@ def test_collections_and_agenda_type(owner: Account, as_user: Callable[[Account]
     rid = UUID(transcribed(api, services.settings)["id"])
     collection = UUID(api.post("/api/v1/collections", json={"name": "Diretoria"}).json()["id"])
 
-    assert _as(services, owner.user_id, lambda conn: edit_collections(conn, rid, add=[collection], remove=[])) is True
+    def collect(add: list[UUID], remove: list[UUID]) -> bool:
+        return _as(
+            services, owner.user_id, lambda conn: edit_collections(conn, owner.user_id, rid, add=add, remove=remove)
+        )
+
+    assert collect([collection], []) is True
     body = api.get(f"/api/v1/recordings/{rid}").json()
     assert body["collection_ids"] == [str(collection)]
-    assert _as(services, owner.user_id, lambda conn: edit_collections(conn, rid, add=[collection], remove=[])) is False
-    assert _as(services, owner.user_id, lambda conn: edit_collections(conn, rid, add=[], remove=[collection])) is True
+    assert collect([collection], []) is False
+    assert collect([], [collection]) is True
 
     agenda = agenda_types(services, owner.user_id)[0]
     summary_id = _as(services, owner.user_id, lambda conn: change_agenda_type(conn, rid, agenda["id"], deferred=[]))
@@ -90,7 +95,7 @@ def test_recording_from_another_account_is_404(
         _as(services, stranger.user_id, lambda conn: edit_tags(conn, stranger.user_id, rid, add=["x"], remove=[]))
     assert tags.value.status_code == 404
     with pytest.raises(ApiProblemError) as collections:
-        _as(services, stranger.user_id, lambda conn: edit_collections(conn, rid, add=[], remove=[]))
+        _as(services, stranger.user_id, lambda conn: edit_collections(conn, stranger.user_id, rid, add=[], remove=[]))
     assert collections.value.status_code == 404
 
 

@@ -441,6 +441,7 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         "delete a field": lambda: field_routes.delete_field(ids["field"], me, ctx),
         # One recording.
         "new tags": patch(tags=["one", "of the patch"]),
+        "new collections": patch(collection_ids=[ids["collection_2"]]),
         "new title": patch(title="Mine"),
         "new type": patch(agenda_type_id=ids["type_2"]),
         "new tags field": put_field("field_tags", ["one", "of the field"]),
