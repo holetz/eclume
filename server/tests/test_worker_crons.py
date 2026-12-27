@@ -5,6 +5,7 @@ The registry is a literal table, on purpose: removing a cron or changing the sch
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -19,6 +20,7 @@ from eclume_server.config import Settings
 from eclume_server.db.session import make_engine
 from eclume_server.queue import GPU_QUEUE, transcribe_job_id
 from eclume_server.storage import Storage
+from eclume_server.summary_chat import reap_stalled_chats
 from eclume_server.worker import (
     dispatch_transcriptions,
     drain_storage_deletions,
@@ -37,6 +39,7 @@ from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from uuid import UUID
 
     from eclume_server_testing.api import Account, Api
     from eclume_server_testing.harness import Services
@@ -111,6 +114,68 @@ def test_pairing_deletes_only_the_unused_one_expired_over_a_day_ago(
     assert _cron(services, expire_pairing_codes) >= 1
     assert _pairing_ids(services, old, recent, used) == {recent, used}
     assert _cron(services, expire_pairing_codes) == 0
+
+
+def _reply_of(services: Services, owner: UUID) -> UUID:
+    """A reply of the adjustment chat open for an hour, in a recording of its own."""
+    sql = (
+        "WITH r AS (INSERT INTO recordings (id, owner_id, title, status, source, recorded_at, size_bytes, content_type,"
+        " content_hash) VALUES (gen_random_uuid(), :owner, 'x', 'transcribed', 'desktop', now(), 1, 'audio/ogg',"
+        " gen_random_uuid()::text) RETURNING id, owner_id), t AS (INSERT INTO transcripts (owner_id, recording_id,"
+        " revision, language, duration_ms) SELECT owner_id, id, 1, 'pt', 1 FROM r RETURNING id, owner_id, recording_id)"
+        " INSERT INTO summary_chat_messages (owner_id, recording_id, transcript_id, role, status, created_at)"
+        " SELECT owner_id, recording_id, id, 'assistant', 'running', now() - interval '1 hour' FROM t RETURNING id"
+    )
+    return _sql(services, sql, owner=owner)[0][0]
+
+
+def _code_of(services: Services, owner: UUID) -> UUID:
+    """A pairing code of the account expired for two days, never used."""
+    sql = (
+        "INSERT INTO pairing_codes (user_id, code_hmac, expires_at)"
+        " VALUES (:owner, gen_random_uuid()::text, now() - interval '2 days') RETURNING id"
+    )
+    return _sql(services, sql, owner=owner)[0][0]
+
+
+@pytest.mark.parametrize(
+    ("make", "sweep", "stale"),
+    [
+        (_code_of, lambda engine: expire_pairing_codes({"engine": engine}), "pairing_codes WHERE used_at IS NULL"),
+        (_reply_of, reap_stalled_chats, "summary_chat_messages WHERE status = 'running'"),
+    ],
+    ids=["codes", "replies"],
+)
+def test_a_sweep_leaves_the_row_somebody_holds_and_takes_the_others_of_the_account(
+    make_user: Callable[..., Account],
+    services: Services,
+    make: Callable[[Services, UUID], UUID],
+    sweep: Callable[[Any], Any],
+    stale: str,
+):
+    """One that waited, as the deletion of the account does, could hold what the other wants."""
+    owner = make_user().user_id
+    rows = {make(services, owner) for _ in range(3)}
+    held = sorted(rows)[1]
+    left = text(f"SELECT id FROM {stale} AND id = ANY(:ids)")  # noqa: S608 — a literal of the parameters above
+
+    async def go() -> list[set[UUID]]:
+        engine = make_engine(services.settings.database_url)
+        seen = []
+        try:
+            async with engine.connect() as holder:
+                await holder.execute(text(f"SELECT 1 FROM {stale} AND id = :id FOR UPDATE"), {"id": held})  # noqa: S608
+                async with asyncio.timeout(10):
+                    await sweep(engine)
+                seen.append(set((await holder.execute(left, {"ids": list(rows)})).scalars()))
+            await sweep(engine)
+            async with engine.connect() as conn:
+                seen.append(set((await conn.execute(left, {"ids": list(rows)})).scalars()))
+        finally:
+            await engine.dispose()
+        return seen
+
+    assert run(go()) == [{held}, set()]
 
 
 def _gpu_queue(services: Services) -> list[str]:
