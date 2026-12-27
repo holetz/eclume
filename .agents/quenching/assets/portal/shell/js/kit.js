@@ -5,13 +5,17 @@
 import {
   html, render, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useErrorBoundary,
 } from "/static/vendor/htm-preact-standalone.module.js";
+import { LANGUAGE, tr, trn } from "/static/js/words.js";
 
 export { html, render, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useErrorBoundary };
 export { formatNumber, parseNumber, understood, whyNoBar } from "/static/js/numbers.js";
+// `LANGUAGE` e `words` são do contrato: o idioma da página e as palavras da própria extensão. `tr` e `trn` são as frases
+// do portal, com entrada no catálogo dele.
+export { LANGUAGE, byText, words, tr, trn } from "/static/js/words.js";
 
 // A versão do contrato de painel e kit que uma extensão declara, a mesma de `quenching/portal/extension.py`: tirar ou
 // mudar o que uma extensão usa daqui move o primeiro número, acrescentar move o segundo.
-export const CONTRACT = "1.0";
+export const CONTRACT = "1.2";
 
 // O conjunto de ícones, por nome: um traço de 24x24 cada um, escrito para este portal.
 export const ICONS = {
@@ -43,7 +47,7 @@ export function Icon({ name, size = 16, width = 1.8 }) {
 
 export const STATES = ["ok", "unknown", "running", "attention", "critical"];
 const SYMBOL = { ok: "✓", unknown: "?", running: "↻", attention: "!", critical: "✕" };
-const WORD = { ok: "ok", unknown: "desconhecido", running: "rodando", attention: "atenção", critical: "crítico" };
+const WORD = { ok: "ok", unknown: tr("desconhecido"), running: tr("rodando"), attention: tr("atenção"), critical: tr("crítico") };
 
 export class ApiError extends Error {
   constructor(message, status, offline = false, code = "", body = null) {
@@ -57,37 +61,37 @@ export class ApiError extends Error {
 
 // As recusas dos verbos em português, pelo `code`; um código fora da lista mostra o texto que veio.
 export const REFUSALS = {
-  "sp-email-in-text": "O texto tem um e-mail. O store pode ser público: escreva sem e-mail.",
-  "sp-directory-email": "O cadastro de pessoas não aceita e-mail aqui.",
-  "sp-leak": "O texto parece ter um segredo, um dado pessoal ou um caractere invisível, e nada foi gravado.",
-  "sp-write-unclosed-fence": "O texto abre um bloco de código e não fecha: feche o bloco.",
-  "sp-write-mojibake": "O texto tem `?` no meio de palavras, sinal de acento perdido ao colar: confira.",
-  "sp-bad-title": "O título tem um caractere de controle: digite-o de novo.",
-  "sp-store-secret": "O texto parece ter um segredo (senha, chave ou token), e nada foi gravado.",
-  "sp-sync-secret": "O texto parece ter um segredo (senha, chave ou token), e nada foi enviado.",
-  "sp-identity-not-allowed": "O e-mail do seu git não está entre os permitidos para este store.",
-  "sp-identity-allowlist-invalid": "A lista de e-mails permitidos deste projeto está inválida.",
-  "sp-role-forbidden": "O seu papel não permite esta ação.",
-  "sp-role-policy-malformed": "A política de papéis deste projeto está inválida.",
-  "sp-unknown-milestone": "Este marco não existe no store.",
-  "sp-unknown-project": "Este projeto não existe no store.",
-  "sp-milestone-gone": "Uma spec pendente cita um marco que já não existe: tire a citação antes de enviar.",
-  "sp-unknown-id": "Esta spec não existe no store.",
-  "sp-note-no-reader": "A sua identidade do git não está em specs.people: nada pode ser marcado como lido.",
-  "sp-note-unknown": "Esta nota não existe no store.",
-  "sp-write-nested-heading": "O texto tem uma linha que abriria outra seção: use `###` ou tire os `#`.",
-  "sp-read-only": "As escritas estão desligadas neste portal.",
-  "sp-git-read-only": "O store é só leitura aqui.",
-  "sp-git-stale-write": "O store mudou depois da leitura: recarregue e tente de novo.",
-  "sp-git-cas-exhausted": "O store mudou várias vezes durante a escrita: tente de novo.",
-  "sp-git-pending-unclosed": "O remoto recebeu o envio, mas o git não fechou o registro local das escritas pendentes. Rode `cq specs push` no terminal: ele diz o motivo; um `.lock` antigo se apaga quando nenhum git está rodando.",
-  "sp-git-fetch-failed": "O remoto não respondeu.",
-  "sp-git-push-failed": "O remoto recusou o envio ou não respondeu; veja o motivo com `cq specs push` no terminal.",
-  "sp-git-push-transport-retried": "A conexão com o remoto caiu durante o envio.",
-  "sp-portal-auth": "O remoto pede uma credencial, e o envio em segundo plano não pergunta: guarde-a num credential helper ou no agente ssh, ou envie com `cq specs push`.",
-  "sp-portal-refused": "Um hook do remoto recusou o envio.",
-  "sp-portal-no-caller": "A sua sessão terminou: abra o portal de novo pelo endereço de onde ele é servido.",
-  "sp-portal-not-allowed": "Quem serve este portal não autorizou você a fazer isto.",
+  "sp-email-in-text": tr("O texto tem um e-mail. O store pode ser público: escreva sem e-mail."),
+  "sp-directory-email": tr("O cadastro de pessoas não aceita e-mail aqui."),
+  "sp-leak": tr("O texto parece ter um segredo, um dado pessoal ou um caractere invisível, e nada foi gravado."),
+  "sp-write-unclosed-fence": tr("O texto abre um bloco de código e não fecha: feche o bloco."),
+  "sp-write-mojibake": tr("O texto tem `?` no meio de palavras, sinal de acento perdido ao colar: confira."),
+  "sp-bad-title": tr("O título tem um caractere de controle: digite-o de novo."),
+  "sp-store-secret": tr("O texto parece ter um segredo (senha, chave ou token), e nada foi gravado."),
+  "sp-sync-secret": tr("O texto parece ter um segredo (senha, chave ou token), e nada foi enviado."),
+  "sp-identity-not-allowed": tr("O e-mail do seu git não está entre os permitidos para este store."),
+  "sp-identity-allowlist-invalid": tr("A lista de e-mails permitidos deste projeto está inválida."),
+  "sp-role-forbidden": tr("O seu papel não permite esta ação."),
+  "sp-role-policy-malformed": tr("A política de papéis deste projeto está inválida."),
+  "sp-unknown-milestone": tr("Este marco não existe no store."),
+  "sp-unknown-project": tr("Este projeto não existe no store."),
+  "sp-milestone-gone": tr("Uma spec pendente cita um marco que já não existe: tire a citação antes de enviar."),
+  "sp-unknown-id": tr("Esta spec não existe no store."),
+  "sp-note-no-reader": tr("A sua identidade do git não está em specs.people: nada pode ser marcado como lido."),
+  "sp-note-unknown": tr("Esta nota não existe no store."),
+  "sp-write-nested-heading": tr("O texto tem uma linha que abriria outra seção: use `###` ou tire os `#`."),
+  "sp-read-only": tr("As escritas estão desligadas neste portal."),
+  "sp-git-read-only": tr("O store é só leitura aqui."),
+  "sp-git-stale-write": tr("O store mudou depois da leitura: recarregue e tente de novo."),
+  "sp-git-cas-exhausted": tr("O store mudou várias vezes durante a escrita: tente de novo."),
+  "sp-git-pending-unclosed": tr("O remoto recebeu o envio, mas o git não fechou o registro local das escritas pendentes. Rode `cq specs push` no terminal: ele diz o motivo; um `.lock` antigo se apaga quando nenhum git está rodando."),
+  "sp-git-fetch-failed": tr("O remoto não respondeu."),
+  "sp-git-push-failed": tr("O remoto recusou o envio ou não respondeu; veja o motivo com `cq specs push` no terminal."),
+  "sp-git-push-transport-retried": tr("A conexão com o remoto caiu durante o envio."),
+  "sp-portal-auth": tr("O remoto pede uma credencial, e o envio em segundo plano não pergunta: guarde-a num credential helper ou no agente ssh, ou envie com `cq specs push`."),
+  "sp-portal-refused": tr("Um hook do remoto recusou o envio."),
+  "sp-portal-no-caller": tr("A sua sessão terminou: abra o portal de novo pelo endereço de onde ele é servido."),
+  "sp-portal-not-allowed": tr("Quem serve este portal não autorizou você a fazer isto."),
 };
 export const refusalText = (code, message) => (Object.hasOwn(REFUSALS, code || "") ? REFUSALS[code] : message || "");
 
@@ -111,7 +115,7 @@ export function api(path, { method = "GET", body, quiet = false } = {}) {
 // Uma leitura que a rede cortou, no pedido ou no meio do corpo, é pedida mais uma vez depois desta pausa. Uma escrita
 // nunca: a primeira pode ter chegado ao servidor.
 const RETRY_MS = 200;
-const unreachable = () => new ApiError("O servidor do portal não responde.", 0, true);
+const unreachable = () => new ApiError(tr("O servidor do portal não responde."), 0, true);
 
 async function answered(path, init) {
   const once = async () => {
@@ -128,7 +132,7 @@ async function answered(path, init) {
 }
 
 async function request(path, method, body, quiet) {
-  const headers = { accept: "application/json" };
+  const headers = { accept: "application/json", "x-quenching-language": LANGUAGE };
   if (body !== undefined) headers["content-type"] = "application/json";
   const held = method === "GET" ? validated.get(path) : undefined;
   if (held) headers["if-none-match"] = held.etag;
@@ -150,9 +154,9 @@ async function request(path, method, body, quiet) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
   if (!reply.ok) {
-    const message = reply.status === 401 && !(data && data.code === "sp-portal-no-caller") ? "A sessão terminou: abra o portal de novo pelo link que `cq portal serve` imprimiu."
+    const message = reply.status === 401 && !(data && data.code === "sp-portal-no-caller") ? tr("A sessão terminou: abra o portal de novo pelo link que `cq portal serve` imprimiu.")
       : (data && data.created ? data.message : refusalText(data && data.code, data && (data.message || data.error)))
-        || `O servidor respondeu ${reply.status}.`;
+        || tr("O servidor respondeu {status}.", { status: reply.status });
     throw new ApiError(message, reply.status, false, (data && data.code) || "", data);
   }
   const etag = reply.headers.get("etag");
@@ -167,6 +171,15 @@ const opened = (path) => {
   const held = validated.get(path);
   return { data: held ? held.data : null, error: null, loading: Boolean(path) && !held };
 };
+// As leituras desta página que estão em falha: um "Tentar de novo" pede todas de uma vez, não só a da parte em que está.
+const failed = new Set();
+export const retryFailed = () => {
+  changed();      // a moldura é relida junto: o resumo de um painel falha dentro de uma resposta boa
+  return Promise.all([...failed].map((again) => again()));
+};
+// `resource` pode não ser de `useResource`, então também é pedido pelo próprio `reload`; o pedido em curso é um só.
+const retryAll = (resource) => Promise.all([resource.reload(), retryFailed()]);
+
 export function useResource(path, tick) {
   const [state, setState] = useState(() => opened(path));
   const seq = useRef(0);
@@ -189,44 +202,54 @@ export function useResource(path, tick) {
   }, [path]);
   const seen = useRef(tick);      // o `tick` de quando a tela abriu já foi atendido pela abertura
   useEffect(() => { if (tick !== seen.current) { seen.current = tick; load(true); } }, [tick]);
+  useEffect(() => {
+    if (!state.error) return undefined;
+    const again = () => load(true);
+    failed.add(again);
+    return () => failed.delete(again);
+  }, [state.error, load]);
   return { ...state, readAt: good.current, reload: () => load(true) };
 }
 
 // ---- datas e idades -------------------------------------------------------------------------------------------
 
 const two = (n) => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// O dia no idioma da página: "18.12" e "18.12.2025", ou "Dec 18" e "Dec 18, 2025". Mês e dia vêm com dois dígitos.
+const written = (year, month, day) => (LANGUAGE === "en" ? `${MONTHS[month - 1]} ${Number(day)}${year ? ", " + year : ""}`
+  : `${day}.${month}${year ? "." + year : ""}`);
 // "18.12" (o ano só quando não é o corrente) de uma data ISO; o texto original quando não é uma data.
 export function shortDate(iso) {
   const found = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
   if (!found) return iso || "";
-  const year = Number(found[1]) === new Date().getFullYear() ? "" : `.${found[1]}`;
-  return `${found[3]}.${found[2]}${year}`;
+  return written(Number(found[1]) === new Date().getFullYear() ? "" : found[1], found[2], found[3]);
 }
 // "18.12" de uma data a menos de um ano de hoje (a data de um marco), com o ano quando está mais longe.
 export function dayMonth(iso) {
   const found = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
   if (!found) return iso || "";
   const far = Math.abs(new Date(+found[1], found[2] - 1, +found[3]) - Date.now()) > 300 * 86_400_000;
-  return `${found[3]}.${found[2]}${far ? "." + found[1] : ""}`;
+  return written(far ? found[1] : "", found[2], found[3]);
 }
-export function longDate(when) { return `${two(when.getDate())}.${two(when.getMonth() + 1)}.${when.getFullYear()}`; }
+export function longDate(when) { return written(when.getFullYear(), two(when.getMonth() + 1), two(when.getDate())); }
 export function clock(iso) {
   const when = new Date(iso);
   return Number.isNaN(when.getTime()) ? "" : `${two(when.getHours())}:${two(when.getMinutes())}`;
 }
 export function ago(days) {
   if (days === null || days === undefined) return "";
-  if (days < 1) return "hoje";
-  if (days < 14) return `há ${days} d`;
-  if (days < 61) return `há ${Math.floor(days / 7)} sem`;
-  return `há ${Math.floor(days / 30)} meses`;
+  if (days < 1) return tr("hoje");
+  if (days < 14) return tr("há {days} d", { days });
+  if (days < 61) return tr("há {n} sem", { n: Math.floor(days / 7) });
+  return trn("há {n} meses@@one", "há {n} meses", Math.floor(days / 30));
 }
 export const daysSince = (iso) => {
   const found = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
   return found ? Math.max(0, Math.floor((Date.now() - new Date(+found[1], found[2] - 1, +found[3])) / 86_400_000)) : null;
 };
 // "Onda 2 · Telas"; só "Onda 2" quando a onda não tem outro nome.
-export const waveName = (wave) => (wave.wave && !/^Onda \d+$/.test(wave.title) ? `Onda ${wave.wave} · ${wave.title}` : wave.title);
+const NUMBERED = LANGUAGE === "en" ? /^(?:Onda|Wave) \d+$/ : /^Onda \d+$/;
+export const waveName = (wave) => (wave.wave && !NUMBERED.test(wave.title) ? tr("Onda {wave} · {title}", { wave: wave.wave, title: wave.title }) : wave.title);
 export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---- componentes ---------------------------------------------------------------------------------------------
@@ -234,7 +257,7 @@ export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // A página de uma tela: a trilha, o título com o texto ao lado ou embaixo, as ações à direita e os blocos.
 export function Page({ crumbs = [], title, aside, lead, actions, badges, children }) {
   return html`<div class="page">
-    <nav class="crumbs" aria-label="Trilha">${crumbs.map((c, i) => {
+    <nav class="crumbs" aria-label=${tr("Trilha")}>${crumbs.map((c, i) => {
       const last = i === crumbs.length - 1;
       return html`${i ? html`<span class="crumb-sep" aria-hidden="true">›</span>` : null}
         ${last ? html`<strong aria-current="page">${c.text}</strong>` : c.href ? html`<a href=${c.href}>${c.text}</a>` : html`<span>${c.text}</span>`}`;
@@ -256,25 +279,31 @@ export function Card({ title, note, flush, tone, children, ...rest }) {
     ${children}</section>`;
 }
 
-// Um número com o seu rótulo e a linha que o explica.
-export function Kpi({ label, value, unit, text, source, bar, waits, href }) {
+// Um número com o seu rótulo e a linha que o explica. `barLabel` é o que a barra diz quando as partes são só o que foi
+// lido; sem ele, ela diz as quantidades como exatas.
+export function Kpi({ label, value, unit, text, source, bar, barLabel, waits, href }) {
   const body = html`<span class="kpi-label">${label}</span>
     <span class="kpi-line"><span class="kpi-value">${value}</span>${unit ? html`<span class="kpi-unit">${unit}</span>` : null}</span>
-    ${bar && bar.some(([, n]) => n > 0) ? html`<${SegBar} parts=${bar} thin />` : null}
+    ${bar && bar.some(([, n]) => n > 0) ? html`<${SegBar} parts=${bar} label=${barLabel} thin />` : null}
     ${text ? html`<span class="kpi-text">${text}</span>` : null}
-    ${source ? html`<span class="kpi-text">fonte: ${source}</span>` : null}`;
+    ${source ? html`<span class="kpi-text">${tr("fonte: {source}", { source })}</span>` : null}`;
   const name = "kpi" + (waits ? " kpi-waits" : "");
   return href ? html`<a class=${name} href=${href} data-test="kpi">${body}</a>` : html`<div class=${name} data-test="kpi">${body}</div>`;
 }
 
 export const SEGMENT_WORD = {
-  done: "concluídas", build: "em execução e revisão", design: "em desenho e triagem", blocked: "bloqueadas",
+  done: tr("concluídas"), build: tr("em execução e revisão"), design: tr("em desenho e triagem"), blocked: tr("bloqueadas"),
+  todo: tr("por concluir"),
 };
+
+// Os painéis cujo resumo falhou ou veio parcial: o que eles contariam não é "nada". Um que ninguém configurou não falhou.
+export const unreadPanels = (panels) => panels
+  .filter(({ summary: s }) => !s.unset && (s.partial || (s.state === "unknown" && Boolean(s.reason)))).map((p) => p.title);
 
 // Uma barra de partes proporcionais: `[[estado, quantidade]]`. As quantidades vão no rótulo, nunca só na cor.
 export function SegBar({ parts, thin, label }) {
   const shown = parts.filter(([, n]) => n > 0);
-  const text = label || shown.map(([name, n]) => `${n} ${SEGMENT_WORD[name] || WORD[name] || name}`).join(", ") || "nada ainda";
+  const text = label || shown.map(([name, n]) => `${n} ${SEGMENT_WORD[name] || WORD[name] || name}`).join(", ") || tr("nada ainda");
   return html`<span class=${"segbar" + (thin ? " segbar-thin" : "")} role="img" aria-label=${text} title=${text}>
     ${shown.map(([name, n]) => html`<span class=${"seg seg-" + name} style=${{ flexGrow: n }}></span>`)}</span>`;
 }
@@ -297,10 +326,10 @@ export function Tag({ tone = "neutral", children, ...rest }) {
 export function TypeTag({ id, name }) {
   if (!name) return null;
   const tone = id === "hotfix" ? "hotfix" : id === "defect" || id === "bug" ? "bug" : "outline";
-  return html`<span class=${"tag type-" + tone} data-test="type" title="tipo">${name}</span>`;
+  return html`<span class=${"tag type-" + tone} data-test="type" title=${tr("tipo")}>${name}</span>`;
 }
 
-export const LEVEL_WORD = { story: "Story", feature: "Feature", release: "Release", epic: "Épico" };
+export const LEVEL_WORD = { story: tr("Story"), feature: tr("Feature"), release: tr("Release"), epic: tr("Épico") };
 export function LevelTag({ level }) {
   if (!LEVEL_WORD[level]) return null;
   return html`<span class=${"tag level-" + level} data-test="level">${LEVEL_WORD[level]}</span>`;
@@ -336,6 +365,17 @@ export function Dialog({ title, children, onClose, test = "dialog" }) {
       <h2>${title}</h2>${children}</div></div>`;
 }
 
+// Uma releitura pode mudar de lugar a linha em que está um campo, e mover o nó tira o foco dele: volta, com o cursor.
+export function useKeptFocus(field) {
+  const node = field.current;
+  const at = node && document.activeElement === node ? [node.selectionStart, node.selectionEnd] : null;
+  useLayoutEffect(() => {
+    if (!at || document.activeElement === node || !node.isConnected) return;
+    node.focus({ preventScroll: true });
+    node.setSelectionRange(...at);
+  });
+}
+
 // Um formulário curto em diálogo. `fields`: `[{name, label, type?, options?, value?, optional?, hint?}]`, onde `options`
 // é `[[valor, texto]]`, `type` é o do `<input>` ou `textarea` e `hint(valor)` devolve `{text, invalid}` (ou null), escrito
 // junto ao campo; um `invalid` segura o botão. `onSubmit(valores)` grava: se lançar, a mensagem fica no
@@ -361,9 +401,9 @@ export function FormDialog({ title, fields, action, onClose, onSubmit, note }) {
       ${fields.map((f) => {
         const hint = f.hint ? f.hint(values[f.name]) : null;
         const about = f.hint ? "hint-" + f.name : undefined;
-        const label = html`<label key=${f.name}>${f.label}${f.optional ? " (opcional)" : ""}${f.options
+        const label = html`<label key=${f.name}>${f.label}${f.optional ? tr(" (opcional)") : ""}${f.options
           ? html`<select value=${values[f.name]} name=${f.name} onChange=${set(f.name)} required=${!f.optional}>
-              <option value="">${f.optional ? "—" : "Escolha…"}</option>
+              <option value="">${f.optional ? "—" : tr("Escolha…")}</option>
               ${f.options.map(([id, text]) => html`<option value=${id} selected=${values[f.name] === id}>${text}</option>`)}</select>`
           : f.type === "textarea" ? html`<textarea rows="3" name=${f.name} value=${values[f.name]} onInput=${set(f.name)} required=${!f.optional}></textarea>`
           : html`<input type=${f.type || "text"} name=${f.name} value=${values[f.name]} onInput=${set(f.name)} required=${!f.optional}
@@ -373,7 +413,7 @@ export function FormDialog({ title, fields, action, onClose, onSubmit, note }) {
       })}
       ${note ? html`<p class="note">${note}</p>` : null}
       ${error ? html`<p class="notice notice-error" role="alert">${error}</p>` : null}
-      <div class="dialog-actions"><button type="button" class="btn" onClick=${onClose}>Cancelar</button>
+      <div class="dialog-actions"><button type="button" class="btn" onClick=${onClose}>${tr("Cancelar")}</button>
         <button type="submit" class="btn primary" disabled=${busy || fields.some((f) => (!f.optional && !values[f.name]) || (f.hint && (f.hint(values[f.name]) || {}).invalid))}>${action}</button></div>
     </form><//>`;
 }
@@ -397,17 +437,17 @@ export function SearchField({ label, value, onInput, test }) {
 }
 
 export const STEP_WORD = {
-  triage: "Triagem", design: "Desenho", build: "Execução", review: "Revisão", done: "Concluída", blocked: "Bloqueada", unread: "Não lida",
-  dropped: "Abandonada",
+  triage: tr("Triagem"), design: tr("Desenho"), build: tr("Execução"), review: tr("Revisão"), done: tr("Concluída"), blocked: tr("Bloqueada"), unread: tr("Não lida"),
+  dropped: tr("Abandonada"),
 };
 const STEP_TONE = { build: "accent", review: "accent", done: "ok", blocked: "critical", unread: "attention" };
 export function StepPill({ step, prefix = "" }) {
-  return html`<${Pill} tone=${STEP_TONE[step] || "neutral"} data-step=${step}>${prefix}${STEP_WORD[step] || "Sem spec"}<//>`;
+  return html`<${Pill} tone=${STEP_TONE[step] || "neutral"} data-step=${step}>${prefix}${STEP_WORD[step] || tr("Sem spec")}<//>`;
 }
 
 // A saúde de um épico, a mesma palavra em toda tela; o motivo vem do painel.
-export const HEALTH = { late: ["Atrasado", "critical"], risk: ["Em risco", "attention"], unread: ["Não julgada", "neutral"],
-  "on-time": ["No prazo", "ok"], undated: ["Sem meta", "neutral"] };
+export const HEALTH = { late: [tr("Atrasado"), "critical"], risk: [tr("Em risco"), "attention"], unread: [tr("Não julgada"), "neutral"],
+  "on-time": [tr("No prazo"), "ok"], undated: [tr("Sem meta"), "neutral"] };
 
 export function StateBadge({ state }) {
   const word = STATES.includes(state) ? state : "unknown";
@@ -427,98 +467,101 @@ export function RoleNote({ data, writes }) {
   const who = new Map();
   writes.forEach(([write, word]) => { if (held[write]) who.set(held[write], [...new Set([...(who.get(held[write]) || []), word])]); });
   if (!who.size) return null;
-  return html`<p class="note role-note" data-test="role-note">O seu papel não permite ${[...who]
-    .map(([roles, words]) => `${words.join(", ")} (quem pode: ${roles})`).join("; ")}.</p>`;
+  return html`<p class="note role-note" data-test="role-note">${tr("O seu papel não permite {what}.", { what: [...who]
+    .map(([roles, said]) => tr("{what} (quem pode: {who})", { what: said.join(", "), who: roles })).join("; ") })}</p>`;
 }
 
 // ---- estados -------------------------------------------------------------------------------------------------
 
-export function Loading({ text = "Carregando…" }) {
+export function Loading({ text = tr("Carregando…") }) {
   return html`<div class="skeleton" role="status" data-test="loading"><span class="sr-only">${text}</span>
     <span class="bone bone-title"></span><span class="bone-row"><span class="bone"></span><span class="bone"></span><span class="bone"></span></span>
     <span class="bone bone-block"></span></div>`;
 }
 
-export function Empty({ text = "Nada aqui ainda." }) {
+export function Empty({ text = tr("Nada aqui ainda.") }) {
   return html`<div class="state-view empty" data-test="empty">${text}</div>`;
 }
 
 // O que fazer diante de cada recusa que a pessoa pode resolver.
 const REMEDY = {
-  401: ["Sessão encerrada", ""],
-  403: ["Sem permissão", "Peça a alguém com o papel certo, ou abra o portal sem `--read-only`."],
-  404: ["Não encontrado", "Confira o endereço ou volte ao Board."],
-  409: ["O store mudou", "Recarregue para ver a versão atual e tente de novo."],
+  401: [tr("Sessão encerrada"), ""],
+  403: [tr("Sem permissão"), tr("Peça a alguém com o papel certo, ou abra o portal sem `--read-only`.")],
+  404: [tr("Não encontrado"), tr("Confira o endereço ou volte ao Board.")],
+  409: [tr("O store mudou"), tr("Recarregue para ver a versão atual e tente de novo.")],
 };
 
 export function ErrorState({ error, retry }) {
-  const text = typeof error === "string" ? error : (error && error.message) || "Algo deu errado.";
-  const [title, remedy] = REMEDY[error && error.status] || ["Erro", retry ? "Tente de novo; se continuar, veja o terminal do `cq portal serve`." : ""];
+  const text = typeof error === "string" ? error : (error && error.message) || tr("Algo deu errado.");
+  const [title, remedy] = REMEDY[error && error.status] || [tr("Erro"), retry ? tr("Tente de novo; se continuar, veja o terminal do `cq portal serve`.") : ""];
   return html`<div class="state-view error" role="alert" data-test="error"><span class="state-text"><strong>${title}</strong>
     <span>${text}</span>${remedy ? html`<span class="note">${remedy}</span>` : null}</span>
-    ${retry ? html`<button type="button" class="btn" onClick=${retry}>Tentar de novo</button>` : null}</div>`;
+    ${retry ? html`<button type="button" class="btn" onClick=${retry}>${tr("Tentar de novo")}</button>` : null}</div>`;
 }
 
 export function Offline({ retry }) {
-  return html`<div class="state-view offline" role="alert" data-test="offline"><span class="state-text"><strong>Sem conexão</strong>
-    <span>O servidor do portal não responde; o que aparece pode estar desatualizado.</span>
-    <span class="note">Confira se o \`cq portal serve\` ainda roda no terminal.</span></span>
-    ${retry ? html`<button type="button" class="btn" onClick=${retry}>Tentar de novo</button>` : null}</div>`;
+  return html`<div class="state-view offline" role="alert" data-test="offline"><span class="state-text"><strong>${tr("Sem conexão")}</strong>
+    <span>${tr("O servidor do portal não responde; o que aparece pode estar desatualizado.")}</span>
+    <span class="note">${tr("Confira se o `cq portal serve` ainda roda no terminal.")}</span></span>
+    ${retry ? html`<button type="button" class="btn" onClick=${retry}>${tr("Tentar de novo")}</button>` : null}</div>`;
 }
 
 // O dado que ficou na tela depois de uma releitura que falhou: diz isso, de quando ele é, por quê, e tenta de novo.
 export function Stale({ resource }) {
   const [busy, setBusy] = useState(false);
   if (!resource.data || !resource.error) return null;
-  const retry = async () => { if (!busy) { setBusy(true); await resource.reload(); setBusy(false); } };
-  return html`<div class="notice notice-stale" role="status" data-test="stale"><p><strong>Pode estar desatualizado.</strong>
-    ${resource.readAt ? ` A última leitura boa foi às ${clock(resource.readAt)}.` : ""} Motivo: ${resource.error.message}</p>
-    <button type="button" class="btn btn-small" aria-disabled=${busy} onClick=${retry}>${busy ? "Lendo…" : "Tentar de novo"}</button></div>`;
+  const retry = async () => { if (!busy) { setBusy(true); await retryAll(resource); setBusy(false); } };
+  return html`<div class="notice notice-stale" role="status" data-test="stale"><p><strong>${tr("Pode estar desatualizado.")}</strong>
+    ${resource.readAt ? tr(" A última leitura boa foi às {time}.", { time: clock(resource.readAt) }) : ""} ${tr("Motivo: {reason}", { reason: resource.error.message })}</p>
+    <button type="button" class="btn btn-small" aria-disabled=${busy} onClick=${retry}>${busy ? tr("Lendo…") : tr("Tentar de novo")}</button></div>`;
 }
 
 // O que fica no lugar de uma parte que não se leu: nunca "vazio" nem zero, e um jeito de pedir de novo.
 export function NotRead({ reason, retry }) {
-  return html`<div class="notice notice-stale" role="status" data-test="not-read"><p><strong>Não foi lido.</strong> Motivo: ${reason}</p>
-    <button type="button" class="btn btn-small" onClick=${retry}>Ler de novo</button></div>`;
+  return html`<div class="notice notice-stale" role="status" data-test="not-read"><p><strong>${tr("Não foi lido.")}</strong> ${tr("Motivo: {reason}", { reason })}</p>
+    <button type="button" class="btn btn-small" onClick=${retry}>${tr("Ler de novo")}</button></div>`;
 }
 
 // ---- esforço (spec 2803) -------------------------------------------------------------------------------------
 
-export const NO_BASIS = "sem base";
+export const NO_BASIS = tr("sem base");
 // Minutos como o verbo os responde; sem base é uma palavra, nunca zero.
-export const minutesText = (n) => (n === null || n === undefined ? NO_BASIS : `${n.toLocaleString("pt-BR")} min`);
+export const minutesText = (n) => (n === null || n === undefined ? NO_BASIS : tr("{n} min", { n: n.toLocaleString(LANGUAGE) }));
 
 // Agente e você lado a lado, nunca somados. Cada lado: `{minutes, kind?, lines, warnings?}`; `kind` diz o que o número
 // é ("medido", "registrado"…) quando há um.
 export function Effort({ agent, human }) {
-  return html`<div class="effort" data-test="effort">${[["agent", "Agente", agent], ["human", "Você", human]].map(([key, name, side]) => html`
+  return html`<div class="effort" data-test="effort">${[["agent", tr("Agente"), agent], ["human", tr("Você"), human]].map(([key, name, side]) => html`
     <div class="effort-side" data-side=${key} key=${key}>
       <span class="kicker">${name}</span>
       <span class="effort-value"><strong class="num">${minutesText(side.minutes)}</strong>${side.kind && side.minutes !== null ? html` <span class="note">${side.kind}</span>` : null}</span>
       ${side.lines.filter(Boolean).map((line) => html`<span class="note">${line}</span>`)}
-      ${(side.warnings || []).map((w) => html`<span class="effort-warning" data-test="effort-warning"><strong>Aviso:</strong> ${w}</span>`)}
+      ${(side.warnings || []).map((w) => html`<span class="effort-warning" data-test="effort-warning"><strong>${tr("Aviso:")}</strong>${" "}${w}</span>`)}
     </div>`)}</div>`;
 }
 
+// `done` e `ahead` são a frase inteira de cada linha, com o tempo no lugar.
 const scopeLines = (side, total, done, ahead) => [
-  side.minutes === null ? "" : `concluídas: ${minutesText(side.done)}${side.done === null ? "" : " " + done}`,
-  side.minutes === null ? "" : `a fazer: ${minutesText(side.ahead)}${side.ahead === null ? "" : " " + ahead}`,
-  `${NO_BASIS} em ${side.noBasis} de ${plural(total, "story", "stories")}`,
+  side.minutes === null ? "" : side.done === null ? tr("concluídas: {time}", { time: NO_BASIS }) : done(minutesText(side.done)),
+  side.minutes === null ? "" : side.ahead === null ? tr("a fazer: {time}", { time: NO_BASIS }) : ahead(minutesText(side.ahead)),
+  trn("sem base em {without} de {n} story", "sem base em {without} de {n} stories", total, { without: side.noBasis }),
 ];
 
 // Os totais de um épico, marco ou projeto, lidos depois da tela: `path` responde `{effort}`, como o verbo do escopo.
 export function EffortTotals({ path, tick }) {
   const res = useResource(path, tick);
-  return html`<${Card} title="Esforço" data-test="effort-totals">
-    <${ResourceView} resource=${res} isEmpty=${(d) => !d.effort || !d.effort.specs} empty="Nenhuma story neste escopo: não há esforço para somar.">${(d) => {
+  return html`<${Card} title=${tr("Esforço")} data-test="effort-totals">
+    <${ResourceView} resource=${res} isEmpty=${(d) => !d.effort || !d.effort.specs} empty=${tr("Nenhuma story neste escopo: não há esforço para somar.")}>${(d) => {
       const { specs, agent, human } = d.effort;
       const wide = agent.largestRange;
       return html`<${Effort}
-          agent=${{ minutes: agent.minutes, lines: [...scopeLines(agent, specs, "medidos", "previstos (fixados ou p50 do histórico)"),
-            wide ? `maior faixa: p50 ${wide.p50} · p85 ${wide.p85} min (#${wide.id}), método ${agent.method}; os p85 não se somam` : ""],
+          agent=${{ minutes: agent.minutes, lines: [...scopeLines(agent, specs, (time) => tr("concluídas: {time} medidos", { time }),
+              (time) => tr("a fazer: {time} previstos (fixados ou p50 do histórico)", { time })),
+            wide ? tr("maior faixa: p50 {p50} · p85 {p85} min (#{id}), método {method}; os p85 não se somam", { p50: wide.p50, p85: wide.p85, id: wide.id, method: agent.method }) : ""],
             warnings: agent.warnings }}
-          human=${{ minutes: human.minutes, lines: scopeLines(human, specs, "registrados", "registrados") }} />
-        <p class="note sub-head">Agente e atenção humana são recursos diferentes e não se somam.</p>`;
+          human=${{ minutes: human.minutes, lines: scopeLines(human, specs, (time) => tr("concluídas: {time} registrados", { time }),
+            (time) => tr("a fazer: {time} registrados", { time })) }} />
+        <p class="note sub-head">${tr("Agente e atenção humana são recursos diferentes e não se somam.")}</p>`;
     }}<//><//>`;
 }
 
@@ -527,8 +570,8 @@ export function EffortTotals({ path, tick }) {
 export function ResourceView({ resource, isEmpty, empty, children }) {
   if (resource.loading && !resource.data) return html`<${Loading} />`;
   if (resource.error && !resource.data) {
-    return resource.error.offline ? html`<${Offline} retry=${resource.reload} />`
-      : html`<${ErrorState} error=${resource.error} retry=${resource.reload} />`;
+    const retry = () => retryAll(resource);
+    return resource.error.offline ? html`<${Offline} retry=${retry} />` : html`<${ErrorState} error=${resource.error} retry=${retry} />`;
   }
   const body = resource.data === null || (isEmpty && isEmpty(resource.data)) ? html`<${Empty} text=${empty} />`
     : typeof children === "function" ? children(resource.data) : children;
@@ -538,8 +581,8 @@ export function ResourceView({ resource, isEmpty, empty, children }) {
 // De onde vem o dado de uma tela e o comando que responde a mesma pergunta; o shell põe isso em toda tela.
 export function ScreenFooter({ panel }) {
   return html`<footer class="screen-footer" data-test="screen-footer">
-    <span>Fonte: <strong data-test="source">${panel.source || "não declarada"}</strong></span>
-    ${panel.cli ? html`<span>CLI: <code data-test="cli">${panel.cli}</code></span>` : null}
+    <span>${tr("Fonte: {source}", { source: html`<strong data-test="source">${panel.source || tr("não declarada")}</strong>` })}</span>
+    ${panel.cli ? html`<span>${"CLI: "}<code data-test="cli">${panel.cli}</code></span>` : null}
   </footer>`;
 }
 
@@ -570,7 +613,7 @@ export const changed = () => window.dispatchEvent(new Event("portal:changed"));
 
 const NOTES = "/api/panels/revisao";
 export const writeNote = (name, body) => api(`${NOTES}/${name}`, { method: "POST", body });
-export const AGENT_WARNING = "O portal roda dentro de um agente: o que você escrever aqui conta como nota de agente e não encerra pergunta nem decisão.";
+export const AGENT_WARNING = tr("O portal roda dentro de um agente: o que você escrever aqui conta como nota de agente e não encerra pergunta nem decisão.");
 
 const dayTime = (iso) => `${shortDate(iso)} ${clock(iso)}`;
 
@@ -579,20 +622,50 @@ function Cited({ item, tick }) {
   const query = new URLSearchParams({ kind: item.kind, id: item.id }).toString();
   const res = useResource(item.missing || !item.kind ? "" : `${NOTES}/cited?${query}`, tick);
   if (item.missing || !item.kind) {
-    return html`<p class="note">${item.label}: ${item.missing ? "não está mais no store." : "item sem página no portal."}</p>`;
+    return html`<p class="note">${item.missing ? tr("{item}: não está mais no store.", { item: item.label }) : tr("{item}: item sem página no portal.", { item: item.label })}</p>`;
   }
   return html`<${ResourceView} resource=${res}>${(d) => html`<div class="cited-body">
     <strong>${d.word} · ${d.title}</strong>
     <span class="note">${d.facts.join(" · ")}</span>
     ${d.text ? html`<p>${d.text.length > 600 ? d.text.slice(0, 600) + "…" : d.text}</p>` : null}
-    <a href=${d.href}>Abrir a tela do item</a></div>`}<//>`;
+    <a href=${d.href}>${tr("Abrir a tela do item")}</a></div>`}<//>`;
 }
 
 // Uma nota com o que ela cita. Abrir um item não marca nada como lido. `onDone` recarrega quem a mostra. `replies`
 // falso: o papel da pessoa não responde notas (marcar como lida não passa pela política).
-export function NoteItem({ note, writable, readable, agent, onDone, tick, showTarget = true, replies = true }) {
+// Uma escrita que soma texto e cuja resposta se perdeu (`error.offline`): o portal não sabe se ela foi feita.
+export const UNSURE = tr("Não se sabe se foi gravado. Com o portal ainda no ar, enviar de novo o mesmo texto não grava outra vez.");
+
+// `once(send, body)` manda o corpo com um `form_key`: o mesmo corpo leva a mesma chave, e o servidor responde o que o
+// primeiro envio gravou. Um sucesso a esquece, e o mesmo texto escrito de novo de propósito é gravado.
+export function useSendKey() {
+  const last = useRef(null);
+  return async (send, body) => {
+    const sent = JSON.stringify(body);
+    if (!last.current || last.current.sent !== sent) last.current = { sent, key: crypto.randomUUID() };
+    const answer = await send({ ...body, form_key: last.current.key });
+    last.current = null;
+    return answer;
+  };
+}
+
+// A resposta a uma nota, desenhada por quem mostra a lista e fora dela: uma releitura que tira a nota da lista (respondida
+// ou lida em outro lugar) não leva o que se escreve.
+export function NoteReply({ note, agent, listed, onClose, onDone }) {
+  const once = useSendKey();
+  if (!note) return null;
+  return html`<${FormDialog} title=${tr("Responder")} action=${tr("Enviar")} onClose=${onClose}
+    note=${(listed ? "" : tr("Esta nota saiu da lista enquanto você escrevia. ")) + (agent ? AGENT_WARNING : tr("Até 600 caracteres, sem e-mail. A resposta é pública onde o store é."))}
+    fields=${[{ name: "text", label: tr("Resposta"), type: "textarea" }]}
+    onSubmit=${async (v) => {
+      const sent = await once((body) => writeNote("message", body), { kind: note.target.kind, id: note.target.id, subject: note.subject, text: v.text, reply: note.id })
+        .catch((error) => { throw error.offline ? new Error(UNSURE) : error; });
+      onDone(sent.agent ? tr("Resposta gravada como nota de agente: nada foi encerrado.") : tr("Resposta gravada."));
+    }} />`;
+}
+
+export function NoteItem({ note, writable, readable, onDone, onReply, tick, showTarget = true, replies = true }) {
   const [open, setOpen] = useState(null);
-  const [replying, setReplying] = useState(false);
   const [error, setError] = useState("");
   const items = [...(showTarget ? [note.target] : []), ...note.refs];
   const mark = async () => {
@@ -604,36 +677,30 @@ export function NoteItem({ note, writable, readable, agent, onDone, tick, showTa
       setError(e.message);
     }
   };
-  const who = note.author ? note.author + (note.agent ? " (agente)" : "") : note.agent ? "Agente" : "Sem autor";
+  const who = note.author ? note.author + (note.agent ? tr(" (agente)") : "") : note.agent ? tr("Agente") : tr("Sem autor");
   return html`<li class=${"note-item" + (note.unread ? " note-unread" : "") + (open ? " note-split" : "")} data-note=${note.id}>
     <div class="note-main">
       <div class="note-tags">
-        ${note.unread ? html`<${Tag} tone="accent">Não lida<//>` : null}
+        ${note.unread ? html`<${Tag} tone="accent">${tr("Não lida@@note")}<//>` : null}
         <${Tag} tone="outline">${note.subject_word}<//>
-        ${note.open ? html`<${Pill} tone="attention">Aberta<//>` : null}
-        <span class="note">${who} · <time datetime=${note.at}>${dayTime(note.at)}</time>${note.spoken ? " · resposta dada no chat" : ""}</span>
+        ${note.open ? html`<${Pill} tone="attention">${tr("Aberta")}<//>` : null}
+        <span class="note">${who} · <time datetime=${note.at}>${dayTime(note.at)}</time>${note.spoken ? tr(" · resposta dada no chat") : ""}</span>
       </div>
-      ${note.parent ? html`<p class="note note-quote">Em resposta a: ${note.parent}</p>` : null}
+      ${note.parent ? html`<p class="note note-quote">${tr("Em resposta a: {parent}", { parent: note.parent })}</p>` : null}
       <p class="note-text">${note.text}</p>
       ${items.length ? html`<div class="note-cites">${items.map((i) => {
         const key = i.kind + ":" + i.id;
         const shown = open && open.key === key;
         return html`<button type="button" class="chip-cite" key=${key} aria-expanded=${Boolean(shown)}
-          onClick=${() => setOpen(shown ? null : { key, item: i })}>${i.word}: ${i.label}${i.missing ? " (removido)" : ""}</button>`;
+          onClick=${() => setOpen(shown ? null : { key, item: i })}>${i.word}: ${i.label}${i.missing ? tr(" (removido)") : ""}</button>`;
       })}</div>` : null}
       <div class="note-actions">
-        ${writable && replies ? html`<button type="button" class="btn btn-small" data-test="note-reply" onClick=${() => setReplying(true)}>Responder</button>` : null}
-        ${writable && readable && note.unread ? html`<button type="button" class="btn btn-small" data-test="note-mark" onClick=${mark}>Marcar como lida</button>` : null}
-        ${error ? html`<span class="action-error" role="alert">Não feito: ${error}</span>` : null}
+        ${writable && replies ? html`<button type="button" class="btn btn-small" data-test="note-reply" onClick=${() => onReply(note)}>${tr("Responder")}</button>` : null}
+        ${writable && readable && note.unread ? html`<button type="button" class="btn btn-small" data-test="note-mark" onClick=${mark}>${tr("Marcar como lida")}</button>` : null}
+        ${error ? html`<span class="action-error" role="alert">${tr("Não feito: {error}", { error })}</span>` : null}
       </div>
     </div>
-    ${open ? html`<aside class="cited" aria-label="Item citado" data-test="cited"><${Cited} item=${open.item} tick=${tick} key=${open.key} /></aside>` : null}
-    ${replying ? html`<${FormDialog} title="Responder" action="Enviar" onClose=${() => setReplying(false)} note=${agent ? AGENT_WARNING : "Até 600 caracteres, sem e-mail. A resposta é pública onde o store é."}
-      fields=${[{ name: "text", label: "Resposta", type: "textarea" }]}
-      onSubmit=${async (v) => {
-        const sent = await writeNote("message", { kind: note.target.kind, id: note.target.id, subject: note.subject, text: v.text, reply: note.id });
-        onDone(sent.agent ? "Resposta gravada como nota de agente: nada foi encerrado." : "Resposta gravada.");
-      }} />` : null}
+    ${open ? html`<aside class="cited" aria-label=${tr("Item citado")} data-test="cited"><${Cited} item=${open.item} tick=${tick} key=${open.key} /></aside>` : null}
   </li>`;
 }
 
@@ -642,16 +709,20 @@ export function NoteItem({ note, writable, readable, agent, onDone, tick, showTa
 export function NotesCard({ kind, id, tick }) {
   const res = useResource(`${NOTES}/notes?${new URLSearchParams({ [kind]: id })}`, tick);
   const [all, setAll] = useState(false);
+  const [replying, setReplying] = useState(null);
   const data = res.data;
-  if (!data || !data.notes.length) {
-    return !res.error || res.error.status === 404 ? null
-      : html`<${Card} title="Notas" data-test="notes-card"><${ResourceView} resource=${{ ...res, data: null }} /><//>`;
+  const notes = data ? data.notes : [];
+  const reply = html`<${NoteReply} note=${replying} agent=${data && data.agent} listed=${Boolean(replying && notes.some((n) => n.id === replying.id))}
+    onClose=${() => setReplying(null)} onDone=${res.reload} key="reply" />`;
+  if (!notes.length) {
+    return html`${!res.error || res.error.status === 404 ? null
+      : html`<${Card} title=${tr("Notas")} data-test="notes-card" key="card"><${ResourceView} resource=${{ ...res, data: null }} /><//>`}${reply}`;
   }
-  const shown = all ? data.notes : data.notes.slice(0, 10);
-  return html`<${Card} title="Notas" flush data-test="notes-card">
+  const shown = all ? notes : notes.slice(0, 10);
+  return html`<${Card} title=${tr("Notas")} flush data-test="notes-card" key="card">
     <${Stale} resource=${res} />
-    <${RoleNote} data=${data} writes=${[["revisao/message", "responder notas"]]} />
+    <${RoleNote} data=${data} writes=${[["revisao/message", tr("responder notas")]]} />
     <ul class="note-list">${shown.map((n) => html`<${NoteItem} key=${n.id} note=${n} showTarget=${false} tick=${tick}
-      replies=${may(data, "revisao/message")} writable=${data.writable} readable=${data.reader.known} agent=${data.agent} onDone=${res.reload} />`)}</ul>
-    ${shown.length < data.notes.length ? html`<button type="button" class="more" onClick=${() => setAll(true)}>Mostrar as ${data.notes.length}</button>` : null}<//>`;
+      replies=${may(data, "revisao/message")} writable=${data.writable} readable=${data.reader.known} onDone=${res.reload} onReply=${setReplying} />`)}</ul>
+    ${shown.length < notes.length ? html`<button type="button" class="more" onClick=${() => setAll(true)}>${tr("Mostrar as {n}", { n: notes.length })}</button>` : null}<//>${reply}`;
 }

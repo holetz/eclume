@@ -3,7 +3,8 @@ generates beside the bodies; the TypeScript plugin reads the same one).
 
 A body loads this file by path and asks for what its decision needs: `constants()` for the shared
 constants, `git(start)` for the `shared.git` keys of the repository holding `start`, `generated(root)`
-for the generated surface. The file is read at most once per process and only when asked, so a
+for the generated surface and
+`tests(start)` for the declared test scopes. The file is read at most once per process and only when asked, so a
 decision that needs no rule pays no read. Absent, unreadable or malformed, every answer is empty and
 the body fails open. Imports nothing of `cq` and starts no process.
 """
@@ -65,6 +66,12 @@ def git(start) -> dict:
     """The `shared.git` keys of the repository holding `start`; `{}` when it has no `rules.json`."""
     path = _walk(start)
     return _section(_read(path), "git") if path else {}
+
+
+def tests(start) -> dict:
+    """The `tests` block (`scopes`) of the repository holding `start`."""
+    path = _walk(start)
+    return _section(_read(path), "tests") if path else {}
 
 
 def generated(root: str) -> dict:

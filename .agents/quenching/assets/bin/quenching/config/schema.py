@@ -18,8 +18,10 @@ Scope says which layer may hold the key:
 """
 from __future__ import annotations
 
+import difflib
 import re
 
+from quenching.common.machine import DEFAULTS as MACHINE_GUARD
 from quenching.common.output import printable
 from quenching.config.autonomy import COMPLEXITY, DEFAULTS as AUTONOMY, EXECUTE_VIA, MERGE
 from quenching.config.ci import DEFAULTS as CI, ENFORCE as CI_ENFORCE
@@ -192,10 +194,10 @@ _k("shared.ci.enforce", "enum", CI["enforce"], "git", "project",
    "cq git pr merge, /release, the autopilot and the orchestrator",
    ("Require green CI", "required: every check green; when-present: a PR with no check may merge; "
     "off: also with checks pending. A red check never merges, and a relaxed value needs the "
-    "gate record of the PR's head, green (written by verify_repo.sh)."),
+    "gate record of the PR's head, green (written by cq proof run)."),
    ("Exigir CI verde", "required: todo check verde; when-present: PR sem check pode mergear; "
     "off: também com checks pendentes. Check vermelho nunca mergeia, e um valor relaxado exige "
-    "o registro do gate da cabeça do PR, verde (gravado pelo verify_repo.sh)."), choices=list(CI_ENFORCE))
+    "o registro do gate da cabeça do PR, verde (gravado pelo cq proof run)."), choices=list(CI_ENFORCE))
 _k("shared.ci.integrationEnforce", "enum", None, "git", "project",
    "cq git pr merge, for a PR whose base is shared.git.integrationBranch",
    ("Require green CI into integration", "enforce for a PR into the integration branch, whose "
@@ -284,6 +286,13 @@ _k("shared.git.protectBranches", "boolean", False, "git", "project",
    ("Proteger branches longas", "Os hooks enviados recusam commit direto nas branches de "
     "integração, release e do store de specs, e push que atualize a integração ou a release; "
     "QUENCHING_RELEASE=1 libera o release na branch de release."))
+_k("shared.git.agentRelease", "boolean", False, "git", "project", "cq git release push",
+   ("Agents publish releases", "An agent's `cq git release push` publishes without asking a person. "
+    "Read only from the `.agents` configuration of the remote's default branch, which must name the "
+    "published branch as its release branch. Off: a person confirms."),
+   ("Agentes publicam releases", "O `cq git release push` de um agente publica sem perguntar a uma "
+    "pessoa. Lida só da configuração em `.agents` da branch padrão do remoto, que precisa nomear a "
+    "branch publicada como branch de release. Desligada: uma pessoa confirma."))
 _k("shared.git.testRequired", "object", None, "git", "project", "the commit-msg githook",
    ("Require a test beside the code", "Object with `code` and `tests` (glob lists) and `mode` "
     "(`warn`, the default, or `block`). On a plan/ branch, the shipped commit-msg hook judges a "
@@ -293,6 +302,13 @@ _k("shared.git.testRequired", "object", None, "git", "project", "the commit-msg 
     "(`warn`, o padrão, ou `block`). Num ramo plan/, o hook commit-msg enviado julga o commit de "
     "task cujo staged toca um glob de `code` e nenhum de `tests`: `warn` imprime a remediação, "
     "`block` recusa. Ausente: nada é julgado."))
+_k("shared.git.leakCheck", "enum", "warn", "git", "project",
+   "the pre-commit and pre-push githooks",
+   ("Leaked secrets in a commit or a push", "What the shipped hooks do when what is being committed "
+    "or pushed looks like a leaked secret: warn (the default) says it and goes on, block refuses."),
+   ("Segredo vazado num commit ou push", "O que os hooks enviados fazem quando o que está sendo "
+    "commitado ou enviado parece um segredo vazado: warn (o padrão) avisa e segue, block recusa."),
+   choices=["warn", "block"])
 # — Skills and components —
 _k("shared.components.usageWindowDays", "integer", 60, "components", "either",
    "cq components status",
@@ -360,12 +376,12 @@ _k("shared.profiles", "object", None, "autonomy", "project", "cq deploy",
 
 # — Specs and cards —
 _k("backend", "enum", "git", "specs", "project", "store selection",
-   ("Spec store", "Where specs live: the quenching branch, or a deprecated tracker."),
-   ("Armazenamento das specs", "Onde as specs ficam: a branch quenching, ou um tracker obsoleto."),
-   choices=["git", "github", "azure-boards"])
+   ("Spec store", "Accepted and ignored: specs are always kept on the quenching branch."),
+   ("Armazenamento das specs", "Aceito e ignorado: as specs ficam sempre na branch quenching."),
+   choices=["git"])
 _k("specs.card", "object", None, "specs", "project", "the card layer",
-   ("Card provider", "The tracker card beside each spec; edit in the file."),
-   ("Provedor de card", "O card no tracker ao lado de cada spec; edite no arquivo."))
+   ("Card provider", "The tracker card beside each spec, off unless declared; edit in the file."),
+   ("Provedor de card", "O card no tracker ao lado de cada spec, desligado se não for declarado; edite no arquivo."))
 _k("specs.cardAt", "enum", None, "specs", "project", "the card layer",
    ("Card created at", "When the card is created."), ("Card criado em", "Quando o card é criado."),
    choices=["capture"])
@@ -501,6 +517,9 @@ _k("proof.ratchetPath", "string", None, "proof", "project", "cq proof",
 _k("proof.layers", "object", None, "proof", "project", "cq proof",
    ("Proof layers", "The declared test layers; edit in the file."),
    ("Camadas de prova", "As camadas de teste declaradas; edite no arquivo."))
+_k("proof.orderProof", "string", None, "proof", "project", "cq proof",
+   ("Order proof", "How test order independence is proven where no CI flag can be read."),
+   ("Prova de ordem", "Como a independência de ordem dos testes é provada quando não há flag legível no CI."))
 _k("proof.cost", "object", None, "proof", "project", "cq proof",
    ("Test cost contract", "The test suite's cost budget; edit in the file."),
    ("Contrato de custo dos testes", "O orçamento de custo da suíte; edite no arquivo."))
@@ -515,6 +534,47 @@ _k("ops.router", "string", None, "ops", "project", "cq ops",
 _k("ops.registry", "string", None, "ops", "project", "cq ops registry",
    ("Ops registry", "The registry of operational commands."),
    ("Registro de operações", "O registro dos comandos operacionais."))
+
+_k("shared.machineGuard.enabled", "boolean", MACHINE_GUARD["enabled"], "ops", "private",
+   "cq config machine",
+   ('Machine guard', 'Ask whether the machine can take heavy work before starting it.'),
+   ('Guarda da máquina', 'Pergunta se a máquina aguenta trabalho pesado antes de começar.'))
+_k("shared.machineGuard.waitSeconds", "number", MACHINE_GUARD["waitSeconds"], "ops", "private",
+   "cq config machine",
+   ('Guard wait (seconds)', 'How long `--wait` waits for a hold to clear.'),
+   ('Espera da guarda (segundos)', 'Quanto o `--wait` espera a máquina liberar.'), minimum=0)
+_k("shared.machineGuard.ioPressurePercent", "number", MACHINE_GUARD["ioPressurePercent"], "ops", "private",
+   "cq config machine",
+   ('Disk pressure limit (%)', 'Holds when disk pressure is over this.'),
+   ('Limite de pressão de disco (%)', 'Segura quando a pressão de disco passa disto.'), minimum=0)
+_k("shared.machineGuard.memoryPressurePercent", "number", MACHINE_GUARD["memoryPressurePercent"], "ops", "private",
+   "cq config machine",
+   ('Memory pressure limit (%)', 'Unset: shown, never holds.'),
+   ('Limite de pressão de memória (%)', 'Sem valor: é mostrada e nunca segura.'), minimum=0)
+_k("shared.machineGuard.cpuPressurePercent", "number", MACHINE_GUARD["cpuPressurePercent"], "ops", "private",
+   "cq config machine",
+   ('CPU pressure limit (%)', 'Unset: shown, never holds.'),
+   ('Limite de pressão de CPU (%)', 'Sem valor: é mostrada e nunca segura.'), minimum=0)
+_k("shared.machineGuard.minMemoryMb", "number", MACHINE_GUARD["minMemoryMb"], "ops", "private",
+   "cq config machine",
+   ('Free memory floor (MB)', 'Unset: the smaller of 4 GB and 15% of the total.'),
+   ('Mínimo de memória livre (MB)', 'Sem valor: o menor entre 4 GB e 15% do total.'), minimum=0)
+_k("shared.machineGuard.minDiskMb", "number", MACHINE_GUARD["minDiskMb"], "ops", "private",
+   "cq config machine",
+   ('Free disk floor (MB)', 'Holds under this; waiting does not cure it.'),
+   ('Mínimo de disco livre (MB)', 'Segura abaixo disto; esperar não resolve.'), minimum=0)
+_k("shared.machineGuard.minRamDiskMb", "number", MACHINE_GUARD["minRamDiskMb"], "ops", "private",
+   "cq config machine",
+   ('Free RAM disk floor (MB)', 'Unset: the smaller of 1.5 GB and 15% of its size.'),
+   ('Mínimo livre no disco em RAM (MB)', 'Sem valor: o menor entre 1,5 GB e 15% do tamanho.'), minimum=0)
+_k("shared.machineGuard.maxTemperatureC", "number", MACHINE_GUARD["maxTemperatureC"], "ops", "private",
+   "cq config machine",
+   ('Temperature limit (°C)', 'Unset: only NVMe holds, at 74; other sensors are shown.'),
+   ('Limite de temperatura (°C)', 'Sem valor: só o NVMe segura, em 74; os demais sensores só são mostrados.'), minimum=0)
+_k("shared.machineGuard.maxGpuPercent", "number", MACHINE_GUARD["maxGpuPercent"], "ops", "private",
+   "cq config machine",
+   ('GPU limit (%)', 'Use or memory of the GPU, read only with `--gpu`.'),
+   ('Limite de GPU (%)', 'Uso ou memória da GPU, lida só com `--gpu`.'), minimum=0)
 
 _k("shared.mcp", "object", None, "ops", "project", "cq deploy",
    ("MCP registration", "Overrides the mount and the Python prefix of the MCP server deploy always registers; edit in the file."),
@@ -555,6 +615,12 @@ _k("shared.okfValidate.ignoreGlobs", "strings", [], "knowledge", "either",
    ("Globs ignorados", "Caminhos que a validação do conhecimento pula."))
 
 # — Project portal —
+_k("shared.portal.language", "enum", "pt-BR", "portal", "project", "cq portal serve",
+   ("Portal language", "The language of the portal's own words, dates and numbers. What a person wrote is "
+                       "never translated."),
+   ("Idioma do portal", "O idioma das palavras, das datas e dos números do portal. O que uma pessoa escreveu "
+                        "nunca é traduzido."),
+   choices=["pt-BR", "en"])
 _k("shared.portal.brand.logo", "string", None, "portal", "project", "cq portal serve",
    ("Portal logo", "Repo-relative path of an SVG or PNG of up to 256 KB, drawn for a dark "
                    "background; without it the portal shows the name."),
@@ -632,6 +698,46 @@ def unknown_leaves(document: dict) -> list[str]:
                 continue
             out.append(key)
     return sorted(printable(key) for key in out)
+
+
+#: How alike two names must be to read as one of them mistyped. A miss offers a removal, so it is low.
+NEAR = 0.7
+
+
+def _alike(one: str, other: str) -> float:
+    return difflib.SequenceMatcher(None, one.lower(), other.lower()).ratio()
+
+
+def near_keys(unknown: list[str]) -> dict[str, str]:
+    """`{unknown leaf: the known name it is close to}`, for the leaves that have one.
+
+    Close is a mistyped last name under a parent alike segment by segment, or the right last name under a parent that
+    is mistyped or is the only one to have it. A catalog matches by its own name, and what the
+    unknown leaf holds below it stays. A key in this map was meant to be read: nothing may treat it
+    as dead."""
+    from quenching.common.config import NAMESPACES
+    from quenching.specs.config import BRANCH_CONFIG_KEYS, CONFIG_KEYS   # deferred: specs imports config
+
+    known = {tuple(key.split(".")) for key in REGISTRY}
+    known |= {(name, key) for name in ("shared", "specs") for key in (*CONFIG_KEYS, *BRANCH_CONFIG_KEYS)
+              if name in NAMESPACES and key != "backend"}
+    leaves = [name[-1] for name in known]
+    out: dict[str, str] = {}
+    for key in unknown:
+        parts = tuple(key.split("."))
+        best = (0.0, "")
+        for name in sorted(known):
+            head = parts[:len(name)]
+            if len(name) < 2 or len(head) < 2:
+                continue
+            last, parent = _alike(head[-1], name[-1]), _alike(".".join(head[:-1]), ".".join(name[:-1]))
+            segments = len(head) == len(name) and all(_alike(*pair) >= 0.6 for pair in zip(head, name))
+            if (segments and last >= NEAR) or (
+                    head[-1] == name[-1] and (parent >= NEAR or leaves.count(name[-1]) == 1)):
+                best = max(best, (last + parent, ".".join((*name, *parts[len(head):]))))
+        if best[1] and best[1] != key:
+            out[key] = best[1]
+    return out
 
 
 def local_decision(key: str, project_declares: bool) -> tuple[bool, str | None]:

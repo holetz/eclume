@@ -14,17 +14,15 @@ the cut inside it stays free to move."""
 from __future__ import annotations
 
 from quenching.specs.parse.derive import board_state_of, derive_info
-from quenching.specs.parse.fields import (FIELD_KEYS, carry_forward_fields,
+from quenching.specs.parse.fields import (FIELD_KEYS,
                                           strip_frontmatter_keys)
-from quenching.specs.parse.records import (declared_tags, derive_labels, reconcile_label_set,
-                                           tags_outside_catalog)
+from quenching.specs.parse.records import (declared_tags, derive_labels, reconcile_label_set)
 from quenching.specs.parse.spec import PHASES, resolve_one, spec_handle
 
 __all__ = [
     "FIELD_KEYS",
     "PHASES",
     "board_state_of",
-    "carry_forward_fields",
     "declared_tags",
     "derive_info",
     "derive_labels",
@@ -32,5 +30,4 @@ __all__ = [
     "resolve_one",
     "spec_handle",
     "strip_frontmatter_keys",
-    "tags_outside_catalog",
 ]

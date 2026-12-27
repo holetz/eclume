@@ -1,4 +1,4 @@
-"""`cq git release draft|tag|publish|status` — the changelog entry travels with the tag, and the tag
+"""`cq git release draft|tag|publish|status|proof` — the changelog entry travels with the tag, and the tag
 reaches the provider's own release surface (spec 2630).
 
 * `draft` builds the `## <version>` entry from what accumulated since the previous tag: the body of
@@ -12,9 +12,12 @@ reaches the provider's own release surface (spec 2630).
   and the remote a fast-forward. It reads the one resolved push URL and pushes by the remote's name, so the
   `pre-push` gates judge it as any push; the URL is resolved again right before. `QUENCHING_RELEASE=1`, set for that one git call. A second run has
   nothing to push. An agent's call publishes only on a person's accept in that moment, asked by the
-  MCP server; declined, or with nobody to ask (the CLI), nothing is pushed.
+  MCP server; declined, or with nobody to ask (the CLI), nothing is pushed. A repository authorizes
+  its agents with `shared.git.agentRelease: true`, read only from the commit of the remote's default
+  branch, which must name the branch being published as its `releaseBranch` (spec 3012).
 * `status` says which stages of the release are on, which are done and what comes next
   (`release_status.py`, spec 2701).
+* `proof` says whether the CI already judged the content of a commit (`release_proof.py`, spec 3149).
 * The push command handed to a person runs from any directory: it enters the checkout that holds the
   primary branch and calls that checkout's own `cq` (spec 2891).
 * `publish` reads the entry back and publishes it where the provider has a surface: a GitHub
@@ -31,9 +34,10 @@ import sys
 from urllib.parse import quote
 
 from quenching.common.changelog import entry_body, has_entry, insert_entry, tag_message, unreleased_body
-from quenching.common.config import artifact_language, infer_release_branch, load_config
+from quenching.common.config import (CONFIG_FILE, artifact_language, config_name, infer_release_branch,
+                                     load_config, posix_path, repeated_key)
 from quenching.common.git import _git, _git_run, origin_head_branch, status_records
-from quenching.common.io import read_text, write_text
+from quenching.common.io import loads_noting_duplicates, read_text, write_text
 from quenching.common.output import FINDINGS, OK, REFUSAL, emit, emit_err, shell_line
 from quenching.common.remote import azure_target, without_credentials
 from quenching.common.workref import branch_spec, merged_spec
@@ -42,6 +46,8 @@ from quenching.specs.roles import is_agent_run
 
 VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 CHANGELOG = "CHANGELOG.md"
+AGENT_RELEASE = "shared.git.agentRelease"
+RELEASE_BRANCH = "shared.git.releaseBranch"
 FRAGMENTS = "changelog.d"
 # `<id>.md` or `<id>-<slug>.md` only: a target's towncrier (`12.feature.md`) or scriv fragments are not ours.
 _FRAGMENT_RE = re.compile(rf"^{re.escape(FRAGMENTS)}/(\d+)(?:-[\w-]+)?\.md$")
@@ -305,6 +311,47 @@ def _shown(text: str) -> str:
     return re.sub(r"\?[^\s'\"]+", "?***", without_credentials(text))
 
 
+def _default_branch(listing: str) -> str | None:
+    """The branch `ls-remote --symref` says the remote's `HEAD` points at."""
+    for line in listing.splitlines():
+        target, _, name = line.partition("\t")
+        if name == "HEAD" and target.startswith("ref: refs/heads/"):
+            return target.removeprefix("ref: refs/heads/")
+    return None
+
+
+def _repository_authorizes(repo: str, url: str, default: str | None, commit: str | None,
+                           published: str) -> bool:
+    """Whether `.agents/quenching.json`, as a regular file in `commit`, the head of the remote's
+    `default` branch, holds a literal `true` at `AGENT_RELEASE` and names `published` as its release
+    branch (`default` when it names none), each declared once. The anchor is the remote's, never a
+    branch name, file or layer of the checkout, and no `refs/replace`: an agent could write any of
+    those for itself. A rule for a cooperating agent, not a wall (`versioning-release.md`)."""
+    if not default or not commit:
+        return False
+    if _git_run(repo, "cat-file", "-e", f"{commit}^{{commit}}")[0] != 0:
+        _git_run(repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                 "--", url, f"refs/heads/{default}")
+    code, out, _ = _git_run(repo, "--no-replace-objects", "ls-tree", "--full-tree", commit, "--",
+                            posix_path(CONFIG_FILE))
+    entry = out.split()
+    if code != 0 or len(entry) < 3 or entry[0] not in ("100644", "100755") or entry[1] != "blob":
+        return False
+    code, out, _ = _git_run(repo, "--no-replace-objects", "cat-file", "blob", entry[2], raw=True)
+    if code != 0:
+        return False
+    try:
+        document, duplicates = loads_noting_duplicates(out.encode("utf-8").decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return False
+    shared = document.get("shared") if isinstance(document, dict) else None
+    git = shared.get("git") if isinstance(shared, dict) else None
+    if not isinstance(git, dict) or repeated_key(duplicates, AGENT_RELEASE, RELEASE_BRANCH):
+        return False
+    return (git.get(AGENT_RELEASE.rpartition(".")[2]) is True
+            and git.get(RELEASE_BRANCH.rpartition(".")[2], default) == published)
+
+
 def cmd_push(args) -> int:
     from quenching.git.push import PUBLISH, remote_ok
     from quenching.specs.release import lockstep_error
@@ -346,7 +393,7 @@ def cmd_push(args) -> int:
     if refused:
         return _refuse(args.json, refused, f"{args.remote} has no single push URL git will use as it is")
     shown = _shown(url)
-    code, out, err = _git_run(repo, "ls-remote", "--", url, branch_ref, tag_ref)
+    code, out, err = _git_run(repo, "ls-remote", "--symref", "--", url, "HEAD", branch_ref, tag_ref)
     if code != 0:
         return _refuse(args.json, "git-release-remote-unreadable", f"git could not read {args.remote}: {_shown(err.strip())}")
     held = dict(line.split("\t")[::-1] for line in out.splitlines() if "\t" in line)
@@ -363,7 +410,11 @@ def cmd_push(args) -> int:
         message = f"nothing to push: {args.remote} already has {primary} at {head[:7]} and the tag {version}"
         emit(args.json, {**base, "message": message}, message)
         return OK
-    if is_agent_run():
+    authorized = "person"
+    if is_agent_run() and branch_ref in held and _repository_authorizes(
+            repo, url, _default_branch(out), held.get("HEAD"), primary):
+        authorized = "repository"
+    elif is_agent_run():
         span = f"{held[branch_ref]}..{head}" if branch_ref in held else head
         commits = int(_git(repo, "rev-list", "--count", span).strip())
         what = (f"version {version}, tag {version}, branch {primary} at {head[:7]}, "
@@ -372,7 +423,10 @@ def cmd_push(args) -> int:
             command = person_push(repo, primary, version, args.remote)   # this checkout is on it
             return _refuse(args.json, "git-release-unconfirmed",
                            f"nothing was pushed: publishing ({what}) takes a person's confirmation, "
-                           f"and none was given. A person runs `{command}` in their own terminal.",
+                           f"and none was given. A person runs `{command}` in their own terminal. "
+                           f"A repository authorizes its agents with `{AGENT_RELEASE}: true` in "
+                           f"{config_name(None)} on {args.remote}'s default branch, whose "
+                           f"`{RELEASE_BRANCH}` is {primary}.",
                            version=version, tag=version, branch=primary, commits=commits,
                            remote=args.remote, url=shown, remedy=command)
     if _push_target(repo, args.remote)[0] != url:
@@ -386,8 +440,9 @@ def cmd_push(args) -> int:
     if code != 0:
         return emit_err(args.json, {"code": "git-release-push-refused", "exit": FINDINGS,
                                     "message": f"push refused, nothing published: {_shown(err.strip())}"})
-    message = f"pushed {', '.join(missing)} to {args.remote} ({shown})"
-    emit(args.json, {**base, "message": message}, message)
+    by = f"the repository ({AGENT_RELEASE})" if authorized == "repository" else "a person"
+    message = f"pushed {', '.join(missing)} to {args.remote} ({shown}), authorized by {by}"
+    emit(args.json, {**base, "authorized": authorized, "message": message}, message)
     return OK
 
 
@@ -493,43 +548,14 @@ def _status(args) -> int:
     return cmd_status(args)
 
 
-ACTIONS = {"draft": cmd_draft, "tag": cmd_tag, "push": cmd_push, "publish": cmd_publish, "status": _status}
+def _proof(args) -> int:
+    from quenching.git.release_proof import cmd_proof
+    return cmd_proof(args)
+
+
+ACTIONS = {"draft": cmd_draft, "tag": cmd_tag, "push": cmd_push, "publish": cmd_publish, "status": _status,
+           "proof": _proof}
 
 
 def cmd_release(args) -> int:
     return ACTIONS[args.action](args)
-
-
-def add_parser(sub) -> None:
-    sp = sub.add_parser("release", help="the stages of a release: where it stands, the changelog entry, the "
-                                          "annotated tag and the provider's release")
-    rel = sp.add_subparsers(dest="action", required=True)
-    pp = rel.add_parser("draft", help="the ## <version> entry from ## Unreleased, the changelog.d fragments and the "
-                                      "merges since the previous tag; --write puts it in CHANGELOG.md")
-    pp.add_argument("release_version", metavar="X.Y.Z", help="the version the entry is for")
-    pp.add_argument("--since", metavar="REF", help="the previous release (default: the last version tag before --to)")
-    pp.add_argument("--to", metavar="REF", help="the tip to tag (default: HEAD)")
-    pp.add_argument("--write", action="store_true", help="write the entry into CHANGELOG.md")
-    pp.add_argument("--json", action="store_true", help="machine-readable output")
-    pp = rel.add_parser("tag", help="on the primary branch: commit CHANGELOG.md alone and create the "
-                                    "annotated tag whose message is the entry; never pushes")
-    pp.add_argument("release_version", metavar="X.Y.Z", help="the tag to create")
-    pp.add_argument("--allow-missing-fragments", action="store_true",
-                    help="tag although the entry carries neither a new changelog.d fragment nor its id")
-    pp.add_argument("--json", action="store_true", help="machine-readable output")
-    pp = rel.add_parser("push", help="from the clean primary branch: push it and the version's annotated "
-                                     "tag in one atomic push; a second run has nothing to push")
-    pp.add_argument("release_version", metavar="X.Y.Z", help="the tag on HEAD")
-    pp.add_argument("--remote", default="origin", metavar="NAME", help="default: origin")
-    pp.add_argument("--json", action="store_true", help="machine-readable output")
-    pp = rel.add_parser("publish", help="after the tag is pushed: a GitHub Release with the entry, or "
-                                        "on Azure DevOps the tag's link")
-    pp.add_argument("release_version", metavar="X.Y.Z", help="the pushed tag")
-    pp.add_argument("--remote", default="origin", metavar="NAME", help="default: origin")
-    pp.add_argument("--draft", action="store_true", help="GitHub only: a draft release")
-    pp.add_argument("--json", action="store_true", help="machine-readable output")
-    pp = rel.add_parser("status", help="the release's stages: which are on and why, the signal of each "
-                                       "and the next one; writes nothing")
-    pp.add_argument("--spec", metavar="ID", help="the conducting spec")
-    pp.add_argument("--remote", default="origin", metavar="NAME", help="default: origin")
-    pp.add_argument("--json", action="store_true", help="machine-readable output")

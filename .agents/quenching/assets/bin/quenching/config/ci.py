@@ -5,8 +5,8 @@ with no check at all may merge, one with checks still needs them green) or `off`
 check, or with checks still pending, may merge). A **red**, skipped-required or unreadable check
 is refused under every value: the key only decides what to do when there is no check, or when a
 check is still pending. Whatever relaxes the exigence puts the local gate in its place: the merge
-then needs the gate record (`.quenching/gate/record.json`) that `scripts/verify_repo.sh` wrote for
-the PR's head, with exit 0, scope `full` and a clean tree. A caller's own claim of a green gate proves nothing.
+then needs the gate record (`.quenching/gate/record.json`) of a run on the PR's head, with exit 0,
+scope `full` and a clean tree: `cq proof run` writes it, and so may the project's own gate. A caller's own claim of a green gate proves nothing.
 
 `integrationEnforce` takes the same values and applies only to a PR whose base is
 `shared.git.integrationBranch`; unset, it inherits `enforce`. Only there may the gate record carry
@@ -34,7 +34,7 @@ GATE_RECORD_SCHEMA = 1
 def proven_exit(root: str, head: str | None, scopes: tuple[str, ...] = FULL) -> int | None:
     """The exit of the gate that ran on `head`, or `None` when no record proves it.
 
-    The record is written only by `scripts/verify_repo.sh`: it must be readable, of the known
+    The record is written by the run itself (`cq proof run`): it must be readable, of the known
     schema, name exactly `head`, come from a clean tree, carry an integer exit and record one of
     `scopes`. By default only `full`: an `affected` run skips the coverage floor, the site and the
     integrations, so it stands in only for the integration branch's light CI (`exigence`);
@@ -126,13 +126,29 @@ def judge(enforce: str, state: str, gate_exit: int | None) -> tuple[bool, str | 
     return True, None
 
 
-def proof_message(enforce: str, state: str, scopes: tuple[str, ...] = FULL) -> str:
-    if "affected" in scopes:
-        return (f"CI is not required for this PR into the integration branch "
-                f"(shared.ci.integrationEnforce={enforce}, checks {state}); the local gate "
-                f"stands in for it: run scripts/verify_repo.sh on this PR's head, affected or "
-                f"full; the merge reads its record ({GATE_RECORD}), never a declared --gate-exit")
-    return (f"CI is not required for this PR (shared.ci.enforce={enforce}, checks {state}); "
-            f"the full local gate stands in for it: run scripts/verify_repo.sh on this PR's head "
-            f"with QUENCHING_TEST_SCOPE=full (an affected run proves nothing); the "
-            f"merge reads its record ({GATE_RECORD}), never a declared --gate-exit")
+def proof_message(enforce: str, state: str, scopes: tuple[str, ...], root: str) -> str:
+    """What to run for the record this base accepts, from the scopes the project declares; with none
+    of them declared, what to declare."""
+    from importlib import import_module
+
+    from quenching.common import scopes as declared_scopes
+    from quenching.common.config import find_repo_root
+    from quenching.common.output import shell_line
+
+    key = "integrationEnforce" if "affected" in scopes else "enforce"
+    where = " into the integration branch" if "affected" in scopes else ""
+    said = (f"CI is not required for this PR{where} (shared.ci.{key}={enforce}, checks {state}); "
+            "the local gate stands in for it: ")
+    declared = declared_scopes.of_repository(find_repo_root(root))
+    usable = [name for name in ("close", "ci") if name in declared
+              and declared_scopes.RECORDED_AS[name] in scopes]
+    if not usable:
+        said += ("declare the command it runs as `proof.cost.scopes.ci` in the repository's configuration, "
+                 "then run `cq proof run ci` on this PR's head")
+    else:
+        said += "run " + " or ".join(f"`{shell_line(['cq', 'proof', 'run', name])}`" for name in usable) + " on this PR's head"
+    try:
+        import_module("quenching.proof")
+    except ImportError:
+        said += " (the proof module is not installed here: add `quenching-proof` to the deploy's modules)"
+    return f"{said}; the merge reads its record ({GATE_RECORD}), never a declared --gate-exit"

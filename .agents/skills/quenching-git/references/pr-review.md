@@ -13,8 +13,8 @@ Reads **unresolved review threads** only.
 
 ### 1. Resolve the provider, PR and repository
 ```text
-# Read `backend` from this result before choosing a host CLI.
-specs_read(verb="config", fields=["backend", "provider"])
+# Read `provider` from this result before choosing a host CLI.
+specs_read(verb="config", fields=["provider"])
 git_read(verb="state")   # Azure only, `remotes`: the `origin` URL
 ```
 

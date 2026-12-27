@@ -24,23 +24,30 @@ ROUTER_VERBS = ("deploy", "modules")
 EXCEPTIONS: dict[tuple[str, ...], str] = {
     ("deploy",): "installs the surface into a target; the operator runs it",
     ("modules",): "`tools/list` already answers which pillars are present",
+    ("specs", "verify-ran"): "a shell filter of the `verify:` chain's own output; a tool call has no stream",
     ("mcp",): "the server itself",
     ("specs", "mcp"): "the specs-only mount of the server itself",
     ("specs", "serve"): "long-running project portal (an alias of `portal serve`)",
     ("portal", "serve"): "long-running project portal",
-    ("specs", "migrate"): "one-time store migration the operator runs; may create remote work items",
+    ("specs", "migrate"): "one-time store migration the operator runs",
     ("specs", "export"): "writes a directory of files outside the store, for the operator",
     ("specs", "delegate"): "creates a GitHub cloud-agent task: the human's delegation, and the "
                            "briefing is a remote write no agent grant may reach",
     ("specs", "claim", "take"): "taking a live lease is the human's call only; no agent grant may reach it",
+    ("specs", "finding-return"): "publishes in quenching's own store: an align a person runs sends it "
+                                 "after their yes, and no agent grant may reach it",
     ("git", "worktree", "adopt"): "the SessionStart hook runs it before the MCP server is connected, "
                                   "and the orchestrator's grant is the CLI; it prepares one checkout",
     ("git", "hooks"): "writes this clone's core.hooksPath, a machine-local git setting the "
                       "operator chooses; `cq doctor` names the command",
+    ("config", "unset"): "drops a declared value from a configuration file: the align shows it first and "
+                         "runs the line only after the person's yes",
     ("git", "worktree", "workspace"): "writes a machine-local editor file for the operator; the tasks "
                                       "seed runs it and no agent grant needs it",
     ("git", "worktree", "migrate"): "removes this machine's free sibling slots once, after the "
                                     "operator turned `location: inside` on",
+    ("proof", "run"): "runs the project's own test command, for as long as it takes: whoever runs the "
+                      "gate has a shell, and no tool of the server executes a target's code",
 }
 
 # The bodies the coverage holds for, relative to the plugin root (`quenching/`): the references
@@ -92,7 +99,16 @@ def covered() -> set[tuple[str, ...]]:
 
 
 # A verb no generated grant may reach, through a tool or through the shell residue below.
-DENIED = {("specs", "claim", "take")}
+DENIED = {("specs", "claim", "take"), ("specs", "finding-return")}
+# A verb a generated grant holds only when the source grant names it: a wider prefix keeps the
+# grants it always expanded to.
+NAMED_ONLY = {("proof", "run")}
+# A verb only the git hooks run: no generated grant names it, and a grant of its whole group stays
+# as it is.
+HOOK_ONLY = {("git", "leak")}
+# A verb with a tool that a flow still calls through the shell, for its exit code and its silence:
+# a grant naming exactly it survives a narrowed deploy.
+SHELL_TOO = {("config", "machine")}
 
 
 def _children(parser, path: tuple[str, ...]) -> list[tuple[tuple[str, ...], object]]:
@@ -109,11 +125,15 @@ def _residue(path: tuple[str, ...], parser, tools: set) -> tuple[list[tuple[str,
     `path` itself is one of them — nothing below it covered nor denied, so one grant holds it."""
     if path in DENIED or path in tools:
         return [], False
+    if path in HOOK_ONLY:
+        return [], True
     children = _children(parser, path) if parser is not None else []
     if not children:
         return [path], True
     out, whole = [], True
     for child, sub in children:
+        if child in NAMED_ONLY:
+            continue
         paths, child_whole = _residue(child, sub, tools)
         out.extend(paths)
         whole = whole and child_whole
@@ -124,6 +144,7 @@ def cli_residue(prefix: tuple[str, ...],
                 mount: frozenset[str] | None = None) -> list[tuple[str, ...]] | None:
     """The fewest verb paths under a `cq <prefix…>` grant that no MCP tool covers: the shell
     grants a narrowed deploy keeps. `EXCEPTIONS` count as uncovered, `DENIED` is never reached,
+    `HOOK_ONLY` is left out,
     and an empty prefix is the whole router. `None` when the prefix names no verb path, so the
     caller keeps the grant it cannot reason about. `mount` counts only the pillars the server
     publishes, so a verb whose tools the mount hides stays uncovered and keeps its shell door."""
@@ -132,12 +153,16 @@ def cli_residue(prefix: tuple[str, ...],
              | {("specs", *path) for path in specs_mcp.COVERS.values()})
     if mount is not None:
         tools = {tool for tool in tools if tool[0] in mount}
+    if prefix in SHELL_TOO:
+        return [prefix]
     if not prefix:
         out: list[tuple[str, ...]] = [(verb,) for verb in (*ROUTER_VERBS, "mcp")]
         for pillar in catalog.router().PILLARS:
             out.extend(path for path in cli_residue((pillar,), mount) or [] if path not in out)
         return out
-    if prefix[0] in ROUTER_VERBS or prefix == ("mcp",):
+    # Read before the pillar's parser: the reviewer is granted `proof run` in a target that did not
+    # install the proof module too.
+    if prefix[0] in ROUTER_VERBS or prefix == ("mcp",) or prefix in NAMED_ONLY:
         return [prefix]
     if prefix[0] not in catalog.router().PILLARS:
         return None

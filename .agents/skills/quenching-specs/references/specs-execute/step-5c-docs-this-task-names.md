@@ -16,4 +16,4 @@ c. **Write only the `/docs/` this task names.** When this task writes `/docs/`, 
    stamp §Updating `index.md` §Enriching the glossary §Self-check; stamp `authority` honestly and
    self-check against [knowledge-align/conformance.md](.agents/quenching/references/knowledge-align/conformance.md)
    §Concept docs §Resource integrity. Anything else the work reveals costs one line —
-   `specs_write(verb="discover", spec=<id>, text=<finding>)` — and no authoring.
+   `specs_write(verb="finding_new")` with `stage="build"` and this `spec` (`finding-new`) — and no authoring.

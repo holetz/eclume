@@ -689,9 +689,102 @@ function fedScripts(command: string): string[] {
   return fed
 }
 
+// Os dois leitores que se sabe não rodarem um corpo: o arquivo em que ele é escrito e o texto de uma mensagem.
+const QUOTED_OPENER = /<<-?[ \t]*(?:'\w+'|"\w+"|\\\w+)/y
+const MESSAGE_START = /"\$\([ \t]*cat[ \t]*$/
+const MESSAGE_END = /[^\n]*\n[ \t]*\)"/y
+const BODY_MARK = "__heredoc_body__" // no lugar da abertura ou da substituição que se está situando
+// Uma palavra que agrupa ou redireciona o que segue: um `tee` sob ela pode entregar a saída a um leitor.
+const GROUPING_WORDS = ["{", "}", "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
+  "case", "esac", "function", "coproc", "exec"]
+const SPANS_LIMIT = 16 // cada corpo se situa lendo o comando de novo
+
+/** Se `BODY_MARK`, no lugar da abertura, é de um `cat > f` ou `tee f` no nível de cima, sem a saída seguir por
+ *  pipe e sem substituição de processo nem crase no comando. */
+function writtenToFile(probe: string): boolean {
+  const visible = stripNoise(probe)
+  if (visible.includes("`") || /[<>]\(/.test(visible)) return false
+  const tokens = lex(visible)
+  if (tokens.filter((word) => word === BODY_MARK).length !== 1 ||
+    tokens.some((word) => GROUPING_WORDS.includes(word) || (/^[;&|()\n<>]+$/.test(word) && /[()]/.test(word)))) return false
+  let left = tokens.indexOf(BODY_MARK)
+  let right = left
+  while (left > 0 && !isSeparator(tokens[left - 1])) left -= 1
+  while (right < tokens.length && !isSeparator(tokens[right])) right += 1
+  const after = right < tokens.length ? tokens[right].replaceAll("\n", "") : ""
+  const words = tokens.slice(left, right).filter((word) => word !== BODY_MARK)
+  if ((after.startsWith("|") && after !== "||") || (words[0] !== "cat" && words[0] !== "tee")) return false
+  let files = 0
+  const rest = words.slice(1)
+  while (rest.length) {
+    const word = rest.shift()!
+    if ((word === ">" || word === ">>") && rest.length) {
+      rest.shift()
+      files += 1
+    } else if (words[0] === "tee" && ["-a", "-i", "--append"].includes(word)) continue
+    else if (words[0] === "tee" && !word.startsWith("-") && !/[<>]/.test(word)) files += 1
+    else return false
+  }
+  return files > 0
+}
+
+/** Se `BODY_MARK`, no lugar de um `$(cat <<…)` entre aspas duplas, é argumento de `git commit`, `git tag`,
+ *  `git notes`, `gh pr`, `gh issue` ou `gh release`. */
+function messageArgument(probe: string): boolean {
+  const tokens = lex(stripNoise(probe))
+  if (tokens.reduce((total, token) => total + token.split(BODY_MARK).length - 1, 0) !== 1) return false
+  return segments(tokens).some((segment) => {
+    let words = withoutRedirects(segment)
+    while (words.length && ASSIGNMENT.test(words[0])) words = words.slice(1)
+    let at = 1
+    let takes = false
+    if (words[0] === "git") {
+      while (["-C", "-c", "--no-pager"].includes(words[at])) at += words[at] === "--no-pager" ? 1 : 2
+      takes = ["commit", "tag", "notes"].includes(words[at])
+    } else takes = words[0] === "gh" && ["pr", "issue", "release"].includes(words[1])
+    return takes && words.slice(at + 1).some((word) => word.includes(BODY_MARK))
+  })
+}
+
+/** Se o corpo em `command.slice(start, end)`, aberto em `opener`, é um que nenhum programa roda: escrito num
+ *  arquivo ou texto de mensagem. Falso onde o comando não se deixa ler assim. */
+function textBody(command: string, opener: number, start: number, end: number): boolean {
+  QUOTED_OPENER.lastIndex = opener
+  const found = QUOTED_OPENER.exec(command)
+  if (!found || command.includes(BODY_MARK)) return false
+  const openerEnd = opener + found[0].length
+  const newline = command.indexOf("\n", end)
+  const after = newline < 0 ? command.length : newline + 1
+  const message = MESSAGE_START.exec(command.slice(0, opener))
+  MESSAGE_END.lastIndex = end
+  const closed = MESSAGE_END.exec(command)
+  try {
+    if (message && closed && !command.slice(openerEnd, start).trim()) {
+      return messageArgument(command.slice(0, message.index + 1) + BODY_MARK + command.slice(end + closed[0].length - 1))
+    }
+    return writtenToFile(`${command.slice(0, opener)} ${BODY_MARK} ${command.slice(openerEnd, start)}${command.slice(after)}`)
+  } catch (error) {
+    if (error instanceof Overrun || error instanceof RangeError) throw error
+    return false
+  }
+}
+
+/** O comando sem os corpos fechados de delimitador entre aspas que `textBody` situa. Os outros ficam, e todos
+ *  ficam com `$'`, com CR ou com mais de `SPANS_LIMIT`. */
+function withoutTextBodies(command: string): string {
+  if (!command.includes("<<") || command.includes("$'") || command.includes("\r")) return command
+  const spans: Array<[number, number, number]> = []
+  stripNoise(command, false, undefined, false, {}, spans)
+  if (spans.length > SPANS_LIMIT) return command
+  const skipped = spans.filter(([opener, start, end]) => textBody(command, opener, start, end))
+  for (const [, start, end] of skipped.reverse()) command = command.slice(0, start) + command.slice(end)
+  return command
+}
+
 /** O que o comando roda além das próprias palavras: `$(...)` entre aspas, crases e o texto dado a um shell. */
 function indirectScripts(command: string, split: boolean, ansi: boolean, mode: Mode): string[] {
-  let found = quotedSubstitutions(command)
+  // só o comando inteiro diz quem lê um corpo: um texto tirado dele fica com os seus
+  let found = quotedSubstitutions(command === scope.command ? withoutTextBodies(command) : command)
   if (command.includes("`")) found = found.concat(backtickSubstitutions(stripNoise(command, split, undefined, ansi, mode)))
   return found.concat(fedScripts(command))
 }
@@ -937,7 +1030,9 @@ const scope: {
   optioned: boolean
   /** Se `$HOME` é o da sessão: o comando não atribui outro. */
   home: boolean
-} = { tidy: true, inherited: [], depth: 0, project: null, reached: null, optioned: false, home: false }
+  /** O comando inteiro em julgamento. */
+  command: string
+} = { tidy: true, inherited: [], depth: 0, project: null, reached: null, optioned: false, home: false, command: "" }
 
 const HOME_PREFIX = /^\$(?:HOME|\{HOME\})(?=\/|$)/
 const CD_OPTIONS = ["-P", "-L", "-e"]
@@ -1506,7 +1601,7 @@ export function judgeShell(env: Env, command: string, directory: string | null, 
   const splits = command.includes("\r") ? [false, true] : [false]
   const began = Date.now()
   budget.deadline = null
-  Object.assign(scope, { tidy: true, inherited: [], depth: 0, project, reached: null, optioned: false, home: !/\bHOME=/.test(command) })
+  Object.assign(scope, { tidy: true, inherited: [], depth: 0, project, reached: null, optioned: false, home: !/\bHOME=/.test(command), command })
   try {
     scope.reached = reached(env, command, directory)
   } catch {
@@ -2104,7 +2199,7 @@ function gitBackend(env: Env, root: string, edits: Section): boolean {
     if (found === null) continue
     try {
       const document = JSON.parse(found.charCodeAt(0) === 0xfeff ? found.slice(1) : found)
-      return isArgs(document) && document.backend === "git"
+      return isArgs(document) && (document.backend == null || document.backend === "git")
     } catch {
       return false
     }
@@ -2115,7 +2210,7 @@ function gitBackend(env: Env, root: string, edits: Section): boolean {
 function contentReason(env: Env, root: string, full: string, rel: string, change: Change, edits: Section): string | null {
   const specs = text(edits.specsDir)
   if (specs && rel.startsWith(specs) && gitBackend(env, root, edits)) {
-    return `quenching: \`${rel}\` is not the spec store: this repository declares \`backend: git\`. ` +
+    return `quenching: \`${rel}\` is not the spec store: the spec store is the \`quenching\` branch. ` +
       "Write specs through `cq specs` or the `quenching` MCP tools."
   }
   let texts: [string, string, boolean] | null = null
@@ -2155,7 +2250,7 @@ function contentReason(env: Env, root: string, full: string, rel: string, change
 }
 
 /**
- * `guard-edits` pelo conteúdo: `.specs/` com `backend: git`, `context: fork` e `haiku` introduzidos
+ * `guard-edits` pelo conteúdo: `.specs/` num repositório de store git, `context: fork` e `haiku` introduzidos
  * nas fontes de skill, e um padrão de vazamento introduzido (em testes e fixtures, só vale o marcado como exemplo). O arquivo
  * editado só é lido para um caminho de skill, para qualquer substituição (a junção com o vizinho pode
  * formar o segredo, 2339) ou para um texto inteiro que casa um padrão; a configuração só para `.specs/`.
@@ -2176,6 +2271,140 @@ export function judgeEditContent(env: Env, changes: Array<[string, Change]>, dir
       found.deny.push(reason)
       break
     }
+  }
+  return found
+}
+
+// --- os testes declarados: o espelho de `test_run` em `test-required.py` -----------------------
+
+/** Um lugar do alvo num escopo, `<nome>` ou `{nome}`. */
+const SLOT = /(?<!\$)(?:<[\p{L}\p{M}\p{N}._-]+>|\{[\p{L}\p{M}\p{N}._-]+\})/gu
+/** O que o lugar vira antes de tokenizar: `<path>` se leria como dois redirecionamentos. */
+const HOLE = "__slot__"
+/** Uma opção que escolhe o que roda, e por isso vale pelo alvo. */
+const SELECTORS = ["--affected", "--lf", "--last-failed"]
+const PYTHON = /^(?:python[0-9.]*|py)(?:\.exe)?$/
+const SHELL_PROGRAMS = ["bash", "sh"]
+
+/** Os comandos declarados em `proof.cost.scopes`, do `rules.json` do repositório de `directory`. */
+export function testScopes(env: Env, directory: string | null): Record<string, string> {
+  const scopes = env.rules.at(directory)?.tests.scopes
+  if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) return {}
+  return Object.fromEntries(Object.entries(scopes).filter((pair): pair is [string, string] => typeof pair[1] === "string" && !!pair[1]))
+}
+
+/** O segmento a partir do programa, sem `bash`, `sh`, `./` e a versão do interpretador; null em `bash -n`. */
+function testWords(input: string[], redirects: boolean): string[] | null {
+  let words = commandWords(redirects ? input : withoutRedirects(input))
+  if (words.length && SHELL_PROGRAMS.includes(program(words[0]))) {
+    words = words.slice(1)
+    while (words.length && words[0].startsWith("-")) {
+      if (words[0].includes("n")) return null
+      words = words.slice(1)
+    }
+  }
+  if (!words.length) return []
+  const first = words[0].startsWith("./") ? words[0].slice(2) : words[0]
+  return [PYTHON.test(program(first)) ? "python" : first, ...words.slice(1)]
+}
+
+/** Os segmentos do comando, o script de um `sh -c` lido como mais deles. */
+function testSegments(command: string, depth = 0): string[][] {
+  return segments(tokensOf(command)).flatMap((words) => {
+    const inner = commandWords(words)
+    return depth < 3 && inner.length > 2 && SHELL_PROGRAMS.includes(program(inner[0])) && inner[1] === "-c"
+      ? testSegments(inner[2], depth + 1)
+      : [words]
+  })
+}
+
+/** Quantas palavras de `words` o escopo `want` toma, ou null. */
+function taken(want: string[], words: string[], options: boolean): number | null {
+  let at = 0
+  for (const [index, expected] of want.entries()) {
+    const hole = expected.indexOf(HOLE)
+    for (;;) {
+      if (at >= words.length) return null
+      const word = words[at]
+      if (hole >= 0) {
+        const head = expected.slice(0, hole)
+        const tail = expected.slice(hole + HOLE.length)
+        if (SELECTORS.includes(word) || (!(!head && word.startsWith("-")) && word.length > head.length + tail.length &&
+          word.startsWith(head) && word.endsWith(tail))) break
+      } else if (word === expected || (!index && expected.includes("/") && word.endsWith(`/${expected}`))) break
+      if (!(options && index && word.startsWith("-"))) return null
+      at += 1
+    }
+    at += 1
+  }
+  return at
+}
+
+/** Para cada lugar em que o comando roda `scope`, as palavras que o seguem ali. */
+function extras(scope: string, command: string[][]): string[][] {
+  const holed = scope.replace(SLOT, HOLE)
+  const redirects = tokensOf(holed).some((word) => /^[<>&|]+$/.test(word) && /[<>]/.test(word))
+  const want = testSegments(holed).map((part) => testWords(part, redirects))
+  if (!want.length || !want.every((words): words is string[] => !!words?.length) || want[0][0].startsWith(HOLE)) return []
+  const got = command.map((part) => testWords(part, redirects))
+  const found: string[][] = []
+  for (let start = 0; start + want.length <= got.length; start += 1) {
+    let count: number | null = null
+    let words: string[] = []
+    for (const [offset, wanted] of want.entries()) {
+      const each = got[start + offset]
+      count = each === null ? null : taken(wanted, each, holed !== scope)
+      if (count === null) break
+      words = each!
+    }
+    if (count !== null) found.push(words.slice(count))
+  }
+  return found
+}
+
+/** O escopo de cada `cq proof run <escopo>` do comando. */
+function proofRuns(command: string[][]): string[] {
+  return command.flatMap((part) => {
+    let words = testWords(part, false) ?? []
+    if (words[0] === "python") words = words.slice(1)
+    return words.length > 3 && ["cq", "cq.cmd"].includes(program(words[0])) && words[1] === "proof" && words[2] === "run" &&
+      ["task", "close", "ci"].includes(words[3]) ? [words[3]] : []
+  })
+}
+
+/** Se `command` roda testes, e se roda mais do que o escopo de uma task. */
+export function testRun(command: string, scopes: Record<string, string>): { ran: boolean; wide: boolean } {
+  // Uma aspa aberta não tokeniza, e um comando assim não roda teste nenhum: o `decide` do Python cala igual.
+  try {
+    return readRun(command, scopes)
+  } catch {
+    return { ran: false, wide: false }
+  }
+}
+
+function readRun(command: string, scopes: Record<string, string>): { ran: boolean; wide: boolean } {
+  const parts = testSegments(command)
+  const task = scopes.task
+  const verbs = proofRuns(parts)
+  let ran = verbs.length > 0
+  let wide = !!task && verbs.some((verb) => verb !== "task")
+  if (task && extras(task, parts).length) return { ran: true, wide }
+  for (const scope of [scopes.close, scopes.ci]) {
+    const found = scope ? extras(scope, parts) : []
+    if (!found.length) continue
+    ran = true
+    if (task && scope !== task && found.some((rest) => rest.every((word) => word.startsWith("-")))) wide = true
+  }
+  return { ran, wide }
+}
+
+/** O aviso de uma rodada mais larga que o escopo de uma task; nunca nega. */
+export function judgeTestRun(env: Env, command: string, cwd: string): Found {
+  const found: Found = { deny: [], ask: [], warn: [] }
+  const scopes = testScopes(env, repository(env, cwd))
+  if (Object.keys(scopes).length && testRun(command, scopes).wide) {
+    found.warn.push(`test-required: this run is wider than one task needs: while a task is open use \`${scopes.task}\` ` +
+      "(`proof.cost.scopes.task`); the close and CI scopes are right at the close of the spec.")
   }
   return found
 }

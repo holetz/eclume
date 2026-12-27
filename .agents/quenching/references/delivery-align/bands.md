@@ -30,8 +30,68 @@ close it; the owner runs that action.
 | `delivery-environment-policy` | Environment names, gates or promotion targets whose intended policy is not statically inferable | The target owner's environment and promotion decision. |
 | `delivery-publish-scope` | Release or publish path and the scope it would expose | The target owner's reviewed release and publication decision. |
 | `delivery-permission-policy` | Workflow or job permissions above `read`/`none` (`write`, `write-all`, or a level static reading cannot prove read-only); a block of only `read`, `none`, `read-all` or `{}` is not a finding | The read-only security audit and the target owner's reviewed permission change. |
+| `delivery-run-not-cancelled` | The workflow a new commit on a pull request runs again, and the jobs no cancellation covers | The target owner's reviewed workflow change, from §Remedies to paste. |
+| `delivery-no-time-limit` | The jobs with no limit, or with the longest one | The same, with a limit above the job's usual duration. |
+| `delivery-sum-job-skippable` | The summing job and the jobs it needs | The same. Whether its check is required is not in the file: ask, or leave it unsaid. |
 
 Permission observations go to the security pillar.
+
+## Remedies to paste
+
+Report the block of each finding with its workflow. The owner pastes it: a change to a workflow is a
+decision of its own, and the align makes none. What the file cannot say (an expression, a `types`
+list without `synchronize`, a called workflow) raises no finding.
+
+`delivery-run-not-cancelled`, GitHub Actions, at the top of the workflow. Only runs of the same pull
+request share a group, so a push that releases or deploys is neither cancelled nor replaced:
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+```
+
+Where the workflow or the job already has a `concurrency:` block, change that block and add no second
+one, which is not valid YAML. Set
+`cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') }}` in it. Its `group` must
+differ from one pull request to another, or one cancels another's run; a group kept shared on purpose,
+to run one deploy at a time, stays as it is, and the pull request jobs move out of it.
+
+Azure Pipelines, for a GitHub or Bitbucket repository: this line inside the `pr:` block the file
+already has, the rest of the block unchanged (cancelling is the default):
+
+```yaml
+pr:
+  autoCancel: true
+```
+
+`delivery-no-time-limit`, on each job named. GitHub Actions stops a job at 360 minutes by default;
+Azure Pipelines at 60, so only `timeoutInMinutes: 0` is reported there.
+
+```yaml
+    timeout-minutes: 30    # GitHub Actions
+```
+
+```yaml
+  timeoutInMinutes: 30     # Azure Pipelines
+```
+
+`delivery-sum-job-skippable`, GitHub Actions only: in Azure Pipelines a failed job fails the whole
+run. Keep the job's name, the one the ruleset requires, and list every part in `needs`:
+
+```yaml
+  all-checks:
+    needs: [part-a, part-b]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+```
+
+A part that is skipped on purpose comes out of the `skipped` term.
 
 ## Non-finding states
 
@@ -47,6 +107,6 @@ Each delivery finding has one and only one disposition; delivery has no mechanic
 | Band | Codes |
 | --- | --- |
 | Structural | `delivery-trigger-unreachable`, `delivery-stage-unreachable`, `delivery-checkout-missing`, `delivery-setup-missing`, `delivery-runtime-drift`, `delivery-release-unreachable` |
-| Judgement | `delivery-provider-policy`, `delivery-environment-policy`, `delivery-publish-scope`, `delivery-permission-policy` |
+| Judgement | `delivery-provider-policy`, `delivery-environment-policy`, `delivery-publish-scope`, `delivery-permission-policy`, `delivery-run-not-cancelled`, `delivery-no-time-limit`, `delivery-sum-job-skippable` |
 
 

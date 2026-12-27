@@ -74,6 +74,27 @@
             "event": "SubagentStop",
             "matcher": "quenching-spec-runner|quenching-spec-verifier|spec-runner|spec-verifier",
             "timeout": 30
+          },
+          {
+            "name": "test-required",
+            "event": "PreToolUse",
+            "matcher": "Bash|PowerShell|bash|powershell",
+            "timeout": 30,
+            "when": "testScopes"
+          },
+          {
+            "name": "test-required",
+            "event": "PostToolUse",
+            "matcher": "Edit|Write|MultiEdit|NotebookEdit|edit|create|str_replace_editor|apply_patch|create_file|replace_string_in_file|multi_replace_string_in_file|insert_edit_into_file|edit_notebook_file|createFile|editFiles",
+            "timeout": 30,
+            "when": "testScopes"
+          },
+          {
+            "name": "test-required",
+            "event": "Stop",
+            "matcher": ".*",
+            "timeout": 30,
+            "when": "testScopes"
           }
         ],
         "mcp": true,
@@ -108,7 +129,8 @@
           "specs-conclude",
           "specs-develop",
           "specs-execute",
-          "front-align"
+          "front-align",
+          "flows-align"
         ],
         "router": true
       }

@@ -32,7 +32,7 @@ Exit 2 `git-pr-head-not-on-remote` carries the call that solves it in `remedy`: 
 local branch) is reported as it came. GitHub's "Head sha can't be blank" refusal of a head the remote
 holds is retried once by the verb itself; `adopted: true` means an open PR of that head was taken.
 
-Where the specs or their cards live on Azure Boards, both verbs first read those Boards through
+Where the cards live on Azure Boards, both verbs first read those Boards through
 `az` (one GET on the resolved project), because git authenticates apart from `az` and a push that
 lands before a 401 leaves a branch with no record and no PR. Exit 2 `sp-az-unauthenticated` means
 nothing was published: stop and tell the person to run `az login --allow-no-subscriptions` in

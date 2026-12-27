@@ -447,14 +447,15 @@ def _w_new_stdin(args: dict) -> str | None:
 
 def _w_section(args: dict) -> list[str]:
     pairs = _sections(args)
+    append = ["--append"] if _flag(args, "append") else []
     if pairs is not None:
         if any(args.get(key) is not None for key in ("heading", "body", "scope")):
             raise ToolArgs("give `sections`, or `heading` and `body` — not both")
-        return ["section", _id(args, "spec", True), ",".join(h for h, _ in pairs), "--write"]
+        return ["section", _id(args, "spec", True), ",".join(h for h, _ in pairs), "--write", *append]
     heading = _text(args, "heading", True)
     if "," in heading:
         raise ToolArgs("one `heading` per call; several go in `sections`")
-    argv = ["section", _id(args, "spec", True), heading, "--write"]
+    argv = ["section", _id(args, "spec", True), heading, "--write", *append]
     scope = _choice(args, "scope", SCOPES)
     return argv + (["--scope", scope] if scope else [])
 
@@ -680,10 +681,13 @@ WRITES: dict[str, tuple] = {
     "specs_section_write": (
         "Replace ONE section's body (`heading`, `body`; `scope` narrows ## Handoff to one block), "
         "or several in ONE atomic write (`sections`: `{heading, body}` objects), refused whole — "
-        "nothing written — on a repeated or non-canonical heading. At most "
+        "nothing written — on a repeated or non-canonical heading. To add (a dated bullet), pass "
+        "`append`: the body is only the addition, put at the end of the section (not with "
+        "`scope`). A replacement that drops lines answers `removed` and the way back. At most "
         f"{MAX_BODY} characters per call: write a long section in parts.",
         _schema({"spec": SPEC, "heading": {"type": "string"}, "body": {"type": "string"},
-                 "scope": {"type": "string", "enum": list(SCOPES)}, "sections": SECTIONS},
+                 "scope": {"type": "string", "enum": list(SCOPES)}, "sections": SECTIONS,
+                 "append": {"type": "boolean"}},
                 ["spec"]), _w_section, _w_section_stdin, None, None),
     "specs_record": (
         "Merge fields into ONE record. `approved` only stamps a spec that met "
@@ -733,7 +737,8 @@ WRITES: dict[str, tuple] = {
         _schema({"epic": SPEC, "spec": SPEC}, ["epic", "spec"]),
         _w_link_remove, None, None, None),
     "specs_discover": (
-        "Append one finding line to the spec's ## Discoveries.",
+        "Append a `blocked:`, `unblocked:`, `decision:` or `claim:` line to the spec; a finding is "
+        "`specs_write(verb=\"finding_new\")`.",
         _schema({"spec": SPEC, "text": {"type": "string"}}, ["spec", "text"]),
         _w_discover, None, None, None),
     "specs_promote": (

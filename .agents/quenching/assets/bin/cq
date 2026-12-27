@@ -47,7 +47,7 @@ import importlib.util
 import json
 import os
 import sys
-from typing import NamedTuple
+from collections import namedtuple   # not `typing`: this is loaded by every call
 
 
 PYTHON_FLOOR = (3, 11)
@@ -67,6 +67,42 @@ if not _check_python_floor():
     raise SystemExit(PYTHON_FLOOR_EXIT)
 
 
+def _asks_tracker_store(argv: list[str]) -> bool:
+    words = [word for at, word in enumerate(argv)
+             if not word.startswith("-") and (at == 0 or argv[at - 1] != "--root")]
+    return words[:2] == ["specs", "tracker-store"]
+
+
+def _no_answer(kind, exc, trace) -> None:
+    """End `specs tracker-store` with 2 on an error nobody foresaw, wherever it comes from.
+
+    That verb answers with its exit code, 1 for "in use", and 1 is also how Python ends a process
+    that crashed. What was printed and not sent yet is dropped, so the refusal is the only object on
+    standard output; when that is what failed, the refusal goes to standard error."""
+    said = kind.__name__
+    try:
+        from quenching.common.leak import shown_error
+        said += f": {shown_error(str(exc))}"
+    except Exception:  # the package itself may be what does not load
+        pass
+    message = ("the question could not be answered, so nobody can say whether specs are still in a "
+               f"tracker: {said}")
+    text = json.dumps({"ok": False, "code": "sp-tracker-store-failed", "message": message}) \
+        if "--json" in sys.argv else f"error: {message}"
+    for stream, number in ((sys.stdout, 1), (sys.stderr, 2)):
+        try:
+            if stream is not None:
+                os.write(number, (text + "\n").encode("utf-8"))
+                break
+        except OSError:
+            continue
+    os._exit(2)
+
+
+if _asks_tracker_store(sys.argv[1:]):
+    sys.excepthook = _no_answer      # before the imports, so that one of them failing is covered
+
+
 ASSETS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PLUGIN_ROOT = os.path.dirname(ASSETS)
 
@@ -81,14 +117,12 @@ def _read(path: str) -> str | None:
 
 from quenching.common.output import CQArgumentParser, USAGE, shell_line
 from quenching.common.version import VERSION
-from quenching.common.doctor import run as run_doctor
 from quenching.common.lent import lend
 
 
-class Pillar(NamedTuple):
-    module: str  # the module whose `main(argv) -> int` IS the pillar
-    takes_root: bool  # whether the pillar's own parser declares `--root`
-    help: str
+# module: the module whose `main(argv) -> int` IS the pillar
+# takes_root: whether the pillar's own parser declares `--root`
+Pillar = namedtuple("Pillar", "module takes_root help")
 
 
 PILLARS: dict[str, Pillar] = {
@@ -328,6 +362,7 @@ def _run_top_doctor(argv: list[str], command_index: int) -> int:
     # one parser and one output contract.
     args = argv[:command_index] + argv[command_index + 1:]
     parsed = build_doctor_parser().parse_args(args)
+    from quenching.common.doctor import run as run_doctor   # no other command pays for it
     return run_doctor(parsed.json, os.path.abspath(parsed.root), setup=parsed.setup,
                       write=parsed.write, antivirus=parsed.antivirus,
                       access=parsed.access, workspace=parsed.workspace)

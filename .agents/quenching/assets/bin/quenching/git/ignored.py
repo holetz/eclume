@@ -24,7 +24,7 @@ DEFAULT_REGENERABLE = (
     "*.egg-info", ".eggs", "pip-wheel-metadata", ".cache", ".ipynb_checkpoints",
     ".hypothesis", "node_modules",
     ".quenching/git-base-cache.json", ".quenching/git-ci-cache.json",
-    # The gate's own directory: `scripts/verify_repo.sh` rewrites `record.json` on every run, and
+    # The gate's own directory: `cq proof run` rewrites `record.json` on every run, and
     # the logs and repro scripts a verification leaves beside it are output, not work (spec 2348).
     ".quenching/gate/",
     # `cq deploy --write` regenerates the per-user bootstrap here on every run (deploy/bootstrap.py).

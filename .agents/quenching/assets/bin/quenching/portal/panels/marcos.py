@@ -4,31 +4,36 @@ The scope of a milestone has one computation (`specs/milestone_scope.py`), which
 answers; every screen that counts what is missing (Marcos, Gantt, board, portfolio, spec) reads that verb and counts
 nothing on its own. The forecast is `cq specs forecast --milestone`; a store with too little history answers no date
 and no chance, and no screen then invents one. No panel of its own: the `portfolio` and `tarefas` panels use it.
-Every function takes the panel's `verb` (`verb(ctx, *argv)`)."""
+Every function takes the panel's `verb` (`verb(ctx, *argv)`).
+
+`today` is the local day of the machine that serves the portal (`common/dates.py`), not the browser's and not UTC."""
 from __future__ import annotations
 
 import hashlib
 import re
 import unicodedata
-from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from quenching.common.dates import today
 from quenching.common.output import shell_line
 from quenching.portal.panel import PortalContext, Refused
+from quenching.portal.words import noted, tr, trn
 
 Verb = Callable[..., dict]
 
 #: The words of a milestone's situation, with the tone of the seal.
-SITUATION = {"delivered": ("Entregue", "ok"), "late": ("Atrasado", "critical"),
-             "risk": ("Em risco", "attention"), "on-time": ("No prazo", "ok")}
+SITUATION = {"delivered": (noted("Entregue"), "ok"), "late": (noted("Atrasado"), "critical"),
+             "risk": (noted("Em risco"), "attention"), "on-time": (noted("No prazo"), "ok")}
 #: A forecast is asked with one seed, so two screens never disagree.
 SEED = "1"
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The ids the CLI accepts (`specs/elements.py` `ID_RE`).
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,114}$")
 #: The fields of a milestone's history in the screen's words.
-_FIELD = {"due": "Data", "name": "Nome", "motive": "Motivo", "text": "Texto", "order": "Ordem", "owner": "Dono",
-          "delivered": "Entregue em", "doneWhen": "Pronto quando", "history": "Histórico"}
+_FIELD = {"due": noted("Data"), "name": noted("Nome"), "motive": noted("Motivo"), "text": noted("Texto"),
+          "order": noted("Ordem"),
+          "owner": noted("Dono"), "delivered": noted("Entregue em"), "doneWhen": noted("Pronto quando"),
+          "history": noted("Histórico")}
 
 
 def effort_totals(verb: Verb, ctx: PortalContext, ident: object) -> dict[str, Any]:
@@ -38,13 +43,9 @@ def effort_totals(verb: Verb, ctx: PortalContext, ident: object) -> dict[str, An
         found = verb(ctx, "milestones", wanted)
     except Refused as error:
         if error.code == "sp-unknown-milestone":
-            raise Refused(404, error.code, f"não há marco `{wanted}`") from None
+            raise Refused(404, error.code, tr("não há marco `{id}`", id=wanted)) from None
         raise
     return {"effort": found.get("effort"), "cli": shell_line(["cq", "specs", "milestones", wanted, "--json"])}
-
-
-def today() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
 
 
 def people_names(config: Mapping[str, Any]) -> dict[str, str]:
@@ -56,13 +57,14 @@ def team_names(config: Mapping[str, Any]) -> dict[str, str]:
 
 
 #: The words of the types a store usually declares without a `name`.
-_TYPE_WORDS = {"defect": "Bug", "bug": "Bug", "chore": "Manutenção", "spike": "Investigação", "hotfix": "Hotfix",
-               "epic": "Épico", "spec": "Spec"}
+_TYPE_WORDS = {"defect": noted("Bug"), "bug": noted("Bug"), "chore": noted("Manutenção"),
+               "spike": noted("Investigação"),
+               "hotfix": noted("Hotfix"), "epic": noted("Épico"), "spec": noted("Spec")}
 
 
 def type_word(kind: str) -> str:
     """A readable word for a type key the store declares no `name` for."""
-    return _TYPE_WORDS.get(kind) or kind.replace("-", " ").capitalize()
+    return tr(_TYPE_WORDS[kind]) if kind in _TYPE_WORDS else kind.replace("-", " ").capitalize()
 
 
 def type_label(labels: Mapping[str, str], kind: object) -> str | None:
@@ -121,7 +123,7 @@ class Milestones:
             self.list.append({
                 "id": ident, "name": str(meta.get("name") or ident), "due": meta.get("due") or None,
                 "delivered": meta.get("delivered") or None, "totals": totals, "forecast": seen,
-                "situation": None if word is None else {"key": word, "word": SITUATION[word][0],
+                "situation": None if word is None else {"key": word, "word": tr(SITUATION[word][0]),
                                                         "tone": SITUATION[word][1]},
                 "owner": self.people.get(str(meta.get("owner")), meta.get("owner")) if meta.get("owner") else None,
                 "done_when": list(meta.get("doneWhen") or ()), "rows": rows,
@@ -153,7 +155,7 @@ class Milestones:
         """The one asked for, else the first still open with a date from today on, else the first."""
         if wanted:
             if wanted not in self.index:
-                raise Refused(404, "sp-unknown-milestone", f"não há marco `{wanted}`")
+                raise Refused(404, "sp-unknown-milestone", tr("não há marco `{id}`", id=wanted))
             return self.index[wanted]
         ahead = [m for m in self.list if not m["delivered"] and m["totals"]["remaining"]]
         return next((m for m in ahead if (m["due"] or "") >= today()), ahead[0] if ahead else
@@ -180,7 +182,7 @@ def _said(value: object) -> str:
     if value is None or value == "":
         return "—"
     if isinstance(value, list):
-        return f"{len(value)} itens" if len(value) != 1 else "1 item"
+        return trn("{n} item", "{n} itens", len(value))
     return " ".join(str(value).split())
 
 
@@ -188,7 +190,7 @@ def history(m: Mapping[str, Any], people: Mapping[str, str]) -> list[dict[str, A
     """The changes of one milestone, newest first: what, from and to, who and why."""
     rows = [{"at": str(row.get("at") or ""), "who": people.get(str(row.get("actor")), row.get("actor")),
              "agent": bool(row.get("agent")), "field": str(row.get("field") or ""),
-             "label": _FIELD.get(str(row.get("field") or "").split(".")[0], str(row.get("field") or "")),
+             "label": tr(_FIELD.get(str(row.get("field") or "").split(".")[0], str(row.get("field") or ""))),
              "from": _said(row.get("from")), "to": _said(row.get("to")), "why": row.get("why") or None}
             for row in m.get("history") or () if isinstance(row, Mapping)]
     return rows[::-1]
@@ -208,12 +210,12 @@ def why(row: Mapping[str, Any]) -> str:
     """Why a story is in the milestone, in words, from the scope's `via` and `because`."""
     via = row.get("via")
     if via == "feature":
-        return "Pela feature"
+        return tr("Pela feature")
     if via == "epic":
-        return "Pelo épico"
+        return tr("Pelo épico")
     if via == "dependency":
-        return f"Dependência: {row.get('because')} precisa dela"
-    return "Ligada direto"
+        return tr("Dependência: {because} precisa dela", because=row.get('because'))
+    return tr("Ligada direto")
 
 
 def shared(milestones: Milestones, ident: str) -> list[dict[str, Any]]:
@@ -229,8 +231,8 @@ def shared(milestones: Milestones, ident: str) -> list[dict[str, Any]]:
         mine = here["due"] is not None and (first["due"] is None or here["due"] <= first["due"])
         found.append({"spec": spec, "title": str(row.get("title") or ""),
                       "others": [milestones.chip(m["id"]) for m in others],
-                      "holds": "Vale o prazo deste marco, que vem antes." if mine else
-                               "Vale o prazo do outro, que vem antes."})
+                      "holds": tr("Vale o prazo deste marco, que vem antes.") if mine else
+                               tr("Vale o prazo do outro, que vem antes.")})
     return found
 
 
@@ -246,16 +248,16 @@ def _value(body: Mapping[str, Any], name: str) -> str:
     value = body.get(name)
     text = " ".join(value.split()) if isinstance(value, str) else ""
     if not text:
-        raise Refused(422, "sp-portal-bad-input", f"`{name}` é obrigatório")
+        raise Refused(422, "sp-portal-bad-input", tr("`{name}` é obrigatório", name=name))
     if len(text) > 200:
-        raise Refused(422, "sp-portal-bad-input", f"`{name}` passa de 200 caracteres")
+        raise Refused(422, "sp-portal-bad-input", tr("`{name}` passa de 200 caracteres", name=name))
     return text
 
 
 def _due(body: Mapping[str, Any]) -> str:
     text = _value(body, "due")
     if not _DAY.match(text):
-        raise Refused(422, "sp-portal-bad-input", "`due` é uma data AAAA-MM-DD")
+        raise Refused(422, "sp-portal-bad-input", tr("`due` é uma data AAAA-MM-DD"))
     return text
 
 
@@ -263,14 +265,14 @@ def element_id(value: object) -> str:
     """`value` as the id of a store element, else a 404: an address that names none."""
     text = str(value or "")
     if not _ID.match(text):
-        raise Refused(404, "sp-unknown-project", "id inválido")
+        raise Refused(404, "sp-unknown-project", tr("id inválido"))
     return text
 
 
 def milestone_id(value: object) -> str:
     text = str(value or "").strip()
     if not _ID.match(text):
-        raise Refused(422, "sp-portal-bad-input", "id de marco inválido")
+        raise Refused(422, "sp-portal-bad-input", tr("id de marco inválido"))
     return text
 
 
@@ -284,7 +286,7 @@ def create(verb: Verb, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str,
     name, due = _value(body, "name"), _due(body)
     ident = milestone_id(slug(name))
     if any(str(m["id"]) == ident for m in verb(ctx, "milestones").get("milestones") or ()):
-        raise Refused(422, "sp-portal-bad-input", f"já existe o marco `{ident}`")
+        raise Refused(422, "sp-portal-bad-input", tr("já existe o marco `{id}`", id=ident))
     verb(ctx, "milestone-set", ident, f"--name={name}", f"--due={due}")
     return {"milestone": ident}
 
@@ -296,11 +298,11 @@ def _unmoved(verb: Verb, ctx: PortalContext, argv: tuple[str, ...], code: str, m
     except Refused as refused:
         if refused.code != "sp-milestone-changed":
             raise
-        raise Refused(409, code, message) from refused
+        raise Refused(409, code, tr(message)) from refused
 
 
-_ORDER_CHANGED = "a ordem dos marcos mudou desde que você a carregou; ela foi recarregada, tente de novo"
-_DATE_CHANGED = "a data deste marco mudou desde que você a carregou; feche, confira a data nova e mude de novo"
+_ORDER_CHANGED = noted("a ordem dos marcos mudou desde que você a carregou; ela foi recarregada, tente de novo")
+_DATE_CHANGED = noted("a data deste marco mudou desde que você a carregou; feche, confira a data nova e mude de novo")
 
 
 def move(verb: Verb, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -309,9 +311,9 @@ def move(verb: Verb, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str, A
     ident, due, why = milestone_id(body.get("milestone")), _due(body), _value(body, "why")
     was = body.get("was")
     if not isinstance(was, str) or (was and not _DAY.match(was)):
-        raise Refused(422, "sp-portal-bad-input", "`was` é a data que a tela mostrava, ou vazio")
+        raise Refused(422, "sp-portal-bad-input", tr("`was` é a data que a tela mostrava, ou vazio"))
     if not any(str(m["id"]) == ident for m in verb(ctx, "milestones").get("milestones") or ()):
-        raise Refused(404, "sp-unknown-milestone", f"não há marco `{ident}`")
+        raise Refused(404, "sp-unknown-milestone", tr("não há marco `{id}`", id=ident))
     _unmoved(verb, ctx, ("milestone-set", ident, f"--due={due}", f"--why={why}", f"--expect-due={was}"),
              "sp-portal-date-changed", _DATE_CHANGED)
     return {"milestone": ident}
@@ -323,10 +325,11 @@ def reorder(verb: Verb, ctx: PortalContext, body: Mapping[str, Any]) -> dict[str
     order = body.get("order")
     if (not isinstance(order, list) or not order or len(order) > 200 or len(set(map(str, order))) != len(order)
             or not all(isinstance(i, str) and _ID.match(i) for i in order)):
-        raise Refused(422, "sp-portal-bad-input", "`order` é a lista dos marcos, do primeiro ao último, sem repetir")
+        raise Refused(422, "sp-portal-bad-input",
+                      tr("`order` é a lista dos marcos, do primeiro ao último, sem repetir"))
     held = verb(ctx, "milestones").get("milestones") or []
     if order_version(held) != body.get("version"):
-        raise Refused(409, "sp-portal-order-changed", _ORDER_CHANGED)
+        raise Refused(409, "sp-portal-order-changed", tr(_ORDER_CHANGED))
     places = ",".join(f"{m['id']}:{m['order']}" for m in held if m.get("order"))
     _unmoved(verb, ctx, ("milestone-order", ",".join(order), f"--expect-order={places}"),
              "sp-portal-order-changed", _ORDER_CHANGED)

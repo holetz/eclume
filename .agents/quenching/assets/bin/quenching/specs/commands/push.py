@@ -7,8 +7,10 @@ beside the code result instead of undoing it. A card that could not follow a pus
 is a warning beside the result (`cardFailures`), never a failed sync."""
 from __future__ import annotations
 
-from quenching.common.config import repository_document
+from quenching.common.config import (config_name, keeps_git_store, repository_document,
+                                     store_declaration)
 from quenching.common.output import OK
+from quenching.specs.backends import config_refusal, named_backend, retired_refusal
 from quenching.specs.backends.base import BackendRefusal
 from quenching.specs.backends.git import (discard_lines,
                                           open_git_backend)
@@ -16,14 +18,15 @@ from quenching.specs.commands.output import Emitter
 
 
 def _git_store(root: str):
-    """The git store when the repository declares one, else None (a tracker has nothing
-    pending). Read from the repository's own declaration, so deciding costs no fetch."""
-    document, _, refusal = repository_document(root)
+    """The git store, or the refusal of a repository that names another. Read from the repository's
+    own declaration, so deciding costs no fetch."""
+    document, info, refusal = repository_document(root)
     if refusal:
         return None, refusal
-    backend = (document or {}).get("backend")
-    if not (isinstance(backend, str) and backend.strip() == "git"):
-        return None, {}
+    if not keeps_git_store(document):
+        return None, retired_refusal(named_backend(document), config_name(info["path"])) \
+            if store_declaration(document) == "tracker" \
+            else config_refusal(root, {"document": document, "data": document})
     return open_git_backend(root)
 
 
@@ -32,9 +35,7 @@ def sync_store(root: str) -> dict:
     try:
         backend, err = _git_store(root)
         if err:
-            return {"ok": False, "message": err.get("message", "")}
-        if backend is None:
-            return {"ok": True, "skipped": "no git store"}
+            return {"ok": False, "code": err.get("code"), "message": err.get("message", "")}
         pending = backend.pending_state()
         if pending is None:
             return {"ok": True, "skipped": "nothing pending"}
@@ -64,11 +65,6 @@ def cmd_push(args, root: str, out: Emitter) -> int:
     backend, err = _git_store(root)
     if err:
         return out.emit_err(args.json, err)
-    if backend is None:
-        return out.emit_err(args.json, {
-            "code": "sp-push-no-store", "exit": 2,
-            "message": "`cq specs push` sends the git store's pending writes; this repository "
-                       "does not declare `backend: git`, so nothing is pending"})
     drop = tuple(args.drop or ())
     pending = backend.pending_state()
     result = backend.push(drop=drop)

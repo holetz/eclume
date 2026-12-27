@@ -30,7 +30,7 @@ components_read(verb="read", path=".agents/quenching/references/specs-develop/re
    came from evidence with an assumption named; what refine overturned; the `approved` stamp and its
    `by`, on a line of its own; the sections edited; the surface group's task count, where step 3d
    ran; the records stamped; the offers and whether each was taken; the stage before and after.
-2. **Parked into `## Discoveries`** — optional, every line **quoted**.
+2. **Registered as findings** — optional, each with its id and title **quoted**.
 
 Print §The session-size line before the block — `components_read(verb="session_context", transcript=<session id>)`, read once.
 

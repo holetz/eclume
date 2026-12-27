@@ -25,7 +25,8 @@ never on prose. The layout and the gates live in
 and skipped**, not repeated (the signal is in each step). Here: *already merged* — the work ref is in
 `origin/<base>`, or a `merge` record exists that `reconcile` did not refuse, or the `pr` record's PR is merged → the hand-off is
 done, run only step 8; *archived* — the spec is in `archive/` with `outcome:` stamped → report it
-closed, nothing is left to run. `merge` and `pr` are read only to answer those rows, and for
+closed, nothing is left to run, except an archived repair with findings still in `repair`: step 8
+closes them. `merge` and `pr` are read only to answer those rows, and for
 `abandoned` from the base checkout.
 
 **Under `autonomous`.**
@@ -44,7 +45,7 @@ restated. One valid id resolves it silently, naming the marking as the source; m
 which, on a decision sheet. No valid marking → §The fallback there measures the diff and always
 asks whether to materialize a minimal spec — accepted, its new id is used from here on exactly
 like a marked one. **Declined, headless completion — closing with no spec file at all — is not
-built**: say so, record it with `specs_write(verb="discover")`, and fall back to `specs_read(verb="list")` and
+built**: say so, register it (`specs_write(verb="finding_new")`, `finding-new`), and fall back to `specs_read(verb="list")` and
 ask. Establish the outcome — **ask if it was not stated**, on a
 decision sheet: *done* (it shipped) or *abandoned* (it will not be built). Under `autonomous`,
 every question of this run is answered by the `autonomous` answers of the steps (index); elsewhere a sub-agent does not ask:
@@ -54,12 +55,19 @@ specs_read(verb="status", spec=<id>)
 ```
 **First close what is already merged:** `specs_write(verb="reconcile", write=true)` archives each
 merged spec of the front that passes `promote`'s gate, this one included. A row
-for this spec with `action: archived` → report it closed and run only step 8's worktree release; a
+for this spec with `action: archived` → report it closed and run only step 8's worktree release
+and, for a repair, its findings; a
 `needs-human` row is carried to the report (an open block waits for the person's `cq specs discover <id> 'unblocked: <answer>'`). Then read task progress, the `## Outcome` state, and the <!-- cli: the person types it -->
-records — `branch`, `reviewed`, `merge`, `pr`, `outcome` — from that payload. Then, for the `## Discoveries` lines themselves, the one body this
-step needs: `specs_read(verb="section", spec=<id>, headings="Discoveries")`. Then read git: the
+records — `branch`, `reviewed`, `merge`, `pr`, `outcome` — from that payload. Then the record of the build
+(`## Execution`, and the `blocked:` lines) and what it found:
+`specs_read(verb="section", spec=<id>, headings=["Execution", "Discoveries"])`, which also reads the `blocked:` lines, and
+`specs_read(verb="findings", spec=<id>)` (`findings --spec`). Then read git: the
 current branch, whether the work branch exists, and whether it is already merged. Announce the
 outcome and, per the Resuming signals, which stages this run will actually perform.
+
+**A repair** (the payload carries a `repair` block) is concluded only when `clean`: otherwise do what
+[repair.md](.agents/quenching/references/specs-execute/repair.md) §Where a repair stands says; a runner
+returns `STATE: continue` with the state in its NOTE.
 
 Open tasks under a `done` outcome are surfaced **now**, before anything is written, so the human
 can choose between finishing them, forcing, or switching to `abandoned`.

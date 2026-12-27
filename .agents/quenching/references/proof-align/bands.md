@@ -37,9 +37,9 @@ the target; the command named in the table is a hand-off for the owner.
 | `pf-unlayered` | Test modules outside every declared layer, with their paths and counts. | The target owner's layer declaration, then `/quenching-components layer-new` for each new layer. |
 | `pf-empty-layer` | The declared layer, its reach, budget, and absence of collected tests. | The target owner's layer or test change, or `/quenching-components layer-new` when the layer is being reminted. |
 | `pf-unmeasured-surface` | Each product surface outside measured roots or exclusions, with the consequence for the coverage number. | The target owner's reviewed measurement or exclusion change, then `/quenching-align proof`. |
-| `pf-no-ci` | The CI providers searched and the missing invocation of the proof gate. | The target owner's reviewed CI workflow, then `/quenching-align proof`. |
+| `pf-no-ci` | The CI providers searched, none of which has a definition here. | The target owner's reviewed CI workflow, then `/quenching-align proof`. |
 | `pf-untested-entrypoint` | The active operations entry point, its path, and the missing test or explicit not-applicable record. | The target owner's reviewed test or applicability declaration, then `/quenching-align proof`. |
-| `pf-cost-undeclared` | The cost contract as declared (whole or absent, the missing keys named), and the measured cost a run pays without it. | The target owner's `proof.cost` declaration in `.agents/quenching.json`, guided by `/docs/standards/ci-cd/test-cost.md`, then `/quenching-align proof`. |
+| `pf-cost-undeclared` | The cost contract as declared (whole or absent, the missing keys named), the CI command the message offers for `scopes.ci`, and the measured cost a run pays without it. | The target owner's `proof.cost` declaration, each scope offered as a line to copy, in `.agents/quenching.json`, guided by `/docs/standards/ci-cd/test-cost.md`, then `/quenching-align proof`. The session test reminder stays silent until `scopes` is declared and `cq deploy --write` runs. |
 | `pf-temp-shared` | The declared `tempRoot: system` and where the target's runner writes its temporary files. | The target owner's runner change to a root outside the repository, removed when the run ends; then the declaration and `proof_write(verb="readme", write=true)`. |
 | `pf-scope-wide` | The close scope and the CI scope as declared, and the consequence for a one-line change. | The target owner's narrower local tier, keeping the full run in CI; then the declaration and `proof_write(verb="readme", write=true)`. |
 | `pf-task-wide` | The task scope and the close scope as declared, which of the two cases it is (the same command, or no slot for the target), and the consequence for every task of the spec. | The target owner's narrower `scopes.task`, a command with a slot for the file or directory the task touches (`npm test -- <path>`), keeping the gate at the close; then the declaration and `proof_write(verb="readme", write=true)`. |
@@ -59,7 +59,9 @@ A floor is a promise about a measurement, so the two findings do not close under
 `pf-order-unproven` is structural only when an existing proof-gate invocation can gain a bounded,
 non-blocking order experiment. If the only honest repair would install or materially change a
 blocking CI gate, the finding is judgement for that run: the align reports the risk and names the
-target owner's CI change. 
+target owner's CI change.
+Where no flag can be read, the repair is the owner's `proof.orderProof` sentence, never one the align
+writes.
 A target that declares no layers at all is not offered inferred layers or placeholder directories.
 The align reports its unlayered modules and any layer findings as judgement residue, names
 `/quenching-components layer-new` as the command that can establish a layer, and lets the

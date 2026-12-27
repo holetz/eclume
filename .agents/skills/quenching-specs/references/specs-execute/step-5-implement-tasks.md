@@ -9,6 +9,9 @@ specs_read(verb="next", spec=<id>)
 It returns that task's `verify`, `files`, `pattern` and `parallel`, plus the spec's `verification`
 policy, and it **skips `[!]` blocked tasks** (`action: "blocked"` once every remaining task is).
 
+**A repair** (`status` carries a `repair` block): each task follows [repair.md](.agents/quenching/references/specs-execute/repair.md)
+§The build inside b to e, and a sign of §What leaves for a full spec takes its finding out.
+
 Then, for that task:
 
 a. **Show what is being worked on** — the ID, its declared `files:` and its `verify:`.

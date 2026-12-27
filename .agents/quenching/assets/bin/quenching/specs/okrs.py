@@ -5,8 +5,8 @@ history?}`. A key result says what it expects from a spec that contributes to it
 number, in a fixed unit) or a `participation` (the link alone). `when` says when a spec counts and
 `how` how to measure it: both are instructions read by the agent that concludes a spec.
 
-`specs.okrs` is the list a store that holds no elements carries (what a migration to a tracker
-leaves in the configuration); on the git store the two are read as one, the element winning by id.
+`specs.okrs` is the list a store that holds no elements carries; on the git store the two are read as
+one, the element winning by id.
 
 What a spec gave a key result is a CONTRIBUTION, held in the spec's `okr.json` artifact as
 `{contributions: [{okr, kr, status, value?, unit?, basis?, evidence?, why, by, agent, at}],

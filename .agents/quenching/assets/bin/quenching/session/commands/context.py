@@ -123,7 +123,7 @@ def measure_context(path: Path, budgets: dict | None = None) -> dict:
 def measure_opencode(db: Path, session: str, budgets: dict | None = None) -> dict:
     """One OpenCode session's recorded peak. A subagent is a session of its own, so no marker is needed."""
     anomalies: list = []
-    requests = [r for r in opencode_requests(db, None, anomalies)[0] if r.session == session]
+    requests = opencode_requests(db, None, anomalies, attributed=False, only={session})[0]
     role = "unknown"
     if requests:
         role = "main" if requests[0].role == "main" else ROLES.get(requests[0].agent, "unknown")

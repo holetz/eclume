@@ -7,7 +7,7 @@ branch a wider policy holds.
 https://learn.microsoft.com/en-us/rest/api/azure/devops/git/policy-configurations/get?view=azure-devops-rest-7.1
 https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/configurations/list?view=azure-devops-rest-7.1
 
-`present`: an enabled, blocking policy with no path filter · `unenforced`: policies exist and none
+`present`: an enabled, blocking policy with no path filter, `definitions` naming its pipeline · `unenforced`: policies exist and none
 holds every PR · `absent`: none applies · `unreadable`: nothing is claimed either way.
 
 The endpoint pages by a continuation token `az rest` does not print, so a page holding `$top`
@@ -105,7 +105,7 @@ def _covers(config: dict, repository: str, branch: str, default: str | None) -> 
 
 
 def _judge(configs: list, repository: str, branch: str, default: str | None) -> dict:
-    weak, malformed = [], False
+    weak, malformed, holding = [], False, []
     for config in configs:
         if isinstance(config, dict):
             kind = config.get("type")
@@ -126,9 +126,11 @@ def _judge(configs: list, repository: str, branch: str, default: str | None) -> 
         if found is None:
             malformed = True
         elif found[1] is None:
-            return {"state": "present"}
+            holding.append(config["settings"].get("buildDefinitionId"))
         else:
             weak.append({"name": found[0], "why": found[1]})
+    if holding:
+        return {"state": "present", "definitions": sorted({n for n in holding if isinstance(n, int)})}
     if malformed:
         return {"state": "unreadable", "why": "a policy configuration came back malformed"}
     return {"state": "unenforced", "policies": weak} if weak else {"state": "absent"}

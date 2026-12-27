@@ -208,19 +208,3 @@ def iterations_leftover(values: dict) -> bool:
 def _handles(items: list[dict], provider: str) -> dict:
     return {i["id"]: (i.get("handles") or {}).get(provider)
             for i in items if isinstance(i.get("handles"), dict)}
-
-
-def github_milestone_numbers(milestones: list[dict]) -> dict[str, int]:
-    """`{milestone id: GitHub milestone number}` for the milestones declaring a positive
-    integer `handles.github`; anything else maps to nothing rather than to a guess. The order is
-    the precedence `native_milestone` picks by: open before delivered, then the earliest due."""
-    ordered = sorted(milestones, key=lambda m: (bool(m.get("delivered")), m.get("due") or "9999"))
-    return {k: v for k, v in _handles(ordered, "github").items()
-            if isinstance(v, int) and not isinstance(v, bool) and v > 0}
-
-
-def native_milestone(fm: dict, numbers: dict[str, int]) -> int | None:
-    """The provider takes one milestone per item: the number of the declared one that defines
-    the due, or None."""
-    declared = set(declared_milestones(fm))
-    return next((number for ident, number in numbers.items() if ident in declared), None)

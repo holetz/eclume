@@ -39,6 +39,7 @@ Report one compact table:
 | `access-ownership` | `present`/`missing` | recognized ownership declaration paths, never owner values |
 | `agent-grants` | `present`/`missing`/`not-measured`/`refused` | `.claude/settings.json` and `.mcp.json`, each finding's code and value; a finding with `severity: warning` (`interpreter-shell-allow`) is shown and does not make the state `missing` |
 | `ci-enforcement` | `present`/`relaxed` | `shared.ci.enforce` and any user or local layer that declares it (ignored); `relaxed` means a merge can rest on the local gate alone |
+| `leak-check` | `present`/`relaxed`/`missing`/`not-measured` | `core.hooksPath` and `shared.git.leakCheck`; `missing` means the git hooks of this clone do not look for leaked secrets (`details.remedy` says how to turn them on), `relaxed` that they only warn |
 
 Then report the payload's `controls` block — each catalog control id, its requirement ids with `present`, `missing`, `not-measured`, `refused` or `retired`, and the evidence paths. `present` is candidate evidence, never conformance; the block never changes `ok` or the exit code.
 

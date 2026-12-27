@@ -31,6 +31,13 @@ def git_timeout_s() -> float:
 _DEADLINE = threading.local()
 
 
+def tool_timeout_s() -> float:
+    """Seconds one `gh` or `az` command may run: `COMMAND_TIMEOUT_S`, or what is left of the
+    `deadline` this thread runs in."""
+    left = time_left()
+    return COMMAND_TIMEOUT_S if left is None else min(COMMAND_TIMEOUT_S, left)
+
+
 @contextlib.contextmanager
 def deadline(seconds: float):
     """One time limit for everything this thread does inside: a network command waits no longer

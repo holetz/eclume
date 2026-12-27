@@ -28,7 +28,9 @@ def safe_path(root: Path, value: str) -> Path:
 
 
 HOOK_FIELDS = {"name", "event", "matcher", "timeout"}
-HOOK_OPTIONAL_FIELDS = {"if"}
+HOOK_OPTIONAL_FIELDS = {"if", "when"}
+# `when`: the deploy wires the hook only where the target declares it.
+HOOK_CONDITIONS = ("testScopes",)
 # The events where the harness was measured skipping the process of a handler whose `if` does
 # not match (docs/standards/automation/hooks.md); on any other the field is refused.
 IF_EVENTS = ("PreToolUse", "PostToolUse")
@@ -72,7 +74,7 @@ def load_manifest(root: Path) -> dict:
         names.add(name)
         if not isinstance(module["owned"].get("mcp", False), bool):
             raise ValueError(f"{name}: owned.mcp must be boolean")
-        hook_names = set()
+        hook_names, declared = set(), set()
         hooks = module["owned"].get("hooks", [])
         if not isinstance(hooks, list):
             raise ValueError(f"{name}: owned.hooks must be a list")
@@ -89,8 +91,12 @@ def load_manifest(root: Path) -> dict:
                 refusal = hook_rules_refusal(hook["if"], hook["event"])
                 if refusal:
                     raise ValueError(f"{name}: hook {hook_name}: {refusal}")
-            if hook_name in hook_names or hook_name in planned_hooks:
+            if "when" in hook and hook["when"] not in HOOK_CONDITIONS:
+                raise ValueError(f"{name}: hook {hook_name}: unknown `when`: {hook['when']!r}")
+            # One body may answer several events of its own module, never the same one twice.
+            if (hook_name, hook["event"]) in declared or hook_name in planned_hooks:
                 raise ValueError(f"duplicate hook owner: {hook_name}")
+            declared.add((hook_name, hook["event"]))
             hook_names.add(hook_name)
             if not safe_path(root / data["source"] / "assets/hooks", hook_name + ".py").is_file():
                 raise ValueError(f"missing hook script: {hook_name}")

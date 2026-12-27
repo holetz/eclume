@@ -26,7 +26,7 @@ DIFF_LIMIT = 20_000
 ROOM = server.MAX_CHARS - 1_000
 # The sections a build rarely reads, in the order they leave a document above the limit. The others
 # leave only when the answer would not fit under the ceiling.
-DROPPABLE = ("Handoff", "Outcome", "Discoveries", "Alternatives Considered", "Risks",
+DROPPABLE = ("Handoff", "Outcome", "Discoveries", "Execution", "Alternatives Considered", "Risks",
              "Out of Scope", "Impact", "Open Decisions")
 
 # Column 0 only: git indents a commit message and prefixes every line of a hunk.

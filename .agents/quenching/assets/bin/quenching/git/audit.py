@@ -49,8 +49,10 @@ import posixpath
 import re
 import shlex
 import subprocess
+from quenching.common import scopes as declared_scopes
 from quenching.common.azure_yaml import (PIPELINE, UNKNOWN, classify, dynamic_refs, is_yaml, may_name,
                                          template_refs)
+from quenching.common.config import CLAUDE_CONFIG_FILE, CONFIG_FILE, posix_path
 from quenching.common.git import SAFE, git_timeout_s, path_text, status_lines, _git_run
 from quenching.common.jsonc import jsonc_loads, jsonc_significant
 from quenching.common.opencode_guard import (GUARD_FILES, GUARD_PAYLOAD, GUARD_SOURCES,
@@ -1479,7 +1481,9 @@ def _grants(cwd: str, base: str, tip: str, changed: list[str], env: dict[str, st
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$")
 TEST_NAME = re.compile(r"(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$")
 ASSERT = re.compile(r"\bassert\w*\b|\bexpect\s*\(")
-GATE_PATH = re.compile(r"^scripts/verify_repo\.sh$|^scripts/toolchain/|^quenching/assets/checks/")
+GATE_PATH = re.compile(r"^scripts/toolchain/|^quenching/assets/checks/")
+# Where `proof.cost.scopes` is declared, in the order `common.config.config_path` reads them.
+GATE_DECLARATIONS = (posix_path(CLAUDE_CONFIG_FILE), posix_path(CONFIG_FILE))
 CODE_EXT = re.compile(r"\.(py|sh|js|jsx|ts|tsx|rb|go|rs|java|kt|cs)$")
 TEST_DIRECT = re.compile(r"(^|/)(tests?|__tests__)/[^/]+$")
 DISCOVER_WORD = re.compile(r"\b(discover|pytest|nosetests?|tox)\b")
@@ -1535,6 +1539,35 @@ def _read_discover(script: str) -> tuple[str, str] | None | bool:
     return False if named else None
 
 
+def _declared_gate(show, rev: str) -> tuple[str, dict[str, str]]:
+    """`(configuration file, its close and ci commands)` at `rev`; one that does not parse has none."""
+    path, text = next(((p, t) for p in GATE_DECLARATIONS if (t := show(rev, p))), (GATE_DECLARATIONS[-1], ""))
+    try:
+        commands = declared_scopes.of_document(json.loads(text))
+    except ValueError:
+        commands = {}
+    return path, {name: commands[name] for name in declared_scopes.RECORDED_AS if name in commands}
+
+
+def _gate_scripts(command: str) -> list[str]:
+    """The repository scripts a declared command names, one level into a quoted `bash -c` line. A test
+    file it aims at is a test, and a data file (`requirements.txt`) is not a script."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return []
+    found = []
+    for word in words:
+        if " " in word.strip():
+            found += _gate_scripts(word)
+            continue
+        path = posixpath.normpath(word.strip(";"))
+        script = CODE_EXT.search(path) or ("/" in path and not posixpath.splitext(path)[1])
+        if script and not path.startswith(("/", "../", "-")) and "=" not in path and not TEST_NAME.search(path):
+            found.append(path)
+    return found
+
+
 def _asserts(text: str) -> int:
     """Real assertions in `text`: a match outside a comment, and not `assert True`/`expect(true)`."""
     n = 0
@@ -1559,7 +1592,8 @@ def _lowered(cwd: str, base: str, tip: str, env: dict[str, str], errors: list[di
              cache: dict | None = None) -> list[dict]:
     """The ways the branch lowers the bar a gate measures, read from `base...tip`, never judged for
     justification. `severity: fail` — a test file deleted, a test file left with no assert it had at
-    the base, a gate file (`scripts/verify_repo.sh`, `quenching/assets/checks/**`) deleted or
+    the base, a `close` or `ci` scope the base declares in `proof.cost.scopes` changed or removed, a
+    gate file (a script those commands name at the base, `quenching/assets/checks/**`) deleted or
     with a removed non-comment line that no added line of that file repeats; `severity: warn` — a
     `noqa`, `type: ignore`, `skip`, `skipIf`, `skipUnless` or `xfail` added to a code file. A reworded
     gate step reads as shrunk: the conductor settles it, except a line whose `quenching:<head>`
@@ -1586,15 +1620,29 @@ def _lowered(cwd: str, base: str, tip: str, env: dict[str, str], errors: list[di
 
     view = _modules(cwd, base, env, errors, cache)
     mapping = view[2] if view else {}
-    _prefetch(cwd, env, cache, [f"{rev}:{p}" for _s, p in pairs
-                                if TEST_PATH.search(p) or GATE_PATH.search(p) for rev in (base, tip)])
-    disc = _read_discover(show(tip, "scripts/verify_repo.sh"))
+    _prefetch(cwd, env, cache, [f"{rev}:{p}" for rev in (base, tip) for p in GATE_DECLARATIONS])
+    declaration, commands = _declared_gate(show, base)
+    scripts = list(dict.fromkeys(p for command in commands.values() for p in _gate_scripts(command)))
+
+    def is_gate(path: str) -> bool:
+        return path in scripts or bool(GATE_PATH.search(path))
+
+    _prefetch(cwd, env, cache, [f"{tip}:{p}" for p in scripts]
+              + [f"{rev}:{p}" for _s, p in pairs if TEST_PATH.search(p) or is_gate(p) for rev in (base, tip)])
+    if commands:
+        held = _declared_gate(show, tip)[1]
+        lost = [f"{name}: {command} -> {held.get(name, '(removed)')}" for name, command in commands.items()
+                if held.get(name, "").split() != command.split()]
+        if lost:
+            found.append({"path": declaration, "severity": "fail", "kind": "gate-shrunk", "detail": lost})
+    whole = commands.get("ci") or commands.get("close") or ""
+    disc = _read_discover("\n".join([whole, *(show(tip, p) for p in _gate_scripts(whole))]))
     root, pattern = disc if disc else (None, "test*.py")
     inconclusive = disc is False
 
     def discovered(path: str) -> bool:
         """Where the gate finds a test: a `.py` file the `unittest discover -s <root> -p <pattern>` of
-        `scripts/verify_repo.sh` at the tip reaches; with no recognised command (or no gate), a test file of any language directly
+        the declared gate, its scripts read at the tip, reaches; with no recognised command (or no gate), a test file of any language directly
         under a tests dir (and the result is declared inconclusive)."""
         if root is not None:
             if not path.endswith(".py"):
@@ -1635,11 +1683,12 @@ def _lowered(cwd: str, base: str, tip: str, env: dict[str, str], errors: list[di
         place(g, set())
     paired = set(owner.values())
     if inconclusive and paired:
-        found.append({"path": "scripts/verify_repo.sh", "severity": "warn", "kind": "discover-unrecognized",
+        found.append({"path": (_gate_scripts(whole) or [declaration])[0], "severity": "warn",
+                      "kind": "discover-unrecognized",
                       "detail": "the test-discovery command was not recognised; a moved test was judged "
                                 "by folder name, not by what the gate runs"})
     for status, path in pairs:
-        gate = bool(GATE_PATH.search(path))
+        gate = is_gate(path)
         deleted = status.startswith("D")
         test = path in gone if deleted else is_test(path)
         if deleted and test:                      # a move reads D plus A under --no-renames
@@ -1924,7 +1973,7 @@ def cmd_audit(args) -> int:
     base, tip = resolved[args.base], resolved[f"refs/heads/{branch}"]
     cache: dict = {}   # what several checks read, read once
     raw = _raw(worktree, f"{base}...{tip}", env, cache)
-    _prefetch(worktree, env, cache, [f"{base}:{MODULES}", f"{tip}:scripts/verify_repo.sh"] + [
+    _prefetch(worktree, env, cache, [f"{base}:{MODULES}"] + [f"{rev}:{p}" for rev in (base, tip) for p in GATE_DECLARATIONS] + [
         f"{rev}:{p}" for _h, p in raw or [] if TEST_PATH.search(p) or GATE_PATH.search(p) for rev in (base, tip)])
     _prime_ancestry(worktree, env, cache, [f"refs/heads/{branch}", "HEAD"])
 

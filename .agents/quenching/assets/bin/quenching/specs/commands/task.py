@@ -1,21 +1,22 @@
 """The executor's two verbs — `task` and `discover`.
 
 `task` flips a checkbox MECHANICALLY and records the anchor of the commit that implements it;
-`--uncheck --reason` reopens a task and records why in `## Discoveries`;
+`--uncheck --reason` reopens a task and records why in `## Execution`;
 `--add-files` only adds paths to the `files:` of an open task;
 `--descope` closes a task as deliberately out of scope and records why in `## Outcome`;
-`discover` appends one line to `## Discoveries`. Both are written during a build, and both exist
+`discover` appends a block, a decision or a claim line to the section its prefix names. Both are written during a build, and both exist
 so nothing does string surgery on a spec from the caller's side."""
 from __future__ import annotations
 
 import os
 
-from quenching.specs import activity
+from quenching.specs import activity, iterations
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, read_one, refuse_omitted
 from quenching.specs.config import load_config
 from quenching.specs.notehint import hint_line, note_hint
 from quenching.specs.okrhint import okr_hint, okr_line
+from quenching.specs.parse import execution
 from quenching.specs.parse.derive import derive_info
 from quenching.specs.parse.edit import upsert_section
 from quenching.specs.parse.edit import nested_heading
@@ -121,7 +122,7 @@ def _add_files(args, out: Emitter, backend, info: dict, t: dict, ident: str, roo
         who = None      # git's name is free text: one that breaks the line or mimics a stamp is left out
     entry = (f"files-added: task {ident} + {', '.join(entries)} — {args.reason.strip()} "
              f"({', '.join(filter(None, (activity.stamp(activity.now_utc()), who)))})")
-    backend.write_spec(info, "".join(_record_discovery(info, lines, entry)))
+    backend.write_spec(info, "".join(_record_execution(info, lines, entry)))
     hint = note_hint(backend, load_config(root), root, info["id"], info["frontmatter"])
     out.emit(args.json,
              {"ok": True, "id": info["id"], "task": ident, "action": "files-added",
@@ -164,7 +165,7 @@ def _flag_refusal(args, out: Emitter) -> int | None:
     # Ahead of every refusal that quotes part of the reason: the address is never repeated back.
     if has_email(args.reason or ""):
         return _email_refusal(args, out, "--reason")
-    # A reason is spliced into `## Outcome` / `## Discoveries` / the task line: a `## ` line of its
+    # A reason is spliced into `## Outcome` / `## Execution` / the task line: a `## ` line of its
     # own would open a second top-level section there.
     bad = nested_heading(args.reason or "")
     if bad:
@@ -198,7 +199,7 @@ def _flag_refusal(args, out: Emitter) -> int | None:
                        "error: --file goes with --add-files")
     if add and (args.reason or "").strip() in ("", "<why>"):
         return _refuse(args, out, "sp-no-reason", "--add-files requires --reason",
-                       "error: --add-files requires --reason (written into ## Discoveries)")
+                       "error: --add-files requires --reason (written into ## Execution)")
     if args.block and not args.reason:
         return _refuse(args, out, "sp-no-reason", "--block requires --reason",
                        "error: --block requires --reason (a blocked task without a reason is "
@@ -214,7 +215,7 @@ def _flag_refusal(args, out: Emitter) -> int | None:
     if args.uncheck and not args.reason:
         return _refuse(args, out, "sp-no-reason", "--uncheck requires --reason",
                        "error: --uncheck requires --reason (the reason is written into "
-                       "## Discoveries)")
+                       "## Execution)")
     return None
 
 
@@ -255,17 +256,10 @@ def _upsert_anchors(lines: list[str], t: dict, args) -> tuple[str | None, str | 
     return subject, commit
 
 
-def _record_discovery(info: dict, lines: list[str], entry: str) -> list[str]:
+def _record_execution(info: dict, lines: list[str], entry: str) -> list[str]:
     # Anchor removal may shift every section below the task. Re-derive before the splice;
-    # using the first read's line numbers here would insert the discovery into the wrong
-    # section whenever the task carried metadata and `## Discoveries` followed it.
-    edited_info = derive_info(info, "".join(lines))
-    discoveries = edited_info["sections"].get("Discoveries")
-    prior = discoveries["body"].rstrip() if discoveries and discoveries["filled"] else ""
-    entry = f"- {entry}"
-    discovery_body = f"## Discoveries\n{prior}\n{entry}\n" if prior else \
-        f"## Discoveries\n\n{entry}\n"
-    edited, _ = upsert_section(edited_info, "Discoveries", discovery_body)
+    # using the first read's line numbers here would insert the line into the wrong section.
+    edited = execution.append(derive_info(info, "".join(lines)), "Execution", entry)
     return edited.splitlines(keepends=True)
 
 
@@ -305,7 +299,7 @@ def cmd_task(args, root: str, out: Emitter) -> int:
     archive it without `--force`, while the Outcome remains the durable explanation.
 
     `--uncheck` requires `--reason`. It removes any stale `subject:`/`commit:` anchor and
-    appends the reason to `## Discoveries` in the same backend write. A revert therefore leaves
+    appends the reason to `## Execution` in the same backend write. A revert therefore leaves
     the task open without losing the explanation or pretending that the reverted commit still
     implements it.
 
@@ -383,12 +377,12 @@ def cmd_task(args, root: str, out: Emitter) -> int:
 
     subject, commit = _upsert_anchors(lines, t, args)
     if args.uncheck:
-        lines = _record_discovery(info, lines, f"task {ident} unchecked: {args.reason.strip()}")
+        lines = _record_execution(info, lines, f"task {ident} unchecked: {args.reason.strip()}")
     if args.descope:
         lines = _record_descope(info, lines, ident, args.reason.strip())
     # THE FAILURE-REPORTING CONTRACT: this call is the one that can fail out from under a
     # tick that already looks applied to `lines`. The backend either persists the document or
-    # raises (`GitHubBackend` raises `BackendRefusal` the instant `gh api` fails). `main()` is
+    # raises `BackendRefusal`. `main()` is
     # the one place that exception becomes an exit code and an `ok: false` JSON body; nothing
     # here catches it and nothing here prints a success message before this line returns.
     backend.write_spec(info, "".join(lines))
@@ -457,11 +451,9 @@ def _no_commit_warning(t: dict, ident: str) -> list[dict]:
 
 
 def cmd_discover(args, root: str, out: Emitter) -> int:
-    """Append one line to `## Discoveries`, creating the section when absent.
-
-    Captured INDISCRIMINATELY during execution — whether a discovery is worth acting on is
-    triage's judgment, not the executor's, and the cost of asking mid-build is a human
-    interrupted for something that may not matter."""
+    """Append one line to the section its prefix names (`parse/execution.py`), creating it when
+    absent. A finding is refused: the registry keeps it. A store with no registry still takes a free
+    line in `## Discoveries`."""
     backend, err = open_backend(root)
     if err:
         return out.emit_err(args.json, err)
@@ -489,13 +481,18 @@ def cmd_discover(args, root: str, out: Emitter) -> int:
         return 2
     if code := refuse_omitted(args, out, args.text.strip(), info["id"]):
         return code
-    entry = f"- {args.text.strip()}"
-    sec = info["sections"].get("Discoveries")
-    if sec and sec["filled"]:
-        block = f"## Discoveries\n{sec['body'].rstrip()}\n{entry}\n"
-    else:
-        block = f"## Discoveries\n\n{entry}\n"
-    new_text, _ = upsert_section(info, "Discoveries", block)
+    line = args.text.strip()
+    heading = execution.route(line)
+    if heading is None:
+        if backend.name == "git":
+            msg = ("`blocked:` and `unblocked:` go to `## Discoveries`, `decision:` to `## Design`, "
+                   "`claim:` to `## Execution`; a finding is `cq specs finding-new --stage build "
+                   f"--spec {info['id']}`")
+            out.emit(args.json, {"ok": False, "code": "sp-discover-finding", "message": msg},
+                     f"error: {msg}")
+            return 2
+        heading = "Discoveries"
+    new_text = execution.append(info, heading, line, iterations.today())
     backend.write_spec(info, new_text)
     # Captured apart, the base's red, declined by the sweep or a PO's note followed: nothing to
     # tell the PO. Any other line may be grown scope, a `decision:` one too.
@@ -504,6 +501,6 @@ def cmd_discover(args, root: str, out: Emitter) -> int:
         note_hint(backend, load_config(root), root, info["id"], info["frontmatter"])
     out.emit(args.json,
              {"ok": True, "id": info["id"], "entry": args.text.strip(),
-              **versions_answer(args, info, new_text, "Discoveries", root), **hint},
-             f"recorded in ## Discoveries: {args.text.strip()}" + hint_line(hint))
+              **versions_answer(args, info, new_text, heading, root), **hint},
+             f"recorded in ## {heading}: {args.text.strip()}" + hint_line(hint))
     return 0

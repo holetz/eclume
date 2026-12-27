@@ -57,7 +57,7 @@ surfaced as a choice, and never assumed to be the answer because it was the only
    - **Accepted** → the new spec is minted, and its ID threads into the rest of `conclude` exactly
      as a marked one would.
    - **Declined** → `conclude` does not run: with no spec file `## Outcome` has nowhere to land.
-     Record it with `specs_write(verb="discover")` and fall back to `specs_read(verb="list")`.
+     Register it (`specs_write(verb="finding_new")`, `finding-new`) and fall back to `specs_read(verb="list")`.
 
 ## Invariants
 

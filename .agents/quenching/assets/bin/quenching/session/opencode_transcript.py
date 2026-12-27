@@ -28,6 +28,7 @@ from pathlib import Path
 from quenching.session.active_time import ABORTED
 from quenching.session.commands.cache import _inside, _sessions, _tables, opencode_db
 from quenching.session.cqcalls import MCP_NAME, code_mode_tools
+from quenching.session.spec_sessions import scoped
 from quenching.session.worktrees import same_repository
 
 OPENCODE_ID = "ses_"
@@ -159,8 +160,9 @@ def malformed_rows(db: sqlite3.Connection, tables: set, sids) -> int:
     found = 0
     for table in ("session_message", "session_part"):
         if table in tables:
-            query = f"SELECT session_id FROM {table} WHERE NOT json_valid(data)"  # noqa: S608
-            found += sum(1 for (sid,) in db.execute(query) if sid in sids)
+            where, params = scoped("session_id", sids)
+            query = f"SELECT count(*) FROM {table} WHERE {where} AND NOT json_valid(data)"  # noqa: S608
+            found += db.execute(query, params).fetchone()[0]
     return found
 
 

@@ -204,13 +204,17 @@ def claude_file(path: Path, anomalies: list, since: datetime | None = None,
     return _placed(calls, len(seen), steps), steps     # re-reads count every request of the file, in window or not
 
 
-def opencode_calls(db: sqlite3.Connection, keep, since_ms: int | None, anomalies: list) -> dict:
-    """session id -> (calls, steps) from the v2 `session_message` assistant rows `keep` accepts."""
+def opencode_calls(db: sqlite3.Connection, known, since_ms: int | None, anomalies: list,
+                   only: set | None = None) -> dict:
+    """session id -> (calls, steps) from the v2 `session_message` assistant rows of the `known` sessions,
+    of those in `only` when it is given."""
+    from quenching.session.spec_sessions import scoped    # keep it off the import path
     out: dict = {}
+    where, params = scoped("session_id", only)
     query = ("SELECT session_id, type, data FROM session_message "
-             "WHERE type IN ('assistant', 'compaction') ORDER BY session_id, seq")
-    for sid, kind, raw in db.execute(query):
-        if not keep(sid):
+             f"WHERE {where} AND type IN ('assistant', 'compaction') ORDER BY session_id, seq")
+    for sid, kind, raw in db.execute(query, params):    # noqa: S608 — fixed text
+        if sid not in known:
             continue
         if kind == "compaction":
             if sid in out:

@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import os
 
-from quenching.common.output import say as print, stderr
 from quenching.common.config import (CONFIG_FILE, LEGACY_CONFIG_FILE, artifact_language, config_name,
                                      detect_provider as _common_detect_provider,
                                      find_repo_root as _common_find_repo_root,
                                      infer_base_branch,
                                      load_config as load_envelope, namespace, origin_remote,
-                                     hidden_config, language_in,
-                                     posix_path, repeated_key)
+                                     hidden_config, keeps_git_store, language_in,
+                                     posix_path, repeated_key, store_declaration)
 from quenching.common.git import _git
 from quenching.common.remote import declared_provider, host_provider, remote_host as _remote_host
 from quenching.specs.areas import read_areas
@@ -95,18 +94,18 @@ STORE_CONFIG = "quenching:quenching.json"
 # root -> what its file declared of them when this process last read it naming the open store: on
 # opening the store and on each load after.
 _FILE_ROLES: dict[str, dict] = {}
+# root -> the store that file declared then (`store_declaration`).
+_FILE_STORE: dict[str, str] = {}
 # root -> `(file, why)` of a policy this process could not read from the file, until it reads one.
 _FILE_UNREAD: dict[str, tuple[str, str]] = {}
 # Specs-axis keys quenching removed and no longer reads (spec 2613: `iterations`). Copied from the
 # store branch like the keys above so `doctor` can warn `sp-iterations-removed`; nothing else
 # reads them, and `unknown_leaves` leaves them to that warning.
 REMOVED_KEYS = ("iterations",)
-# `azurePlacement`'s recognised sub-keys. Only `areaPath` is required, and its absence is a
-# REFUSAL rather than a default — the same argument `azureStates` already carries, applied to
-# where a spec is born rather than what state it reads as. `open_azure_backend` is where that
-# refusal lives; this tuple only says which sub-keys `load_config` keeps.
+# `azurePlacement`'s recognised sub-keys, for the Azure Boards card and the reader of an old Azure
+# store. This tuple only says which ones `load_config` keeps.
 AZURE_PLACEMENT_KEYS = ("areaPath", "workItemType", "discoveryTag", "team",
-                        "iterationPath", "boardColumn", "defaultSubject", "repository")
+                        "iterationPath", "boardColumn", "defaultSubject")
 # `discoveryTag`'s default. Unlike `areaPath`, this name is the TOOL's, not the project's —
 # so it defaults rather than refuses; configurable only to resolve a collision with a tag the project already uses.
 AZ_DEFAULT_DISCOVERY_TAG = "quenching-spec"
@@ -131,44 +130,6 @@ DEFAULT_BACKEND = None
 # shape is checked at the read (`installed` must be a list of non-empty strings) and its content is
 # carried as data: the align conductor owns the scope decision, not this loader.
 
-# The backends that ship without ever having run against a real target. Empty now:
-# `azure-boards` was the one name here, and the provar-e-posicionar-o-backend-azure-boards
-# plan's §6 ran it end to end against a real Azure DevOps project (a real
-# organization and team) — `new --subject`, every `section --write`, `record`, `task --check`, `status`,
-# `show` and `promote --outcome done`, each compared against `files` for the same state and
-# matching, plus the board's own column tracking the de-para through every transition. This
-# tuple losing the name is what retires the caveat everywhere at once: the doctor finding
-# and the write-time line (`announce_unproved`) both go quiet together.
-UNPROVED_BACKENDS = ()
-
-_UNPROVED_ANNOUNCED: set[str] = set()
-
-
-def announce_unproved(name: str) -> None:
-    """One line on stderr, once per process, before an unproved backend's first WRITE.
-
-    THE DECISION IS "WARN, BUT NOT ON EVERY OPERATION". A line per operation is honest and
-    becomes a per-call tax on the agent reading this CLI, paid forever for a fact that never
-    changes between calls. Silence is not defensible either, because the unproved paths do
-    not all fail the same way: a wrong `AZ_SPEC_TYPE` fails LOUDLY — `az` answers with an
-    API error and the transport turns it into an exit-2 refusal — but a field that accepts a
-    value and silently coerces it to another fails QUIETLY, and a write that fails halfway
-    leaves work items behind on somebody's real board. So the line lands on the
-    writes, where an unproved path can cost something that does not announce itself, and
-    reads — the overwhelming majority of a build loop's calls — stay silent. The permanent,
-    zero-noise half of the same answer is `sp-backend-unproved` in `doctor`.
-
-    stderr and never stdout: every caller branches on the `--json` payload, and a warning
-    printed into it would break the parse it is trying to inform."""
-    if name not in UNPROVED_BACKENDS or name in _UNPROVED_ANNOUNCED:
-        return
-    _UNPROVED_ANNOUNCED.add(name)
-    print(f"warning: backend '{name}' ships without an end-to-end run against a real "
-          f"target — its writes have never seen a live response, so this one may fail, or "
-          f"half-succeed and leave items behind. `tests/test_specs_backends.py`'s "
-          f"`BackendEquivalence` proves the five primitives and their refusals for "
-          f"`files`/`memory`; nothing proves this call.", file=stderr())
-
 
 def find_repo_root(specs_root: str) -> str:
     """Compatibility export for callers that still import the old specs boundary."""
@@ -187,28 +148,28 @@ def detect_provider(root: str) -> tuple[str | None, str | None]:
 
 
 def _store_values(out: dict, root: str) -> dict:
-    """What the store branch declares; `out["configUnread"]` says it could not be read."""
-    from quenching.specs.backends.git import branch_config, held_config   # deferred: git imports parse
+    """What the store branch declares; `out["configUnread"]` says it could not be read. A repository
+    that declares no store and has no remote is not told of one: no store opens there."""
+    from quenching.specs.backends.git import (branch_config, held_config,   # deferred: git imports parse
+                                              origin_url)
     values = branch_config(root)
     if not values:                      # empty, or unreadable: only the second stops a write
         values, unread = held_config(root)
-        if unread:
+        if unread and (out["backendDeclared"] or origin_url(find_repo_root(root))):
             out["configUnread"] = unread
     return values
 
 
 def _read_backend(out: dict, obj: dict, values: dict, root: str) -> dict:
-    """Read the declared backend and lay the store branch's keys over `values`; returns what the
-    branch declares, {} for another backend."""
+    """Lay the store branch's keys over `values`; returns what the branch declares, {} for a file
+    that names a store no verb opens."""
     branch_values: dict = {}
-    backend = obj.get("backend")
-    # What the file DECLARES, apart from `out["backend"]`, which is inferred from the remote
-    # whenever the file is silent: `doctor` reads this to tell a chosen store from a default.
-    out["backendDeclared"] = isinstance(backend, str) and bool(backend.strip())
-    if isinstance(backend, str) and backend.strip() and backend.strip() not in BACKENDS:
+    declared, backend = store_declaration(obj), obj.get("backend")
+    if declared == "unknown":
         out["unknownBackend"] = backend.strip()
-    if isinstance(backend, str) and backend.strip() == "git":
-        out["backend"] = "git"
+    if not keeps_git_store(obj):
+        out["backend"] = out["provider"]
+    else:
         branch_values = _store_values(out, root)
         for key in BRANCH_CONFIG_KEYS + REMOVED_KEYS:
             if key in branch_values:
@@ -283,13 +244,8 @@ def _read_profiles(out: dict, values: dict) -> None:
 
 
 def _read_placement(out: dict, values: dict) -> None:
-    # `azurePlacement` describes the PROJECT, not the backend — `subjects` and `tagCatalog`
-    # apply equally to `github`, so they are read here unconditionally, the same as
-    # `azurePlacement` and `azureColumns` themselves; a repository on `files` or `github`
-    # simply never has anything ask for them. Every sub-key is independently optional at this
-    # layer — `areaPath`'s absence is a REFUSAL, but that refusal belongs to
-    # `open_azure_backend`, which is the one caller in a position to say no spec was read or
-    # written; `load_config` only ever reports.
+    # `azurePlacement` describes the PROJECT, so it is read whatever the host. Every sub-key is
+    # optional here; the card and the reader of an old store refuse what they miss.
     placement_raw = values.get("azurePlacement")
     if isinstance(placement_raw, dict):
         out["azurePlacement"] = {k: placement_raw[k].strip()
@@ -310,8 +266,8 @@ def _read_placement(out: dict, values: dict) -> None:
 def _read_subjects(out: dict, values: dict) -> None:
     # One entry per subject a spec may be born under. `name` and `description` are required
     # for an entry to exist at all — a nameless or description-less subject cannot be
-    # proposed to a human, which is the whole point of declaring one — `parent` (the Feature
-    # id a human already created) and `tags` (fixed tags applied at creation) are optional.
+    # proposed to a human, which is the whole point of declaring one — and `tags` (fixed tags
+    # applied at creation) are optional.
     subjects_raw = values.get("subjects")
     if isinstance(subjects_raw, dict):
         subjects: dict[str, dict] = {}
@@ -324,9 +280,6 @@ def _read_subjects(out: dict, values: dict) -> None:
                     and isinstance(description, str) and description.strip()):
                 continue
             entry = {"name": name.strip(), "description": description.strip()}
-            parent = val.get("parent")
-            if isinstance(parent, int) and not isinstance(parent, bool):
-                entry["parent"] = parent
             tags = val.get("tags")
             if isinstance(tags, list):
                 entry["tags"] = [t.strip() for t in tags if isinstance(t, str) and t.strip()]
@@ -398,7 +351,7 @@ def _unread_policy(source: str, why: str) -> dict:
                        "written — fix the file and run it again"}
 
 
-def _repository_values(document: dict) -> dict:
+def repository_values(document: dict) -> dict:
     """What the repository's own file declares, `specs` over `shared`, with no personal layer."""
     values: dict = {}
     for name in ("shared", "specs"):
@@ -409,8 +362,19 @@ def _repository_values(document: dict) -> dict:
 
 def remember_file_roles(root: str, document: dict | None) -> None:
     """Keep the role declarations of a file that names the open store, for when it is lost."""
-    own = _repository_values(document or {})
+    own = repository_values(document or {})
+    _FILE_STORE[root] = store_declaration(document)
     _FILE_ROLES[root] = {key: own[key] for key in ROLE_KEYS if own.get(key) is not None}
+
+
+def remember_opening_file(root: str, envelope: dict) -> None:
+    """`remember_file_roles` for the file the store is opened under. A store opened again after its
+    file was lost, or stopped naming the store, keeps what the file said when it was there."""
+    document = envelope.get("document")
+    if root in _FILE_ROLES and (not envelope.get("present") or (
+            _FILE_STORE.get(root) == "git" and store_declaration(document) != "git")):
+        return
+    remember_file_roles(root, document)
 
 
 def _file_unread(root: str, source: str, why: str) -> dict:
@@ -428,7 +392,7 @@ def _still_unread(root: str) -> dict | None:
                                   "names another store since")
 
 
-def _held_store(root: str) -> tuple[bool, str | None]:
+def _held_store(root: str) -> bool:
     from quenching.specs.backends import held_store   # deferred: backends imports config
     return held_store(root)
 
@@ -542,7 +506,7 @@ def load_config(root: str, *, detect_provider_info: bool = True, envelope: dict 
            "unknownKeys": envelope["unknownKeys"],
            "unknownNamespaces": envelope["unknownNamespaces"],
            "migrationRefusal": envelope["migrationRefusal"],
-           "backend": provider, "provider": provider, "backendDeclared": False,
+           "backend": "git", "provider": provider, "backendDeclared": False,
            "unknownProvider": provider_host if provider is None else None,
            "unknownBackend": None,
            "worktreeSetup": None, "sharedPaths": [],
@@ -556,14 +520,14 @@ def load_config(root: str, *, detect_provider_info: bool = True, envelope: dict 
            "classesOfService": read_policy({})[0], "serviceIssues": [],
            "flow": read_flow({})[0], "flowIssues": [],
            "rolePolicy": read_role_policy({})[0], "roleIssues": [],
-           "legacyPath": envelope["legacyPath"]}
+           "legacyPath": envelope["legacyPath"], "card": {}}
     name = config_name(path)
     if envelope["unparseable"]:
         out["unparseable"] = envelope["unparseable"]
         out["policyUnread"] = _file_unread(root, name, "it is not a readable JSON object "
                                            f"({envelope['unparseable']})")
         return out
-    opened, opened_by = _held_store(root)
+    opened = _held_store(root)
     if not out["present"]:
         hidden = None
         if envelope["source"] == "file":
@@ -571,16 +535,14 @@ def load_config(root: str, *, detect_provider_info: bool = True, envelope: dict 
             if hidden:
                 out["policyUnread"] = _file_unread(root, config_name(hidden), "it is there and cannot "
                                                    "be read as a file")
-        if hidden or not opened or (opened_by != "git" and not _FILE_ROLES.get(root)):
-            if not hidden and (unread := _still_unread(root)):
-                out["policyUnread"] = unread
+        if hidden:
             language = artifact_language(root)   # the user's file still declares one
             if language:
                 out["artifactLanguage"] = language
             return out
-        # The file went away under a store this process still writes to: the store's own
-        # configuration, the role policy with it, stays in effect.
-        raw = {"backend": opened_by}
+        # The specs are on the store branch all the same: its configuration, the role policy with
+        # it, is in effect.
+        raw = {}
     from quenching.specs.store import declared_store   # store imports backends, which import this
     store, refusal = declared_store(root)
     if store:
@@ -591,18 +553,19 @@ def load_config(root: str, *, detect_provider_info: bool = True, envelope: dict 
     # What the repository file declares, before the store branch is laid over it: the only list a
     # write may fall back on, since a list read from the branch may be stale by then.
     out["fileDeclared"] = {key: values.get(key) for key in ("milestones", "okrs", "projects")}
-    own = _repository_values(envelope["document"] or {})
+    own = repository_values(envelope["document"] or {})
     # A personal layer fills what the repository leaves out and never replaces a role declaration.
     values.update({key: own[key] for key in ROLE_KEYS if key in own})
     # The file is gone or stopped naming the store, and the writes still go to the store this
     # process holds open: its configuration stays in effect, with the roles the file goes on
     # declaring, or the ones it declared when it last named the store.
-    from quenching.specs.backends import named_backend   # deferred, like `_held_store`
-    named = named_backend(obj)
-    # A file that names another store than the open tracker is not lost: the tracker is opened again.
-    lost = not out["present"] or (opened and named != opened_by and (opened_by == "git" or not named))
+    lost = not out["present"] or opened and (
+        not keeps_git_store(obj)
+        or store_declaration(obj) == "undeclared" and _FILE_STORE.get(root) == "git")
     kept = {key: values.get(key) for key in _kept_roles(own)} if lost else {}
-    branch = _read_backend(out, {**obj, "backend": opened_by} if lost else obj, values, root)
+    # What the file DECLARES, apart from `out["backend"]`, the store in effect.
+    out["backendDeclared"] = store_declaration(obj) != "undeclared"
+    branch = _read_backend(out, {**obj, "backend": "git"} if lost else obj, values, root)
     values.update(kept)
     branch = {key: value for key, value in branch.items() if key not in kept}
     if lost:
@@ -611,7 +574,7 @@ def load_config(root: str, *, detect_provider_info: bool = True, envelope: dict 
                 and (key != "rolePolicy" or restricts(value))}
         values.update(last)
         own.update(last)
-    elif named == "git" or opened:
+    elif keeps_git_store(obj):
         remember_file_roles(root, envelope["document"])
     out["backendDeclared"] = out["backendDeclared"] and not lost
     # A malformed branch value counts as undeclared, so the file's `specs` key still answers.
@@ -722,10 +685,9 @@ def resolve_subject(cfg: dict, key: str | None) -> tuple[dict | None, dict]:
 
 
 def resolve_work_item_type(cfg: dict, frontmatter_type: str | None) -> str:
-    """The `azure-boards` create's `--type`, first link that answers: the frontmatter's own
-    `workItemType:` key, the catalog's `default` entry, or `AZ_SPEC_TYPE` as the floor. Never
-    `azurePlacement.workItemType` — that key is the same fact said worse (§Design), retired
-    from this chain and read only by its own aposentada-key finding.
+    """The `--type` of an Azure Boards card, first link that answers: the frontmatter's own
+    `workItemType:` key, the catalog's `default` entry, or `AZ_SPEC_TYPE` as the floor.
+    `azurePlacement.workItemType` answers only where no catalog is declared (`AzureCard`).
 
     An entry that exists but names no `azure` type is treated exactly like an unresolved
     key — a repository that only translated a key for `github` still reaches the floor,
@@ -772,39 +734,3 @@ def default_type_key(cfg: dict) -> str | None:
         if entry.get("default") and key not in RESERVED_TYPES:
             return key
     return None
-
-
-def azure_workitemtype_retirement(cfg: dict, frontmatter_type: str | None) -> dict | None:
-    """`azurePlacement.workItemType` is retired from `resolve_work_item_type`'s chain but
-    stays recognised in `AZURE_PLACEMENT_KEYS`, so a repository that declared it gets a
-    graduated signal rather than the generic unknown-key finding.
-
-    Declared beside a catalog that already resolves a type, the old key is dead
-    configuration — the same fact said better now lives in `workItemTypes`, and ignoring
-    the old key changes nothing a create would write. Declared as the only entry that WOULD
-    have answered, ignoring it changes the item a create writes, so this refuses instead of
-    silently substituting `AZ_SPEC_TYPE` for what a human actually declared."""
-    name = config_name(cfg.get("path"))
-    from quenching.specs.backends.azure import AZ_SPEC_TYPE   # deferred: see the module docstring
-    old = (cfg.get("azurePlacement") or {}).get("workItemType")
-    if not old:
-        return None
-    resolved = resolve_work_item_type(cfg, frontmatter_type)
-    types = cfg.get("workItemTypes") or {}
-    entry = types.get(frontmatter_type) if frontmatter_type else None
-    answered_by_catalog = bool(entry and entry.get("azure")) or any(
-        c.get("default") and c.get("azure") for c in types.values())
-    if answered_by_catalog:
-        return {
-            "code": "sp-az-workitemtype-retired-unused", "severity": "warn", "exit": 0,
-            "message": f"{name}'s `azurePlacement.workItemType` ('{old}') is retired "
-                       f"and unread — `workItemTypes` already resolves '{resolved}' for this "
-                       f"create; dead configuration, changing nothing",
-        }
-    return {
-        "code": "sp-az-workitemtype-only-answer", "severity": "error", "exit": 2,
-        "message": f"{name}'s `azurePlacement.workItemType` ('{old}') is retired and "
-                   f"was the only declared answer for this create's type — migrate it into "
-                   f"a `workItemTypes` entry (`default: true`, or matching `--type`); "
-                   f"writing '{AZ_SPEC_TYPE}' in its place would not be what was declared",
-    }

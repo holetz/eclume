@@ -1,10 +1,15 @@
 ### 4. Compose
-Skip where the spec is already `ready`. Otherwise load the mechanics every stage shares, before the
+Skip where the spec is already `ready`. A repair is composed as [repair.md](.agents/quenching/references/specs-execute/repair.md)
+§The entry says (one task for each finding, its id in the title, `per-task`) and skips step 5.
+Otherwise load the mechanics every stage shares, before the
 first question:
 
 ```text
 components_read(verb="read", path=".agents/quenching/references/specs-develop/questions.md", sections=["§The four shared mechanics", "§Gathering the evidence"])
 ```
+
+Text drawn from a real target follows **What may leave a real target** in
+[execute step 4](.agents/skills/quenching-specs/references/specs-execute/step-4-read-what-tasks-satisfy.md).
 
 Follow §Compose. The track decides who answers:
 

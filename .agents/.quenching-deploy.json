@@ -1,6 +1,6 @@
 {
   "generator": "cq deploy",
-  "version": "12.2.0",
+  "version": "13.0.0",
   "source": "quenching",
   "modules": [
     "quenching-specs",
@@ -34,39 +34,39 @@
   "files": {
     ".agents/quenching/.gitignore": "87d3e7b4731761c1fdcce7c01fb46cac4d4405d251e094f9414d3a246c40fea2",
 
-    ".agents/quenching/VERSION": "4211530c8fb0d148aab950b0005433a64dd6f19f26460831515c07d12fc826a9",
+    ".agents/quenching/VERSION": "50b85a67451145545a65cea370dab8d3444fbfe07e9c34cef560c5b7da9d3eef",
 
-    ".agents/quenching/agents/spec-orchestrator.md": "8af214b8b357b6ccf9238c815af835b36a044b6a2ec473cbfcd06ddcc0bd9830",
+    ".agents/quenching/agents/spec-orchestrator.md": "06bd686c2d07ae7f4ba45fb4e525a7d8224f67a5779b137ccc5a73af1a5be924",
 
-    ".agents/quenching/agents/spec-reviewer.md": "df05567167d9f7e4809c68c9dcea4ef585fea4601fe27ff759b4a5090417b2b2",
+    ".agents/quenching/agents/spec-reviewer.md": "2bd61b8a97cc0104a559f4bd0eaff94c30748e2e30a211c5c9b0c000fb81af92",
 
-    ".agents/quenching/agents/spec-runner.md": "4a28d134b6e5120f0e315123777902e80da18e6892940d475353ac824b89be5b",
+    ".agents/quenching/agents/spec-runner.md": "fcf1b2ce1d78372164ec889593e299661d7e59491b8118438d1d1bf4a8607666",
 
-    ".agents/quenching/agents/spec-scout.md": "76b6bb0470fb6374992409325eb8625101889eff92c3796db487642e6982abf7",
+    ".agents/quenching/agents/spec-scout.md": "f0b62422e398f78247c566ba356eec5667e6904f6fe321e3f693928825b73f31",
 
-    ".agents/quenching/agents/spec-verifier.md": "5b83299642239c51e0545e19856843e6497334f28dd87dd0b618af71ff28261d",
+    ".agents/quenching/agents/spec-verifier.md": "afbe4aa08768c4782cd117f60ce718bee8083a83a1407e7b06ca6ea17b759f46",
 
-    ".agents/quenching/assets/bin/cq": "5164bfe837f477101f005cfe42c3e576d3b2a628af71554ce472e615086027ac",
+    ".agents/quenching/assets/bin/cq": "5d62d3c093372c6b2dc98950f08143364f19ebe1f180bcd32cfa20b94a55559f",
 
-    ".agents/quenching/assets/bin/quenching/common/access.py": "2757bfbcf1f36853ce89cc1ac99479b22edf67a2a1f44ec7b10b893818965b6c",
+    ".agents/quenching/assets/bin/quenching/common/access.py": "6bbc77308990a69863cf7ed29a59e50245896c32725b05df7c9a2152b1686a69",
 
     ".agents/quenching/assets/bin/quenching/common/azure_yaml.py": "e534c3a2830e011454b5fd8a1845234558692b84ddfe59f5e327e6d222ef364f",
 
     ".agents/quenching/assets/bin/quenching/common/brand.py": "7e8617cac88322d84f841b421fd5eae9132ce81e165e77aa542fd5ab75957bf8",
 
-    ".agents/quenching/assets/bin/quenching/common/cache.py": "018cfd85e6009e6bad8c1aaf2e8dadf1832ac2a1b05cea25a03ec035f5d8ff05",
+    ".agents/quenching/assets/bin/quenching/common/cache.py": "709e7aeadce56b224f2d4cb3cb8ba35bff68d6f61c0dc709a3b4bf1eeb4070c7",
 
     ".agents/quenching/assets/bin/quenching/common/changelog.py": "ed820f5dcabb560283c90bbf9330fd410a133d996dd0ef22db505406e7f481f1",
 
     ".agents/quenching/assets/bin/quenching/common/checkouts.py": "809e540ee82b8042dc83a96311ab320b76a4074fc242713d84bd3ef604b95a79",
 
-    ".agents/quenching/assets/bin/quenching/common/config.py": "4d33a44c72ba91cd7a39c2ea27808878c01637988997adc109339194417376a6",
+    ".agents/quenching/assets/bin/quenching/common/config.py": "c4264e8a741547e8506b61aa838b620d52c4bf3791e71529895ad19e46a27740",
 
     ".agents/quenching/assets/bin/quenching/common/dates.py": "696c110d9b6fc175730be9e9efc6886e9e2a73c8e571981e7dee664deda003e5",
 
     ".agents/quenching/assets/bin/quenching/common/deploy.py": "12de8c61137c29361c7e9ef688c7ca79a3eab0a967505e0a4a1e0acb3e6697bd",
 
-    ".agents/quenching/assets/bin/quenching/common/doctor.py": "4d9f436df7a67297c213306464222f01517b5f66bbb4428b93dae994cd401404",
+    ".agents/quenching/assets/bin/quenching/common/doctor.py": "4a22db7e8ebdb613ab31f28aec791264fa3ababa768f38ca21205dc1d20873b1",
 
     ".agents/quenching/assets/bin/quenching/common/ecosystems.py": "3f89826440a6a7fb80628fdcc185c8a367bdd052987bebc710f420d3cfb3c1b2",
 
@@ -74,19 +74,23 @@
 
     ".agents/quenching/assets/bin/quenching/common/frontmatter.py": "5fbddaef88a5391d381838a50219d670d084e3b0c758a2f4f80ccb3b4f562305",
 
-    ".agents/quenching/assets/bin/quenching/common/git.py": "58894cbeada17cf52eb5d9bf0ad28a4d287d14f63b308871a7212d14063041a0",
+    ".agents/quenching/assets/bin/quenching/common/git.py": "398d5c859c2a3844c72440f7ebbb237e451b2ec92b16d33fc380d987790b3f43",
 
     ".agents/quenching/assets/bin/quenching/common/gitcache.py": "496404bddbbcaeee44bd46f8170e976806bb68ec2acd37acffbc9c9888a9243e",
 
-    ".agents/quenching/assets/bin/quenching/common/governance.py": "29042a321d4c3b062ba3e5839826e4c913e0d36ebc287262f0fd83085fb7565c",
+    ".agents/quenching/assets/bin/quenching/common/governance.py": "2746b4b9cd689c539c8644e889ebcbcd39bcca108de3f9a4968e9a29ef9e0cdc",
+
+    ".agents/quenching/assets/bin/quenching/common/home.py": "22da31f6b5aa19c93d80ce170b8e11945e6004b872040b62691331cb90c03806",
 
     ".agents/quenching/assets/bin/quenching/common/identity.py": "77b9fdfdb00e51f4bf4fe2ad97d8c1368aa6d7491b39796d1d98d30536cb39f4",
 
-    ".agents/quenching/assets/bin/quenching/common/io.py": "3493c4eda549f1500e6a7ef9cd25146b12c3f9ca3e1205005d09088f6806b430",
+    ".agents/quenching/assets/bin/quenching/common/io.py": "0f1087f0aa3ee07b8b059355a53e84c66266515086df0f0ce297dbe0badb5f5f",
 
     ".agents/quenching/assets/bin/quenching/common/jsonc.py": "b71428d4fefe261859aa7902ea689adc663f20bac66edad92b30dcfa712a3a69",
 
-    ".agents/quenching/assets/bin/quenching/common/leak.py": "f4880235f2b5e6a149a3e0d6a9b849e940bade960510f70866eaf56e31a49273",
+    ".agents/quenching/assets/bin/quenching/common/language.py": "79c65bb15dfde8f98badb47129e9c98ba50726bf6fe8389ef5f93e89374443e6",
+
+    ".agents/quenching/assets/bin/quenching/common/leak.py": "87643cbd0a544946de9fb4915e522cf927ee9d01e149b14c9356befcbc64fa67",
 
     ".agents/quenching/assets/bin/quenching/common/leak_patterns.py": "cb055ac7cedb64839e4ad2ae489f0ec8bef5422e4bee894a1d8e4c56288daf0a",
 
@@ -94,21 +98,25 @@
 
     ".agents/quenching/assets/bin/quenching/common/links.py": "cfe2f8363588d69bccf99b71096b31c2e2cd355440bf413aa5da6601a055388c",
 
-    ".agents/quenching/assets/bin/quenching/common/loopback.py": "340617501e7e4b3c09080405fb226a0ec94f722e271b2e2b800c14c2536c16fd",
+    ".agents/quenching/assets/bin/quenching/common/loopback.py": "65fb25f93c9687fbecc3bc29b2acafeb4edaa38156174a6da6ad7d1d1ffc56ca",
 
-    ".agents/quenching/assets/bin/quenching/common/modules.py": "120b02e2af1e9e8a15a42950f32a6d2d882a0ad5c74312cb0450f969e8009c2a",
+    ".agents/quenching/assets/bin/quenching/common/machine.py": "21a2f278999f2d4f17f7d7a6182ccc9780de2f9eb0d9a9664d70a887128f20b6",
+
+    ".agents/quenching/assets/bin/quenching/common/modules.py": "327b01a9bf92e8c118dbfe14044da5d892f5f66e9d50bedcdf2b6677ae234791",
 
     ".agents/quenching/assets/bin/quenching/common/moved_slots.py": "a36639ac485c396e0c4da0ba90aa5a82e723b982ccd7399121160e8eeb1ba941",
 
-    ".agents/quenching/assets/bin/quenching/common/opencode_guard.py": "1c62962a2343c96ede691e819b19cc1026ccdf0c932e48505e8cc91588f9ea91",
+    ".agents/quenching/assets/bin/quenching/common/opencode_guard.py": "2bc0120c70985a49fa1afb016170e0730d621add4049879764f7cdf084f549a8",
 
-    ".agents/quenching/assets/bin/quenching/common/output.py": "7816de75f76967f4d3d2cb75bbeafd4327498eafd9d87c734205eb81cc3d456c",
+    ".agents/quenching/assets/bin/quenching/common/output.py": "9f22ee9dd6b32260e962f04c92e7eb543ecf310fd45f05e130400a0b59c2532a",
 
     ".agents/quenching/assets/bin/quenching/common/paths.py": "6110901a92fe9887d94fec91d3f360d4e31bb367fc9986f0d5501e0abbeb7953",
 
     ".agents/quenching/assets/bin/quenching/common/prose.py": "3230ae1dc5829d3c09d99c3aa6957dd46f7610cb22e71e2974758a582bf7da91",
 
     ".agents/quenching/assets/bin/quenching/common/remote.py": "7740589ed58b0d68e0088d5f32c25aee920740d0abe28b755edc81cb86e48d97",
+
+    ".agents/quenching/assets/bin/quenching/common/scopes.py": "a1692995b49225a238ff1bdf66fefbf5549b1aca995ba29153b4599f254ccf7d",
 
     ".agents/quenching/assets/bin/quenching/common/slot_paths.py": "c6c9c639d2a33dcd7e16ee0ba29e6a6c8fb0652c95f15a8cbcd56e6bfa8ab83e",
 
@@ -120,13 +128,13 @@
 
     ".agents/quenching/assets/bin/quenching/common/upgrade.py": "820afad3b993cbd228d765076df25905f7578f7c92f262aed8881df883d3a320",
 
-    ".agents/quenching/assets/bin/quenching/common/version.py": "fcc5ccfcca6959405eb041adbad90451ed431b410f06827ed3ffbd11355279e9",
+    ".agents/quenching/assets/bin/quenching/common/version.py": "b9eebd471b80904fd2875e5e378f3abe799b027658253c5a75d54d2d6c9d9f95",
 
     ".agents/quenching/assets/bin/quenching/common/workarea.py": "3da3ccfae9f23da211217300213fbd828f062014d18875d4970e1a1194d3df42",
 
     ".agents/quenching/assets/bin/quenching/common/workref.py": "78d92e4a4026db629616600188560cac008e9c1fbfc508d8a396f8b09920343a",
 
-    ".agents/quenching/assets/bin/quenching/common/workspace.py": "c029030cef2b1f24efec7bd08b626969b1ad97b77702dd980ca96938b5ff5524",
+    ".agents/quenching/assets/bin/quenching/common/workspace.py": "35b1aec3b98f821d688d133e59efd75992bdb84a3fc757edd7a7866b6ba96d63",
 
     ".agents/quenching/assets/bin/quenching/common/worktree_list.py": "860d357c54838b9a6420cc89037c9a7ee48f81be0aeed07c14dc925e5254f3c7",
 
@@ -166,25 +174,25 @@
 
     ".agents/quenching/assets/bin/quenching/components/surface.py": "1b6679ce0eb0841eff78f28c42b14cdc3e5427185e8562ba7d78c35bf65669b0",
 
-    ".agents/quenching/assets/bin/quenching/config/__init__.py": "779e9b2638be13602afc3266c4cb541640df42dd796038f3470b4baf3f0e7133",
+    ".agents/quenching/assets/bin/quenching/config/__init__.py": "c480cf75a138480d95e58b1f11d5701feb335429361ab73afa7180896028962b",
 
     ".agents/quenching/assets/bin/quenching/config/autonomy.py": "7abce8dfc4cd8d9e0e775984b0c6f095e90a9679648263696372a8cfffc0b134",
 
-    ".agents/quenching/assets/bin/quenching/config/ci.py": "d96d79765ac34a7621750b5334f89f18c0e5eb43529a2c295fe3eb5bb3d53596",
+    ".agents/quenching/assets/bin/quenching/config/ci.py": "28de8bb16fe38de63781778d984e4b514d40a750d0ec071fef92111db99dfc90",
 
-    ".agents/quenching/assets/bin/quenching/config/effective.py": "66ef1ccb8baf0e53294c3f5e3c3f0a08cde3ee498a165b1cd3f1faf59079a145",
+    ".agents/quenching/assets/bin/quenching/config/effective.py": "500f19f832f6d5bfb8b876b2043aeb64a6e09b6850322cca72079193c49de188",
 
     ".agents/quenching/assets/bin/quenching/config/host.py": "8142472848a298f09484f327a3c7a2d8bbd2c162ff2636eb823498fdfd8eb504",
 
-    ".agents/quenching/assets/bin/quenching/config/schema.py": "232caeb42af6db581e91cb4605a83c66886a47bf50d6910a56729743833c4671",
+    ".agents/quenching/assets/bin/quenching/config/schema.py": "85d06e8dfce3002230b0d268c4802063bd13ae2fc997d97c92dbe6ad93981f27",
 
-    ".agents/quenching/assets/bin/quenching/config/seed.py": "1dbb00aaadb98861d370b6c93411c08346faaba43d75558c0540014be523ef50",
+    ".agents/quenching/assets/bin/quenching/config/seed.py": "3f5030da3c8e1f7ed462ed40975de21eeff72fdcb0b4effe502ad6396959b042",
 
     ".agents/quenching/assets/bin/quenching/controls/__init__.py": "d7b6251673390a48038fec32359cd43e991f4e64f383fb41873728ce9851877e",
 
     ".agents/quenching/assets/bin/quenching/controls/evaluate.py": "45008273769847f85abcadb84e57661e18791f656fb837bf0bd7912735a29699",
 
-    ".agents/quenching/assets/bin/quenching/delivery/checks.py": "a69baf9eb46a44eb749772b9d3440210223da50c27ab4172ef6a5640a5d19911",
+    ".agents/quenching/assets/bin/quenching/delivery/checks.py": "a2cb250250a4f36f610fa380397c449a43b94884b63dc28d1591e76fceef0ad1",
 
     ".agents/quenching/assets/bin/quenching/delivery/cli.py": "bed88645c931acc7072ddc0850f93ba51847bd356c2f7ca5cbfbcefe38fc4b42",
 
@@ -192,9 +200,9 @@
 
     ".agents/quenching/assets/bin/quenching/delivery/doctor.py": "94e085a396df45f4c37f23701d492847d825b11d7e80a4bb2f1a75f17526e3c4",
 
-    ".agents/quenching/assets/bin/quenching/delivery/inventory.py": "b5fb9aca898976063e3587e1b1f328920d812e22474b7a9fca1c1dff7ad2df0c",
+    ".agents/quenching/assets/bin/quenching/delivery/inventory.py": "9fa1fc1a7fdebf1a99b5d0e3dffeabd194b303c3e55b2f7726cddcb8dfad85db",
 
-    ".agents/quenching/assets/bin/quenching/delivery/model.py": "765eda6ac798c29a951f3ff94890961e2343b3335436220a2f33e7e26e73db34",
+    ".agents/quenching/assets/bin/quenching/delivery/model.py": "6b1a8e3422cf5699b13a5669eed74e9848b0e273923545bde59a1e980ef60101",
 
     ".agents/quenching/assets/bin/quenching/delivery/probe.py": "b4ba2408f96df080d023cae8b8b5b3b041d0c6672ee96ee6ab7f2da84c12889b",
 
@@ -204,21 +212,21 @@
 
     ".agents/quenching/assets/bin/quenching/deploy/citations.py": "7d1ec2f95b106df8d5b9fe1f3cbb77abab3d3d322acab1f8d3166b232fbe0924",
 
-    ".agents/quenching/assets/bin/quenching/deploy/cli.py": "c99fca90cd5c7b4350d5991dfe8d8260f4a30a3a435703ea6726dc1abd57eaa6",
+    ".agents/quenching/assets/bin/quenching/deploy/cli.py": "2c957ffc8cb7ec738137ccc55371bf3d6fa046d84472f2aac69665d875b65a09",
 
     ".agents/quenching/assets/bin/quenching/deploy/keep.py": "77099550f682524ced11bdcbe403d067cea83b27ab736c0b5089665239e6f91d",
 
-    ".agents/quenching/assets/bin/quenching/deploy/mcpfiles.py": "f7ed7a264b7333bde4512e234610eb00083130de218786ca04e553f24463e95d",
+    ".agents/quenching/assets/bin/quenching/deploy/mcpfiles.py": "163be3ff59ef10faac3cc7f482992fea870ab2c112d9a92030559aa63718ab2d",
 
     ".agents/quenching/assets/bin/quenching/deploy/opencode_rules.py": "ef34380657e29535d954fde99d141565cabeaf18b09e53e5392047d6d5100d97",
 
-    ".agents/quenching/assets/bin/quenching/deploy/rules.py": "25d1ec31d84bc72e7ae73f48f10b194847fd977285a9f029ea84dacad30e90fe",
+    ".agents/quenching/assets/bin/quenching/deploy/rules.py": "c2d9bf45277aa82e23ea9c0b3e0bdbd37fedafe06f4ae42f5f1b568300a85b52",
 
-    ".agents/quenching/assets/bin/quenching/deploy/settings.py": "0732dd01c0a0b8ed672d10bf11f063f94e0906204793c4532140ee62a151e3a5",
+    ".agents/quenching/assets/bin/quenching/deploy/settings.py": "9842d87693a805bf9cb681d4e35e18c2879e1117cc941d1678c2b072323a2cf3",
 
-    ".agents/quenching/assets/bin/quenching/deploy/translate.py": "1a21761110c9dc7df92a4ea1d1add8a819ecaa65ba89aa923c73d8dda14333b9",
+    ".agents/quenching/assets/bin/quenching/deploy/translate.py": "4748ca1d3a4da201c251d53e723cdad341f9388553aeb3be09bcdaddfe5acaeb",
 
-    ".agents/quenching/assets/bin/quenching/deploy/tree.py": "56e9338b34cea41b16d20f16ed4c05b11d6203d213f31b1271666c8802ca111d",
+    ".agents/quenching/assets/bin/quenching/deploy/tree.py": "79b2f8899364500c4db365283997160bb31c43e1a31eb425357caacd9d7f3eb9",
 
     ".agents/quenching/assets/bin/quenching/deploy/upgrade.py": "c6cd634c274462f5b8d938b32b75eafd95dacdc1b698cffae854b222c0e1ff15",
 
@@ -238,17 +246,17 @@
 
     ".agents/quenching/assets/bin/quenching/design/model.py": "c5eadfaabaad3e3959cd77e7d58fd19b007ecac8ff2ed026f73e774efe4bcb42",
 
-    ".agents/quenching/assets/bin/quenching/git/__init__.py": "5b9d2ca75246f416fa6e05a95fe6fe3bc278f4f1d13e80de2d33781f49f8c64b",
+    ".agents/quenching/assets/bin/quenching/git/__init__.py": "76bcddbdbcac16b09c1b427dfdb4e8d380a4dfa3b66d778f64782628a14d7233",
 
-    ".agents/quenching/assets/bin/quenching/git/audit.py": "6b3095aa3081cf3a21eb3478104d213b2dc598cb7114422b83ca82abb1622ad4",
+    ".agents/quenching/assets/bin/quenching/git/audit.py": "9e0862f37cca225541f8f5c60b7b5605c5cba2e9a048855c380cfb6b858a3f92",
 
-    ".agents/quenching/assets/bin/quenching/git/azure_pull.py": "1d4e32359c8e5bdf6e0f31e4c59171ca105b4c992b6db6ea754b98472aa9eb02",
+    ".agents/quenching/assets/bin/quenching/git/azure_pull.py": "d24c1ffb5555e06b6c415028d017a52371e83c05f27dbdb3805d1caa0f500e5f",
 
-    ".agents/quenching/assets/bin/quenching/git/backmerge.py": "f1d086806951d57aa92489c393756a7b529f1d5e6ade4c4c2392ecdd8eed8718",
+    ".agents/quenching/assets/bin/quenching/git/backmerge.py": "78c3d78ea15aed9c51d40ca3cefab059f636f9c31b92c16aeaa9f74ecc22b2fa",
 
     ".agents/quenching/assets/bin/quenching/git/base.py": "5c4a4bea00acc241e9e47ee56bfe0df420f089d0c721c16fc3e8d801224d840b",
 
-    ".agents/quenching/assets/bin/quenching/git/build_policy.py": "5ab8b5c4a5fe77a535a5e49c59c43a8aabaad2fb08b44adb19b4a80a52771145",
+    ".agents/quenching/assets/bin/quenching/git/build_policy.py": "f6d907ac1663475fc43c9f44616fd434eeee349c98880fb823d300d9a8ad2cd1",
 
     ".agents/quenching/assets/bin/quenching/git/builds.py": "fa3aa35f8713c993c85f3245b13932c78cc206e7ab84863e87354142295dab0a",
 
@@ -266,9 +274,9 @@
 
     ".agents/quenching/assets/bin/quenching/git/hotfix.py": "36f6a11a46baa88062522e6673298284de3aca39671ef64fc05f0d299a07e8d2",
 
-    ".agents/quenching/assets/bin/quenching/git/identity.py": "4fd89206de9e796a1767c7a0e0a80555e326fad45fe5c6a3c3522a8b77e5f4b9",
+    ".agents/quenching/assets/bin/quenching/git/identity.py": "5490d798365bcd9804b7a77021e20c5cd0407559ffc70ce45ee53b401157c7e3",
 
-    ".agents/quenching/assets/bin/quenching/git/ignored.py": "88d4c70169f0f8fd802101b45184bc09b62967e9760de5b9ac68df135d659ba6",
+    ".agents/quenching/assets/bin/quenching/git/ignored.py": "8f997ccaba96408d48c7e86f6fd5412446ee88976f77b4926dca072c945df6a6",
 
     ".agents/quenching/assets/bin/quenching/git/inventory.py": "0e3574e20297739214735f6e2033d6937f6d18f5ac099888083068cbc6dec1f3",
 
@@ -278,21 +286,29 @@
 
     ".agents/quenching/assets/bin/quenching/git/pr.py": "747e5dbffa41d6226a9a056693d0796a6a385969852424d3732ca4d7a904b5fd",
 
-    ".agents/quenching/assets/bin/quenching/git/preflight.py": "3f9bb6e24f7a97246a8a86446a581bf5e19261dd78dc18dfd639d9b7f177eed5",
+    ".agents/quenching/assets/bin/quenching/git/preflight.py": "e873ef1b9133e534a1e2b1f410f4332d0b7c70e094df24afd0e004afc6048da4",
 
     ".agents/quenching/assets/bin/quenching/git/promotion.py": "ee11605b94dbf06c8e913216f36c719ba46a84e9d7efe390764c3bcf17b50414",
 
     ".agents/quenching/assets/bin/quenching/git/prune.py": "9f5ca0336696766b917ee919421b457750ce867ac4b81c2271e33b2c9b73f40a",
 
-    ".agents/quenching/assets/bin/quenching/git/pull.py": "e5e825bd1a6212f2e167c46fd881c0d07a0fb9d25f1f07ac59334dc517ded389",
+    ".agents/quenching/assets/bin/quenching/git/pull.py": "34b99f2fffd40bc7c57b3d5d0c84039d87510349af3049a51f3cb1b81723edd5",
 
-    ".agents/quenching/assets/bin/quenching/git/push.py": "c05b680ea1efa23a14ffbf6a40d3c830fec3d9b7c2fe7059ecb98751840fadfe",
+    ".agents/quenching/assets/bin/quenching/git/push.py": "b14334ceb81effc75545919fa11a7262296c8fa2bb57c8f8befeb551d817ac61",
 
     ".agents/quenching/assets/bin/quenching/git/refresh.py": "3504005186e4dfe4f6f26974846e018b29568af7b7e98098b27de977bdf99ca4",
 
-    ".agents/quenching/assets/bin/quenching/git/release.py": "21ae790488ea9a83bdca8d58a9d8631ec874a48b2296ae4e06bde17db41c1df5",
+    ".agents/quenching/assets/bin/quenching/git/release.py": "ebd8f6fe5cd80b6177a50f9f012cf0657f0198d47594bc09b8c17a1797d5a423",
+
+    ".agents/quenching/assets/bin/quenching/git/release_parser.py": "4fac898d4aab6f274fe0ea1269b94ea94260a6450be7770ac4bbb666ab896a31",
+
+    ".agents/quenching/assets/bin/quenching/git/release_proof.py": "21647a0c1b7b3d6d9e97b97347de6c4a16f6505ca81a6d69cb40e444220e4629",
 
     ".agents/quenching/assets/bin/quenching/git/release_status.py": "38a5f5cfb107729882aa60f37f366007bd88b677a014e00a298f732a8b1b3595",
+
+    ".agents/quenching/assets/bin/quenching/git/repair_head.py": "5664d5ec51d84cf5784f6a7ac85030d297e1eb2c6eb4c9bb59e64ee897191168",
+
+    ".agents/quenching/assets/bin/quenching/git/required_checks.py": "23b90df43e7f0fcc2292939c8e0cb3cf81e6b10668f4bd1e94af97d2a59c59ce",
 
     ".agents/quenching/assets/bin/quenching/git/slots.py": "4df91ba0bcddd0ea737b8e17cc2e69700d919992799cd1a7c77d0365c79e18c2",
 
@@ -302,7 +318,7 @@
 
     ".agents/quenching/assets/bin/quenching/git/state.py": "e604fb792a6123feb5249215e6b641b5b328fe5ad168e2581ab15636e9cf3471",
 
-    ".agents/quenching/assets/bin/quenching/git/window.py": "e2fcd3a8b60f216b1e99c4bf740745042921d71b7fd8587b2bcdfe6032473f85",
+    ".agents/quenching/assets/bin/quenching/git/window.py": "f87610b0b9bee90896ca286d14947164f5ccf8c35cec10f71506570dd58e46c5",
 
     ".agents/quenching/assets/bin/quenching/git/workarea.py": "b252025351949bb5b6ce9fab6c834256763f42e45d39426724cc1deb79dbe9d4",
 
@@ -330,19 +346,19 @@
 
     ".agents/quenching/assets/bin/quenching/knowledge/validate.py": "d11893bb27289a81bf07555fcf532bd2f0688f5f4573a3d0e1e483be85c398b5",
 
-    ".agents/quenching/assets/bin/quenching/mcp/catalog.py": "1f1d3949a1e6c95b325295712a90c105c3dd0525c854ad18efa705978e76dc21",
+    ".agents/quenching/assets/bin/quenching/mcp/catalog.py": "d2523b2a5af7dbd4225890d6b9a1b9bc0e86775f947458f690ab0a8b677e195c",
 
     ".agents/quenching/assets/bin/quenching/mcp/cli.py": "e25d3c78959b4bd54f3093072c68f55bae496cc6b0ff97fb1252e50da548309a",
 
-    ".agents/quenching/assets/bin/quenching/mcp/coverage.py": "57432a4160058dcabcd477ea098548ed953eb813878e13c4991d51a5b9bc5c0b",
+    ".agents/quenching/assets/bin/quenching/mcp/coverage.py": "afab807de2597452ff8de10bddb2997439a1e8c61a0bf49fac36c863c6a7f198",
 
-    ".agents/quenching/assets/bin/quenching/mcp/grouped.py": "341bbe240e39ef306f9eedac6576060202020051c46c2afddf29fb01de536066",
+    ".agents/quenching/assets/bin/quenching/mcp/grouped.py": "1adf79372d06aa2a81c926369c5cda7eef1dac168a197141aace902f8cdc6937",
 
     ".agents/quenching/assets/bin/quenching/mcp/resources.py": "61dc6effc7117547fbde0ccc1d8e7796448c59499f976e9968bf0df466bf51d1",
 
     ".agents/quenching/assets/bin/quenching/mcp/server.py": "7a37058b3cc276bb630adcbc612842bc862c5d792f26c4e4ab18e7717b0b4b91",
 
-    ".agents/quenching/assets/bin/quenching/mcp/shorten.py": "b975bb041f8dcf217fb60701312f6918862092985288ed9017561d9d9b71768a",
+    ".agents/quenching/assets/bin/quenching/mcp/shorten.py": "80b5faecb0f640fe0e67051ea0b6cd2d3cb2e71a8727a312b23cca5b490aa537",
 
     ".agents/quenching/assets/bin/quenching/mcp/stale.py": "488504455244dd558fc99c3ec88e863ced2a9d6a94e00ad9fc8fe044dbc7ff37",
 
@@ -374,79 +390,83 @@
 
     ".agents/quenching/assets/bin/quenching/portal/deploy_data.py": "b74d86b5e56877a5e08543b9e7e5922c282f073cdafc5c21e48f4bdaa2990408",
 
-    ".agents/quenching/assets/bin/quenching/portal/extension.py": "3861f51fadbc4b124bbd8dfbdb1449eb6dfe42534d27e84d1d6de269fa02c082",
+    ".agents/quenching/assets/bin/quenching/portal/extension.py": "701362dadb58ce9650c374d45b24f3cfce0118f14d7adce52e990ec1f4efba7a",
 
-    ".agents/quenching/assets/bin/quenching/portal/host.py": "1c4ea6343bb345200396fb51dc6ff6a6237f6a7814949188978fb5c11c0135a3",
+    ".agents/quenching/assets/bin/quenching/portal/host.py": "8b140c3e1cd401ad816e45402e503be3f73d1de64df54b296aa522864c04f5dd",
 
-    ".agents/quenching/assets/bin/quenching/portal/panel.py": "4f0e3cd953bb98ba8069e2e40824aa986ea1037272cd739a51fb17b4d77f9209",
+    ".agents/quenching/assets/bin/quenching/portal/panel.py": "14ae243d3b44d615de713453ba5d29055d4deaf7dc547243f58b171d4bbf9644",
 
     ".agents/quenching/assets/bin/quenching/portal/panels/__init__.py": "11cadaaa8fc89e9539947cf04d86b2175c33206505b4995bc5848685035ce9da",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/configuracao.py": "799b33515ef7f8c02d6a16b80840869d80eefde5b09c882611eb758f48eb0a68",
+    ".agents/quenching/assets/bin/quenching/portal/panels/configuracao.py": "6b5d788a7dbcb6c991605a2e70b110d1fa5285a6b150ba1af0dfb7811c7e6111",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/deploy.py": "af9b7cafb459c54d16bfb0f5ccde7434cc71b1a00b18f3c10f55c725384559f4",
+    ".agents/quenching/assets/bin/quenching/portal/panels/deploy.py": "0cf2f963667b3c020ec012e2366c47150a157a1a8165abf2398a7abea61d46b1",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/inicio.py": "2bfc0c96d124cda15d64abfdb1f685c7f4ed10b9805f7c7eaef5adb54bd27a9f",
+    ".agents/quenching/assets/bin/quenching/portal/panels/inicio.py": "8b1d3bfe3dae8a9aa14addf29c8baa2791269045f8609c2e940bcea1afd81493",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/marcos.py": "04abb6feca7ebc4955b4ba0bca6733577215958bb4aa8c2bc7129d4ae296b293",
+    ".agents/quenching/assets/bin/quenching/portal/panels/marcos.py": "01630a301d1edd75ad6908fb4275d7decfa35234fbd7f14245abfaffddd50832",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/okrs.py": "c0654d689ca0bddab3f6a4edfd112f0cbf3d1b3a5430712285052f95190de6d7",
+    ".agents/quenching/assets/bin/quenching/portal/panels/okrs.py": "33722798fc4c87356c45cfb1f5f53a00aef894d0d5dcc5c290ce4d77a9210948",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/portfolio.py": "5a493c8d8af94694b4c80e412ebd23b7c06bd03472ccaf17e830a0cd307b80ac",
+    ".agents/quenching/assets/bin/quenching/portal/panels/portfolio.py": "cd5bc4fb6e290fad140821637c4e5a9be398b8e637eca3f1e10131f545ece608",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/projetos.py": "78cfcaed1355909eccf50cd634daec2d4728d436e28855278f63c81dca4fb9d6",
+    ".agents/quenching/assets/bin/quenching/portal/panels/projetos.py": "57717f575535e6abb9314bb335cc3d143b55dcde38a2fe2abda4d7734437d038",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/reading.py": "c56da1d4fb5038d9366f8a8a81fe3bde07c47ee81eb034fa89d7d314d79dfd75",
+    ".agents/quenching/assets/bin/quenching/portal/panels/reading.py": "5aad3768a6b76317eee876ceb7c2e7f2e0f38c842dda3d6856a03ac7638ba4cd",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/revisao.py": "e7e4858e04d9e3f58dd4ba1a2173a4a0cdda41fd52f698ba71a617c1c2a6055d",
+    ".agents/quenching/assets/bin/quenching/portal/panels/revisao.py": "4ba8fbfd5ace7bf9e360755c0f116d681248bd2b8be8d65e80245e8fdb638248",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/sobre.py": "c08c39905d1c8a14d2fb75d03441a1dfcbd595893fe31b7c200fd55d3289a12f",
+    ".agents/quenching/assets/bin/quenching/portal/panels/sobre.py": "b64108787c01c65caa6f13ad66c3d972c51f40de9a59949153085842bcbe9c1f",
 
-    ".agents/quenching/assets/bin/quenching/portal/panels/tarefas.py": "88340f5f37fb6d822fa57cb1a2b8386a629a26b6058477e5d82c112a5ad2f308",
+    ".agents/quenching/assets/bin/quenching/portal/panels/tarefas.py": "a750767244354f7240c849bac5e37e1a430efa3740c0c393328938ef2ccd54d1",
 
-    ".agents/quenching/assets/bin/quenching/portal/server.py": "06809229afdd6427abde9f540068f95aec6aa34a1be829fca28a2a9925df3c46",
+    ".agents/quenching/assets/bin/quenching/portal/server.py": "b33e1f91b7e5011599e9e7475239ad4c379ca40e4f9194ee0b996b3182b5a798",
 
     ".agents/quenching/assets/bin/quenching/portal/settings_data.py": "3a481c36cabf4caf7e94999cdf423649801cbb2ed0910aca0dd41eeb170f297b",
 
-    ".agents/quenching/assets/bin/quenching/proof/checks.py": "4db4caab6443a469cc1ddfd0d5ec885fd1f587c023d6e717f46ca0e872214f44",
+    ".agents/quenching/assets/bin/quenching/portal/words.py": "ca4a12e17f2a446dc6e5bf76c695bbdbe567ac38c0ce74bcb15548b9df9cb5fa",
 
-    ".agents/quenching/assets/bin/quenching/proof/ci.py": "20a60ef1d6e55c53be496a8d5c50579565d90205ae89ab1f03a9f47674963b58",
+    ".agents/quenching/assets/bin/quenching/proof/checks.py": "3f01f39e3e5eedc34dd15261525350cb31478f60211a14ff83b26b4a57850bb6",
 
-    ".agents/quenching/assets/bin/quenching/proof/cli.py": "f703c70d368c3c6bf0d0438857937a2226d0ac88c0fe56ae4e3129d112319f59",
+    ".agents/quenching/assets/bin/quenching/proof/ci.py": "aacd5fcecabc6bba2124e764627ec15122df56b8a8d550509e561d68fd8dcfa7",
 
-    ".agents/quenching/assets/bin/quenching/proof/config.py": "ab4f495492235be04b14c8a497a5e5c68945c78b96499820b35351084e131549",
+    ".agents/quenching/assets/bin/quenching/proof/cli.py": "0c5071c239aaba041b8d049c42fd7748f4a8042732dd53d0298ed1d58787a853",
+
+    ".agents/quenching/assets/bin/quenching/proof/config.py": "af78354c0430c4b1a5bdee52dcec255b7c3a0b9beb828d96e8e804442d8d7ace",
 
     ".agents/quenching/assets/bin/quenching/proof/doctor.py": "327c1226072bf8d932e6a3f1f8009ca587217edf8fdd8ce03a9704427193ff49",
 
-    ".agents/quenching/assets/bin/quenching/proof/inventory.py": "00f1d876ea010e9649fe285f97c740e231c55a0546d0af0b0a52f375c2e546b4",
+    ".agents/quenching/assets/bin/quenching/proof/inventory.py": "859689d0e9c3c30508fe7987b5001f35491dcf11e9cb24a1b5c03d101d7ce2d5",
 
-    ".agents/quenching/assets/bin/quenching/proof/model.py": "2bd5abf893ad8b4dc78f78921f3a456373f3810c67d1dbc94d3f61ce8de5bf62",
+    ".agents/quenching/assets/bin/quenching/proof/model.py": "b3de10e38295cb9376595016e50e5d7432fb1366eb7911ab4ed97368a71acd90",
 
     ".agents/quenching/assets/bin/quenching/proof/ratchet.py": "a4991380328cc88395f1f84061201cb3929a8a58ddc3a1ccc2770a1f94253a05",
 
     ".agents/quenching/assets/bin/quenching/proof/readme.py": "a6bcb2c3007ed5d1bff74132c7bb0ea03f1b0148d97e174224321962f91ae4cc",
 
+    ".agents/quenching/assets/bin/quenching/proof/run.py": "65aaf4135bf961b1a65a2aa1eb9ab598c8a954f4c856b5b06efbc628f5d85e7b",
+
     ".agents/quenching/assets/bin/quenching/security/__init__.py": "6c1440cfb96d7d927a53ada5d3bd64f4a9f927d01409b8e5e6f71f045f8e3f13",
 
     ".agents/quenching/assets/bin/quenching/security/model.py": "5c2e839a1b80384c97d115a24cab934530c3e08d5ca01a7d86a305a84eb6ea6e",
 
-    ".agents/quenching/assets/bin/quenching/security/probe.py": "06b642291fa49a6282235c6a34e16f3e6c02ad32d11c59bfce5dccaac1696006",
+    ".agents/quenching/assets/bin/quenching/security/probe.py": "d7a9d58d0f9715fce7a9b56adbe007af4ebad70d4ada62cee86e36cb630d6898",
 
     ".agents/quenching/assets/bin/quenching/session/active_time.py": "4ebd4ce8667456be18b8bc916d9147781373b24ea795341a2c16fdfc0e163214",
 
     ".agents/quenching/assets/bin/quenching/session/cachebar.py": "5b2ad17f4bacd69cecd1b2b643d1cdeb314d595cf763066c8ac29cab2999e405",
 
-    ".agents/quenching/assets/bin/quenching/session/commands/cache.py": "0aa84b64855c5771fd04a2911128153db5f07dd7e9e0f877cd72f2553e55ae63",
+    ".agents/quenching/assets/bin/quenching/session/commands/cache.py": "b43a6c6c7c22fbd4909c72b7cfa3af4e91618415103df01076efe87a12415f5e",
 
     ".agents/quenching/assets/bin/quenching/session/commands/cli.py": "0816f60a732183c8caf3ba489078d8932008748e6c14de278f936ee34117cace",
 
-    ".agents/quenching/assets/bin/quenching/session/commands/context.py": "3363484ca6dcb6a82033df2b5aa5913d81c5036f09afa79a4cd0353c900f4dd9",
+    ".agents/quenching/assets/bin/quenching/session/commands/context.py": "d930121d8449b013675f6fb8fb5fdf9b4cfb192e059b13c4fb17ca07a24c6bc4",
 
     ".agents/quenching/assets/bin/quenching/session/commands/cost.py": "c87c8c49590674f067dd4a455bb753f951875ab43b615591e5e861fdfb498ddb",
 
     ".agents/quenching/assets/bin/quenching/session/commands/digest.py": "1e10e26d016bd086f7089f17e4af49d8701fee99501cb8a373358c8e60cef404",
 
-    ".agents/quenching/assets/bin/quenching/session/commands/inflow.py": "63fa30843ccc8d18b91c4fad87c7f8fa560acafa73906ab54fa1b03f455e3c9f",
+    ".agents/quenching/assets/bin/quenching/session/commands/inflow.py": "f46c5177cbc970acf8e1f104fdf185bdee21686f1061c91e42f6ca7fb8e5875b",
 
     ".agents/quenching/assets/bin/quenching/session/commands/live.py": "a519c16689e4e33968aa5248fe3a5dcec7cdaa02dcaf244aee2bd3d81dc1bc7d",
 
@@ -466,7 +486,7 @@
 
     ".agents/quenching/assets/bin/quenching/session/opencode_cost.py": "21e5033e50d94a12a98eb47ff51318ba9891a9a6d492dbe2e3a360dcc9acfb31",
 
-    ".agents/quenching/assets/bin/quenching/session/opencode_transcript.py": "ef3a2b4b67a2d1e4ebc623f5c4c6179f462e2bb1c2d55a84e98f0295cff13ab6",
+    ".agents/quenching/assets/bin/quenching/session/opencode_transcript.py": "0a0199d1e3198aa4ba8b3b8929bcca9bb72a2e9ef836f8164f72e69f2ba83fe9",
 
     ".agents/quenching/assets/bin/quenching/session/parse.py": "133935a2a80bf2e851923a325d705519bba9129f444589fb3fb696cee1b6e2e5",
 
@@ -476,73 +496,79 @@
 
     ".agents/quenching/assets/bin/quenching/session/quotabar.py": "dd681ae232dadf29eaea06d8681d690a8dbbcb9fa1ae075637e2dd53e18d5908",
 
-    ".agents/quenching/assets/bin/quenching/session/spec_sessions.py": "e4b154b3e7a9e761ffbf5eb8fe081dfc8ce09b2f872cc22ee3d57a3840b0031c",
+    ".agents/quenching/assets/bin/quenching/session/spec_sessions.py": "4e1d59d5d3138a396a41023ce855a66228f10097881a25ea9556b6028fab887b",
 
     ".agents/quenching/assets/bin/quenching/session/transcript.py": "f26003dbbc2a7151028b4bd9e1561bf25a3ee36999213250328e4e8e36009269",
 
     ".agents/quenching/assets/bin/quenching/session/worktrees.py": "026564dc33eb1ab8b97d23cb592dd757b19df0ee522c32b573311ce3c0026686",
 
-    ".agents/quenching/assets/bin/quenching/specs/activity.py": "d341059f6b6bfc50e038755c3ad1cf71e45c22f2d43b5ba3c6fb7e79fda1eae2",
+    ".agents/quenching/assets/bin/quenching/specs/activity.py": "af320d3eec4c25dd82cdef937a7661eccdcce34e07f4cf1e34b8d715125cd9c8",
 
     ".agents/quenching/assets/bin/quenching/specs/areas.py": "014cea287f51b0f7656ab17d762cc7039af92aef06036faee1b583e6834ac866",
 
-    ".agents/quenching/assets/bin/quenching/specs/backends/__init__.py": "152b013e2d943f65842e3b12fea4946db797bd057a63796e471dd0fc8f7c2261",
+    ".agents/quenching/assets/bin/quenching/specs/backends/__init__.py": "148ebac713a46751cb70997580609469bc516d291cab333bcfed05abc1d53166",
 
-    ".agents/quenching/assets/bin/quenching/specs/backends/azure.py": "ae3f7a5e25ef7712056f47b67ee194b019558d5329fce773a9049ec5b9a635fd",
+    ".agents/quenching/assets/bin/quenching/specs/backends/azure.py": "5ac8e44903f68494169d418f8a03fb255247c3c21eee3beb05c9dab500b7c5e9",
 
-    ".agents/quenching/assets/bin/quenching/specs/backends/base.py": "7fd8dbe6710132d79a93183466dec708c6bcc65bcee13e36a43ffe943a480769",
+    ".agents/quenching/assets/bin/quenching/specs/backends/base.py": "725ca71f8d2798aaa51ba54bba0951a07c2d0d5ab8dd3ad68c94c4c3af56f789",
 
-    ".agents/quenching/assets/bin/quenching/specs/backends/git.py": "218235ec227f3feed7a49bc4c58b70bd88aac9a1d177b452114bc7b9624bcf6a",
+    ".agents/quenching/assets/bin/quenching/specs/backends/git.py": "376f444a77ed6da259611e12c74d6a66a3e505b19b6f7a4c1c5863d475e5faa0",
 
-    ".agents/quenching/assets/bin/quenching/specs/backends/github.py": "cb689b1d3c7a3bf46723402db48c9a4491d7659100d3564848c812d9c213b853",
-
-    ".agents/quenching/assets/bin/quenching/specs/backends/hybrid.py": "741b7b0253fb1ebcaa4fedbc33e5c8b6723b2e35c68c236e9ae33156708b6729",
+    ".agents/quenching/assets/bin/quenching/specs/backends/github.py": "795355e5fbb0d3ac2a9b075a4ea2b055f94d480fcb9c514a39ccdf30e9c67ded",
 
     ".agents/quenching/assets/bin/quenching/specs/backends/lean_cache.py": "c57367e38216828267ba4c416ae2992f24c89234325298ac4195c94ab072127e",
 
     ".agents/quenching/assets/bin/quenching/specs/backends/memory.py": "9dfa589cbd90189c46be1056167272a75cc171b63025fa93dd1e5501ef93ca11",
 
-    ".agents/quenching/assets/bin/quenching/specs/cards.py": "f79110ba19db59b6d1c70dcb555b0231b0e10a3333c10749abdd4e82500fbf30",
+    ".agents/quenching/assets/bin/quenching/specs/cards.py": "8b536b94603d725fa3d66eaeb3886b7c63254ed2f269b0b9b3bc9061ce148ede",
 
     ".agents/quenching/assets/bin/quenching/specs/claims.py": "160721d115a5f5f808abfda2ef3509126e2e3fe30cfeb37766c10f168ee5cc98",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/activity.py": "35a7f43efd8256958d8c70e18da71646f47519796d8903907efb9a5078b6f46b",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/agent_time.py": "cd94b6c366f9bc4f9b9bc78d460634745cc5445f1dcafca50be597ed819d7b76",
+    ".agents/quenching/assets/bin/quenching/specs/commands/agent_time.py": "7560b3b36352c969e5f586854d8768d89534a6a85de849ef40a67d3769a08955",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/artifacts.py": "e17768a0ffa5f682a209a51d6ba384bee74432622d46b5bdb7ff4d5982f49b42",
+    ".agents/quenching/assets/bin/quenching/specs/commands/artifacts.py": "d39454714d0b538f6c1104c63535ff4c2293ce588f3c7b3bb97554e4f91b9316",
+
+    ".agents/quenching/assets/bin/quenching/specs/commands/card_choice.py": "415dbde27d291062ccf77067b5cbf80013fad97aea1f3f3fc3609a3286d9625a",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/claim.py": "1b5456edd267cadaca54804c19779d6e778ffafeebb7fa52955264b39154de7a",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/cli.py": "6dc25abb5b69e17828763ad1a96a62936e4a924204316e7ae3e20685ac63dd74",
+    ".agents/quenching/assets/bin/quenching/specs/commands/cli.py": "07bc3f1eaec492482e783cceba7ff4a7ce1692259c497a48f09af6ab0352737a",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/context.py": "5ad9549d1c0b30fa1994ff28abc6f4276d59a126f409d7515c84e43cd7354a23",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/create.py": "de215fcc1505befdbed5e3fb25dbaf514ea77706612174f65d03ec1f610dce66",
+    ".agents/quenching/assets/bin/quenching/specs/commands/create.py": "80d2feaa2fb9b5fb7be72bd46df56d1fd161f826e73f0979a50bceee18d3916f",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/delegate.py": "74bd645b92a6d8e56ebdd9a9325c3e1664cbabeb61d73bbdc0fcdba7f069d39d",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/deps.py": "d8adf70ac2f8e459f102e8fa6c14f331b588b5364fcb2865320d62f427231c10",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/doctor.py": "b69e553f5ceba50d551ddd658dc9884bfa50c6a8f613c7829b6ed258ecba7ede",
+    ".agents/quenching/assets/bin/quenching/specs/commands/doctor.py": "5d588ce50ba8c22c9ac8932b869f223c394bca099a59988adb7e1fc21923b8d1",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/effort.py": "f8e3719251f750e2fe22320de0aaee84884de226207948d682b224957f10bf92",
+    ".agents/quenching/assets/bin/quenching/specs/commands/effort.py": "333d33b8497f2dc6df3cb046f5c9f39a674ec5b1162dfeb06c653e023b4021ef",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/epic.py": "5643e23870305c882a8e397594852edb0ba05f354dd056cc2f8383202770ed47",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/estimate.py": "db22db74dc63a04012e942cce98c22d66c1d9b8aaaf2b5d4352b05751d1a77ad",
+    ".agents/quenching/assets/bin/quenching/specs/commands/estimate.py": "5de63039ee5c8197f781ff28a69bf3bcbf8ddaa3acaddfe292d5dda433641900",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/fields.py": "28ac8ee1fc8468188895a82cc260a375b129c2f7471ddb51c979bf855535c15a",
+    ".agents/quenching/assets/bin/quenching/specs/commands/fields.py": "028c5bbdbcad5d4329c94fb04ac87420d1e1bc5ea67cc51b9ae79e41682c79ae",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/find.py": "a4370c263a5acbb714d18c6c45ce6a83b729a552c29b6ab451bc0574492ea140",
 
+    ".agents/quenching/assets/bin/quenching/specs/commands/finding_return.py": "1ceb859bb6b946b23942067ff41ede67efb4f46c6ccbc94cff90ea122f6236d3",
+
+    ".agents/quenching/assets/bin/quenching/specs/commands/findings.py": "f58dfb733fa5a7826493d081025daf68589221388c276ac904a03bb06fa69599",
+
+    ".agents/quenching/assets/bin/quenching/specs/commands/findings_import.py": "c814e02fdcf11e1b8417fde5e19cc018f8f16e096cb77a23299153e57faa8373",
+
     ".agents/quenching/assets/bin/quenching/specs/commands/forecast.py": "c8ee695cc1cfc630f02aab8493d84fd60fe170cad3a0046a73589ecc5bc41d2e",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/granular.py": "491b68e9dfff4d6c2867bdd117e8f910b2d7de3fa9d44ea0edbe854ac184b28c",
+    ".agents/quenching/assets/bin/quenching/specs/commands/granular.py": "a38a803c53efa12acd532b62f0b2bc2e3cc8bcdf790a9f4c05892e5f67d1cd8e",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/handoff.py": "4781fdd22015459782798f55c8d0d889943ab2682440910fab46c13c8143949b",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/migrate.py": "84d9e1b01e488a8d93ce00d959a87f3217f0949a3a524b5e785cb56c9834aa33",
+    ".agents/quenching/assets/bin/quenching/specs/commands/migrate.py": "4ee2490306a7c13b96f37b20d6a49dac14b128695c30964226ee309a249059c2",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/next.py": "e89ae91acce3f8a12b1c495b7ef125f4d7cbac969051a14c2a0aed9ff5c677ac",
 
@@ -560,15 +586,17 @@
 
     ".agents/quenching/assets/bin/quenching/specs/commands/projects.py": "32455e28624e01a5d78a9883f751c072d7464236d5b14ddd472afb07982ee6b5",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/promote.py": "573253f3b5d47c36dc27f464931024a7528e34ba3c31d925d5efa744026c5d97",
+    ".agents/quenching/assets/bin/quenching/specs/commands/promote.py": "e606a514a02fe4945735816858cfdedc252367db6cb26940ea140fff3ba4b292",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/push.py": "8eef56a031ec1085c589b1651fb43ba5831971505abd8e280a15a187a7f679e6",
+    ".agents/quenching/assets/bin/quenching/specs/commands/push.py": "4582e00951fcfd318ca9525474dc447ec444436228744f2e65e622cc5f5e4f1e",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/read.py": "a585c6b449ceb52e9f32ea22b08e0823cd275947664b647c62636173d14bc37c",
+    ".agents/quenching/assets/bin/quenching/specs/commands/read.py": "b38029705d492d2d2a019c95c8efe631dc7d031dcce750b4695c623938b76034",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/reconcile.py": "6cb4a5db258f8c7d3b07941ebe72c4f965be3be84f11dda42c139e3aefb7e87a",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/release.py": "21247e11a67be096c019e9d88515aec5f3bd657b8ba3495550b3b72d5417fa57",
+
+    ".agents/quenching/assets/bin/quenching/specs/commands/repair.py": "2086cd7f0510046998d7939519c71486cc3171240aeff38b5d619eb2ff803cb5",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/roles.py": "179c3ab38f8d761b85530fd18dec62397f8f9c628d5d3075de664dd2e579ec7b",
 
@@ -584,67 +612,89 @@
 
     ".agents/quenching/assets/bin/quenching/specs/commands/steps.py": "ed40c4ac3bd776ab6f3ef77cba6e3d354e3937dd98035031dd5db874e059b668",
 
-    ".agents/quenching/assets/bin/quenching/specs/commands/sync.py": "1cbb78f43275ad8baf0cca16cd534c1161dddb2aaaff0ce180a846f9cbcd7ae7",
-
-    ".agents/quenching/assets/bin/quenching/specs/commands/task.py": "3ae18dd7974361865bacb7f24130d9caf69998c0ce48b5a24defa3265d8cd341",
+    ".agents/quenching/assets/bin/quenching/specs/commands/task.py": "539b6dfaa3bdc0e4e3278cad9e48265d76a893bacd15aa58333ab7967d9d76d6",
 
     ".agents/quenching/assets/bin/quenching/specs/commands/testcost.py": "7411053761df486fd007f422535e5baaa4f4340794fe2fc93ece84169544fb4a",
 
+    ".agents/quenching/assets/bin/quenching/specs/commands/tracker_store.py": "be5b46705d7f702639aa97e4fb8ee57db8ca91dc2b480189a84671debf1c2f97",
+
     ".agents/quenching/assets/bin/quenching/specs/commands/validate.py": "3d70a89a8283bb10962d41f4d52696547f9dd47c5d736541e817067120a10593",
+
+    ".agents/quenching/assets/bin/quenching/specs/commands/verify_ran.py": "261385823b0eee4c04b2c1f3c8747661f9e40a8cb35f6861af71e61fec136bf4",
 
     ".agents/quenching/assets/bin/quenching/specs/completeness.py": "edcc6264bbf2c045ef7cb35f074351b5c9113b7842f81a3c873a3d82738c4dba",
 
-    ".agents/quenching/assets/bin/quenching/specs/config.py": "13eb0546418a81b4cfefd63c213a7aca1102b444c46fb0ba2de0f7dc5a312cee",
+    ".agents/quenching/assets/bin/quenching/specs/config.py": "46af43117e6cacf2132038d3514403f04fd996b8e3e110e9d76d0167a017d57c",
 
     ".agents/quenching/assets/bin/quenching/specs/context.py": "fca379e2dccb626588e6b481f708b5ee84415fcf7d6cc0691afe24e08cd7ca49",
 
     ".agents/quenching/assets/bin/quenching/specs/contract.py": "b384a439397cef4c6c1f62e0eb0efb41795e46775338f3b9f84639d9d9c8eb60",
 
-    ".agents/quenching/assets/bin/quenching/specs/directory.py": "55ce40adc599e19def52784d3841342505a47d3ca26b1f98cf1cb0384b4f3283",
+    ".agents/quenching/assets/bin/quenching/specs/directory.py": "466165aae3cf8651c8bbc96a6cda2dea081220d75df094e67fd0573958e71af1",
 
     ".agents/quenching/assets/bin/quenching/specs/effort.py": "f31fb20bb30c2cb9d61acfc18e9d415d452b44c588ac880dbdfe6c5e756be08b",
 
-    ".agents/quenching/assets/bin/quenching/specs/elements.py": "c667f11c43fe10e131daee8460c79eac0177ff5f884576c54a8ff7e5e07429cd",
+    ".agents/quenching/assets/bin/quenching/specs/elements.py": "7de27c635a02a02d906e2b42db4ad78b9c40fcc691e6d236c104ef98226525be",
+
+    ".agents/quenching/assets/bin/quenching/specs/finding_return.py": "6abba750bb6e15f76f10d311d8ecaec8e6d6cc758448a60338459650a0a16120",
+
+    ".agents/quenching/assets/bin/quenching/specs/findings.py": "69d473084f6dc1c73aa37ca9494d2252333d310a19c447cce4683034197193b2",
+
+    ".agents/quenching/assets/bin/quenching/specs/findings_import.py": "179ac0faed713491f6a0b56c9e362b6fdd9d5a983725026e5f574a0c43b3802f",
 
     ".agents/quenching/assets/bin/quenching/specs/forecast.py": "81b37b03ec076a30b2fe48aab02ab8ec92c7ebff17136cad760ff70f22f832f2",
 
-    ".agents/quenching/assets/bin/quenching/specs/iterations.py": "24120391afd3df77ff88e123c5bb9de66b410f70dc28896e78aa13b234a382f6",
+    ".agents/quenching/assets/bin/quenching/specs/iterations.py": "9b3f91f0065c71e67b619a81957112aa5c874a030dbcb55922f26d6bbd7f9486",
 
-    ".agents/quenching/assets/bin/quenching/specs/mcp.py": "792154b3e785758e3c495be6ca5063e313ba3abc9242bd129da2eee43940ff95",
+    ".agents/quenching/assets/bin/quenching/specs/legacy/__init__.py": "490dc6c98d2090b614227c91992fff3d8dcc5e8ed0315961c77366e292c6807e",
 
-    ".agents/quenching/assets/bin/quenching/specs/members.py": "8a362081e551d97f18c15375379f532f4073aa60adcdfcd18679a7df47fa2166",
+    ".agents/quenching/assets/bin/quenching/specs/legacy/azure.py": "3df63c575f7de134a15274f02c4e8fa757bb6a170cd2826ad9bfec2bbe7d8b9a",
+
+    ".agents/quenching/assets/bin/quenching/specs/legacy/github.py": "fda0617287dfbcdb65973b33aca2d793c00aa3af5f4b1b1b544988274393feec",
+
+    ".agents/quenching/assets/bin/quenching/specs/legacy/hybrid.py": "083c3a1f045166ef7ae6a3a217f5f85fc71c00c6b05cdfa172c969e43f2eacb6",
+
+    ".agents/quenching/assets/bin/quenching/specs/legacy/probe.py": "70eafa932cad5ad968c540a52bf4f54105e130d0dd2777a28dd2516c128ebcb5",
+
+    ".agents/quenching/assets/bin/quenching/specs/mcp.py": "33b47c228dc0207fd3a05fa64cbb5aab667f9249dd7ea6fc3ea79580c7d23aff",
+
+    ".agents/quenching/assets/bin/quenching/specs/members.py": "47d330985db887ff78662105d0425fabfda0129a2a41093eb3a2c9b8ccaf047b",
 
     ".agents/quenching/assets/bin/quenching/specs/merged_prs.py": "6ea876d104c2aea811657edf26ff233490356f09e455b03b592827872fd89b10",
 
     ".agents/quenching/assets/bin/quenching/specs/milestone_scope.py": "8ba78d9cc782cb9fccb69dfc714522b7329abd1008eac12eef424bb25d0f587c",
 
-    ".agents/quenching/assets/bin/quenching/specs/notehint.py": "6250d59026546b03b2930949656a5c963c7c5422615d2022cbc0bd22a3e80eeb",
+    ".agents/quenching/assets/bin/quenching/specs/notehint.py": "316c4d9c1e21665605a2f7b04ba5f001a575119c84990bc518c299f3ef575c97",
 
     ".agents/quenching/assets/bin/quenching/specs/notes.py": "17e1660233080a57057618e9814f8a2eaf66624866a1f6156d8b82e6e1dc5260",
 
     ".agents/quenching/assets/bin/quenching/specs/okrhint.py": "5339ac2175688fe1e138b749c738fcf3ee18ee82363dce2f5ed10bdabb6bfc5d",
 
-    ".agents/quenching/assets/bin/quenching/specs/okrs.py": "7f687db7f8d1f4e947d59da3d99e28997ee467d7bdc9e1bcacc7bcb924fd36be",
+    ".agents/quenching/assets/bin/quenching/specs/okrs.py": "39ca0a1b03486baa5fc4960e634db76e88ac1a360197bccb0efbf363f3ef5ba6",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/__init__.py": "26c420fca154b9dedd3ff506a754d8aa4e8fd23013c8ba0c59bd90a5a8f26356",
+    ".agents/quenching/assets/bin/quenching/specs/parse/__init__.py": "46831783778af522baf98c88093c3b2ca02d2f7f3830189cd4bcd36a583ab1ba",
 
     ".agents/quenching/assets/bin/quenching/specs/parse/deps.py": "01689f64987d0495247a272efea224de92cf1cab074d995acffc2f7f601f78c1",
 
     ".agents/quenching/assets/bin/quenching/specs/parse/derive.py": "7b18b45aefed1c2007b7a06e48ac17756db4966dfdb47946f6f087bb3dd8f113",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/edit.py": "b8578011fce03a5fe5ff8dc76e990d2da59db360b5efa137f4beccf263d1cfed",
+    ".agents/quenching/assets/bin/quenching/specs/parse/edit.py": "af04289bed8840533308e5dffbc92b731e3e75d2476c44fc49586e1855b63953",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/epics.py": "ad6d4fc71a8f1ba70ebb0208f762c5dcdf627a3836f38954411207410ff26113",
+    ".agents/quenching/assets/bin/quenching/specs/parse/epics.py": "d0d68e7324776150af7e91e02b77600bc196c45b20543f168a99568b905bd4b0",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/fields.py": "1685a923289f9f79176e0f9d9b8142823309fa12860c433b5c14caae821985dc",
+    ".agents/quenching/assets/bin/quenching/specs/parse/execution.py": "bfdac88c701235b187a69ae8f57f5a7df4000e9c6fad0333d44955ec32e0917e",
+
+    ".agents/quenching/assets/bin/quenching/specs/parse/fields.py": "e3a3ce87ea056cad97da63495871ee1366fa5f8c9f05af194e927176debef175",
 
     ".agents/quenching/assets/bin/quenching/specs/parse/handoff.py": "23919712adf916a69899ca5c4fe3e6412087e0410e4a097dc5a326ba4f61a0d3",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/records.py": "0dba8b8537abbf3c2a38571ffd5ee019f232e454320d5b6a5f9de424f367ed14",
+    ".agents/quenching/assets/bin/quenching/specs/parse/records.py": "061378e5a92b64e52ddaec1c7d1eeac9a899881b5c373007cee8c5824a3fad95",
 
     ".agents/quenching/assets/bin/quenching/specs/parse/refs.py": "afdac27028ed4ca801c3305d6deade27ebc751b28ed598cd18579e70108b9311",
 
-    ".agents/quenching/assets/bin/quenching/specs/parse/sections.py": "627066abb5cb2f598f597dcd6252fc3205f5e97a9c0842e640ff9b571af7d15d",
+    ".agents/quenching/assets/bin/quenching/specs/parse/run_counts.py": "2cb647f0a6d76100bccf07b1a5180fe0ca0a991a7dd6ec07cce665fecf99406f",
+
+    ".agents/quenching/assets/bin/quenching/specs/parse/sections.py": "dcc081f0d8ed35758a29b033fab93e3454fe513d35b5ab8bce00f1271b43ae08",
 
     ".agents/quenching/assets/bin/quenching/specs/parse/spec.py": "56d1309ac99a0d0e79615b42af675ab83424d2e6136389d55ae7df1443dfdbe8",
 
@@ -652,13 +702,15 @@
 
     ".agents/quenching/assets/bin/quenching/specs/parse/text.py": "67c290b30b763bd159df4f41202e47df2c5055382c244d8649421b668bd7a5c8",
 
-    ".agents/quenching/assets/bin/quenching/specs/projects.py": "2f91514ec0b01ccb703a93a700448f19e46bae7d2756c80c89a58cd226ab005d",
+    ".agents/quenching/assets/bin/quenching/specs/projects.py": "f1580f39cf291df501247ace0555a38c92a5dada62b5662498fe921e5030a252",
 
     ".agents/quenching/assets/bin/quenching/specs/release.py": "38797cfb146df320993e84cf9b0847a7cdd86f86f8fc33deba8195246d084fa9",
 
-    ".agents/quenching/assets/bin/quenching/specs/roles.py": "50469b746d9043be1bd7217a43354a26fac25d1d46d35e762dd0d3ede2a07ccc",
+    ".agents/quenching/assets/bin/quenching/specs/repair.py": "197005906aba6831efcce699550664a4c92936498bebd194fd1e4eea947b8576",
 
-    ".agents/quenching/assets/bin/quenching/specs/schema.py": "05a9701e1e302da3f0735e0955a1b5f13e308367bb633ad1512a75e0216591a6",
+    ".agents/quenching/assets/bin/quenching/specs/roles.py": "e183a3a36aa426d979643feb04aca1ba0b9ffe84c49f355edaa75957da9188d8",
+
+    ".agents/quenching/assets/bin/quenching/specs/schema.py": "e77d6b4d303b9e06cb2675af70944558470dcd894e89846da54f447abeaff791",
 
     ".agents/quenching/assets/bin/quenching/specs/selective.py": "9d06fabb544a4d0bac3644bd7ba5f0d196be4b4b21a4a8978792f87f3e8f8b7b",
 
@@ -668,11 +720,9 @@
 
     ".agents/quenching/assets/bin/quenching/specs/store.py": "cc93a6fc67ff951572e02e48d3963384058b4a20db19dacd896fbc2115d97499",
 
-    ".agents/quenching/assets/bin/quenching/specs/store_loan.py": "edaa2cc88c135b2df45a850cc4d80e2bae6461a134c42e8c2e2cfb1d8da4eaae",
+    ".agents/quenching/assets/bin/quenching/specs/store_loan.py": "a7d7d6a51e1058f400d54f34ca890711eafa92066f20431f6423509b024e9f97",
 
-    ".agents/quenching/assets/bin/quenching/specs/sync.py": "7896ddcc3b33c6f1c4a47bf4f6c0c0a44c4172645502270cde4abec6a0a6615f",
-
-    ".agents/quenching/assets/bin/quenching/specs/waiting.py": "0e5d67652afae9e830bccc1135d19e5f4aa53ff1911c1715b0adaf0e40653734",
+    ".agents/quenching/assets/bin/quenching/specs/waiting.py": "e0040d6e29517d1ca9adc3a153ce7d07b3768f0f7ff4a2769e703bc4f18ff60b",
 
     ".agents/quenching/assets/bin/quenching/toolchain/checks.py": "79a32dce3ecb8b2d06d417ee6d22aa981392ae9fd691601ec5f9b449eab24b8b",
 
@@ -720,11 +770,11 @@
 
     ".agents/quenching/assets/githooks/commit-msg": "16e402647b416c6aaf16c5adcce2b58c20d6487b64105aada9edc324bf9294c4",
 
-    ".agents/quenching/assets/githooks/pre-commit": "c65887c6d8fc9d12c0e69e8831e0184ea920d82a2cafa0ea20681504ee89876b",
+    ".agents/quenching/assets/githooks/pre-commit": "a6e87f852820ce5323b6555f4dfc5b7eb26f68982818ae441fbdd6f2f803bf77",
 
-    ".agents/quenching/assets/githooks/pre-push": "0e7741ed52f01679d2a36fb7cb484609ad3210614e7e192a19f8e691115e3b37",
+    ".agents/quenching/assets/githooks/pre-push": "36633d465c5261e33bbb609e9a9359d0e5b3ec621f60d35c7808f6096983a4c6",
 
-    ".agents/quenching/assets/hooks/_rules.py": "b6c93112fc58191d27cbcb60287c6cb148c18e2e7691f177286fe1c6c8497492",
+    ".agents/quenching/assets/hooks/_rules.py": "ae229f6dcbfb811556e39263b8c8175803903190c6c7c51507ef75fd0f12e7f0",
 
     ".agents/quenching/assets/hooks/commit-msg.py": "c5444dc1089b383c428a2559661e125307a6e27798f79f71da3018ff33f78dcf",
 
@@ -732,9 +782,9 @@
 
     ".agents/quenching/assets/hooks/protect-branches.py": "2183b234989aed33a1735fe4d989655f2c43ebaad87bf90d6b5809f665616dd7",
 
-    ".agents/quenching/assets/hooks/rules.json": "15e9389e0980a2aede5c2349c07716d7589c1a75a8f09ce316482346975a5dd6",
+    ".agents/quenching/assets/hooks/rules.json": "61615a72a8fde4a58e0b5f5a7737f1d20bc441a7b61dbbfe579693b495777740",
 
-    ".agents/quenching/assets/hooks/test-required.py": "c340d998e42fdad9ab1eabdd2aa4ee046ee7e663cdfc6474945679a16eca516d",
+    ".agents/quenching/assets/hooks/test-required.py": "3844cf66779228cd703b96a65854fb437922e8daf05d4d91dbeb4662e60c06f2",
 
     ".agents/quenching/assets/knowledge/assets/glossary-abbreviations.txt": "e89e6f7abfa763d191a3ee9fb105220d4aa31372a71590e88b2ba4a385ce4e0f",
 
@@ -774,7 +824,7 @@
 
     ".agents/quenching/assets/knowledge/standards/ci-cd/index.md": "0910a74cce57d300db7702045b365dc7aa26d1ebaf1c4c29397daa71afabeed3",
 
-    ".agents/quenching/assets/knowledge/standards/ci-cd/test-cost.md": "b2ea359dc222120a0992629921be3c9641f97c3dd338a3fbf10e8e92b4b7ca68",
+    ".agents/quenching/assets/knowledge/standards/ci-cd/test-cost.md": "a294bfdd94ed7ff654d0eb453722e93616234393b943cea1ba2163399e451966",
 
     ".agents/quenching/assets/knowledge/standards/code/index.md": "86774c3417e52dcc5027467748f675457825a0d708b90b4cddc9a72ca9d22c8c",
 
@@ -794,23 +844,23 @@
 
     ".agents/quenching/assets/knowledge/vision/index.md": "6e7e19d0afbe8a823396ff9c459b0994c43e32084d283f14170422aa016cc43f",
 
-    ".agents/quenching/assets/modules.json": "495b8016bc0cf18a4db9c50f3799fbf4b903abb05a838fbbdb1f852394749472",
+    ".agents/quenching/assets/modules.json": "c76307e695d1bf20e41c8ce7e8e5dba503108bfa14800b63f7bf202459864254",
 
-    ".agents/quenching/assets/opencode-guard/README.md": "8f8da6f9bdb1ab11a072bf816c73497d54640b81da4d2fcf4a9fb288ece11b37",
+    ".agents/quenching/assets/opencode-guard/README.md": "556eabd23e5650c1db7095e65ed92bc353d7f3aac5d7f940445125a17b7bba13",
 
     ".agents/quenching/assets/opencode-guard/package.json": "d64144a363cc01311a41b6c255e9e8619353f126e4179f96579946e81e821ab4",
 
-    ".agents/quenching/assets/opencode-guard/src/guard.ts": "326cd3ec63e4079556558cba53affee9eb33877db63ef29a15619be3b83b8e91",
+    ".agents/quenching/assets/opencode-guard/src/guard.ts": "ba51591ec4f166d54b8fe13b13063d78627f0196f47d515a9e38926142e14d27",
 
     ".agents/quenching/assets/opencode-guard/src/index.ts": "d9785591ef04686035fc98040e695810ce7811c92d8a179e59a2cbd679a4012b",
 
-    ".agents/quenching/assets/opencode-guard/src/judge.ts": "c9aa4c1452a3008b3efdef7f557a7755e2b3862255c18728d21be1f302d66e98",
+    ".agents/quenching/assets/opencode-guard/src/judge.ts": "323928551b6f2b21590105554f22b7043719d905e08dc3ff876c4cb40108df83",
 
     ".agents/quenching/assets/opencode-guard/src/probe.ts": "be51e1ee44c972137946c85817697c87e572c3662765e6937bb7453328d514a1",
 
-    ".agents/quenching/assets/opencode-guard/src/rules.ts": "f1b5cfe011214dac0c66233b74e87a2067556ee08b63c79969a5ed3f3455a637",
+    ".agents/quenching/assets/opencode-guard/src/rules.ts": "515205e3ad5414f19d61337f0d599b7bad4fe99028134f1580bb3c6b00231a23",
 
-    ".agents/quenching/assets/opencode-guard/src/shell.ts": "d0e9432eea5f5f3b1851247da33bb8aca3dd0a81f726f2496df8ac3426db0340",
+    ".agents/quenching/assets/opencode-guard/src/shell.ts": "4a6b365f3d20319ca27824e1ebee1a3d6333a34b3f5eca026012c18bd230749b",
 
     ".agents/quenching/assets/opensource/baseline-2026.08.28.json": "0d1a277551fa49439b72af66dd955cbfdd94e1ab2b9337144b23340d5a429111",
 
@@ -846,43 +896,47 @@
 
     ".agents/quenching/assets/portal/shell/index.html": "6ea8a688c2a86425f597a7d196d67138167537852910db8aab8d0c0d1a9bd2d2",
 
-    ".agents/quenching/assets/portal/shell/js/kit.js": "9c07c8c101c11d77169439c40f3937d26ab5d5018adbe1f2063ccb7ad54826ed",
+    ".agents/quenching/assets/portal/shell/js/kit.js": "541a82784f4f42a35bad5fe148960644633ae1833a7fb9a8f60060ddab614d28",
 
-    ".agents/quenching/assets/portal/shell/js/numbers.js": "5ab69a336067af930c6d356d7dce861259f3c5b58e717107cfbccd0d95d1de08",
+    ".agents/quenching/assets/portal/shell/js/numbers.js": "4c2db17966e07a7c43ec3062b7a98aba75e0ba505565096b8ee333f26e8f62e7",
 
-    ".agents/quenching/assets/portal/shell/js/shell.js": "684e1ab22eff780ebbcd5171f884b1a7edb0d60420825a77ce4fd9b7676ce72b",
+    ".agents/quenching/assets/portal/shell/js/shell.js": "a60eb092a7878dace920f48631b26e959d00b26980f64dced40a53ddc8bdfaf2",
 
-    ".agents/quenching/assets/portal/shell/portal.css": "f480fea0be3d7d1a0d3d6da557fabed35f158346365dc06f2bf64f493f473865",
+    ".agents/quenching/assets/portal/shell/js/words.js": "aeabd48c9531401d48b220ef8b33f0f36eeead8dd7212cd6443404f6ca234aa3",
 
-    ".agents/quenching/assets/portal/shell/screens/configuracao.js": "60b9eaa4d1605ba13860c14e58ffb66b7ad46a70f76147db0e41abf232afa598",
+    ".agents/quenching/assets/portal/shell/lang/en.json": "f6c9f89931ac4bd40dd9f7231d0264e9fff2c538ad0fface36d6c627fff7b369",
 
-    ".agents/quenching/assets/portal/shell/screens/deploy.js": "91fb336c589a7de292c7a0b40c94485940b155a9767045e9d25eeafc6bc6b6bf",
+    ".agents/quenching/assets/portal/shell/portal.css": "bb70a48232d2537fd99f7206d938d289759dc21357663bd044c58a2743a81f37",
 
-    ".agents/quenching/assets/portal/shell/screens/inicio.js": "9f6ac329f47d6aaa55b612d7bd82477dd1ff7abe0009453e91cdb2eb02097112",
+    ".agents/quenching/assets/portal/shell/screens/configuracao.js": "f81ec9083104a010a85418ba6a91c7c8baebfac1a6323e7ccfa47085c0a6ea33",
 
-    ".agents/quenching/assets/portal/shell/screens/okrs.js": "4f56192edc8862fc15638cccc8775df60189d7397bc28a151dc30cafd18c6a8d",
+    ".agents/quenching/assets/portal/shell/screens/deploy.js": "c8eb9f6adea9ad44cb1074730342f4e6bd28f901b7d3d2159671adcaa2eea71e",
 
-    ".agents/quenching/assets/portal/shell/screens/portfolio.js": "8cc32da53d9107be8ca489cbe08831301b1066301a0a8f24547cbd600e77057c",
+    ".agents/quenching/assets/portal/shell/screens/inicio.js": "5d16963ce7f4e5299ef6deab686f4fbf7986c15ffb70838cd163d2d8d6954f7e",
+
+    ".agents/quenching/assets/portal/shell/screens/okrs.js": "332f5011357a62ebeefcdf18e45f0b3cc189b0c23b620a81ecb1d000b386f2c3",
+
+    ".agents/quenching/assets/portal/shell/screens/portfolio.js": "fe0d967a4bca8a2a1b475f0bc98709fd5eeb097d53b51282cadd76fd20bcd07a",
 
     ".agents/quenching/assets/portal/shell/screens/portfolio/common.js": "393b41d4b62c282365a6f6fb35b38247b371d448e3c4747bbb3a6ec40e7c48a4",
 
-    ".agents/quenching/assets/portal/shell/screens/portfolio/gantt.js": "bb1f11d06ced25c88e4a9d788c2b290a3f33dcd805160d65c21ac4f5e5f57456",
+    ".agents/quenching/assets/portal/shell/screens/portfolio/gantt.js": "824ef6e2a3298f6566710a7cae43b48816a96684677e20f6f8a1bb844aab47f6",
 
-    ".agents/quenching/assets/portal/shell/screens/portfolio/marcos.js": "8239ee4c511c5cc061b08efbcde817895e8e2239462c6518b1ff4431506d85e1",
+    ".agents/quenching/assets/portal/shell/screens/portfolio/marcos.js": "596492adfac71435d312be65dc24f25376f497648bbbcf9d050c8fb8baa84bec",
 
-    ".agents/quenching/assets/portal/shell/screens/portfolio/projeto.js": "2118694a6e9107edd1373394112c0ec529f33504a47c9e9c60e6ba2f35946459",
+    ".agents/quenching/assets/portal/shell/screens/portfolio/projeto.js": "51ca19edd1b126c6ed903cf6f551120e17fd081d138ad22d27736c0d440b1717",
 
-    ".agents/quenching/assets/portal/shell/screens/revisao.js": "33346060178a731ce0b672c295de7114b94af24ea2de6af7e96340b01b2fcee1",
+    ".agents/quenching/assets/portal/shell/screens/revisao.js": "0659d7ba0762b726d72f6afe6fe692626418c03660857270b20da61c90c7f757",
 
-    ".agents/quenching/assets/portal/shell/screens/sobre.js": "3eea26721b8796a870f17a998262bffa34bcaa33b436b6705ec045dc52bc9192",
+    ".agents/quenching/assets/portal/shell/screens/sobre.js": "cfcef0f7595a9fd7800117191df9ab198c32530f381d48ab0ed74b6af626c6ef",
 
-    ".agents/quenching/assets/portal/shell/screens/tarefas.js": "0cf938c6436bf025904affaa8033e9a8025eccd3c4a835c73708649b258cc183",
+    ".agents/quenching/assets/portal/shell/screens/tarefas.js": "da2e88c4d97cc6a180357404ca3a39e52519eef6b56b406c6dfd7519438384c4",
 
-    ".agents/quenching/assets/portal/shell/screens/tarefas/detail.js": "159362b58a5077d451673bf584fadf03b7446baa9011db2af8d18a6683d301e1",
+    ".agents/quenching/assets/portal/shell/screens/tarefas/detail.js": "786957bdf24dcff77250a1e19f7f2bb106b09bb4d0e8ce0fc32b17aa92cb74e8",
 
-    ".agents/quenching/assets/portal/shell/screens/tarefas/epic.js": "b061a1a5a9228b7b8dc7efc5db0d43193f71ddb94146e09dd5cb39c69a68a552",
+    ".agents/quenching/assets/portal/shell/screens/tarefas/epic.js": "52eb2439d6ee4502c1f82c5cc55079d1dbed7cf91be6eecaf33fb3e8097dd7d4",
 
-    ".agents/quenching/assets/portal/shell/screens/tarefas/markdown.js": "9478c0fa953c6c40ade24fa2d3453012a10f93c9ee920c9982e232e1af36b6d9",
+    ".agents/quenching/assets/portal/shell/screens/tarefas/markdown.js": "f709543870786494af88f677f41ee404be05a1a8ec20011145c2d14c36bdbc00",
 
     ".agents/quenching/assets/portal/shell/vendor/htm-preact-standalone.module.js": "72284e8e9079c87817145df1110f74e8a2aa040b2fc384922e18dfcb46fc1fd7",
 
@@ -894,9 +948,9 @@
 
     ".agents/quenching/assets/specs/management/v1/schema.json": "01b5ad7ad0d78ba80feb6292e1ca0793809104570a310d4f91774cd2c8dd48ef",
 
-    ".agents/quenching/assets/specs/schema.json": "1ce6cb5d07f131bd5e0535ec6cc53357000d0ee2a3d5c79ca8d88e40a4314ec9",
+    ".agents/quenching/assets/specs/schema.json": "f53342d959cc101809e7037b739850335f6300e56a539ad534624b4856e172d5",
 
-    ".agents/quenching/assets/specs/templates/spec.md": "bbd8207779462b68b6b46468f904b1ee2c33271f11f6e70a5e76aed02dc24c33",
+    ".agents/quenching/assets/specs/templates/spec.md": "a93720f593c4396fcfbeb1647f2185f9482ebb7dec2fa49d908135e85bc42e46",
 
     ".agents/quenching/assets/templates/README.md": "faaae6226434cc604a8231f5897712335fc0e7dfcee9b70fda44a938548ec8d0",
 
@@ -942,6 +996,12 @@
 
     ".agents/quenching/assets/templates/vision/area.md": "13ba5963ee38316e9d5c6eb22aa94ff566b53169c128af7c67c814880e538ac7",
 
+    ".agents/quenching/assets/upgrades/3119-specs-to-git.json": "612b67219d9a8a6a5236eaae2527ed5b26c3b9a5d34f48f80b1afb1a6da4964d",
+
+    ".agents/quenching/assets/upgrades/3127-extract-old-findings.json": "58bf94b16136925c450e43273f17d930bf3786cb93f176c6bcd3a484403071d2",
+
+    ".agents/quenching/assets/upgrades/3131-keep-the-cards.json": "9784e5699689e4890a298e9254bf397f723bdb555f8a2d53c87c2d80d1067835",
+
     ".agents/quenching/bin/cq": "9aee09bc098f879a8cc100d06c1858454fa212596967f05694ae29920addd06f",
 
     ".agents/quenching/bin/cq.cmd": "9636ea6bdfd9421b15b723b6849c320476beebd7efdfdabbcf7a6c761928d3ad",
@@ -950,11 +1010,13 @@
 
     ".agents/quenching/references/align/evidence-doctrine.md": "2025d1356a274b029e5265507dd788d01fa6fa236499932c94384762666b916d",
 
+    ".agents/quenching/references/align/findings-return.md": "6cd385f75abb0b1e10349336d6f90ebbfae7315e145094124302788e16c86ed7",
+
     ".agents/quenching/references/align/sweep-doctrine.md": "fee60a708d8a32739dfe6e2354e8b6da3800523717b497dd080cb4f5a73d3944",
 
-    ".agents/quenching/references/align/tool-resolution.md": "a7a2d4248d6babe375ea05a99dc49de5e20316da70fb0e1324203036885b2f73",
+    ".agents/quenching/references/align/tool-resolution.md": "041b98a34417d209e254f834c3e25aa8c3ec54ebc05fe65dc43b5a56c1a09005",
 
-    ".agents/quenching/references/components-align/align.md": "fb3a2fa49a9a1a54d6495195639138957b746e31543b8eb2d76fecee7fbb0feb",
+    ".agents/quenching/references/components-align/align.md": "6e052d6e9c848d088631b8d3b78b9b6eb528a3255747b9d994fff263e9c21e23",
 
     ".agents/quenching/references/components-align/harness-align.md": "9476153077660b8fe6d304d24cff2e0593ecdbe5d42dff125cc94414296a3f2d",
 
@@ -968,19 +1030,23 @@
 
     ".agents/quenching/references/components-command-new/taxonomy.md": "3409abd66ad4e6184577728276e9f3918bdec74e776cf2ed9d633c4ff89bc561",
 
-    ".agents/quenching/references/delivery-align/align.md": "5251cb32c855bac4f4f866ea55f1d737f7649284a03cb0c800922ccd04c17df5",
+    ".agents/quenching/references/delivery-align/align.md": "1bbd13ed7b861272c3a2f2c68572e65656c7d9597e706a930894adc375e1c500",
 
-    ".agents/quenching/references/delivery-align/bands.md": "73deed3079d6c6bfd46734b346ab97bd51ea546cbb39ab0806842a6ac28fc606",
+    ".agents/quenching/references/delivery-align/bands.md": "e02269eff8969582cb385dbcb45de17988b2847bdb2cd6f246916c5fd2a0ffda",
 
-    ".agents/quenching/references/delivery-align/status.md": "a2ba82fbd8d1887eeba1f772f0394d04ad09c52e1a01b9a888c3414fa1e6df39",
+    ".agents/quenching/references/delivery-align/status.md": "a539e34fdbb3c366c2c680e121744e719dddd8b0070afbb7adffb3cd7a203eec",
 
-    ".agents/quenching/references/design-align/align.md": "d5aa622290441b12a22e048d4e6bbe42313bdcc38fb59fbad9f890a7e515ffbe",
+    ".agents/quenching/references/design-align/align.md": "ac668b1b967454ddf5f38e35bb46505b68d481890fd408ce9edea9fc5097cd13",
 
     ".agents/quenching/references/design-align/bands.md": "603be29ca15e208b49620d6914d5e4786b7a4132a826bcde2624fba64c54bc87",
 
     ".agents/quenching/references/design-align/status.md": "6b8da7facc47acb622105581d08bb175ad43ef8069f5bd135165e4a2d375c79b",
 
-    ".agents/quenching/references/front-align/mold.md": "25074ea52f04d951d8f18804c52ef326af3e0f40d9db1c4693872bf621ab4bb6",
+    ".agents/quenching/references/flows-align/align.md": "97ccf3fae8afc1f744c65bc822b673176427aca486aef8b7eb9a667eb432d522",
+
+    ".agents/quenching/references/flows-align/status.md": "bf7bcd111080ecce43613da42174b14d93c4babeea2f2e07c00cbe9e7e54cbf9",
+
+    ".agents/quenching/references/front-align/mold.md": "a0ddb7d425b893a3dd73f9b8a10de6c8160f9059e7353b22e917b5f354db2f6a",
 
     ".agents/quenching/references/git/commit.md": "611eb3819ecf6341ffc8f11e2d484adb46d84816796c9c67fdd110065c3e2d5c",
 
@@ -990,11 +1056,11 @@
 
     ".agents/quenching/references/git/merge.md": "c5169f3c79438910ade773525789f8ece0fb33a951f44b3729fc62712dc4553b",
 
-    ".agents/quenching/references/git/pr.md": "711ec067f44db702a3dc3b5593c6befbbfeb52fc2e50feb8acd7317f6c985393",
+    ".agents/quenching/references/git/pr.md": "baf55925a562c1e044296b6699670724a27a62a5de03f57156873f1c73e392b2",
 
     ".agents/quenching/references/knowledge-add/homes.md": "e5a124d862aac46af7982ec046659803dd0c7b794f7f4ad3cb9e54752ae5525b",
 
-    ".agents/quenching/references/knowledge-align/align.md": "4adf57a061206a3c26bb90d98d6f269492bc5df4c51f7d836e3d7aee19153bb1",
+    ".agents/quenching/references/knowledge-align/align.md": "f2a93f81ac8e35762e2c987bf74eb663465e8e8de3c8d1ba6da73d6222d37e89",
 
     ".agents/quenching/references/knowledge-align/conformance.md": "8198e5f9715198004d905f8bd901d9d8c93457ca0bd5290b1655e6e0f0150fb2",
 
@@ -1008,11 +1074,11 @@
 
     ".agents/quenching/references/knowledge-import/sources.md": "8667b5acabae0e926fb428d6c02bbb3f7408aba60369111c737838034766dbd4",
 
-    ".agents/quenching/references/opensource-align/align.md": "c9fcb337b1a80e19d02b3a15e9d046243ae838fc5b034cc521a11be4c1da4475",
+    ".agents/quenching/references/opensource-align/align.md": "fe71ba78e0e04c6f5dcab0f72294da7a4c9e397b51861216e08add7129ec9996",
 
     ".agents/quenching/references/opensource-align/bands.md": "b1a25a671f94bca08d9a90fd3a5b6623aab7452ca2418c499c09b2535f06ebe0",
 
-    ".agents/quenching/references/opensource-align/opensource-controls/catalog.md": "bdc445d35c577390363c0c786a6e18b952c4615f18a2df34b5b72db1c1577311",
+    ".agents/quenching/references/opensource-align/opensource-controls/catalog.md": "ecef12aa4dbb099dd8cc02bdab643329ab5bbd024a73397cb3915aa46db01591",
 
     ".agents/quenching/references/opensource-align/opensource-readiness/report.md": "f8dd20cbff8c7e0b454a1f153d7cd65eba21e059e601eb6f3b48a8b6cb7b78a8",
 
@@ -1022,7 +1088,7 @@
 
     ".agents/quenching/references/opensource-align/status.md": "c27adf4ebaf69d640f75ea6efe3d7912c2f83dc38148f2eaddf3d7dcde30820f",
 
-    ".agents/quenching/references/ops-align/align.md": "9bbabfcc039633b4c829823a1136f7b93fc224491637a78d1c80984582757174",
+    ".agents/quenching/references/ops-align/align.md": "7d9e5f2a5120fef0c14f5925c599a9d23d51fd1856f83a0db6323950385a44a7",
 
     ".agents/quenching/references/ops-align/bands.md": "512364ada8f8cdf1ed06a9db5523692447497ce39cb7ac096e28b0e025aab35e",
 
@@ -1034,11 +1100,11 @@
 
     ".agents/quenching/references/ops-align/target-structure.md": "0cc9ca09087cfab761a784695ab7917b84beea6e669756899c22b803d9120122",
 
-    ".agents/quenching/references/proof-align/align.md": "3bd87b26ee5eebbe481f835c9565f02049e00a530281e4c5038dced7f85895c0",
+    ".agents/quenching/references/proof-align/align.md": "92c8f71e4db86ca5c34de577cb1a4add637bea7efced58867520e53aa8c66992",
 
-    ".agents/quenching/references/proof-align/bands.md": "2740f3feabcc1d17f6b0f3ac8adc595ebb178bc901f0ddc16293d9274529e334",
+    ".agents/quenching/references/proof-align/bands.md": "2b368f12dd53682de19ecdbdc77b4274a09282cbafc6f68f502ef5aa687ff61d",
 
-    ".agents/quenching/references/proof-align/gate-contract.md": "60b976c8647670c2ae826e67e94520f936be3313cb923dc97818cb71d762c528",
+    ".agents/quenching/references/proof-align/gate-contract.md": "1791eae567bd9bbc7b841ddbf8ca0a231c11dc45d188a516bb7efaf8986f2710",
 
     ".agents/quenching/references/proof-align/layer-contract.md": "60595788d161cfab9c279603f5a79549aca221d5d18c7a25529e12aed0b2dd32",
 
@@ -1046,47 +1112,51 @@
 
     ".agents/quenching/references/proof-align/target-structure.md": "9ae04b6029eb95c48a9fac785fccf6a83113758671a8063df7a3503b65b727d0",
 
-    ".agents/quenching/references/security-align/status.md": "5c20c95f53b7588ab49b555d278d108dc93fd6c46744960cbb0e168d7c657883",
+    ".agents/quenching/references/security-align/leak-offer.md": "b9acc58ec964431d44e7e6af57e6b35ec55d62fcdedfbe5f77b84f0fce45de39",
 
-    ".agents/quenching/references/specs-align/conformance.md": "4379d5698271cb6c2f52699cee026d1765de0040554a8f9d79a3266262f2029a",
+    ".agents/quenching/references/security-align/status.md": "74ee6f974a09921a4dae2bbe8ff1460dd641586a3b015f60a5d296259328f803",
 
-    ".agents/quenching/references/specs-align/plugin-configuration.md": "5536873a924f3d5d74a2a1ff0f0439a27bfde7860baa4385ffb2c4951453ac7c",
+    ".agents/quenching/references/specs-align/conformance.md": "f671386f47dd8c24ad71f8c5687a25ff10fe533eaab545ef7d0e1b6be50c16d7",
+
+    ".agents/quenching/references/specs-align/plugin-configuration.md": "ab702934f0cf55c9b227abc657f3fbc6b2269562a438e452bd9ceebe5c7789eb",
 
     ".agents/quenching/references/specs-conclude/abandoned.md": "e4d2807d80d3ade0a5a789ae0ae7d3505b9ecee6d94d821f2e5dcb6f0ebe2b6d",
 
-    ".agents/quenching/references/specs-conclude/auto-discover.md": "ee7dc2887724978d8b6f813a3a5eb7d92ad4714209bd25d83ed7a019de29a35c",
+    ".agents/quenching/references/specs-conclude/auto-discover.md": "471824137ea8c8a6711ee0606df2f81eb1ff54659d97a038329964e1c8744b58",
 
-    ".agents/quenching/references/specs-conclude/distill.md": "7e1f27af2e0b75c0eb40491f02628bb5fd3a68ac27d07ecd67fa882291b98aa2",
+    ".agents/quenching/references/specs-conclude/distill.md": "fe3525d131a7c7aae4a3493f7c3e67fc830c4442caebd2c07546195afcc1f3ff",
 
-    ".agents/quenching/references/specs-develop/artifacts.md": "96c88fe1a25bbee65474d13831956753e98869c44b9491f76f8e19b02e7f8c5e",
+    ".agents/quenching/references/specs-develop/artifacts.md": "24d8189e8b5aefaddacc44875b24d78e4c13dd7d3ff8c54ce4ccb33b72d197af",
 
-    ".agents/quenching/references/specs-develop/notes.md": "972aa68ee34fd3dd5a9e4171a4676e13057ed62259bc5828ec6de79c0128aeca",
+    ".agents/quenching/references/specs-develop/notes.md": "4b3bb1f1a22d31d6c85cecfe03cbcead768a0a01c569f204448b48500738273c",
 
-    ".agents/quenching/references/specs-develop/questions.md": "301e1adf4f2d9a2b5201744e7efd872a1503b5f579ac4c37eda52cce40ada5f2",
+    ".agents/quenching/references/specs-develop/questions.md": "19463cda72a12e9dcc75362260d29d99ef3a494b290253808204f864f6339128",
 
-    ".agents/quenching/references/specs-develop/report-mold.md": "98db8ba5b4a319911cc89580b998e515f9e8d2536976ffe711bd7ea9324d34a4",
+    ".agents/quenching/references/specs-develop/report-mold.md": "4d6d181f67a999a3d1cec43e666cf2c3d2f36b6c2585835d8126330f1881c5e5",
 
-    ".agents/quenching/references/specs-develop/spec-driven.md": "5fa4e626ebc9f3fd65a602c927a617ef6fbaa4f78cd633f76cf0a8e0bc532a4e",
+    ".agents/quenching/references/specs-develop/spec-driven.md": "8c5097bdc5ae3b90f47ad6b6cd49750c13199cdfab29610711493f7a84f781b8",
 
-    ".agents/quenching/references/specs-develop/specs-surface.md": "b13071a19aab60d433759ed5c9ae1cc7e2c8fca8e4a4b7188af792853a14d564",
+    ".agents/quenching/references/specs-develop/specs-surface.md": "9a1e4277f881321899f1d754aa018e2ed72daa30d8a207fe5ad81b6df72b13c1",
 
     ".agents/quenching/references/specs-execute/execution-cadence.md": "3594e529a74855f6626dc086a7bd202df44989595f536c9a7d49cea8d9f824ee",
 
-    ".agents/quenching/references/specs-execute/execution-delegation.md": "83e4cf7233bd4c969990dec3206174c3b8e390edbb2667944a5a95aef35bc8e1",
+    ".agents/quenching/references/specs-execute/execution-delegation.md": "d8d7ba8fd88bce727b5671d68a4125d62996b1138279bf7bfe0fd216464e7077",
 
-    ".agents/quenching/references/specs-execute/execution-tooling.md": "cf30961f2ec1836bdf1b68f97df81ff16ac65bbd8205b31442c8877c0812df81",
+    ".agents/quenching/references/specs-execute/execution-tooling.md": "3e48c6ac609c55441da961a4b59f2d39c307dcbbce587f022d8daf72db027377",
 
-    ".agents/quenching/references/specs-execute/execution.md": "43c413ec2abe5d497cf866a4529a04a7d1de303b10e703a76cdfd2d4ca743dc1",
+    ".agents/quenching/references/specs-execute/execution.md": "d8062675a668a2871deffae3d6d943fd250f5c33cb19d8e01b4aecd80c0dd27a",
 
-    ".agents/quenching/references/toolchain-align/align.md": "91ae8f4269d99120e726571c003e8d62c81be8a74cc8517c7ba11a4c0f9bd61d",
+    ".agents/quenching/references/specs-execute/repair.md": "9a6981ec072eb8c2d1a8f99686bf397279b763480d9bb6b9604e2458a240fadc",
+
+    ".agents/quenching/references/toolchain-align/align.md": "1729594812aa62f6f3528638868eaccc5606cfbc0e73a41618783b22a4ff2ab0",
 
     ".agents/quenching/references/toolchain-align/bands.md": "e2cd2a0461f3f08a73bbabdc850b3d9f2a3725d7b36eb70c5358d7655031e873",
 
     ".agents/quenching/references/toolchain-align/status.md": "371d1172512bd92b01f203f7d56efd471f89b784ffaeecef53dd19494cc6aa79",
 
-    ".agents/skills/quenching-align/SKILL.md": "45f6c90f3d2442dc32eea9c2184e6785783d944dde7152136cf4ac982122a16e",
+    ".agents/skills/quenching-align/SKILL.md": "03ca6675889f02d139d8d84a9e93d0af616d1367c5398d09d11b6e728db3c1b2",
 
-    ".agents/skills/quenching-components/SKILL.md": "0968b8b93c73d2e7e9eed0abec9bc20f447f3293749a2e19eadac0a517233b33",
+    ".agents/skills/quenching-components/SKILL.md": "670310f2e7c67cbac82f4469748b5b8ad1e6c0420b0171f1a1424a3226402075",
 
     ".agents/skills/quenching-components/references/agent-new.md": "03402b57adbc8eb8ff3c33d90470615728ceb2befa42f539c6a8b3c27aedc193",
 
@@ -1108,7 +1178,7 @@
 
     ".agents/skills/quenching-components/references/rules.md": "c12ce4ee1550119848c21068c77e2e31152b1a6e9401b36fe8fd474837464fa2",
 
-    ".agents/skills/quenching-git/SKILL.md": "185992cdcbed73d33c8a18734b59eaf42ef34ac1252d59859df6b6babe887b7d",
+    ".agents/skills/quenching-git/SKILL.md": "e3e5584c10508cda54d301720d83d07c5e8b1b0c399ca315fe3c40285311e3ac",
 
     ".agents/skills/quenching-git/references/branch-stages/step-1-load-the-rules-and-the-state-in.md": "f8471df187810a8c6edc34aedf7797104a2e4e3040ae7787536be2efdecb08af",
 
@@ -1132,15 +1202,15 @@
 
     ".agents/skills/quenching-git/references/pr-create-stages/step-2-resolve-title.md": "4315ca85e51d841aaa09995e2452df86cffd300de2f4291c09ffa36b74633dcb",
 
-    ".agents/skills/quenching-git/references/pr-create-stages/step-4-push-and-open.md": "76129d3c32ab8dbaa13fbdd61b0ce6fee6894be174439b75255cecf905d96fa6",
+    ".agents/skills/quenching-git/references/pr-create-stages/step-4-push-and-open.md": "5adf76f2c0f5490bc28f72fca030d3054fb872a1f793a0e2a0b69723e4d39963",
 
     ".agents/skills/quenching-git/references/pr-create-stages/step-5-stamp.md": "bd5b291ba59300f9bb2920f38abe64dadda8689f706f94e78bc0988e21033d70",
 
     ".agents/skills/quenching-git/references/pr-create.md": "d4b49d1eba7333d6b90518a4b9ca77e8cc1fc973cd8c06d057d52d60121318fe",
 
-    ".agents/skills/quenching-git/references/pr-review.md": "c38882a640b678eaa9a0b858007bc7b8ca6b62e705045d81c99f7ee4a1051f8d",
+    ".agents/skills/quenching-git/references/pr-review.md": "73527b9c287a1684daa27572db18e7d202b013cc208c76a6cd76e20a5f370f99",
 
-    ".agents/skills/quenching-git/references/pr-status.md": "8fd1fa4f7f1965274aec9d8dc8cb0469a7c1bf39723e687bbd5fb5c7db8a68fc",
+    ".agents/skills/quenching-git/references/pr-status.md": "2460bbf8ea976d336e4e24c894bb3b726145649f71a9ff3b99a398cdf4e02df9",
 
     ".agents/skills/quenching-git/references/promote.md": "201d7cb90c4b3a291a26cd86a650646ae79f25bf8ff09e6cc4996b5a93b4e079",
 
@@ -1154,17 +1224,17 @@
 
     ".agents/skills/quenching-git/references/release-stages/step-4-promote.md": "be639705b1901759ece0067f1143c604fe97cedd2982cc25c7d54111d6a9bd11",
 
-    ".agents/skills/quenching-git/references/release-stages/step-5-publish.md": "b12dc94b03a0b17e812fde4b374a34e1e247b0337ae1880c291a3c1466daa1b2",
+    ".agents/skills/quenching-git/references/release-stages/step-5-publish.md": "d59c667740dee29ca2a6501f24b6accd9125c0fe6ef29d35b92f52a578958fec",
 
     ".agents/skills/quenching-git/references/release-stages/step-6-return.md": "33c9fac4306f572e391a80df2e13852b1cf5969c7b796685d28121ee5645cf09",
 
     ".agents/skills/quenching-git/references/release.md": "f0aa03671f8834188255b23136bce60daf55bb8ec0812f09430705d0a48b5a4a",
 
-    ".agents/skills/quenching-git/references/revert.md": "1d966e88971baf7c263e5d24eb3cccc442d73aefbea23a7c72d6f4909e9cafcc",
+    ".agents/skills/quenching-git/references/revert.md": "4ba211081a0001c6659a2b0c9005cbe21d0b57af0b880ee327cb6e9b79438a83",
 
     ".agents/skills/quenching-git/references/sync.md": "0a8acac465cad35b2fe1d371f43958783d3b3f06f9d39522dd61a7ff53e85e7f",
 
-    ".agents/skills/quenching-knowledge/SKILL.md": "b4b2f46ca32e94f0ae4c824019d4e2eec6b2ee6fd09fe4023666bf132c02a541",
+    ".agents/skills/quenching-knowledge/SKILL.md": "4b5adc2bbd4a5be7a1ef87cef17ec9912bcfbed4f66ac10f9e49328f1e98218b",
 
     ".agents/skills/quenching-knowledge/references/add.md": "9865b36301986b2f1ecc009a500ea524e819e18c26d6313162c54a0d7ab808d8",
 
@@ -1182,150 +1252,154 @@
 
     ".agents/skills/quenching-knowledge/references/status.md": "b22d9234655041b783fc39a679d91035e338c654932cbce14fb788cc342dd049",
 
-    ".agents/skills/quenching-specs/SKILL.md": "7196386149e4ff31a8f2935c92d54d1c276a5c9cbc7cc2766a1b5c3aeeabfda9",
+    ".agents/skills/quenching-specs/SKILL.md": "37d10e4cbf1f734f94f8e8454fa83db699136923ba194a00a5c6e39980564fac",
 
-    ".agents/skills/quenching-specs/references/autopilot.md": "ffb21ed651fce519f06d62d7472b1f34030b51810ebe4602f3a0d52eddc58fb7",
+    ".agents/skills/quenching-specs/references/autopilot.md": "9676e3a74ea94e6b14f94414044ebf520d9a05c84d756b24e7af6d46910ecdf0",
 
     ".agents/skills/quenching-specs/references/board.md": "a528d7f669105c1c29ac3449541ceab59dc9117ea34cf0f19fc8c7ef72b9a006",
 
-    ".agents/skills/quenching-specs/references/conclude.md": "2d649586eee419a2d3358fe47d4770f37724948f88527b4a4e770d802f853402",
+    ".agents/skills/quenching-specs/references/conclude.md": "3786e1cc98fef0622f10bf5903dd9acb8bf41691d8ff537be0a6df2d27cf0b20",
 
-    ".agents/skills/quenching-specs/references/create.md": "f9955bce0083ca3ff8b9c0d0b98c4978887dea648894f7025bd7b083ea2d6584",
+    ".agents/skills/quenching-specs/references/create.md": "944b242b71d8376eeccbe42811d2ce936a0356adce48eb0d03d81e74aeae1dff",
 
-    ".agents/skills/quenching-specs/references/develop.md": "f2219f3cede2ebd09d1128b7d9021ea93c7e72527b9b9b2822b5316d41e66b47",
+    ".agents/skills/quenching-specs/references/develop.md": "bfc22519bbc3af8ea7d55cad6acde3ea66a9bdad36fd3abacf0e3f39cd2fcf97",
 
-    ".agents/skills/quenching-specs/references/execute.md": "7e5ca64afb4702659ea4be2552bd5ff1bb4460dbf3f3dd91d59278ebb78aa46e",
+    ".agents/skills/quenching-specs/references/execute.md": "7768233bc413a29d6a5810d408f9f09637914d8d7237eb8108510d59359e5636",
+
+    ".agents/skills/quenching-specs/references/findings.md": "2eae693884d274ce8c500ccde8d6fd3d502e87cd8b52450503d8c49236256f40",
 
     ".agents/skills/quenching-specs/references/handoff.md": "b65d7538bb093c7cade5a7a977d147835b7f551b3b4893a18ef649ee0f05266c",
 
     ".agents/skills/quenching-specs/references/handoff/template.md": "ca3ea44fa26556b1ff536594a646358e03319e67aa11af4c73758602f2930f8a",
 
-    ".agents/skills/quenching-specs/references/improve.md": "6419ec82d2a23d9d79e43034b55c30eaf89b2d396c9d63a68757bda963142daf",
+    ".agents/skills/quenching-specs/references/improve.md": "d969d04c8cd7ce33ebd40b1c63897d243b52c4577a9177cf587ae90f2d6bbd4e",
 
-    ".agents/skills/quenching-specs/references/orchestrate.md": "b5dc12a63eaba30689db5ea291522ddd8434c63200d184cc0fdc988b6e694167",
+    ".agents/skills/quenching-specs/references/orchestrate.md": "8dfe513dc2c0810782c7eceadd5fdea4976611bf505df8c18f2ed04749dca414",
 
-    ".agents/skills/quenching-specs/references/po.md": "3f1bbea6faab38fa9e320da63986213de8278ac8b5923c735385b7c782d5c42e",
+    ".agents/skills/quenching-specs/references/po.md": "ac1b4e2f0d55bc80f65ca090171c2913797b73130c7cfa36e451f58ba0c82243",
 
-    ".agents/skills/quenching-specs/references/po/playbooks.md": "4b6331e7a8502d5cc9b8723d9f7e251d7fb459400eccb8d25f67850cbd7f5909",
+    ".agents/skills/quenching-specs/references/po/playbooks.md": "1820c2c777771ecd38af22c81b1de09ef14aa40846c454a51b696accc1ae9214",
 
     ".agents/skills/quenching-specs/references/specs-conclude/contribution.md": "15a1a0fe1a6e66138943e2b960b2a8377009844a130797f8be3dba1cfe692547",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-1-resolve.md": "ecd1c3824555c091faf144ce3d851d0b6787b7e8d3e9a86820cb2766b9ad31fb",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-1-resolve.md": "e6c94f461b7cebf8c76bb77b3c413490582f77a84463db17655d74ec798932fb",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-2-review.md": "2b1c48bbfa2da92af572d93c03f1ef7b2cb161a2f14fe5766f3ae74efdb64cdf",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-2-review.md": "e6a9ca304a5bcc54386b9f0759c749f381a71b16a0e8e1c4ca7488fc8f4b2a45",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-3-docs.md": "3c23131e4f0f078f69f26d32ab9fb996e689478c4164e711e540ed355f189590",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-3-docs.md": "a388b2811ab4a4487b4572da95fc3457e187998bd82af0476744064132560fdc",
 
     ".agents/skills/quenching-specs/references/specs-conclude/step-4-outcome.md": "ff2836e4641bf081fa3552e2f32d79e645b22288f4327d6fab01f3f9dfaafcdb",
 
     ".agents/skills/quenching-specs/references/specs-conclude/step-5-distil.md": "468079f98de6f3460643eeaf511b1d8ed0a4e68f6708a11c231b5e4b78262c36",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-6-sweep.md": "e902cc87b2e6904f99cc07b7cd5721faf33c41da2a15036c54dd6908f62c7be4",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-6-sweep.md": "26feb58cbb05aad4ab083d745d34a30004ee8b4e9f5971fe65f3c687d848e204",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-7-gate.md": "53e0543dd71a5c1eb0d16066592087b43304b2ebe705d4de01f3334a213614b9",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-7-gate.md": "c49b68b7939f25425fe30e004e6f71f335ebbea2565989e2ab4786e701316d2a",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-8-archive.md": "79fbd6c85fb0500fa2f6eb600fb2370fc717c94210049b8cf6a458665430c55f",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-8-archive.md": "fe508cafd2c325d3d2b4b81703c02c6aa18251e534e1d4d1155aa09a6b793768",
 
-    ".agents/skills/quenching-specs/references/specs-conclude/step-9-report.md": "ec419238d4e91d6f18d7e5fdf5d4af6056b8dd7dff3a79d04afd304a27f7d844",
+    ".agents/skills/quenching-specs/references/specs-conclude/step-9-report.md": "35594ad3c816c3daf44b817e0f82f0040b48f89f004d0483cacf2fd3163ecf25",
 
-    ".agents/skills/quenching-specs/references/specs-create/plan-mapping.md": "120aa843e0e4768268b2fd31100cb066fc0f6225ee633e8884f97dbec2ddff78",
+    ".agents/skills/quenching-specs/references/specs-create/plan-mapping.md": "172f69d40650fa721755cb555295d4737f70cbbb9dbfa4e409780de6990a818e",
 
-    ".agents/skills/quenching-specs/references/specs-create/step-1-classify.md": "9ae70d5b699b4ba986e01ca84ad45b504f5bd0f3536a019088ca35cd54a1b9b2",
+    ".agents/skills/quenching-specs/references/specs-create/step-1-classify.md": "c22601e30b6aa846476f268efc444ac85246a547c90c1b7e465915dbcde75a53",
 
     ".agents/skills/quenching-specs/references/specs-create/step-2-title.md": "e30827390023c65b80f4d8b8480022c576962b990457082c8b80997b8183e279",
 
     ".agents/skills/quenching-specs/references/specs-create/step-3-plan-source.md": "4bd2a350003f2219452e91f8efc932af27371d711ca4b0aabd5e1608c3399b09",
 
-    ".agents/skills/quenching-specs/references/specs-create/step-4-metadata.md": "6c5ce341d9759f69ddbb226f599490347a879f7d9b492c50565d843969158d40",
+    ".agents/skills/quenching-specs/references/specs-create/step-4-metadata.md": "de4012a8fada965012fae7b10d06957cb185cf2f28b500e306daba82b23851e1",
 
-    ".agents/skills/quenching-specs/references/specs-create/step-5-capture.md": "ac2aa5cc0fcdb130b183098b2abe773f6a432cccd1763e71112a27c1aeb21cd0",
+    ".agents/skills/quenching-specs/references/specs-create/step-5-capture.md": "addb9f1b4f0cf8309c769281f61a08daa43b59d012762b4416b4e4bf8dbf361c",
 
-    ".agents/skills/quenching-specs/references/specs-create/step-6-screen.md": "b28738f9222e148b0cf4cde1acd0f70c07984ef4dd4cb2e555b0cbf07fa60799",
+    ".agents/skills/quenching-specs/references/specs-create/step-6-screen.md": "84653579f7373e6f0ca83b8f2503a6629d54da79d6c786aa748d17551cb087e4",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-1-resolve.md": "f30b063d14cbb4d4a6a78fce30b1e4e87e52cfa757f02b0cb28e375db50b66ad",
+    ".agents/skills/quenching-specs/references/specs-develop/step-1-resolve.md": "7aad3141c767a5c9400a28954103afdac8d52f9c4e4e08be0f0dc73c22e96cc2",
 
     ".agents/skills/quenching-specs/references/specs-develop/step-2-read-state.md": "3cd81d6fc5aad11614bc09b7c3bc9b9c5dde8b7ef1636d819acadcb57319a8ed",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-3-derive.md": "4d09eacdfaa5f4495c7a1ac7d490bb6f5c0b5639bbaa89e38fcd090a2d88939c",
+    ".agents/skills/quenching-specs/references/specs-develop/step-3-derive.md": "672da4b7efdb22e4e4a80767e7d030f9446267972ccc07d40279e6c1a1c855eb",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-3b-load.md": "ea2aadb90f3414642d3e4572005a0571204541c0112b2de82c8de531120c408e",
+    ".agents/skills/quenching-specs/references/specs-develop/step-3b-load.md": "c2fade12a9721765b400c74b62e64339ee53b636ed203866b76f121a205929b2",
 
     ".agents/skills/quenching-specs/references/specs-develop/step-3c-sweep.md": "03660012eadd06c34a900171af398c78c5331a9b5928330786f043f5d291b06d",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-3d-surface.md": "33fa29691d4f5c1d675e930fdffb7a3996291e6e77a0e201ac339ab941dca84e",
+    ".agents/skills/quenching-specs/references/specs-develop/step-3d-surface.md": "2877f74195437226313c3e3ca47176977df63e77723a1c586c83a8c054697b27",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-4-compose.md": "0d8b0da649baa2ab771f5946bf412073617c5d6d542744ca5e0abe2748adb371",
+    ".agents/skills/quenching-specs/references/specs-develop/step-4-compose.md": "67ddfc9b250fec00d20a1f5ec2ee93167c753abdd5791de2977a0ad6f9a07b67",
 
     ".agents/skills/quenching-specs/references/specs-develop/step-5-refine.md": "54493d33f21ed9b6591e7c8483da46658c38d6dfc85a0952f44fb54759597927",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-6-consolidate.md": "6b94a3c2823a8e3eff09f49f983f093a25bf6bfab38d5c572385951eefa76b95",
+    ".agents/skills/quenching-specs/references/specs-develop/step-6-consolidate.md": "a8bed7873be38412853efec734eb35a261793a6c91591e4ae135c62815e10e95",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-7-apply.md": "c18230cb5e92807c6917aa39268b31dfad72d22c50116b8240be4a5f1e347f46",
+    ".agents/skills/quenching-specs/references/specs-develop/step-7-apply.md": "4a60c9c06892b3255b433e5af02228b596a953af69c21f62b5e25e37a927a559",
 
-    ".agents/skills/quenching-specs/references/specs-develop/step-8-close.md": "067f17195f290200075ef87b4c7a3f8d0aa61f82df3a1d775de725ab042255fc",
+    ".agents/skills/quenching-specs/references/specs-develop/step-8-close.md": "9c979548dd97952dbd0b5fb69e601efe1efb61632ad9ae95da4f891c843b9c17",
 
     ".agents/skills/quenching-specs/references/specs-execute/step-1-select-the-spec.md": "ceb317f232d41fb492c539c9a09cca50d9c432932580af58b022e4365364b672",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-2-tree-isolation-state.md": "e4b998e03cfe3479db170d8762ff697f0aeeccb54c464ec880ce7bffc2fc0a48",
+    ".agents/skills/quenching-specs/references/specs-execute/step-2-tree-isolation-state.md": "cec04b97a4d3fa3c35056c30fc358646f2fdc9d3879639824d4ba832460b40e3",
 
     ".agents/skills/quenching-specs/references/specs-execute/step-3-settle-the-approval.md": "0f6bbe56c67727b16c618e814ab98fc3690f1ddadb57d03652f971defab0d694",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-4-read-what-tasks-satisfy.md": "29d75559dde20dc69b50fab0700f21cc0a7ce4d5a003f7113e1930b4f76c1183",
+    ".agents/skills/quenching-specs/references/specs-execute/step-4-read-what-tasks-satisfy.md": "d7ae2ee817ce2b5f5581f17f6e73909a3fca85c183cafe9dd89859f34bd107d6",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-5-implement-tasks.md": "208ce9ece65c1788720cfc9c53e140d967046090b2703c8e7ad025a14851dddf",
+    ".agents/skills/quenching-specs/references/specs-execute/step-5-implement-tasks.md": "61d5d8a9f7dbdf504f7e94cf9ed4b977ea60bf7a4236042f27b8e0711bd3c8f9",
 
     ".agents/skills/quenching-specs/references/specs-execute/step-5b-delegate-an-executor.md": "2584d759aa95dd5c8881144faf1e289d371636adffcc0ac791eba6e8984c8f60",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-5c-docs-this-task-names.md": "e1d939a781ec3276520c963548d08a71114589e7573c49648d76b1ec105b9433",
+    ".agents/skills/quenching-specs/references/specs-execute/step-5c-docs-this-task-names.md": "ba9cf6fc46955e8f1f6ae2e5e41b307c32288cfe76c1d107a6a17e3a56080e14",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-5de-verify-commit.md": "a9a7a524e0b6237eba16c6de9883c03a7ccf495e98efbe9c2d447af926807ffd",
+    ".agents/skills/quenching-specs/references/specs-execute/step-5de-verify-commit.md": "3203af9d13820f730a17ae0d2073c6983ba1f4bcdd309e70171b950e15fe28d7",
 
     ".agents/skills/quenching-specs/references/specs-execute/step-5g-after-task-hook.md": "0f3ea15b3d3f9a19b30c7cdbc8f4426af16c0875a51e847f4c5cf22cbf7036f1",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-5i-preexisting-red.md": "a91f7d7278db78941a7e3830ef6fab82fd519e36a13e3d94f675bb6ed1f7797f",
+    ".agents/skills/quenching-specs/references/specs-execute/step-5i-preexisting-red.md": "5d81879cc33a270f931c92613d07fdfad5296f34fc4564e5fd4b8b935dc3bb48",
 
     ".agents/skills/quenching-specs/references/specs-execute/step-6-refresh-handoff.md": "f52ec163dbbeb336f8f38216624b596c8245596cdd72c29d5f570a7b0a3ef2c2",
 
-    ".agents/skills/quenching-specs/references/specs-execute/step-7-report-and-hand-off.md": "c8d279881980a6d3d11c274a983f74823d56f28d7486082d2921dec349bf2ca2",
+    ".agents/skills/quenching-specs/references/specs-execute/step-7-report-and-hand-off.md": "8161def3f7d83d115d46b11fdbcdc4aea1373a51b6047e67392aa74e90d1fd34",
 
-    ".agents/skills/quenching-specs/references/specs-execute/via-runner.md": "d78bc3634e14961b7b9c8dd9be1cdf0e7535a4d35bd89bc7223510161ccc9fa6",
+    ".agents/skills/quenching-specs/references/specs-execute/via-runner.md": "0b80583c4326a69fecc0647ad0bfe2d85e79dda3e967a115f3c252102d6398d3",
 
-    ".agents/skills/quenching-specs/references/status.md": "5326c8c02121705d143f630fcf57c9ed9de3e4e308d59e9ae49ffcde1d943a2e",
+    ".agents/skills/quenching-specs/references/specs-findings/import.md": "706d7376e4e1c738656caf43349c6b667eff24fa142c40882b601b6413666003",
 
-    ".agents/skills/quenching-specs/references/triage.md": "47999b9a1cd8714e5ede791ee0386846688705d2742bf0116a6432a7695d465c",
+    ".agents/skills/quenching-specs/references/status.md": "b6379b8cc36ec7703d3c3cbea028b0bdc13249048ecc3db7a44fe8f85ebaf79f",
 
-    ".opencode/agents/quenching-spec-orchestrator.md": "15818784b2734aed77b65c1662c8d7102333b21d440c38f7dc057fb441a250a2",
+    ".agents/skills/quenching-specs/references/triage.md": "e569cd897538f1a456bafbf80b14a111351b441eb22b81edf2f3865e9d886c32",
 
-    ".opencode/agents/quenching-spec-reviewer.md": "5003f354fc63e66aa12525e8107115b3057760ca9e9f273b535f08afaa40a42b",
+    ".opencode/agents/quenching-spec-orchestrator.md": "e3307b3744e2eec92cd12f6ba112db66aeb2204f614611bc9761091deb8dc8b9",
 
-    ".opencode/agents/quenching-spec-runner.md": "d7e977af435f4ba147ea0f32b324c8b148c6940841ac3979474fae2d05472ad5",
+    ".opencode/agents/quenching-spec-reviewer.md": "035d8799102caac3e9c8e90d2d101805c818fc839266e6f0a26ad6f0e3ccccdc",
 
-    ".opencode/agents/quenching-spec-scout.md": "fc97ce7924b4532e400597c6af2a757bf34eed88b5e48a4e07f61857a888eaa4",
+    ".opencode/agents/quenching-spec-runner.md": "5b290263ca65cf6301cc6275bc3b14663b94df3bea74ed427343ba258f26fc1c",
 
-    ".opencode/agents/quenching-spec-verifier.md": "b7d9ad8649bd553e38008197ebed8d32b1d47a0cb678c94c30621f5b3ff91265",
+    ".opencode/agents/quenching-spec-scout.md": "1eda751c41e56162d6f271c9bc30872339de11c8282cf9fbe58c443eba949973",
 
-    ".opencode/plugins/quenching-guard/README.md": "8f8da6f9bdb1ab11a072bf816c73497d54640b81da4d2fcf4a9fb288ece11b37",
+    ".opencode/agents/quenching-spec-verifier.md": "fe289e60e779db0ec35f02e94a6c11438fb030945e6dde0c0fde076fb56830e1",
+
+    ".opencode/plugins/quenching-guard/README.md": "556eabd23e5650c1db7095e65ed92bc353d7f3aac5d7f940445125a17b7bba13",
 
     ".opencode/plugins/quenching-guard/package.json": "d64144a363cc01311a41b6c255e9e8619353f126e4179f96579946e81e821ab4",
 
-    ".opencode/plugins/quenching-guard/src/guard.ts": "326cd3ec63e4079556558cba53affee9eb33877db63ef29a15619be3b83b8e91",
+    ".opencode/plugins/quenching-guard/src/guard.ts": "ba51591ec4f166d54b8fe13b13063d78627f0196f47d515a9e38926142e14d27",
 
     ".opencode/plugins/quenching-guard/src/index.ts": "d9785591ef04686035fc98040e695810ce7811c92d8a179e59a2cbd679a4012b",
 
-    ".opencode/plugins/quenching-guard/src/judge.ts": "c9aa4c1452a3008b3efdef7f557a7755e2b3862255c18728d21be1f302d66e98",
+    ".opencode/plugins/quenching-guard/src/judge.ts": "323928551b6f2b21590105554f22b7043719d905e08dc3ff876c4cb40108df83",
 
     ".opencode/plugins/quenching-guard/src/probe.ts": "be51e1ee44c972137946c85817697c87e572c3662765e6937bb7453328d514a1",
 
-    ".opencode/plugins/quenching-guard/src/rules.ts": "f1b5cfe011214dac0c66233b74e87a2067556ee08b63c79969a5ed3f3455a637",
+    ".opencode/plugins/quenching-guard/src/rules.ts": "515205e3ad5414f19d61337f0d599b7bad4fe99028134f1580bb3c6b00231a23",
 
-    ".opencode/plugins/quenching-guard/src/shell.ts": "d0e9432eea5f5f3b1851247da33bb8aca3dd0a81f726f2496df8ac3426db0340"
+    ".opencode/plugins/quenching-guard/src/shell.ts": "4a6b365f3d20319ca27824e1ebee1a3d6333a34b3f5eca026012c18bd230749b"
   },
   "bootstrap": [
     ".quenching/bootstrap/bootstrap.cmd",
     ".quenching/bootstrap/bootstrap.py",
     ".quenching/bootstrap/bootstrap.sh"
   ],
-  "sourceCommit": "d4a017c44c0ef5bbf4a10c9475055783107d2574",
+  "sourceCommit": "75088beeed5a149dc6ab1fe659ad8de1c8d39551",
   "mcp": {
     "mount": "all",
     "command": [
@@ -1345,6 +1419,12 @@
       "./.agents/quenching/bin/cq *",
       "python3 .agents/quenching/bin/cq *",
       "python .agents/quenching/bin/cq *"
+    ],
+    "ask": [
+      ".agents/quenching/bin/cq *specs *finding-return*--write*",
+      "./.agents/quenching/bin/cq *specs *finding-return*--write*",
+      "python3 .agents/quenching/bin/cq *specs *finding-return*--write*",
+      "python .agents/quenching/bin/cq *specs *finding-return*--write*"
     ]
   }
 }

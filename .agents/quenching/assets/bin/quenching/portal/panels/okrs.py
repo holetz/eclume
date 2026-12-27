@@ -10,22 +10,27 @@ import json
 import math
 import re
 from typing import Any, Mapping
+from urllib.parse import quote
 
 from quenching.common.lent import borrow
-from quenching.portal.panel import Action, Link, Panel, PortalContext, Refused, Summary
+from quenching.portal.panel import Action, Link, Panel, PortalContext, Refused, Search, SearchItem, Summary
 from quenching.portal.panels import marcos
 from quenching.portal.panels.reading import abandoned, lane, marked, spec_ref
 from quenching.portal.panels.tarefas import CONFLICT_MARKERS
+from quenching.portal.words import language, noted, order, tr, trn
 
 STORE = "portal.store"
 CQ = "cq specs"
 _KR_FIELDS = ("name", "when", "how", "unit", "direction", "combine")
 _MEASURE_ONLY = ("how", "unit", "direction", "combine", "baseline")
-#: A number as pt-BR writes it (`js/numbers.js` reads by the same rule): dots group thousands, the comma is the decimal.
-_PT_NUMBER = re.compile(r"-?(?:[1-9]\d{0,2}(?:\.\d{3})+|\d+)(?:,\d+)?", re.ASCII)
+#: A number as each language writes it, with its mark of thousands and of decimals (`js/numbers.js` reads by the same
+#: rule): `1.500,25` in pt-BR, `1,500.25` in English.
+_NUMBER = {"pt-BR": (re.compile(r"-?(?:[1-9]\d{0,2}(?:\.\d{3})+|\d+)(?:,\d+)?", re.ASCII), ".", ","),
+           "en": (re.compile(r"-?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?", re.ASCII), ",", ".")}
 #: The fields of a contribution in the screen's words.
-_WORDS = {"status": "a situação", "value": "o valor", "basis": "a origem", "unit": "a unidade",
-          "evidence": "a evidência", "why": "a parcela desta spec"}
+_WORDS = {"status": noted("a situação"), "value": noted("o valor"), "basis": noted("a origem"),
+          "unit": noted("a unidade"),
+          "evidence": noted("a evidência"), "why": noted("a parcela desta spec")}
 #: Ids per `status --specs` call, the most the verb takes.
 _PAGE = 20
 
@@ -35,17 +40,17 @@ def _text(body: Mapping[str, Any], name: str, required: bool = False) -> str:
     stays editable."""
     value = body.get(name)
     if value is not None and not isinstance(value, str):
-        raise Refused(422, "sp-portal-bad-input", f"`{name}` é texto")
+        raise Refused(422, "sp-portal-bad-input", tr("`{name}` é texto", name=name))
     text = (value or "").strip()
     if required and not text:
-        raise Refused(422, "sp-portal-bad-input", f"`{name}` é obrigatório")
+        raise Refused(422, "sp-portal-bad-input", tr("`{name}` é obrigatório", name=name))
     return text
 
 
 def _ident(body: Mapping[str, Any], name: str) -> str:
     text = _text(body, name, required=True)
     if not marcos._ID.match(text):
-        raise Refused(422, "sp-portal-bad-input", f"`{name}` não é um id válido")
+        raise Refused(422, "sp-portal-bad-input", tr("`{name}` não é um id válido", name=name))
     return text
 
 
@@ -53,48 +58,48 @@ def _version(body: Mapping[str, Any]) -> str:
     """What the screen read; "" means it saw nothing there. A write without it is refused, never blind."""
     value = body.get("version")
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{0,64}", value):
-        raise Refused(422, "sp-portal-bad-input", "`version` é a versão que a tela leu, ou vazio")
+        raise Refused(422, "sp-portal-bad-input", tr("`version` é a versão que a tela leu, ou vazio"))
     return value
 
 
 def _number(body: Mapping[str, Any], name: str) -> int | float | None:
-    """A pt-BR number, or None when blank. Anything that is not one is refused, never guessed."""
+    """A number in the language of the page, or None when blank. Anything that is not one is refused, never guessed."""
     text = _text(body, name)
     if not text:
         return None
-    value = None
-    if _PT_NUMBER.fullmatch(text):
-        plain = text.replace(".", "").replace(",", ".")
+    value, (typed, group, decimal) = None, _NUMBER[language()]
+    if typed.fullmatch(text):
+        plain = text.replace(group, "").replace(decimal, ".")
         try:
             value = float(plain) if "." in plain else int(plain)
         except ValueError:
             value = None
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
         raise Refused(422, "sp-portal-bad-input",
-                      f"`{name}` não é um número: use vírgula para decimais, como em 1.500,25")
+                      tr("`{name}` não é um número: use vírgula para decimais, como em 1.500,25", name=name))
     return value
 
 
 def _lost_race(code: str) -> Refused:
-    return Refused(409, code, "outra pessoa gravou antes de você; nada foi gravado. A tela foi recarregada: "
-                              "confira e tente de novo")
+    return Refused(409, code, tr("outra pessoa gravou antes de você; nada foi gravado. A tela foi recarregada: "
+                              "confira e tente de novo"))
 
 
 def _nothing_new() -> Refused:
-    return Refused(422, "sp-portal-nothing-new", "nada mudou: nada foi gravado")
+    return Refused(422, "sp-portal-nothing-new", tr("nada mudou: nada foi gravado"))
 
 
 class Okrs(Panel):
     """Objectives, their key results and the specs behind each number."""
 
     id = "okrs"
-    title = "OKRs"
+    title = noted("OKRs")
     section = "work"
     order = 25
     icon = "okr"
-    links = (Link("", "OKRs", "okr"),)
+    links = (Link("", noted("OKRs"), "okr"),)
     screen = True
-    source = "os objetivos do store e o que cada spec registrou"
+    source = noted("os objetivos do store e o que cada spec registrou")
     cli = f"{CQ} okrs --json"
 
     def __init__(self, loan=None) -> None:
@@ -107,7 +112,7 @@ class Okrs(Panel):
 
     def available(self, ctx: PortalContext) -> str | None:  # noqa: ARG002
         if self.loan() is None or not hasattr(self.loan(), "verb"):
-            return "o módulo quenching-specs não está ligado aqui: não há store para ler"
+            return tr("o módulo quenching-specs não está ligado aqui: não há store para ler")
         return None
 
     def _verb(self, ctx: PortalContext, *argv: str) -> dict:
@@ -124,7 +129,15 @@ class Okrs(Panel):
 
     def summary(self, ctx: PortalContext) -> Summary:
         count = self._verb(ctx, "okrs").get("count", 0)
-        return Summary("ok", text=f"{count} {'objetivo' if count == 1 else 'objetivos'}", source=self.source)
+        return Summary("ok", text=trn("{n} objetivo", "{n} objetivos", count), source=self.source)
+
+    def search(self, ctx: PortalContext) -> Search:
+        """Every objective of the store; one it cannot read is named as not read."""
+        payload = self._verb(ctx, "okrs")
+        items = tuple(SearchItem(self.id, str(o["id"]), str(o.get("name") or o["id"]),
+                                 f"#/okrs/{quote(str(o['id']), safe='')}", str(o["id"]), tr("Objetivo"))
+                      for o in payload.get("okrs") or ())
+        return Search(items, tuple(f"{tr('Objetivo')} {ident}" for ident in payload.get("unreadable") or ()))
 
     # ── reads ────────────────────────────────────────────────────────────────────────────
     def reads(self):
@@ -190,7 +203,7 @@ class Okrs(Panel):
         def result(found: Mapping[str, Any]) -> dict[str, Any]:
             rows = [row(r) for r in found.get("contributions") or ()]
             # Specs of one epic sit together, the loose ones last: a gain counted twice then shows.
-            rows.sort(key=lambda r: (r["epic"] is None, r["epic"]["title"] if r["epic"] else "",
+            rows.sort(key=lambda r: (r["epic"] is None, order(r["epic"]["title"] if r["epic"] else ""),
                                      r["epic"]["id"] if r["epic"] else ""))
             return {**found, "contributions": rows}
 
@@ -216,7 +229,7 @@ class Okrs(Panel):
     @staticmethod
     def _writable(ctx: PortalContext) -> None:
         if ctx.read_only:
-            raise Refused(403, "sp-read-only", "as escritas estão desligadas neste portal")
+            raise Refused(403, "sp-read-only", tr("as escritas estão desligadas neste portal"))
 
     def _held(self, ctx: PortalContext, ident: str, version: str | None = None) -> dict | None:
         """The objective as `okrs` answers it; with `version`, only if it is still that one (else the write itself
@@ -232,9 +245,9 @@ class Okrs(Panel):
             name = _text(body, "name", required=True)
             ident = marcos.slug(name)
             if not marcos._ID.match(ident):
-                raise Refused(422, "sp-portal-bad-input", "o nome precisa de ao menos uma letra ou número")
+                raise Refused(422, "sp-portal-bad-input", tr("o nome precisa de ao menos uma letra ou número"))
             if self._held(ctx, ident):
-                raise Refused(422, "sp-portal-bad-input", f"já existe o objetivo `{ident}`")
+                raise Refused(422, "sp-portal-bad-input", tr("já existe o objetivo `{id}`", id=ident))
             version, held = "", None
         else:
             ident, version = _ident(body, "id"), _version(body)
@@ -274,7 +287,8 @@ class Okrs(Panel):
                 patch.update(dict.fromkeys(_MEASURE_ONLY))
             held = self._held(ctx, ident) or {}
             if any(r.get("id") == patch["id"] for r in held.get("keyResults") or () if isinstance(r, dict)):
-                raise Refused(422, "sp-portal-bad-input", f"já existe o resultado `{patch['id']}` neste objetivo")
+                raise Refused(422, "sp-portal-bad-input",
+                              tr("já existe o resultado `{id}` neste objetivo", id=patch['id']))
         else:
             held = self._held(ctx, ident, version)
             results = (held or {}).get("keyResults") or ()
@@ -299,13 +313,13 @@ class Okrs(Panel):
         if not valued:
             if any(given.get(f) for f in ("value", "unit", "basis", "evidence")):
                 raise Refused(422, "sp-portal-bad-input",
-                              "valor, origem e evidência só valem com a situação `com valor`")
+                              tr("valor, origem e evidência só valem com a situação `com valor`"))
             given = {f: v for f, v in given.items() if f in ("status", "why")}
         for field, value in given.items():
             if not value:
-                raise Refused(422, "sp-portal-cleared", f"{_WORDS[field]} não pode ficar em branco: nada foi gravado. "
-                              "Para tirar o número mude a situação para `medição pendente`; para tirar a contribuição "
-                              "use Retirar")
+                raise Refused(422, "sp-portal-cleared", tr(
+                    "{field} não pode ficar em branco: nada foi gravado. Para tirar o número mude a situação para "
+                    "`medição pendente`; para tirar a contribuição use Retirar", field=tr(_WORDS[field])))
         if "value" in given:
             given["value"] = _number(body, "value")
         if all(row.get(f) == v for f, v in given.items()):

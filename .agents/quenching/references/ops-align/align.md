@@ -23,6 +23,11 @@ Resolve `cq` per
 §Resolving the tool. Use the resolved path literally and branch on exit code and JSON:
 `0` is clean, `1` reports findings, and `2` is a refusal.
 
+## Under the conductor
+
+It runs after `components`, on the run's OK. The inventory and registry it leaves feed the
+entry-point check of `proof`.
+
 ## Workflow
 
 ### 1. Probe before the inventory

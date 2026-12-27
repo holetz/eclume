@@ -23,7 +23,7 @@ body blocks:
    stands in for `verified`.
 3. **§The residual sheet** — optional, the body's last block. Every residual that asks the human
    for an action or a decision is one `D<n>` with option A recommended, its reasoning and the exact
-   next command: an unresolved `## Discoveries` line (easiest to lose at exactly this moment), a
+   next command: a
    residual `## Open Decisions` entry, the PR waiting for `/quenching-git pr-create` or
    `/quenching-git merge`, a spec the sweep captured that waits for a go, a target acceptance
    `not performed`, and after the merge a `needs-human` row of step 8 or the owed
@@ -32,6 +32,14 @@ body blocks:
    [questions.md](.agents/quenching/references/specs-develop/questions.md) §The residual sheet.
 
 Print §The session-size line before the block — `components_read(verb="session_context", transcript=<session id>)`, read once; exit 1 turns the `→` line into a recommendation to run that handoff **in a new session**, exit 0 and 2 leave it an offer.
+
+After the next-step block, and before any question call or sheet reply format, print the findings
+line, the report's last line:
+
+```text
+components_read(verb="read", path=".agents/quenching/references/specs-develop/questions.md", sections=["§The findings line"])
+specs_read(verb="findings", count=true)
+```
 
 Close on §The next-step block, its recommended line naming step 7's handoff — `/quenching-git pr-create`
 or `/quenching-git merge`, whichever was recommended, or `/quenching-specs develop <id>` when

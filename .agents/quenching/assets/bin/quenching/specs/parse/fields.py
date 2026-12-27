@@ -262,20 +262,6 @@ def strip_frontmatter_keys(text: str, keys: tuple[str, ...]) -> str:
     return "".join(lines[:1] + _without(lines, 1, close, keys) + lines[close:])
 
 
-def carry_forward_fields(old_fm: dict, new_fm: dict, keys: tuple[str, ...]) -> dict:
-    """`keys`, from `new_fm` where THIS WRITE's own text declared one explicitly, and from
-    `old_fm` (the pre-write read) where it did not.
-
-    THE BUG THIS FIXES: a key `strip_frontmatter_keys` removes is gone from the document
-    once stored, so an ORDINARY write — editing a section, ticking a task — hands
-    `write_spec` text that never mentions `tags` at all. Reading that absence as "clear the
-    tags" would wipe every stored field on the next unrelated write. Presence in `new_fm` is
-    the signal an explicit `cmd_field`/`--subject` write leaves behind — `set_frontmatter_key`
-    inserts the line it is asked to set — so presence, not truthiness, is what is asked
-    (`tags: []` is a real instruction to clear; the key being ABSENT is silence)."""
-    return {k: new_fm[k] if k in new_fm else old_fm.get(k) for k in keys}
-
-
 def legacy_marker_fold(filename: str, text: str) -> tuple[str, str] | None:
     """`("<slug>.md", the document carrying its own `date:`)` for a spec still stored under
     the dated basename — or None when there is nothing to fold.

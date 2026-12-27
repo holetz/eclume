@@ -250,6 +250,42 @@ def _source_surfaces(repo_root: str, proof_root: str) -> tuple[str, ...]:
     return tuple(result)
 
 
+# A manifest of another language at the repository root.
+_FOREIGN_MANIFESTS = ("package.json", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
+                      "Cargo.toml", "Gemfile", "composer.json", "mix.exs",
+                      "*.sln", "*.slnx", "*.csproj")
+
+
+def _has_pytest_files(repo_root: str) -> bool:
+    """A `conftest.py`, or a test module that imports pytest, anywhere outside dependencies."""
+    for directory, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(name for name in dirnames
+                             if not name.startswith(".") and name not in _SURFACE_SKIP_TOP)
+        for name in filenames:
+            if name == "conftest.py":
+                return True
+            if _TEST_RE.match(name) and any(
+                    item.split(".")[0] == "pytest"
+                    for item in _imports(_parse(Path(directory) / name))):
+                return True
+    return False
+
+
+def _runner(repo_root: str, gate: GateConfig, tests: list[TestModule],
+            conftests: list[Conftest]) -> str:
+    """`pytest`, `unittest` or `other`: which Python-only checks have something to read.
+
+    `other` takes positive evidence: no pytest configuration, no Python test under the proof root,
+    a manifest of another language, and no pytest file elsewhere."""
+    imports = {name.split(".")[0] for module in tests for name in module.imports}
+    if gate.path or conftests or "pytest" in imports:
+        return "pytest"
+    if tests:
+        return "unittest" if "unittest" in imports else "pytest"
+    foreign = any(any(Path(repo_root).glob(name)) for name in _FOREIGN_MANIFESTS)
+    return "other" if foreign and not _has_pytest_files(repo_root) else "pytest"
+
+
 def build_inventory(root: str) -> tuple[ProofInventory | None, dict]:
     """Walk one configured proof root and return a single static inventory."""
     config, err = load_proof_config(root)
@@ -302,10 +338,13 @@ def build_inventory(root: str) -> tuple[ProofInventory | None, dict]:
             if declared_cost is not None else None)
     declared_config = config.get("config")
     config_path = (_rel(declared_config, repo_root) if declared_config else None)
+    runner = _runner(repo_root, gate, tests, conftests)
     return ProofInventory(
         repo_root, proof_root, layers, tuple(tests), tuple(fixtures), tuple(conftests), gate,
-        discover_ci(repo_root, proof_root),
+        discover_ci(repo_root, proof_root, cost.scopes.get("ci") if cost else None, runner),
         cost=cost,
+        runner=runner,
+        order_proof=config.get("orderProof"),
         config_path=config_path,
         measured_roots=measured,
         exclusions=exclusions,

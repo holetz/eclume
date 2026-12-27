@@ -70,6 +70,11 @@ write stays gated by the workflow below.
   `<schema>`/`<table>` slug mirrors the real object, `external/repositories/<repo>` the real
   repo.
 
+## Under the conductor
+
+The run's OK covers the whole loop: record its changes and the residual validator findings for the
+conductor. A hard failure establishing the bundle stops the conductor.
+
 ## Workflow (probe → ONE OK → pass → re-probe → loop)
 
 ### 1. Probe — the three reads that decide whether anything else runs

@@ -12,6 +12,10 @@ ids, and optionally `--autonomous`. Empty or ambiguous → run
 This command is a launcher. The protocol (waves, routing, budgets, acceptance, audit) lives in the
 `spec-orchestrator` agent definition, `agents/spec-orchestrator.md`; do not restate it.
 
+**What may leave a real target** (a repository other than the one you write), in PR texts, findings,
+spec text and prompts to workers: only counts, quenching's own codes and versions; no name, path,
+text or copied fixture of it. The rest: [execute step 4](.agents/skills/quenching-specs/references/specs-execute/step-4-read-what-tasks-satisfy.md).
+
 ## Workflow
 
 ### 1. Resolve the set
@@ -59,8 +63,8 @@ carries its own protocol, and without `autonomous` it blocks a spec that still n
 **Done when:** the orchestrator has returned its fixed report.
 
 ### 4. Relay
-Show its per-spec blocks, `LEFT OUT:` lines and totals line unchanged. An epic is never closed and a
-milestone never marked delivered by this flow. A spec in state `blocked`, `failed` or
+Show its per-spec blocks, `LEFT OUT:` lines and totals line unchanged. A declared epic is never closed and a
+milestone never marked delivered by this flow. A `blocked`, `failed` or
 `continue` is named with its note and left for the human; never retry it here. Then print
 `report-mold.md` §The residual sheet: each such spec, each `needs-human:`/`needs-merge:` NOTE (already
 in its compact `D1 …` form, per

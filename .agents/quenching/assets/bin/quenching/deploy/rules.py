@@ -36,7 +36,13 @@ CONSTANTS = {
     "subjectLimit": 72,
     "storeBranch": "quenching",
     "releaseExempt": "QUENCHING_RELEASE",
+    # A file with one of these extensions is not code to the test reminder.
+    "testDocs": [".md", ".mdx", ".txt", ".rst"],
 }
+# The tiers of `proof.cost.scopes` the `tests` block carries.
+TEST_SCOPES = ("task", "close", "ci")
+# A scope that starts with the slot has no text to compare: any command would match it.
+_SLOT_FIRST = re.compile(r"[<{][\w.-]+[>}]")
 
 
 _FLAGS = ((re.IGNORECASE, "i"), (re.MULTILINE, "m"), (re.DOTALL, "s"))
@@ -132,8 +138,30 @@ def git_settings(target: Path, seed: str | None = None) -> dict:
     return {key: block[key] for key in GIT_KEYS if key in block}
 
 
+def test_scopes(target: Path) -> dict:
+    """`proof.cost.scopes` of the repository's own configuration, the non-empty commands of the known
+    tiers; `{}` when none is declared or the file cannot be read."""
+    for name in CONFIGS:
+        path = target / name
+        if not path.is_file():
+            continue
+        try:
+            node = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        for key in ("proof", "cost", "scopes"):
+            node = node.get(key) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            return {}
+        return {key: node[key].strip() for key in TEST_SCOPES
+                if isinstance(node.get(key), str) and node[key].strip()
+                and not _SLOT_FIRST.match(node[key].strip())}
+    return {}
+
+
 def document(target: Path, generated: dict, seed: str | None = None) -> str:
     """The text of `rules.json`; `generated` is the surface `guard-edits` refuses to edit."""
     return json.dumps({"version": VERSION, "constants": CONSTANTS, "edits": EDITS,
-                       "git": git_settings(target, seed), "generated": generated},
+                       "git": git_settings(target, seed), "generated": generated,
+                       "tests": {"scopes": test_scopes(target)}},
                       indent=2, sort_keys=True) + "\n"

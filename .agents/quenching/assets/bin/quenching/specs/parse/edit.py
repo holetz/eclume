@@ -5,6 +5,7 @@ Moved verbatim out of the pre-refactor specs script."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from quenching.specs.parse.handoff import (current_handoff_section, parse_handoff,
                                            task_section_title)
@@ -265,6 +266,29 @@ def fold_stray_heading(info: dict, stray: str,
     at = sec["lineno"] + fm_offset
     lines[at] = "#" + lines[at]
     return "".join(lines), above[-1][1]
+
+
+_LIST_ITEM_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def appended_body(old: str, addition: str) -> str:
+    """`old` with `addition` after it: two list items join with no blank line, anything else
+    with one."""
+    old, addition = old.rstrip(), addition.strip("\n")
+    if not old:
+        return addition
+    lines = split_lines(old)
+    last = next((ln for ln in reversed(lines) if ln.strip() and not ln[0].isspace()), lines[-1])
+    joined = _LIST_ITEM_RE.match(last) and _LIST_ITEM_RE.match(addition)
+    return old + ("\n" if joined else "\n\n") + addition
+
+
+def removed_line_count(old: str, new: str) -> int:
+    """The non-blank lines of `old` that `new` no longer holds, counted with repetition; a
+    reworded line counts."""
+    def held(text):
+        return Counter(ln.rstrip() for ln in split_lines(text) if ln.strip())
+    return sum((held(old) - held(new)).values())
 
 
 def upsert_section(info: dict, heading: str, block: str) -> tuple[str, str]:

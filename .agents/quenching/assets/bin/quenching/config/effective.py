@@ -6,14 +6,14 @@ local value wins over every file, an `either` key's only fills a key the reposit
 and a `project` key's is ignored and named in `warnings`. The user and the
 repository files are read raw, never through the merged envelope, because the merged result no
 longer knows which file a key came from. The `branch` layer is the `quenching` branch's
-`quenching.json`; it only counts when the repository declares `backend: git`, and only for
+`quenching.json`; it only counts when the repository names no other store, and only for
 `BRANCH_CONFIG_KEYS`, exactly as `specs.config` reads it.
 """
 from __future__ import annotations
 
 from quenching.common.config import (DENYLIST_KEY, NAMESPACES, _load_local_layer,
                                      _load_user_layer, denylist_declaration, find_repo_root,
-                                     repository_document)
+                                     keeps_git_store, repository_document)
 from quenching.common.io import duplicate_keys_message
 from quenching.config.autonomy import DEFAULTS as AUTONOMY_DEFAULTS, coerce as coerce_autonomy
 from quenching.config.ci import DEFAULTS as CI_DEFAULTS, ENFORCE as CI_ENFORCE
@@ -29,7 +29,8 @@ DEFAULT_BLOCKS = {("shared", "autonomy"): AUTONOMY_DEFAULTS,
                   ("shared", "worktreeSlots"): SLOTS, ("shared", "workHost"): WORK_HOST_DEFAULTS,
                   ("shared", "contextBudgets"): BUDGETS, ("shared", "cache"): CACHE_BAR,
                   ("shared", "quota"): QUOTA_BAR, ("shared", "ci"): CI_DEFAULTS,
-                  ("shared", "portal"): {"brand": {"logo": None, "name": None, "accent": None}}}
+                  ("shared", "portal"): {"language": "pt-BR",
+                                          "brand": {"logo": None, "name": None, "accent": None}}}
 
 
 def _read_repository(root: str) -> tuple[dict, dict]:
@@ -45,7 +46,7 @@ def _read_repository(root: str) -> tuple[dict, dict]:
 
 def _branch_layer(root: str, repository: dict) -> tuple[dict, dict]:
     info = {"name": "branch", "path": "quenching:quenching.json", "present": False,
-            "unparseable": None, "applies": repository.get("backend") == "git"}
+            "unparseable": None, "applies": keeps_git_store(repository)}
     if not info["applies"]:
         return {}, info
     from quenching.specs.backends.git import branch_config, branch_elements  # deferred: git imports parse

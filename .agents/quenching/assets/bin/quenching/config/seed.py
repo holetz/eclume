@@ -21,7 +21,6 @@ def seed_document(root: str) -> dict:
     """The full seed for the repository at `root`."""
     profile = detect_profile(find_repo_root(root), "git")
     document = {
-        "backend": "git",
         "shared": {
             "autonomy": AUTONOMY,
             "components": {"usageWindowDays": 60},

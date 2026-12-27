@@ -9,14 +9,14 @@ import re
 
 from quenching.common.dates import today
 from quenching.common.leak import guard_text, store_refusal
-from quenching.common.output import say as print, shell_line, stderr, stdin
+from quenching.common.output import shell_line, stdin
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.fields import record_field_value_error
 from quenching.specs.commands.granular import refuse_mojibake, refuse_unclosed_fence
 from quenching.specs.commands.output import Emitter, display_locator, refuse_omitted
 from quenching.specs.commands.push import card_failures, card_warnings
 from quenching.specs.commands.scope import check_value
-from quenching.specs.config import (azure_workitemtype_retirement, default_type_key, load_config,
+from quenching.specs.config import (default_type_key, load_config,
                                     resolve_subject, resolve_type_key)
 from quenching.specs.notehint import hint_line, note_hint
 from quenching.specs.okrhint import okr_hint, okr_line
@@ -81,13 +81,6 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         return out.emit_err(args.json, terr)
     if args.type is None:
         type_key = default_type_key(cfg)
-    if cfg["backend"] == "azure-boards":
-        retirement = azure_workitemtype_retirement(cfg, type_key)
-        if retirement and retirement["severity"] == "error":
-            return out.emit_err(args.json, retirement)
-        if retirement:
-            print(f"note: {retirement['message']}", file=stderr())
-
     # Who answers and where (spec 752): an explicit `--team`/`--area` is checked against the
     # directory and the areas before anything is written; the subject's `team` is inherited.
     scope_keys: list[tuple[str, str]] = []
@@ -205,8 +198,7 @@ def cmd_new(args, root: str, out: Emitter) -> int:
     if tags:
         close = body.index("\n---\n")
         body = body[:close] + f"\ntags: {_tags_repr(tags)}" + body[close:]
-    # The abstract catalogue key, never the backend's native name — `create_spec` reads it
-    # off `fresh["frontmatter"]` and projects the native name at write time (§Design).
+    # The abstract catalogue key, never the tracker's native name, which the card resolves.
     if type_key:
         close = body.index("\n---\n")
         body = body[:close] + f"\nworkItemType: {type_key}" + body[close:]
@@ -227,23 +219,12 @@ def cmd_new(args, root: str, out: Emitter) -> int:
                      if section_body.strip() else section_guidance(heading))
             body, _ = upsert_section(cur, heading, block)
             cur = derive_info({"phase": "plans"}, body)
-    # The parent, by contrast, has no canonical-document counterpart to carry it in — it is
-    # `azure-boards`-only, applied through the SAME `self.parent_id` the backend already
-    # reaffirms on every write (§2.4). It is set around the create alone, below: a server keeps
-    # the backend between commands, and the next write to another spec must not inherit it.
-    parent = subject.get("parent") if subject and hasattr(backend, "parent_id") else None
     if malformed := malformed_tasks_error({"text": body}, "nothing was written"):
         return out.emit_err(args.json, malformed)
     if masked := verify_pipe_write_error([], parse_tasks(body), "nothing was written"):
         return out.emit_err(args.json, masked)
     card_args = {}
     if getattr(args, "card", None) is not None:
-        if not hasattr(backend, "read_card"):
-            return out.emit_err(args.json, {
-                "code": "sp-card-unsupported", "exit": 2,
-                "message": "--card adopts an existing issue or work item into the branch "
-                           f"store; backend '{backend.name}' keeps the spec in the tracker "
-                           "item itself — nothing was written"})
         # Adoption: the item's own text becomes `## Problem` when the capture supplied none,
         # and the item is rewritten to the thin card once the spec is on the branch.
         item = backend.read_card(args.card)
@@ -271,14 +252,8 @@ def cmd_new(args, root: str, out: Emitter) -> int:
         # pending for the sync point.
         card_args["push"] = "alone"
         backend.provisional = None
-    if parent:
-        held, backend.parent_id = backend.parent_id, parent
     synced = getattr(backend, "last_sync", None)
-    try:
-        path = backend.create_spec("plans", body, **card_args)
-    finally:
-        if parent:
-            backend.parent_id = held
+    path = backend.create_spec("plans", body, **card_args)
     # The provider-native id is the locator's trailing number (issue or work-item URL); a
     # caller chaining `validate --spec <id>` must not have to parse the URL to get it.
     id_match = re.search(r"(\d+)(?:\.md)?/?(?:[?#].*)?$", path or "")

@@ -10,6 +10,12 @@
     "releaseExempt": "QUENCHING_RELEASE",
     "storeBranch": "quenching",
     "subjectLimit": 72,
+    "testDocs": [
+      ".md",
+      ".mdx",
+      ".txt",
+      ".rst"
+    ],
     "workBranch": "(?:plan|feat|fix|hotfix|refactor|perf|docs|test|ci|build|chore|style|revert)/(?!\\d{4}-\\d{2}-\\d{2})\\d+-.+"
   },
   "edits": {
@@ -133,5 +139,8 @@
     ]
   },
   "git": {},
+  "tests": {
+    "scopes": {}
+  },
   "version": 1
 }

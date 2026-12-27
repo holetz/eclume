@@ -56,7 +56,7 @@ The mode in the input picks it; with none, the request's words do:
 | --- | --- | --- |
 | `intake` | §Intake and triage of critical demands | a new demand, "what is critical", an expedite, a duplicate |
 | `deadlines` | §Deadlines | a date to set, "when will it be done", a due at risk |
-| `prepare` | §Preparation | an epic to split, a track per team or per person, the next items of the ranking to make ready, who is overloaded |
+| `prepare` | §Preparation | a demand to split, a track per team or per person, the next items of the ranking to make ready, who is overloaded|
 | `review` | §What is new for you, then §Cadence review | a weekly review, a briefing, "what changed" |
 | `news` | §What is new for you | a daily pass, "what is new", "what came in" |
 | `chat` | §Chat mode | a question about the project, with no write asked |

@@ -4,6 +4,10 @@ Resolve `cq` and the section reader per
 §Resolving the tool, §Write the resolved path literally on every invocation; branch on the **exit
 code** (0 ok · 1 findings · 2 refusal) and the `--json`.
 
+**A repair.** With `repair <finding id>...` in the input, follow [repair.md](.agents/quenching/references/specs-execute/repair.md)
+§The entry: it finds or creates the spec, whose id goes on here. A spec whose `status` carries a
+`repair` block goes first through §Where a repair stands there, an archived one included.
+
 Take the id from the input or the conversation. With neither, run `specs_read(verb="list")` and ask
 on a decision sheet, the most recently modified spec as option A. Two matches for one id exit 2:
 report both paths and stop. An archived spec has nothing to develop: say so and stop.

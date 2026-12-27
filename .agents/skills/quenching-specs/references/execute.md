@@ -106,8 +106,8 @@ each is absolute. Three have a silent and permanent failure:
 - A missing `approved` is asked inline and stamped with `specs_write(verb="record")` (the frontmatter stays as it is). Under `autonomous` it is a real block.
 - Stamp `branch:` once the work ref is resolved, taken or declined (`work` then equals `base`),
   through `specs_write(verb="record")`.
-- Write the `/docs/` a task explicitly names. Emergent findings are one `specs_write(verb="discover")`
-  line. A pre-existing error is the
+- Write the `/docs/` a task explicitly names. An emergent finding goes to the registry
+  (`specs_write(verb="finding_new")`, `finding-new`), never into the spec. A pre-existing error is the
   exception (5i): a declared `[fix-preexistente]` task, or a captured spec resolved `promoted: <id>`.
 - Delegate an executor under
   execution-delegation.md §Delegating an executor (loaded by step 5b) (declares `files:`, touches no `/docs/`, pinned to the session model —

@@ -7,7 +7,7 @@ components_read(verb="read", path=".agents/quenching/references/specs-develop/ar
 
 Draft every accumulated answer into its section and show the result as one plan: per section, what
 changes, the answer it came from, and what refine overturned. Include the surface group with its
-`## Impact` list, any change of `tags`, each follow-up parked as a `## Discoveries` line, and each
+`## Impact` list, any change of `tags`, each follow-up to register as a finding, and each
 offer of durable knowledge (`/quenching-knowledge add`, `learn` or `define`).
 
 Then go straight to step 7: invoking this command authorized the edit.

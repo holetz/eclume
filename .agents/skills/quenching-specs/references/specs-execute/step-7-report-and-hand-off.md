@@ -12,7 +12,7 @@ Emit §The report mold. The single-spec header line carries overall progress; th
 
 1. **This session** — fixed. The isolation and its `branch` record, tasks completed, each task's
    commit and the subject recorded for it, any subject that drifted.
-2. **Written along the way** — optional. The standards written, and the discoveries recorded,
+2. **Written along the way** — optional. The standards written, and the findings registered,
    **quoted** as `/quenching-specs develop` quotes them: the same artifact is owed the same fidelity
    whichever command wrote it.
 3. **§The residual sheet** — optional, the body's last block, per
@@ -25,6 +25,11 @@ Emit §The report mold. The single-spec header line carries overall progress; th
 Print §The session-size line before the block — `components_read(verb="session_context", transcript=<session id>)`, read once; exit 1 turns the `→` line into a recommendation to run the next stage **in a new session**, exit 0 and 2 leave it an offer.
 
 **Name what git needs.** Add one line stating what the git flow owes the branch next and what to review first: `/quenching-git pr-create <id>` (or `/quenching-git merge`) after `/quenching-specs conclude`, over the diff `origin/<base>...HEAD`. Execute runs none of it: git is the main session's flow, and in an orchestrated run the `spec-orchestrator` publishes after the `spec-verifier` PASS.
+
+**A repair is reviewed before the conclude.** At 100%, with `repair.state` not `clean`, this
+session runs [repair.md](.agents/quenching/references/specs-execute/repair.md) §The review and goes on
+by §Where a repair stands; the hand-off to conclude is offered once it is `clean`. A runner returns
+instead, `autonomous` included, with the NOTE that section gives.
 
 Close on §The next-step block, its recommended line carrying **this spec's id**:
 `/quenching-specs conclude <id>` at 100%, `/quenching-specs execute <id>` when the run paused

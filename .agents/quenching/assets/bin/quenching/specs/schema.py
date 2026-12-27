@@ -67,7 +67,7 @@ DEFAULT_SCHEMA: dict = {
     "frontmatter": {
         "required": ["title", "date"],
         "optional": ["verification", "card", "priority", "refined", "approved", "branch", "pr", "reviewed",
-                     "merge", "buildCost", "run", "swept", "released", "testCost", "integrationDecision", "okr", "outcome", "workItemType", "level", "epic", "dependsOn", "tags", "assignee", "start", "target", "end", "subject", "team", "area", "owner", "assignees", "iteration", "milestone", "milestones", "classOfService", "due", "costOfDelay", "agentTime", "agentEffort", "humanEffort"],
+                     "merge", "buildCost", "run", "swept", "released", "testCost", "integrationDecision", "okr", "repair", "outcome", "workItemType", "level", "epic", "dependsOn", "tags", "assignee", "start", "target", "end", "subject", "team", "area", "owner", "assignees", "iteration", "milestone", "milestones", "classOfService", "due", "costOfDelay", "agentTime", "agentEffort", "humanEffort"],
         "verification": list(VERIFICATION_POLICIES),
         "outcome": list(OUTCOMES),
         "records": {
@@ -88,7 +88,9 @@ DEFAULT_SCHEMA: dict = {
                        "writtenBy": "execute, or git:branch", "writeOnce": True},
             "pr": {"fields": ["number", "url", "date"],
                    "writtenBy": "git:pr:create", "writeOnce": False},
-            "reviewed": {"fields": ["date"],
+            "reviewed": {"fields": ["date", "by", "commit", "fixed", "open", "repair", "spec",
+                                    "question", "dismissed"],
+                         "by": {"levels": ["session", "reviewer", "human", "human-in-context"]},
                          "writtenBy": "conclude", "writeOnce": False,
                          "label": "spec:reviewed"},
             "merge": {"fields": ["strategy", "subject", "pr"],
@@ -140,6 +142,9 @@ DEFAULT_SCHEMA: dict = {
                             "size": {"levels": ["xs", "s", "m", "l", "xl"]}},
             "okr": {"fields": ["linked", "measured", "estimated", "pending", "date"],
                     "writtenBy": "okr-link", "writeOnce": False, "verb": "okr-link"},
+            "repair": {"fields": ["review", "findings", "round", "state", "date"],
+                       "state": {"levels": ["open", "defect", "clean", "stopped"]},
+                       "writtenBy": "repair-set", "writeOnce": False, "verb": "repair-set"},
             "outcome": {"valuesFrom": "frontmatter.outcome",
                         "writtenBy": "conclude", "writeOnce": True},
         },
@@ -156,8 +161,9 @@ DEFAULT_SCHEMA: dict = {
         {"heading": "Risks", "order": 9, "group": "definition", "moment": "decision"},
         {"heading": "Handoff", "order": 10, "group": "execution", "moment": "build"},
         {"heading": "Tasks", "order": 11, "group": "execution", "moment": "build"},
-        {"heading": "Discoveries", "order": 12, "group": "execution"},
-        {"heading": "Outcome", "order": 13, "group": "archive", "moment": "close"},
+        {"heading": "Execution", "order": 12, "group": "execution"},
+        {"heading": "Discoveries", "order": 13, "group": "execution"},
+        {"heading": "Outcome", "order": 14, "group": "archive", "moment": "close"},
     ],
     "impact": {
         "parsedSubheading": "Standards this spec will write into /docs/standards/",
@@ -233,7 +239,7 @@ verification: <VERIFICATION>
 <!-- ONE spec is ONE file for its whole lifecycle. Phases enrich it; they never split it.
 
      `.agents/quenching/bin/cq specs new` stamps the frontmatter and `## Problem` ALONE — a captured spec is four
-     lines of body, not a thirteen-heading skeleton. Every other heading below is created on
+     lines of body, not a fourteen-heading skeleton. Every other heading below is created on
      first write by `.agents/quenching/bin/cq specs section <id> "<Heading>" --write`, which inserts it in the
      canonical position with the guidance comment kept here.
 
@@ -267,10 +273,9 @@ verification: <VERIFICATION>
 
      MOMENT. Each section belongs to one of three moments on the spec's timeline: `decision`
      (the human, deciding whether to build), `build` (the executor, in step 4 of
-     `/quenching-specs execute`), `close` (`/quenching-specs conclude`, at archive time). `## Discoveries` belongs
-     to none of them — captured indiscriminately while building, resolved later by
-     `/quenching-specs develop`'s triage sweep on its own schedule. An orchestrator sends an executor
-     exactly the `build` set; that is what lets one file serve every moment without bloating
+     `/quenching-specs execute`), `close` (`/quenching-specs conclude`, at archive time). `## Execution` and
+     `## Discoveries` belong to none of them: they are the record of the build. An orchestrator sends
+     an executor exactly the `build` set; that is what lets one file serve every moment without bloating
      agent context. -->
 
 ## Problem
@@ -455,19 +460,22 @@ verification: <VERIFICATION>
 - [ ] 1.1 <first task>
 - [ ] 1.2 <next task>
 
+## Execution
+
+<!-- MOMENT: none. No gate — appended by `cq` while building.
+
+     The proof of the build, one line each: the paths a task gained (`files-added:`), a reopened
+     task or spec, a withdrawn effort, a taken lease (`claim:`). Never a finding: a finding goes to
+     the registry, `.agents/quenching/bin/cq specs finding-new`. -->
+
 ## Discoveries
 
-<!-- MOMENT: none — triage, resolved by `/quenching-specs develop`'s discoveries bank whenever it runs,
-     not tied to one of the three. No gate — appended during execution.
+<!-- MOMENT: none. No gate — appended during execution.
 
-     One line per discovery, appended by `.agents/quenching/bin/cq specs discover <id> "<text>"` while building.
-     Captured INDISCRIMINATELY: whether one is worth acting on is triage's judgment, not the
-     executor's.
-
-     The triage sweep resolves each entry IN PLACE, so provenance is never lost:
-
-       - the rate limiter double-counts retries → promoted: fix-retry-accounting
-       - the config loader is slow on cold start → dismissed: acceptable, runs once -->
+     Block lines only: `- blocked: <why>` and `- unblocked: <what was decided>`, written by
+     `.agents/quenching/bin/cq specs discover <id> "<line>"`; the last one decides. A decision goes to
+     `## Design`, a finding to the registry. An older spec holds other lines here: they are read as
+     old notes and never rewritten. -->
 
 ## Outcome
 
@@ -508,7 +516,7 @@ def _load_schema_uncached() -> dict:
 
 
 def load_template() -> str:
-    """The FULL thirteen-section authoring reference — frontmatter, the contract preamble,
+    """The FULL fourteen-section authoring reference — frontmatter, the contract preamble,
     and every heading with its guidance comment.
 
     Two consumers read it and they need different slices: `new` stamps only the capture
@@ -525,9 +533,9 @@ def capture_form(template_text: str | None = None, schema: dict | None = None) -
     Sliced by GATE MEMBERSHIP, never by position. What makes a heading part of capture is the
     gate, not where it sits in the file, so read the gate.
 
-    A captured spec is four lines of body, not a thirteen-heading skeleton. That is not
+    A captured spec is four lines of body, not a fourteen-heading skeleton. That is not
     cosmetic: the explicit-none rule makes `- none — <reason>` count as filled, so a spec
-    born with thirteen headings would derive as `designed` and pass every promote gate
+    born with fourteen headings would derive as `designed` and pass every promote gate
     without anyone having thought anything."""
     from quenching.specs.parse.text import HEADING_RE, split_lines      # deferred: see the module docstring
     text = template_text if template_text is not None else load_template()
@@ -575,9 +583,8 @@ def canonical_headings(schema: dict | None = None) -> list[str]:
 def headings_for_moment(moment: str, schema: dict | None = None) -> list[str]:
     """The canonical headings declared `moment: <moment>`, in canonical order.
 
-    `## Discoveries` declares no `moment` — resolved on its own schedule by
-    `/quenching-specs develop`'s triage sweep, not one of `decision` / `build` / `close` — so it never
-    matches here, by construction rather than by exclusion list."""
+    `## Execution` and `## Discoveries` declare no `moment`, so neither matches here, by
+    construction rather than by exclusion list."""
     s = schema or load_schema()
     return [x["heading"] for x in sorted(s["sections"], key=lambda d: d.get("order", 0))
             if x.get("moment") == moment]

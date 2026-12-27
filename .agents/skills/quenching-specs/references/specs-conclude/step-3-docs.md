@@ -20,8 +20,8 @@ work branch, unconfirmed (the PR is its human review); `abandoned` — declined;
 named in the report.
 
 The `/docs/standards/` a task explicitly named is already in — execute wrote it as part of that
-task. What lands **here** is what the work revealed and nobody declared: the `## Discoveries` lines
-worth a doc, and whatever the branch review just surfaced.
+task. What lands **here** is what the work revealed and nobody declared: the findings of the spec
+(`specs_read(verb="findings", spec=<id>)`) worth a doc, and whatever the branch review just surfaced.
 
 Decide what crosses with the table in
 [distill.md](.agents/quenching/references/specs-conclude/distill.md)
@@ -41,4 +41,4 @@ the `autonomous` answer of this step gives it).
 
 These land on the branch, in their own commit titled `conclude docs: <what>` behind step 2's prefix — or, for
 `abandoned`, the base checkout (Doctrine of this step).
-A `## Discoveries` line that gets a doc is resolved in place. No OKF bundle → skip silently.
+A finding that gets a doc is resolved (`finding-set --resolve`). No OKF bundle → skip silently.

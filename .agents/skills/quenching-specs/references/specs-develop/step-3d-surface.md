@@ -5,7 +5,7 @@ pass plans the surface, and `/quenching-specs execute` writes it.
 
 1. List every opportunity found while forming the objective: a workflow, a skill, a reference, the
    structure that holds them, an automation. Each becomes a task of the group or one
-   `## Discoveries` line.
+   finding in the registry (`finding-new`, `stage="session"`).
 2. Draft `### 1. Process surface` as the first group of `## Tasks`, ahead of the tasks that rely on
    the new behaviour. Every item carries `files:` and `verify:`, and no `[P]` crosses the group.
 3. Declare the paths under `## Impact`, in the `Process surface this spec expects to touch` list

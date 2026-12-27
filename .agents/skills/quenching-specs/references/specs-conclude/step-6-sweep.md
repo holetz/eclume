@@ -32,7 +32,7 @@ hold:
    number and its quoted turn;
 3. no open spec already covers it — check the front first
    (`specs_read(verb="list", limit=200)`, all pages, by title and defect)
-   and add a `## Discoveries` line there, not a duplicate.
+   and register a finding with that `spec` (`finding-new`), not a duplicate.
 
 **What does not qualify matters as much**: a defect of the delivered product, a nit in one file, a
 preference of this session, or an improvement no fact from this run supports. Zero is a valid
@@ -92,12 +92,12 @@ Something left out or newly possible that no spec holds and the person can act o
 
 ## Closing the step
 
-Each declined candidate gets one `specs_write(verb="discover", text="declined: <candidate> —
-<reason>")` line; then the step's last action, every run, zero candidates included:
+Each declined candidate is registered and dismissed with its reason (`finding-new`, `stage="session"`,
+then `finding-set --dismiss`); then the step's last action, every run, zero candidates included:
 
 ```text
 specs_write(verb="record", spec=<id>, name="swept", fields={"captured": "<ids, comma-separated, or none>", "declined": "<count>", "date": "<today>"})
 ```
 
 Without it, an `orchestrator-forced` spec refuses `git-pr-unswept` at step 7's `pr create` and
-`sp-unswept` at the archive; a defect left as a plain Discovery is no substitute for its spec.
+`sp-unswept` at the archive; a defect left as a plain finding is no substitute for its spec.

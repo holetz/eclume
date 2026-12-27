@@ -104,13 +104,17 @@ def _quiet(backend, cfg: dict, root: str, spec: str, since: str) -> bool:
     return sum(n["id"] in waiting or model.is_unread(n, marks, reader) for n in mine) >= CAP
 
 
+def may_hint(backend, cfg: dict) -> bool:
+    """The conditions of a hint that read nothing."""
+    return not _MUTED.get() and backend.name == "git" and is_agent_run() and any(
+        m.get("due") and not m.get("delivered") for m in cfg.get("milestones") or [])
+
+
 def note_hint(backend, cfg: dict, root: str, spec, fm: dict, *, subject: str = "milestone",
               text: str = "") -> dict:
     """`{"noteHint": …}` for the answer of a write on `spec`, or `{}`. The write already landed,
     so nothing here may fail it."""
-    if _MUTED.get() or backend.name != "git" or not is_agent_run():
-        return {}
-    if not any(m.get("due") and not m.get("delivered") for m in cfg.get("milestones") or []):
+    if not may_hint(backend, cfg):
         return {}
     spec = str(spec)
     try:

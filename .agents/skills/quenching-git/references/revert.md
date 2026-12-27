@@ -13,7 +13,7 @@ No input, an ambiguous subject or a missing target refuses without touching the 
 The commit contract in `.agents/quenching/references/git/commit.md` owns task subjects
 and their anchor semantics. A successful revert of a task's implementing commit also reopens that
 task with a reason: the task anchor is no longer true, and the explanation belongs in the spec's
-`## Discoveries` section.
+`## Execution` section.
 
 ## Workflow
 
@@ -80,8 +80,8 @@ specs_write(verb="promote", spec=<id>, to="plans")
 ```
 
 The first write removes the task's stale `subject:`/`commit:` anchor and records the reason
-in `## Discoveries`. The second moves the records of the previous delivery (`outcome`, `branch`, `pr`,
-`merge`) from the frontmatter to `## Discoveries` (only `outcome` when the merge is not proven), and
+in `## Execution`. The second moves the records of the previous delivery (`outcome`, `branch`, `pr`,
+`merge`) from the frontmatter to `## Execution` (only `outcome` when the merge is not proven), and
 refuses, naming the line to correct, when one
 of them cannot be read. If either write fails, report the backend failure and which of the two landed;
 do not claim the spec is reopened. A direct `commit:<ref>` revert has no task record to update. **Done when:**
@@ -91,7 +91,7 @@ the spec is in `plans/`, or the conflict/failure is reported without a recovery 
 ### 6. Report the boundary
 
 State the original target, new revert commit, branch, whether a mainline was used, files affected,
-and, for a task selector, the `--uncheck --reason` write to `## Discoveries`. When the spec came back from
+and, for a task selector, the `--uncheck --reason` write to `## Execution`. When the spec came back from
 the archive, say so, name the records the second write reports in `retired`, and repeat its `next`.
 Over a proven merge, the redone work goes on a new branch, recorded before the first commit, and archives
 only after its own merge; with nothing to redo, the open task is checked or descoped and

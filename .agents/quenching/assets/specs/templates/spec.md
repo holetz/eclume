@@ -9,7 +9,7 @@ verification: <VERIFICATION>
 <!-- ONE spec is ONE file for its whole lifecycle. Phases enrich it; they never split it.
 
      `.agents/quenching/bin/cq specs new` stamps the frontmatter and `## Problem` ALONE — a captured spec is four
-     lines of body, not a thirteen-heading skeleton. Every other heading below is created on
+     lines of body, not a fourteen-heading skeleton. Every other heading below is created on
      first write by `.agents/quenching/bin/cq specs section <id> "<Heading>" --write`, which inserts it in the
      canonical position with the guidance comment kept here.
 
@@ -43,10 +43,9 @@ verification: <VERIFICATION>
 
      MOMENT. Each section belongs to one of three moments on the spec's timeline: `decision`
      (the human, deciding whether to build), `build` (the executor, in step 4 of
-     `/quenching-specs execute`), `close` (`/quenching-specs conclude`, at archive time). `## Discoveries` belongs
-     to none of them — captured indiscriminately while building, resolved later by
-     `/quenching-specs develop`'s triage sweep on its own schedule. An orchestrator sends an executor
-     exactly the `build` set; that is what lets one file serve every moment without bloating
+     `/quenching-specs execute`), `close` (`/quenching-specs conclude`, at archive time). `## Execution` and
+     `## Discoveries` belong to none of them: they are the record of the build. An orchestrator sends
+     an executor exactly the `build` set; that is what lets one file serve every moment without bloating
      agent context. -->
 
 ## Problem
@@ -231,19 +230,22 @@ verification: <VERIFICATION>
 - [ ] 1.1 <first task>
 - [ ] 1.2 <next task>
 
+## Execution
+
+<!-- MOMENT: none. No gate — appended by `cq` while building.
+
+     The proof of the build, one line each: the paths a task gained (`files-added:`), a reopened
+     task or spec, a withdrawn effort, a taken lease (`claim:`). Never a finding: a finding goes to
+     the registry, `.agents/quenching/bin/cq specs finding-new`. -->
+
 ## Discoveries
 
-<!-- MOMENT: none — triage, resolved by `/quenching-specs develop`'s discoveries bank whenever it runs,
-     not tied to one of the three. No gate — appended during execution.
+<!-- MOMENT: none. No gate — appended during execution.
 
-     One line per discovery, appended by `.agents/quenching/bin/cq specs discover <id> "<text>"` while building.
-     Captured INDISCRIMINATELY: whether one is worth acting on is triage's judgment, not the
-     executor's.
-
-     The triage sweep resolves each entry IN PLACE, so provenance is never lost:
-
-       - the rate limiter double-counts retries → promoted: fix-retry-accounting
-       - the config loader is slow on cold start → dismissed: acceptable, runs once -->
+     Block lines only: `- blocked: <why>` and `- unblocked: <what was decided>`, written by
+     `.agents/quenching/bin/cq specs discover <id> "<line>"`; the last one decides. A decision goes to
+     `## Design`, a finding to the registry. An older spec holds other lines here: they are read as
+     old notes and never rewritten. -->
 
 ## Outcome
 

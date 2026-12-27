@@ -24,6 +24,9 @@ returns, and the decision dialogue stays here.
 
 **2. Relay the fixed report as it came back**, never rewritten or summarised away. Then by `STATE:`:
 
+- `continue` with `NOTE: execute-done:` on a repair (`status` carries a `repair` block) → this session
+  runs [repair.md](.agents/quenching/references/specs-execute/repair.md) §The review, then §Where a repair
+  stands: a defect launches the runner again with the same brief, `clean` takes the line below.
 - `continue` with `NOTE: execute-done:` → every task is checked; offer `/quenching-specs conclude <id>`,
   or run it here, unasked, when this run declared autonomy.
 - `blocked` with `NOTE: needs-human:` → this session asks the human, on the decision sheet the NOTE

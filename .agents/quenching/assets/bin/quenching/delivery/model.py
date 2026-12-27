@@ -48,6 +48,14 @@ class Job:
     downloads: tuple[str, ...] = ()
     # The file does not say whether the source is there.
     checkout_unknown: bool = False
+    # CI waste evidence, not part of the payload: what the job declares about its own run.
+    runner: bool = False
+    cancels_older: bool = False
+    has_concurrency: bool = False
+    time_limit: str | None = None
+    condition: str | None = None
+    reads_results: bool = False
+    outputs: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         unknown = {"checkoutUnknown": True} if self.checkout_unknown else {}
@@ -88,6 +96,11 @@ class Workflow:
     unread_templates: tuple[str, ...] = ()
     # Files whose `${{ }}` path may include this one: it may be only a template.
     maybe_template_of: tuple[str, ...] = ()
+    # A new commit on a pull request starts this workflow again, and what it says about the old run.
+    reruns_on_push: bool = False
+    cancels_older: bool = False
+    has_concurrency: bool = False
+    keeps_older: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         unread = {"unreadTemplates": list(self.unread_templates)} if self.unread_templates else {}

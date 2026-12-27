@@ -4,7 +4,8 @@ allowed-tools: Bash(cq:*), Bash(cq.cmd:*), Read, Grep, Glob, Edit, Bash(python3:
 
 # /quenching-specs develop — compose a spec, argue with it, and settle its go
 
-**Input**: `$ARGUMENTS` — a spec id, or a description of what to work on.
+**Input**: `$ARGUMENTS` — a spec id, a description of what to work on, or `repair <finding id>...`
+to close the findings of one review in one branch (step 1).
 
 Takes one spec from wherever it is to worth building, in one pass: resolves what execution
 discovered, **composes** what is missing until the spec is `ready`, **refines** it where a risk or
@@ -48,8 +49,8 @@ The track changes who answers, and every stage that runs does its full work on a
   that person gave it: execution builds on it as settled.
 - **`## Proposal` changes only with the human's yes.** An ask that replaces the spec's subject is a
   new `/quenching-specs create`.
-- **A follow-up outside this spec is one `## Discoveries` line**, written with the step 7 edit. A new
-  spec is created here only to resolve a discovery as `promoted:`.
+- **A follow-up outside this spec is one finding in the registry**, registered with the step 7 edit
+  (`finding-new`, `stage="session"`). A new spec is created here only to give a finding to it.
 - **A sub-agent reads and returns a table.** Every question, write and confirmation stays in this
   session.
 

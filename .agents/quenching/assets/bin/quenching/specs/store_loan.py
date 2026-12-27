@@ -14,12 +14,12 @@ import threading
 import time
 from contextvars import ContextVar
 
-from quenching.common.config import find_repo_root, repository_document
+from quenching.common.config import find_repo_root, keeps_git_store, repository_document
 from quenching.common.dates import today
 from quenching.common.git import remotes_read_once, unattended
 from quenching.common.output import own_streams
 from quenching.specs import claims, members, roles
-from quenching.specs.backends import forget_replaced_tracker, open_backend, reset_listing_cache
+from quenching.specs.backends import open_backend, reset_listing_cache
 from quenching.specs.backends.base import READING_ONLY, BackendRefusal, SpecBackend, transport_read_only
 from quenching.specs.backends.git import GitBackend, origin_url
 from quenching.specs.commands.epic import defer_lookups, deferred_lookups
@@ -269,9 +269,9 @@ _SENDERS_LOCK = threading.Lock()
 
 def _outbox(root: str) -> GitBackend | None:
     """A git store of its own for `root`, so sending shares no instance with the verbs and no read
-    waits on the network; None when there is nothing to send to (a tracker backend, no remote)."""
+    waits on the network; None when there is nothing to send to (no git store, no remote)."""
     document, _, refusal = repository_document(root)
-    if refusal or (document or {}).get("backend") != "git":
+    if refusal or not keeps_git_store(document):
         return None
     repo = find_repo_root(root)
     url = origin_url(repo)
@@ -416,5 +416,4 @@ def writes_blocked() -> str:
 def guard(action: str, root: str) -> tuple[dict | None, dict | None]:
     """`(warning, refusal)` of the role policy for `action`: a person clicking, never an agent run,
     and no override from the browser."""
-    forget_replaced_tracker(root)       # as the verb that writes does before it opens the store
     return roles.guard_action(action, root, agent=False)

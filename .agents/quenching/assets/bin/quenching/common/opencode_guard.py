@@ -7,6 +7,7 @@ directories and names the guards a session without it lacks. Report only: nothin
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 
 from quenching.common.deploy import read_manifest
@@ -81,6 +82,27 @@ def _shipped(root: str, value: str) -> bool:
     """Whether `value` resolves, from the working tree root, to the shipped githooks directory."""
     path = os.path.join(root, os.path.expanduser(value))
     return os.path.realpath(path) == os.path.realpath(os.path.join(root, GITHOOKS))
+
+
+def hooks_call(root: str, hooks_path: str, *commands: str) -> bool:
+    """True when `hooks_path` has an executable `pre-commit` and `pre-push` whose code (comments
+    ignored) names one of `commands` (a textual check; the hooks are never run)."""
+    directory = os.path.join(root, os.path.expanduser(hooks_path))
+    for name in ("pre-commit", "pre-push"):
+        hook = os.path.join(directory, name)
+        try:
+            with open(hook, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            return False
+        if os.name != "nt" and not os.access(hook, os.X_OK):
+            return False
+        code = (re.sub(r"\s#.*", "", line).strip() for line in text.splitlines())
+        wanted = [command.format(name=name) for command in commands]
+        if not any(line and not line.startswith("#") and any(word in line for word in wanted)
+                   for line in code):
+            return False
+    return True
 
 
 def _unique(paths: list[str]) -> list[str]:

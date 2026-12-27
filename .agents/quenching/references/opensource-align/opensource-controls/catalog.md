@@ -131,4 +131,4 @@ To update the baseline, inspect the authoritative tagged family sources, regener
 identifier snapshot and original-byte digests, review every routing and applicability change,
 and deliberately migrate the schema/checker's pinned release inventory. Versions stay pinned, never `latest`. Preserve retired identifiers and inspect changed supplemental sources
 before advancing their recorded versions or dates. Run the checker, its mutation suite and
-`bash scripts/verify_repo.sh` after the change. 
+the repository gate after the change. 

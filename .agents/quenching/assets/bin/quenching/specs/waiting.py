@@ -1,8 +1,9 @@
 """What waits for each person: one rule for `cq specs waiting` and the portal (spec 2802).
 
-Five things wait: a human step nobody has closed (`step`, for its owner), a spec ready and not approved (`approval`), a blocked task, an open block or a task line nothing
+Six things wait: a human step nobody has closed (`step`, for its owner), a spec ready and not approved (`approval`), a blocked task, an open block or a task line nothing
 reads (`blocked`), and a `question` or `decision` note no person has replied to — what closes one is
-`notes.open_ids`, not a rule of this module. An approval waits for who holds a role that approves;
+`notes.open_ids`, not a rule of this module — and a `finding` that asks a person something or went
+30 days with no destination (`findings.overdue`), whose texts stay under `reported`. An approval waits for who holds a role that approves;
 everything else for the spec's owner, else every assignee (a milestone's owner for a note on it).
 
 A person's `minutes` are the human attention recorded on the specs listed for them, each spec once;
@@ -88,10 +89,32 @@ def _step(row: dict, cfg: dict, infos: dict[str, dict]) -> dict:
             "people": [resolve_person(owner, cfg.get("people") or [])] if owner else []}
 
 
-def entries(infos: dict[str, dict], notes: list[dict], cfg: dict, steps=()) -> list[dict]:
-    """One entry per thing that waits: `{spec|milestone|project|step, title, kind, since, reason,
-    minutes, people}`, oldest first. `infos` holds the open specs and those a note names; `steps` the open steps."""
+def _finding(row: dict, cfg: dict, infos: dict[str, dict]) -> dict:
+    """The entry of one row of `findings.row`. It waits for who answers for the spec it was seen in,
+    while that is open. What an agent wrote is under `reported` alone."""
+    info = infos.get(str(row["source"]["spec"])) or {}
+    seen = f" of spec {row['source']['spec']}" if row["source"]["spec"] else ""
+    asked = "asks a person" if row["status"]["state"] == "waiting" else \
+        f"went {row['ageDays']} days with no destination that leads somewhere"
+    return {"finding": row["id"], "title": f"finding {row['id']}", "kind": "finding",
+            "since": row["status"]["at"][:10], "minutes": None,
+            "reason": f"a {row['severity']} finding{seen} {asked} — "
+                      f"`{shell_line(['cq', 'specs', 'findings', row['id']])}`",
+            **{k: row[k] for k in ("severity", "theme", "source", "status", "from", "ageDays",
+                                   "overdue", "settle", "next")},
+            "reported": {k: v for k, v in row["reported"].items()
+                         if k in ("title", "recommendation", "question")},
+            "people": _responsible(info, cfg) if info.get("phase") == "plans" else []}
+
+
+def entries(infos: dict[str, dict], notes: list[dict], cfg: dict, steps=(),
+            findings=()) -> list[dict]:
+    """One entry per thing that waits: `{spec|milestone|project|step|finding, title, kind, since,
+    reason, minutes, people}`, oldest first. `infos` holds the open specs and those a note names;
+    `steps` the open steps, `findings` the rows of the open findings."""
     found = [_step(row, cfg, infos) for row in steps]
+    found += [_finding(row, cfg, infos) for row in findings
+              if row["overdue"] or row["status"]["state"] == "waiting"]
     people_of = {}
     for key, info in infos.items():
         fm = info.get("frontmatter") or {}

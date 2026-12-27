@@ -104,6 +104,8 @@ CATALOG: dict[str, Row] = {
     **_rows("git", "external", "release push", "release publish"),
     # Where a release stands (spec 2701): it fetches the remote and reads the store.
     "git_release_status": Row("git", ("release", "status"), "read", open_world=True),
+    # Whether the CI judged a commit's content (spec 3149): asks git and the host's run list.
+    "git_release_proof": Row("git", ("release", "proof"), "read", open_world=True),
     # The selective promotion (spec 2696): the inventory reads the fetched refs, nothing remote.
     **_rows("git", "read", "inventory"),
     # A hotfix's preflight commands, listed for the agent; the primary brought back by PR (spec 2699).
@@ -115,7 +117,7 @@ CATALOG: dict[str, Row] = {
     **_rows("git", "external", "window open", "window close"),
     "git_window_show": Row("git", ("window", "show"), "read", open_world=True),
     "git_window_check": Row("git", ("window", "check"), "read", open_world=True),
-    **_rows("config", "read", "show", "check", "host"),
+    **_rows("config", "read", "show", "check", "host", "machine"),
     **_rows("config", "write", "init"),
     **_rows("ops", "read", "doctor", "status"),
     **_rows("ops", "write", "registry"),
@@ -155,6 +157,14 @@ CATALOG: dict[str, Row] = {
     # Human steps: work no agent builds and a spec waits for (spec 2889).
     **_rows("specs", "write", "step-set"),
     **_rows("specs", "read", "steps"),
+    # What a review or a build saw and nobody corrected on the spot (spec 3122).
+    **_rows("specs", "read", "findings"),
+    **_rows("specs", "write", "finding-new", "finding-set"),
+    # The old lines not yet in the registry (spec 3127).
+    **_rows("specs", "read", "findings-backlog"),
+    **_rows("specs", "write", "findings-mark", "findings-move"),
+    # The repair of one review (spec 3125).
+    **_rows("specs", "write", "repair-set"),
     # Several specs to milestones and projects in one commit (spec 2794).
     **_rows("specs", "write", "place"),
     **_rows("specs", "read", "projects"),
@@ -201,7 +211,9 @@ CATALOG: dict[str, Row] = {
     # `--pre-push` reads the commits from stdin: a call has none, and the scan of nothing is clean.
     "security_leak": Row("security", ("leak",), "read", hidden=frozenset({"pre_push"})),
     # The verbs `references/**` cites beyond the skill and agent bodies.
-    **_rows("specs", "read", "doctor", "schedule"),
+    **_rows("specs", "read", "doctor", "schedule", "card-choice"),
+    # Whether the specs are still in a tracker (spec 3129): a read, though it may ask that tracker.
+    "specs_tracker_store": Row("specs", ("tracker-store",), "read", open_world=True),
     **_rows("specs", "write", "title", "depends"),
     **_rows("config", "read", "schema"),
     **_rows("config", "write", "set"),

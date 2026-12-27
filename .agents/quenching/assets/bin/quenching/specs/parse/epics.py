@@ -2,7 +2,7 @@
 
 Pure derivation, no backend and no I/O: the caller hands over the composite's `info` and the
 members' `info` rows it read, and gets the state back. That is what keeps one answer across the
-memory fake, the git store and the tracker backends.
+memory fake and the git store.
 
 A spec item reads `- [ ] S2 Title — spec: #1202 — after: S1,S3`; a member kept in another
 repository's store reads `— spec: <owner>/<repo>#<id>`, and its key keeps that form (owner and

@@ -2,8 +2,9 @@
 **Ask the epic's authorization first, where it applies.** When a task's `files:` touches the surface
 of the verifier's checks 9 and 10 (a hook, settings, a workflow, a grant, the gate) and the spec
 belongs to an epic, ask the human once whether the epic's `## Design` authorizes it (a sub-agent
-returns `needs-human:`), and write the dated bullet naming the spec id or the path to that
-`## Design` before `execute`.
+returns `needs-human:`), and add the dated bullet naming the spec id or the path to that
+`## Design` before `execute`, with
+`specs_write(verb="section_write", spec=<epic>, heading="Design", append=true, body=<the bullet>)`.
 
 **Only when step 1's `status` carries `objectives`**, read `specs_read(verb="okrs")`: a spec that clearly
 targets an active `measure` result gets a `files: (operational)` task, ordered first, that measures the
@@ -32,7 +33,7 @@ A section with nothing in it is `- none — <reason>`
 ([spec-driven.md](.agents/quenching/references/specs-develop/spec-driven.md) §The gates). A repeated
 or non-canonical heading refuses (exit 2) and writes none of them.
 
-**2. The parked follow-ups**, one `specs_write(verb="discover", spec=<id>, text="<finding>")` each.
+**2. The parked follow-ups**, one `specs_write(verb="finding_new", title=<one line>, severity=<high|medium|low>, effect=…, recommendation=…, stage="session", spec=<id>)` (`finding-new`) each.
 
 **3. The records the pass earned**
 ([questions.md](.agents/quenching/references/specs-develop/questions.md) §Recording the pass):

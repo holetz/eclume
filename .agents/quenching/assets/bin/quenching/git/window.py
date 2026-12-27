@@ -372,22 +372,25 @@ def _open(args, repo: str) -> int:
 
 
 def _record_abandon(repo: str, window: dict, reason: str) -> dict:
-    """The reason as a `## Discoveries` line of the release spec: the store write puts the event in
+    """The reason as a `## Execution` line of the release spec: the store write puts the event in
     the activity feed. A failure is reported, never raised: the window is closed already."""
-    from quenching.git.pull import _Quiet
-    from quenching.specs.commands.task import cmd_discover
-    from quenching.specs.notehint import muted
+    from quenching.specs.backends import open_backend
+    from quenching.specs.parse import execution
+    from quenching.specs.parse.fields import has_email
 
-    quiet = _Quiet()
     line = f"release window abandoned (opened {window.get('openedAt')}): {reason}"
     try:
-        with muted():
-            code = cmd_discover(SimpleNamespace(spec=window["spec"], text=line, json=True),
-                                repo, quiet)
+        if has_email(line):
+            return {"ok": False, "message": "the reason carries no e-mail: it is stored in the spec"}
+        backend, err = open_backend(repo)
+        if not err:
+            info, err = backend.read_spec(window["spec"])
+        if err:
+            return {"ok": False, "message": err.get("message", "the release spec could not be read")}
+        backend.write_spec(info, execution.append(info, "Execution", line))
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": str(exc)}
-    return {"ok": True} if code == 0 else {
-        "ok": False, "message": quiet.seen.get("message", f"discover exited {code}")}
+    return {"ok": True}
 
 
 def _close(args, repo: str) -> int:

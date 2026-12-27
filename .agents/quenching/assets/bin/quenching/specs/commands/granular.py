@@ -9,16 +9,18 @@ from __future__ import annotations
 import json
 import re
 
-from quenching.common.output import caller_root, root_arg, say as print, stdin
+from quenching.common.output import caller_root, root_arg, say as print, shell_line, stdin
 from quenching.specs.backends import open_backend
+from quenching.specs.backends.base import BackendRefusal
 from quenching.specs.commands.output import Emitter, display_locator, read_one, refuse_omitted
 from quenching.specs.commands.task import _find_task, add_files_refusal
 from quenching.specs.config import load_config
 from quenching.specs.notehint import hint_line, note_hint
 from quenching.specs.okrhint import okr_hint, okr_line
 from quenching.specs.parse import derive_info
-from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, _match_heading, fold_stray_heading,
-                                        mojibake_words, new_mojibake_words,
+from quenching.specs.parse.edit import (MOJIBAKE_THRESHOLD, _match_heading, appended_body,
+                                        fold_stray_heading,
+                                        mojibake_words, new_mojibake_words, removed_line_count,
                                         resolve_heading_name, split_section_stream,
                                         unclosed_fence, upsert_section, whole_body,
                                         write_handoff_block)
@@ -293,6 +295,8 @@ def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
     # `upsert_section` splices by the line numbers of the info it was handed, so each
     # section's write invalidates the next one's offsets — re-derive between them, and
     # hand the backend the one text they all landed in.
+    if getattr(args, "append", False):
+        pairs = [(h, appended_body(_filled_body(info, h), body)) for h, body in pairs]
     new_text, results, cur = info["text"], [], info
     for heading, body in pairs:
         block = (f"## {heading}\n\n{section_text(heading, body)}\n"
@@ -304,6 +308,31 @@ def _splice_stream(args, out: Emitter, info: dict, headings: list[str],
         if changed := _frozen_task_changes(info["tasks"], cur["tasks"]):
             return _refuse_frozen_tasks(args, out, changed, _add_files_calls(info, cur, changed, root))
     return new_text, results
+
+
+def _filled_body(info: dict, heading: str) -> str:
+    """A section's authored text; "" for an absent one or one holding only the guidance."""
+    if section_state(info["sections"], heading) != "filled":
+        return ""
+    return section_text(heading, info["sections"][heading]["body"])
+
+
+def _mark_removed(info: dict, new_text: str, results: list[dict]) -> dict:
+    """Adds `removed` to each row of a write that dropped lines and answers the way back: the
+    `restore` command for the whole document on a git store, else each row's old text."""
+    after = derive_info(info, new_text)
+    blob, way_back = info.get("_git_blob"), {}
+    for row in results:
+        old = _filled_body(info, row["heading"])
+        gone = removed_line_count(old, _filled_body(after, row["heading"]))
+        if not gone:
+            continue
+        row["removed"] = gone
+        if blob:
+            way_back["restore"] = shell_line(["git", "cat-file", "-p", blob])
+        else:
+            row["previous"] = old
+    return way_back
 
 
 def _frozen_task_changes(old: list[dict], new: list[dict]) -> list[str]:
@@ -427,6 +456,16 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         out.emit(args.json, {"ok": False, "code": "sp-clear-without-write", "message": msg},
                  f"error: {msg}")
         return 2
+    if getattr(args, "append", False):
+        clash = [flag for flag, given in (("--scope", scope), ("--clear", getattr(args, "clear", False)),
+                                          ("--expect", getattr(args, "expect", None) is not None))
+                 if given]
+        if clash or not args.write:
+            msg = (f"--append adds to a section and does not combine with {', '.join(clash)}"
+                   if clash else "--append adds to a section on a write; it takes --write beside it")
+            out.emit(args.json, {"ok": False, "code": "sp-append-conflict", "message": msg},
+                     f"error: {msg}")
+            return 2
     if not args.write:
         return _read_sections(args, out, info, headings, scope)
     if scope and headings != ["Handoff"]:
@@ -474,7 +513,9 @@ def cmd_section(args, root: str, out: Emitter) -> int:
         if "Tasks" in headings and (masked := verify_pipe_write_error(
                 info["tasks"], parse_tasks(new_text), "nothing was written")):
             return out.emit_err(args.json, masked)
+    way_back = {}
     if not unchanged:
+        way_back = _mark_removed(info, new_text, results)
         backend.write_spec(info, new_text)
     # A task appended to an approved spec is grown scope.
     before = {t["id"] for t in info["tasks"]}
@@ -489,15 +530,17 @@ def cmd_section(args, root: str, out: Emitter) -> int:
     # ONE heading answers in the shape it always answered — `heading` and `action`, flat —
     # so no caller written against the singular write has to learn a second reading of it.
     # `sections` is what the plural form ADDS, and only it.
-    shape = {"heading": results[0]["heading"], "action": results[0]["action"]} \
-        if len(results) == 1 else {"sections": results}
+    shape = results[0] if len(results) == 1 else {"sections": results}
+    lost = "".join(f"\nremoved {r['removed']} line(s) from ## {r['heading']}"
+                   for r in results if "removed" in r) \
+        + (f"\nway back: {way_back['restore']}" if way_back else "")
     out.emit(args.json,
-             {"ok": True, "id": info["id"], **shape,
+             {"ok": True, "id": info["id"], **shape, **way_back,
               **versions_answer(args, info, new_text, headings[0], root),
               "scope": scope, "path": display_locator(info["path"], root), **hint, **okr},
              "\n".join(f"{r['action']} ## {r['heading']}"
                        f"{f' ({scope})' if scope else ''} in "
-                       f"{info['id']}" for r in results) + hint_line(hint) + okr_line(okr))
+                       f"{info['id']}" for r in results) + lost + hint_line(hint) + okr_line(okr))
     return 0
 
 
@@ -522,7 +565,7 @@ def _task_view(t: dict) -> dict:
 def _show_index(info: dict) -> dict:
     """The MAP of one spec — which sections exist, how big each is, which task ids there are.
 
-    Bounded by the thirteen headings and the task count no matter how long the document is,
+    Bounded by the fourteen headings and the task count no matter how long the document is,
     which is what makes it affordable as the default. It also makes the NEXT call exact: a
     caller that knows the heading spellings and the task ids never has to read the document
     to find out what it may ask for."""
@@ -542,7 +585,8 @@ def _show_human(obj: dict, info: dict) -> str:
     head = (f"{obj['id']} — {obj['title']}\n"
             f"  {obj['path']}  [{obj['stage']}]")
     if obj["view"] == "full":
-        return info["text"].rstrip("\n")
+        doc = info["text"].rstrip("\n")
+        return f"{doc}\n\n{_findings_line(obj['findings'])}" if "findings" in obj else doc
     marks = {"filled": "✓", "empty": "!", "absent": "·"}
     out = [head]
     if obj["view"] == "index":
@@ -558,6 +602,8 @@ def _show_human(obj: dict, info: dict) -> str:
             for t in obj["tasks"]:
                 out.append(f"    [{t['state']}] {t['text']}")
         out += [f"  {line}" for line in malformed_lines(info)]
+        if "findings" in obj:
+            out.append(_findings_line(obj["findings"]))
         out.append(f"  read sections: cq specs section {obj['id']} \"<Heading>,<Heading>\"\n"
                    f"  read one task: cq specs show --spec {obj['id']} --task <id>"
                    f"   (--full for the whole document)")
@@ -570,6 +616,29 @@ def _show_human(obj: dict, info: dict) -> str:
                 val = ", ".join(val) if isinstance(val, list) else val
                 out.append(f"      {key}: {val}")
     return "\n".join(out)
+
+
+def _open_findings(backend, spec: int) -> dict:
+    """`{findings: {open, list}}`: the open findings of the registry seen in this spec, counted on
+    each read and never stored. `{}` on a store with no registry: it has no count, not a 0."""
+    if backend.name != "git":
+        return {}
+    from quenching.specs import findings
+    held = {"list": f"cq specs findings --spec {spec}"}
+    try:
+        view = findings.sift(backend.list_findings())
+    except BackendRefusal as refused:
+        return {"findings": {"notRead": refused.err.get("code"), **held}}
+    lost = {"unreadable": len(view["unreadable"])} if view["unreadable"] else {}
+    return {"findings": {"open": sum(f["source"]["spec"] == spec for f in view["open"]), **lost,
+                         **held}}
+
+
+def _findings_line(held: dict) -> str:
+    if "open" not in held:
+        return f"  open findings: not read ({held['notRead']}) — {held['list']}"
+    lost = f" ({held['unreadable']} file(s) of the registry not read)" if "unreadable" in held else ""
+    return f"  open findings: {held['open']}{lost} — {held['list']}"
 
 
 def cmd_show(args, root: str, out: Emitter) -> int:
@@ -634,5 +703,7 @@ def cmd_show(args, root: str, out: Emitter) -> int:
         obj["tasks"] = tasks
     else:
         obj.update(_show_index(info))
+    if view != "slice":
+        obj.update(_open_findings(backend, info["id"]))
     out.emit(args.json, obj, _show_human(obj, info))
     return 0

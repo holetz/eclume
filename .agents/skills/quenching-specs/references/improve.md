@@ -2,14 +2,14 @@
 allowed-tools: Bash(cq:*), Bash(cq.cmd:*), Bash(git:*), Bash(wc:*), Bash(mkdir:*), Read, Grep, Glob, Write, Agent, Task, AskUserQuestion
 ---
 
-# /quenching-specs improve — from a critical map to an approved epic
+# /quenching-specs improve — from a critical map to an approved composite
 
 **Input**: `$ARGUMENTS` — optional focus areas (e.g. `specs storage, CI`), `--depth quick|full`
 (default `full`), and `--with-session-logs` to mine the target's the host session logs for usage
 evidence. Typed by the human: this command reads the whole repository and creates many specs.
 
 The run has four outputs, in order: a **map** (candidate files the human can read), the human's
-**decisions**, an **approved backlog**, and **one epic** whose members are the approved specs. Building is `/quenching-specs orchestrate` or `/quenching-specs execute`.
+**decisions**, an **approved backlog**, and **one composite** whose members are the approved specs. `orchestrate` or `execute` builds it.
 
 ## Invariants
 - **Relevance over coverage.** A candidate exists with evidence (`path:line`, a command's
@@ -75,7 +75,7 @@ fewer.
 Collect the open questions whose answer changes the plan: identity or scope, irreversible
 migrations, breaking changes, autonomy limits. Leave out the ones you can settle with a sound
 default. Ask them on decision sheets ([questions.md](.agents/quenching/references/specs-develop/questions.md) §The four shared mechanics §1), no cap: independent ones on one sheet, recommendation first, each dependent one on the next sheet, shaped by the last. Then present the backlog as ordered waves with dependencies, and ask which
-part to approve: all, some waves, or chosen items. **Ask the epic's autonomy policy** in the same
+part to approve: all, some waves, or chosen items. **Ask the composite's autonomy policy** in the same
 rounds, recommendation first: develop the members to `ready` now with the human present (each one
 reaches `approved by=human-in-context`), or authorize forced execution (`/quenching-specs orchestrate
 --autonomous`, each approval stamped `by=orchestrator-forced`). Only the second choice records
@@ -109,8 +109,8 @@ dependencies, and `specs_read(verb="validate")` raises no `sp-link-*` finding.
 ### 7. Hand off
 Print the composite id, its derived level, its members per wave, and the next commands:
 - `/quenching-specs develop <id>` to compose each member to ready;
-- `/quenching-specs orchestrate <epic>` to build the epic in waves — with `--autonomous` appended
-  when the policy in the epic's `## Design` is the forced-execution authorization.
+- `/quenching-specs orchestrate <composite>` to build the composite in waves — with `--autonomous` appended
+  when the policy in the composite's `## Design` is the forced-execution authorization.
 
 Start neither. With the policy "develop with the human present", the first command is the one
 to run before orchestrating.

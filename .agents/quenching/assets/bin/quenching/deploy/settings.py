@@ -20,6 +20,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from quenching.common import access
+
 MARKER = ".agents/quenching/assets/hooks/"
 _NAME = re.compile(re.escape(MARKER) + r"([A-Za-z0-9_-]+)\.(?:sh|py)\b")
 PYTHON = ("python3",)  # the prefix when the repository declares no `shared.mcp.command`
@@ -53,6 +55,7 @@ class Merged:
     attribution: list[str] = field(default_factory=list)   # keys the deploy owns, still ""
     mcpjson: bool = False  # the deploy wrote `quenching` into `enabledMcpjsonServers`
     permissions: list[str] = field(default_factory=list)  # rules this deploy added to `allow`
+    ask: list[str] = field(default_factory=list)  # rules this deploy added to `ask`
     warnings: list[str] = field(default_factory=list)
 
 
@@ -303,10 +306,55 @@ def _merge_permissions(doc: dict, wanted: list[str] | None, recorded: list[str],
         doc.pop("permissions", None)
 
 
+def _merge_ask(doc: dict, wanted: list[str] | None, recorded: list[str], out: Merged) -> None:
+    """Append the `permissions.ask` rules, and take out only the recorded ones no longer wanted.
+    A rule of the user's that names the verb, in any list, is their choice: nothing is added. A
+    recorded `ask` is the deploy's, so an older pattern gives way to the new one."""
+    if not wanted and not recorded:
+        return
+    current = doc.get("permissions")
+    if current is None:
+        current = {}
+    elif not isinstance(current, dict):
+        _refuse("`permissions` must be an object")
+    ask = current.get("ask")
+    if ask is None:
+        ask = []
+    elif not isinstance(ask, list):
+        _refuse("`permissions.ask` must be a list")
+    wanted = list(wanted or [])
+    rules = [(name, rule) for name in ("allow", "ask", "deny")
+             for rule in (current.get(name) if isinstance(current.get(name), list) else [])]
+    theirs = any(isinstance(rule, str) and access.RETURN_VERB in rule
+                 and not (name == "ask" and (rule in wanted or rule in recorded))
+                 for name, rule in rules)
+    kept = [rule for rule in ask if rule in wanted or rule not in recorded]
+    changed = len(kept) != len(ask)
+    for rule in wanted:
+        if rule in kept:
+            if rule in recorded:
+                out.ask.append(rule)
+        elif not theirs:
+            kept.append(rule)
+            out.ask.append(rule)
+            changed = True
+    if not changed:
+        return
+    if kept:
+        current["ask"] = kept
+    else:
+        current.pop("ask", None)
+    if current:
+        doc["permissions"] = current
+    else:
+        doc.pop("permissions", None)
+
+
 def merge(text: str | None, wanted: list[dict], attribution: dict | None = None,
           recorded: list[str] | None = None, mcpjson: bool = False,
           mcpjson_recorded: bool = False, permissions: list[str] | None = None,
-          permissions_recorded: list[str] | None = None) -> Merged:
+          permissions_recorded: list[str] | None = None, ask: list[str] | None = None,
+          ask_recorded: list[str] | None = None) -> Merged:
     """The settings text after the merge. `text` None means the file does not exist. `mcpjson`
     asks for the registered server's approval; `mcpjson_recorded` says a past deploy wrote it."""
     out = Merged(text=text)
@@ -324,6 +372,7 @@ def merge(text: str | None, wanted: list[dict], attribution: dict | None = None,
     _merge_attribution(doc, attribution, list(recorded or []), out)
     _merge_mcpjson(doc, mcpjson, mcpjson_recorded, out)
     _merge_permissions(doc, permissions, list(permissions_recorded or []), out)
+    _merge_ask(doc, ask, list(ask_recorded or []), out)
     if doc == original:
         return out
     out.text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"

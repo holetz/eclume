@@ -10,7 +10,6 @@ import json
 import os
 import re
 import stat
-from typing import Protocol
 
 from quenching.common.git import _git, read_remote_url, remember_remote_url, remembered_remote_url
 from quenching.common.remote import (alias_provider, azure_undetected, declared_provider, host_provider,
@@ -141,7 +140,7 @@ def repeated_key(duplicates: list[str] | None, *keys: str) -> str | None:
     return None
 
 
-class ConfigProvider(Protocol):
+class ConfigProvider:
     """Where the repository layer of the configuration comes from.
 
     `read` returns `(document, info)`: the parsed repository envelope, or `None` when there is
@@ -333,27 +332,52 @@ def origin_remote(root: str) -> str:
             or _git(repo, "remote", "get-url", "origin").strip())
 
 
-def declared_backend(root: str) -> object:
-    """The root `backend` as the repository declares it, or None."""
-    return (repository_document(root)[0] or {}).get("backend")
+#: The names of the spec stores quenching no longer opens: the trackers, read only by the migration.
+TRACKER_STORES = ("github", "azure-boards")
+
+
+#: Said by `cq config check` and `cq specs doctor` alone: a line on every command would be a tax.
+STORE_KEY_IGNORED = "`backend: git` changes nothing: specs are always kept on the `quenching` branch"
+
+
+def store_declaration(document: dict | None) -> str:
+    """Which spec store `document`, the repository's own file, declares: `git`, `tracker`, or
+    `undeclared` when it names none. A name nobody supports is `unknown`: no store is taken for it."""
+    named = (document or {}).get("backend")
+    named = named.strip() if isinstance(named, str) else ""
+    if named in TRACKER_STORES:
+        return "tracker"
+    return "git" if named == "git" else "unknown" if named else "undeclared"
+
+
+def keeps_git_store(document: dict | None) -> bool:
+    """Whether the specs of the repository are on its store branch: it says so, or names no store."""
+    return store_declaration(document) in ("git", "undeclared")
+
+
+def declared_host(document: dict | None) -> str | None:
+    """The code host a repository file declares: the card on GitHub, or a tracker its `backend` still
+    names. A card on Azure Boards does not say that the code is there."""
+    if store_declaration(document) == "tracker":
+        return document["backend"].strip()                      # type: ignore[index]
+    specs = (document or {}).get("specs")
+    card = specs.get("card") if isinstance(specs, dict) else None
+    return "github" if (card.get("provider") if isinstance(card, dict) else card) == "github" else None
 
 
 def declared_alias_provider(root: str) -> str | None:
-    """The provider `backend` declares for an `origin` whose host is an SSH alias, or None."""
-    return declared_provider(origin_remote(root), declared_backend(root))
+    """The provider the file declares for an `origin` whose host is an SSH alias, or None."""
+    return declared_provider(origin_remote(root), declared_host(repository_document(root)[0]))
 
 
-def alias_remedy(root: str, backend: object = None) -> str:
+def alias_remedy(root: str) -> str:
     """The key that resolves an unrecognized SSH host of `origin`; empty when it is not one."""
     shape = alias_provider(origin_remote(root))
     if shape is None:
         return ""
-    name = config_name_for(root)
-    if backend != "git":
-        return f'if the host of origin is an SSH alias, declare `"backend": "{shape}"` in {name}'
     if shape == "github":
         return ("if the host of origin is an SSH alias, declare "
-                f'`"specs": {{"card": {{"provider": "github"}}}}` in {name}')
+                f'`"specs": {{"card": {{"provider": "github"}}}}` in {config_name_for(root)}')
     return "if the host of origin is an SSH alias, use `ssh.dev.azure.com` as its host"
 
 
@@ -794,7 +818,7 @@ def load_config(root: str, *, detect_provider_info: bool = True) -> dict:
 
     out["data"] = out["document"] = obj
     if out["unknownProvider"]:
-        out["provider"] = declared_provider(origin_remote(root), obj.get("backend"))
+        out["provider"] = declared_provider(origin_remote(root), declared_host(obj))
         if out["provider"]:
             out["unknownProvider"] = None
     for name in NAMESPACES:
@@ -863,7 +887,7 @@ def artifact_language(root: str) -> str | None:
     if shared:
         return shared
     values = namespace(envelope, "specs")
-    if (envelope["data"] or {}).get("backend") == "git":
+    if keeps_git_store(envelope["data"]):
         from quenching.specs.backends.git import branch_config   # deferred: specs imports this
         return language_in(branch_config(root)) or language_in(values)
     return language_in(values)
@@ -954,23 +978,20 @@ def prepare_minimal_config(root: str) -> tuple[dict | None, dict]:
             "message": f"{name} already exists; setup will not overwrite it",
             "remedy": f"use the existing {name}, or edit it explicitly before rerunning doctor",
         }
-    backend, host = detect_provider(repo)
-    if not backend:
+    if not origin_remote(repo):
         return None, {
-            "code": "cq-setup-provider-missing",
+            "code": "cq-setup-remote-missing",
             "exit": 2,
             "config": path,
-            "provider": host,
-            "message": "first-use setup could not detect a GitHub or Azure DevOps provider",
-            "remedy": alias_remedy(repo) or "configure an origin remote for GitHub or Azure DevOps, "
-                                            "then run the same command again",
+            "message": "first-use setup found no `origin` remote, whose `quenching` branch keeps the "
+                       "specs",
+            "remedy": "configure an `origin` remote, then run the same command again",
         }
-    profile = detect_profile(repo, backend)
+    profile = detect_profile(repo, "git")
     document = {
-        "backend": backend,
         "shared": {"profiles": {"installed": profile}},
     }
-    return {"path": path, "backend": backend, "profile": profile, "document": document}, {}
+    return {"path": path, "backend": "git", "profile": profile, "document": document}, {}
 
 
 def write_minimal_config(root: str) -> tuple[dict | None, dict]:

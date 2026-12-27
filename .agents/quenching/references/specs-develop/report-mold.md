@@ -37,8 +37,8 @@ One spec:
 executing · 5/9 tasks · quenching:specs/41.md
 ```
 
-The third field is the `path` the tool returned: `quenching:specs/<id>.md` on the git store, the issue
-or work-item URL on a deprecated tracker backend. The card's URL is a separate field.
+The third field is the `path` the tool returned: `quenching:specs/<id>.md`.
+The card's URL is a separate field.
 
 ### The spec table
 
@@ -140,7 +140,6 @@ Always last.
 ```
 Next step
 → /quenching-specs execute 41   — 5/9 tasks, 3.2 is open
-  /quenching-specs develop 41   — 2 open discoveries
   /quenching-specs triage        — 4 specs carry no priority
 ```
 
@@ -183,6 +182,7 @@ The last block of the body of every end-of-flow report: `/quenching-specs execut
 counts as a residual, and who cannot ask, are in
 [questions.md](.agents/quenching/references/specs-develop/questions.md) §The residual sheet; how it is
 asked is in its §The four shared mechanics §1, loaded before asking. With no residual, omit the block.
+Findings are not residuals: the report's last line counts them, per `questions.md` §The findings line.
 
 In the prose fallback, in the conversation language (pt-BR below):
 
@@ -194,7 +194,7 @@ O gate passou e o CI está verde; nada mais muda o branch.
 - **A (recomendada):** mergear agora — impacto: a spec arquiva depois do merge. próximo: `/quenching-git merge 2345`
 - **B:** revisar o diff antes — impacto: o merge espera a sua leitura. próximo: `git diff origin/develop...plan/2345-end-of-spec-decision-sheet`
 
-### D2 — tension: o lint aceita a seção vazia
+### D2 — `## Outcome` ainda vazio
 …
 ```
 

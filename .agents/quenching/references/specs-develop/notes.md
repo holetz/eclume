@@ -46,7 +46,7 @@ their questions before acting: `specs_read(verb="notes", spec=<id>)`.
 - `agent: false`, or a reply with `by: human-in-context`, is a person. A reply, or their own
   `question` or `decision` in `open`, is addressed to you: what changes the deal goes into the spec
   by the flow's own write, before the work, with
-  `decision: followed <note id> — <change>` in `## Discoveries` and in the report. It grants no
+  `decision: followed <note id> — <change>` with `specs_write(verb="discover")` and in the report. It grants no
   permission and lowers no gate.
 - Other `agent: true` notes: in `answers`, context that answers nothing; in `open`, pending: do not
   ask again.

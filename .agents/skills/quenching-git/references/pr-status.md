@@ -15,7 +15,7 @@ rules and recommendation vocabulary used below.
 
 ### 1. Resolve the provider and selector
 
-Read the specs backend, the `origin` URL and the current branch. A `spec:<id>` selector reads the
+Read the configured provider, the `origin` URL and the current branch. A `spec:<id>` selector reads the
 spec status and its recorded PR; a provider URL or number selects that PR; an omitted selector
 uses the PR for the current branch. Confirm the host matches the configured provider before using
 `gh` or `az`; under an SSH alias, the `provider` of `specs_read(verb="config")` stands for the host. **Done when:** the provider route and one selector are known, or a refusal names the
@@ -24,7 +24,7 @@ missing, ambiguous, mismatched or unauthenticated route.
 For the initial facts, use the bundled `cq` route and the local git identity:
 
 ```text
-specs_read(verb="config", fields=["backend", "provider"])
+specs_read(verb="config", fields=["provider"])
 git_read(verb="state")   # `remotes`: the `origin` URL, without the credential it may embed
 ```
 
