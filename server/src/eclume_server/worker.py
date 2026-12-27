@@ -442,8 +442,9 @@ async def split_recording(ctx: dict[str, Any], split_id: str) -> str:
 
 
 async def expire_uploads(ctx: dict[str, Any]) -> int:
-    """Abort the in-progress uploads that are past their deadline."""
+    """Abort the in-progress uploads that are past their deadline; an assembled one waits for its `complete`."""
     now = datetime.now(UTC)
+    expired = 0
     async with system_tx(ctx["engine"]) as conn:
         rows = (
             (
@@ -457,9 +458,13 @@ async def expire_uploads(ctx: dict[str, Any]) -> int:
             .all()
         )
         for row in rows:
+            # Before looking for the object: with no multipart, no `complete` assembles it afterwards.
             await ctx["storage"].abort_multipart(row["audio_key"], row["s3_upload_id"])
+            if await ctx["storage"].object_size(row["audio_key"]) == row["size_bytes"]:
+                continue
             await conn.execute(update(t.uploads).where(t.uploads.c.id == row["id"]).values(status="expired"))
-    return len(rows)
+            expired += 1
+    return expired
 
 
 async def purge_pairing_codes(conn: AsyncConnection, now: datetime | None = None) -> int:

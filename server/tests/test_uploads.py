@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+import pytest
 import redis
 from sqlalchemy import text
 
+from eclume_server.storage import Storage
 from eclume_server.worker import expire_uploads, shutdown, startup
 from eclume_server_testing.api import audio_bytes, put_parts, upload_file
 from eclume_server_testing.harness import run
@@ -252,6 +255,131 @@ def test_repeated_complete_after_object_assembled_completes(
     assert done.json()["status"] == "queued"
 
 
+def _assembled(api: Api, data: bytes, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """An upload whose `complete` failed after the storage assembled the object."""
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    sent = put_parts(api, upload, data)
+
+    async def fail(*_args: object) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("eclume_server.routes.uploads._finish", fail)
+        with pytest.raises(RuntimeError):
+            api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
+    return upload
+
+
+@pytest.mark.parametrize("overdue", [False, True])
+def test_an_assembled_upload_is_never_expired_and_completes_without_its_parts(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    overdue: bool,  # noqa: FBT001
+):
+    api = as_user(make_user())
+    data = audio_bytes(6 * MIB)
+    upload = _assembled(api, data, monkeypatch)
+    if overdue:
+        _age(services, upload["id"])
+        run(_sweep(services))
+    else:
+        part = upload["parts"][1]
+        late = api.client.put(part["url"], content=data[5 * MIB :], headers=part["headers"])
+        assert late.status_code == 200, late.text
+
+    read = api.get(f"/api/v1/uploads/{upload['id']}").json()
+    again = api.post("/api/v1/uploads", json=_body(data)).json()
+    for answer in (read, again):
+        assert (answer["id"], answer["status"], answer["parts"]) == (upload["id"], "in_progress", [])
+        assert [(p["part_number"], p["size_bytes"]) for p in answer["parts_received"]] == [(1, 5 * MIB), (2, MIB)]
+
+    parts = [{"part_number": p["part_number"], "etag": p["etag"]} for p in read["parts_received"]]
+    done = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": parts})
+    assert (done.status_code, done.json()["status"]) == (201, "queued"), done.text
+
+
+def test_a_storage_that_does_not_answer_expires_nothing_and_another_size_does(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    data = audio_bytes(1650)
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    key, _ = _multipart(services, upload["id"])
+    _lose_multipart(services, upload["id"])
+    services.s3().put_object(Bucket=services.settings.s3_bucket, Key=key, Body=data[1:])
+
+    async def silent(*_args: object) -> None:
+        raise ConnectionError
+
+    async def status(conn: AsyncConnection) -> str:
+        return (await conn.execute(text("SELECT status FROM uploads WHERE id = :u"), {"u": upload["id"]})).scalar_one()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Storage, "object_size", silent)
+        with pytest.raises(ConnectionError):
+            api.get(f"/api/v1/uploads/{upload['id']}")
+        with pytest.raises(ConnectionError):
+            api.post("/api/v1/uploads", json=_body(data))
+    assert run(services.sql(status)) == "in_progress"
+    assert api.get(f"/api/v1/uploads/{upload['id']}").json()["status"] == "expired"
+
+
+def test_aborting_an_assembled_upload_removes_its_object(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    upload = _assembled(api, audio_bytes(1660), monkeypatch)
+    key, _ = _multipart(services, upload["id"])
+    assert api.delete(f"/api/v1/uploads/{upload['id']}").status_code == 204
+    assert services.s3().list_objects_v2(Bucket=services.settings.s3_bucket, Prefix=key)["KeyCount"] == 0
+
+
+def test_a_complete_whose_upload_is_aborted_before_the_hash_answers_the_409_of_an_aborted_one(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    api = as_user(make_user())
+    data = audio_bytes(1665)
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    url = f"/api/v1/uploads/{upload['id']}"
+    sent = put_parts(api, upload, data)
+    digest = Storage.sha256
+
+    async def aborted_first(storage: Storage, key: str) -> str:
+        assert (await asyncio.to_thread(api.delete, url)).status_code == 204
+        return await digest(storage, key)
+
+    monkeypatch.setattr(Storage, "sha256", aborted_first)
+    done = api.post(f"{url}/complete", json={"parts": sent})
+    assert (done.status_code, done.json()["code"]) == (409, "conflict"), done.text
+    assert api.get(url).json()["status"] == "aborted"
+
+
+def test_complete_whose_assembly_is_repeated_by_the_s3_client_completes(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    api = as_user(make_user())
+    data = audio_bytes(1670)
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    sent = put_parts(api, upload, data)
+    assemble = Storage.complete_multipart
+
+    async def twice(*args: Any) -> None:  # noqa: ANN401
+        await assemble(*args)
+        await assemble(*args)  # the first answer was lost: the retry finds no multipart
+
+    monkeypatch.setattr(Storage, "complete_multipart", twice)
+    done = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
+    assert (done.status_code, done.json().get("status")) == (201, "queued"), done.text
+
+
 def test_mismatched_hash_becomes_job_failure(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
@@ -356,34 +484,35 @@ def test_upload_scope_and_owner(as_user: Callable[[Account], Api], make_user: Ca
     assert json.loads(stranger.delete(f"/api/v1/uploads/{upload['id']}").text)["code"] == "not_found"
 
 
+def _age(services: Services, upload_id: str) -> str:
+    """Puts the deadline of the upload in the past and returns its multipart."""
+
+    async def age(conn: AsyncConnection) -> str:
+        query = "UPDATE uploads SET expires_at = now() - interval '1 minute' WHERE id = :id RETURNING s3_upload_id"
+        return (await conn.execute(text(query), {"id": upload_id})).scalar_one()
+
+    return run(services.sql(age))
+
+
+async def _sweep(services: Services) -> int:
+    ctx: dict[str, object] = {"settings": services.settings}
+    await startup(ctx)
+    try:
+        return await expire_uploads(ctx)
+    finally:
+        await shutdown(ctx)
+
+
 def test_expired_uploads_are_discarded_by_worker(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
     api = as_user(make_user())
     upload = api.post("/api/v1/uploads", json=_body(audio_bytes(100))).json()
 
-    async def age(conn):  # noqa: ANN001, ANN202
-        return (
-            await conn.execute(
-                text(
-                    "UPDATE uploads SET expires_at = now() - interval '1 minute' WHERE id = :id RETURNING s3_upload_id"
-                ),
-                {"id": upload["id"]},
-            )
-        ).scalar_one()
-
-    s3_upload_id = run(services.sql(age))
+    s3_upload_id = _age(services, upload["id"])
     assert api.get(f"/api/v1/uploads/{upload['id']}").json()["status"] == "expired"
 
-    async def sweep() -> int:
-        ctx: dict[str, object] = {"settings": services.settings}
-        await startup(ctx)
-        try:
-            return await expire_uploads(ctx)
-        finally:
-            await shutdown(ctx)
-
-    assert run(sweep()) >= 1
+    assert run(_sweep(services)) >= 1
     assert api.get(f"/api/v1/uploads/{upload['id']}").json()["status"] == "expired"
     pending = services.s3().list_multipart_uploads(Bucket=services.settings.s3_bucket).get("Uploads", [])
     assert s3_upload_id not in {u["UploadId"] for u in pending}

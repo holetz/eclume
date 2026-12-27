@@ -60,6 +60,10 @@ v1) has its own line and each entry cites it.
   workers, the CLI and the migrations. The name of the agenda type the agent chose leaves the log too. A 500 answer
   carries its `X-Request-ID` and its log line the same `request_id`. The GPU worker's log does not change, and lines
   already written stay as they are (spec 927).
+- An upload whose audio had already arrived whole when the server failed at the very end is finished on the next try,
+  without sending the audio again, even after its deadline. Before, the app, the phone or the web found it expired and
+  sent everything again, and the first copy stayed in the storage with no recording. Cancelling such an upload now
+  removes its audio from the storage too (contract 2.42.8, spec 923).
 
 ## [0.4.0] - 2026-12-26
 
