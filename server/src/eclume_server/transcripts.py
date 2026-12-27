@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, insert, select, text, update
 
 from eclume_server.db import tables as t
+from eclume_server.input_limits import drop_unstorable
 from eclume_server.meeting_tracks import lock_recording_account, settle_recording
 from eclume_server.pagination import iso
 from eclume_server.pipeline import FAILED_STEP, gpu_started, lock_recording_rows, record_gpu_steps, set_step
@@ -55,10 +56,17 @@ def _int(value: Any, default: int = 0) -> int:  # noqa: ANN401 — JSON do worke
 
 
 def _words(words: Any) -> list[dict[str, Any]] | None:  # noqa: ANN401 — JSON do worker
-    """The words of a raw segment reduced to the contract's `Word` fields; a raw-only key is dropped."""
+    """The words of a raw segment reduced to the contract's `Word` fields; a raw-only key is dropped.
+
+    So is a word with no text, which the contract does not have: the cleaning can leave one that way.
+    """
     if not isinstance(words, list):
         return None
-    return [{key: word[key] for key in _WORD_FIELDS if key in word} for word in words if isinstance(word, dict)]
+    return [
+        {key: word[key] for key in _WORD_FIELDS if key in word}
+        for word in words
+        if isinstance(word, dict) and word.get("text") != ""
+    ]
 
 
 def normalize_raw(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
@@ -172,6 +180,9 @@ async def _read_artifacts(
 ) -> _Artifacts:
     """Read the job's files before the ingestion locks anything: a slow bucket must not stop the account's writes.
 
+    Cleaned here, whole, so that everything `ingest` takes from them can be stored: an engine writes characters the
+    database refuses, and one of them would cost the transcript.
+
     A revision has its own keys, so what was read is current while its job is open, which `ingest` asks under the
     lock. The error waits for that answer too: the files of a deleted recording may be gone.
     """
@@ -186,7 +197,8 @@ async def _read_artifacts(
     )
     try:
         transcript = await storage.read_json(transcript_key)
-        return _Artifacts(transcript, await storage.read_json(embeddings_key) if keep else None)
+        embeddings = await storage.read_json(embeddings_key) if keep else None
+        return _Artifacts(drop_unstorable(transcript), drop_unstorable(embeddings))
     except Exception as error:  # noqa: BLE001 — raised by `ingest`, when the job is still open
         return _Artifacts(error=error)
 
@@ -385,6 +397,7 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
     applies. A job already completed or failed (by the reaper, for example), or from a revision that
     is no longer open, is not written: the message is stale.
     """
+    engine_info = drop_unstorable(engine_info or {})
     artifacts = await _read_artifacts(conn, storage, recording_id, transcript_key, embeddings_key)
     await lock_recording_account(conn, recording_id)
     recording, job = await _lock_open_job(conn, recording_id, revision)
@@ -398,7 +411,6 @@ async def ingest(  # noqa: PLR0913 — the arguments of the `ingest_transcript` 
 
     raw = artifacts.opened()
     speakers, segments, mapping = normalize_raw(raw)
-    engine_info = engine_info or {}
     options = job["options"] or {}
     # `auto` is a request, never a result: the detected one applies and, without it, the resolved default.
     requested = None if recording["language"] == AUTO_LANGUAGE else recording["language"]
@@ -521,7 +533,9 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
     progress stage where the failure happened: in the download or in preprocessing, preprocessing
     fails; in the others (or without one), transcription. `started_at` is the job's start on the
     GPU worker (from the progress hash); without it, the one already written or the queue entry applies.
+    The code and the message lose what the database cannot store: they may quote what an engine answered.
     """
+    error_code, message = drop_unstorable(error_code) or "engine_error", drop_unstorable(message or "")
     now = datetime.now(UTC)
     recording, job = await _lock_open_job(conn, recording_id, revision)
     if job is None:
@@ -537,8 +551,8 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
         .where(t.transcription_jobs.c.id == job["id"])
         .values(
             state="failed",
-            error_code=error_code or "engine_error",
-            error_message=message or "",
+            error_code=error_code,
+            error_message=message,
             started_at=started,
             finished_at=now,
             attempts=job["attempts"] + 1,
@@ -555,7 +569,7 @@ async def fail(  # noqa: PLR0913 — the arguments of the `transcription_failed`
         job["revision"],
         FAILED_STEP.get(stage or "", "transcription"),
         "failed",
-        error=(error_code or "engine_error", message or ""),
+        error=(error_code, message),
         started_at=started,
         finished_at=now,
     )

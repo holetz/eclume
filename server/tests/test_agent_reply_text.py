@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from eclume_server import summaries, summary_chat
-from eclume_server.agents.base import PROVIDER_AUTH, Completion, ProviderError
+from eclume_server.agents.base import PROVIDER_AUTH, PROVIDER_UNAVAILABLE, Completion, ProviderError
 from eclume_server.agents.chat import parse_action
 from eclume_server.agents.extraction import FieldSpec, clean, parse_object
 from eclume_server.input_limits import drop_unstorable
@@ -41,6 +41,11 @@ def test_only_what_postgres_refuses_is_taken_out():
 def test_a_reply_is_clean_before_it_is_read():
     completion = Completion(text=f"a{BAD}b", model=f"sonnet{BAD}")
     assert (completion.text, completion.model) == ("ab", "sonnet")
+    assert Completion(text=f"{BAD} ab{BAD}\n", model="sonnet").text == "ab"
+    for nothing in ("", " \n", BAD, f" {BAD}\n"):
+        with pytest.raises(ProviderError) as refused:
+            Completion(text=nothing, model="sonnet")
+        assert (refused.value.code, refused.value.retryable) == (PROVIDER_UNAVAILABLE, True)
     assert ProviderError(PROVIDER_AUTH, f"Not{BAD} logged in").message == "Not logged in"
     # Before the empty check, the match with an option and the cut at the longest value.
     answer = parse_object(_json(empty=BAD, option=f"A{BAD}urora", long=BAD * 300 + "x" * 300, pair="\U0001f600"))
@@ -115,6 +120,15 @@ def test_every_place_that_stores_a_reply(user: Api, services: Services):
     assert "auditoria" in answer["actions"][0]["summary"]
     found = user.get(f"/api/v1/base-chat/{question['id']}").json()
     assert (found["status"], found["answer"]) == ("done", "Pronto.")
+
+
+def test_a_reply_with_nothing_left_is_an_empty_reply(user: Api, services: Services):
+    replies = [BAD, f" {BAD}", BAD]
+    recording, steps = _process(user, services, FakeAgents(replies={"summaries": replies}))
+    assert steps["summary"] == ("failed", PROVIDER_UNAVAILABLE)
+    # Every attempt was made.
+    assert replies == []
+    assert user.get(f"/api/v1/recordings/{recording['id']}/summary").json()["current"] is None
 
 
 async def _refused(*_: Any, **__: Any) -> None:  # noqa: ANN401

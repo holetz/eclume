@@ -5341,6 +5341,7 @@ export interface components {
             }[];
         };
         SecretPut: {
+            /** @description Stored as sent. Since 2.42.7, a value that starts or ends with a space or a line break is 422. */
             value: string;
         };
         /** @description The job created by `POST /api/v1/admin/jobs/{job_id}/retry`. */

@@ -11,6 +11,7 @@ from docx import Document
 from pypdf import PdfWriter
 from pypdf.errors import LimitReachedError
 
+from eclume_server import agent_files
 from eclume_server.agent_files import (
     MAX_TEXT_CHARS,
     FileRejectedError,
@@ -57,6 +58,21 @@ def test_pdf_keeps_the_accents():
     assert extract_text("ata.pdf", pdf_bytes("Ação não é exceção")).text == "Ação não é exceção"
     cmap = b"2 beginbfchar\n<41> <00C7>\n<42> <00E3>\nendbfchar\n"
     assert extract_text("ata.pdf", pdf_bytes("AB", cmap)).text == "Çã"
+
+
+def test_a_pdf_with_a_broken_font_map_keeps_the_rest_of_its_text(monkeypatch: pytest.MonkeyPatch):
+    cmap = b"3 beginbfchar\n<41> <D83D>\n<42> <0000>\n<43> <D83DDE00>\nendbfchar\n"
+    data = pdf_bytes("xAAAAByC", cmap)
+    assert extract_text("ata.pdf", data).text == "xy\U0001f600"
+    # What is taken out does not count against the ceiling.
+    monkeypatch.setattr(agent_files, "MAX_TEXT_CHARS", 3)
+    writer = PdfWriter()
+    for page in (data, pdf_bytes("z")):
+        writer.append(BytesIO(page))
+    buffer = BytesIO()
+    writer.write(buffer)
+    extracted = extract_text("ata.pdf", buffer.getvalue())
+    assert (extracted.text, extracted.truncated) == ("xy\U0001f600", True)
 
 
 def test_encrypted_pdf_is_refused():
@@ -115,6 +131,7 @@ def test_docx_without_a_document_is_refused():
 def test_names_without_a_path_and_with_the_format_extension():
     assert clean_name("../../etc/passwd") == "passwd"
     assert clean_name("") == "arquivo"
+    assert clean_name("a\x00b\ud83dc.txt") == "a-b-c.txt"
     assert output_name("relatório.md", "md") == "relatório.md"
     assert output_name("tabela", "csv") == "tabela.csv"
     assert output_name("a/b:c", "txt") == "b-c.txt"
