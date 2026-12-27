@@ -103,6 +103,7 @@ def test_every_place_that_stores_a_reply(user: Api, services: Services):
         "agent": [
             _json(action="search_summaries", query=f"cur{BAD}to"),
             _json(action="write_file", name=f"no{BAD}ta", format="txt", content=f"li{BAD}nha"),
+            _json(action="write_file", name="ata", format="docx", content=f"li{BAD}{KEPT}"),
             _json(action="tag_recordings", targets={"recording_ids": [rid]}, add=[f"audi{BAD}toria"]),
             _json(action="reply", message=say),
         ],
@@ -115,7 +116,7 @@ def test_every_place_that_stores_a_reply(user: Api, services: Services):
     assert user.get(f"/api/v1/recordings/{rid}/summary").json()["current"]["content_md"] == "# Curto"
     answer = user.get(f"/api/v1/agent/sessions/{session}/messages/{asked['id']}").json()
     assert (answer["status"], answer["content"], answer["error"]) == ("done", "Pronto.", None)
-    assert [file["name"] for file in answer["files"]] == ["nota.txt"]
+    assert [file["name"] for file in answer["files"]] == ["nota.txt", "ata.docx"]
     assert user.get(f"/api/v1/agent/files/{answer['files'][0]['id']}/content").content == b"linha"
     assert "auditoria" in answer["actions"][0]["summary"]
     found = user.get(f"/api/v1/base-chat/{question['id']}").json()

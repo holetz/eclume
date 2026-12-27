@@ -12,6 +12,7 @@ from docx import Document
 
 from eclume_server.agents.prompting import hms
 from eclume_server.exports import Export, Line, render_docx, render_srt
+from eclume_server.input_limits import NOT_IN_XML
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import contract_transcript, run_cpu, run_gpu
 
@@ -180,3 +181,41 @@ def test_asr_text_with_line_breaks_and_control_chars():
     doc = Document(BytesIO(render_docx(export)))
     assert doc.paragraphs[0].text == "Reunião"
     assert any(p.text == "Ana [00:00:00]: primeira\n\nsegunda" for p in doc.paragraphs)
+
+
+def test_docx_leaves_out_every_character_xml_refuses():
+    refused = "".join(NOT_IN_XML.findall("".join(map(chr, range(0x110000)))))
+    export = Export(
+        title=f"Reu{refused}nião",
+        recorded_at=datetime(2026, 9, 18, 14, tzinfo=UTC),
+        duration_ms=4_000,
+        agenda_type=None,
+        participants=[f"A{refused}na"],
+        lines=[Line(0, 2_000, f"A{refused}na", f"bom{refused} dia")],
+        summary_md=f"## Pon{refused}tos\n\n- **U{refused}m**",
+    )
+    texts = [p.text for p in Document(BytesIO(render_docx(export))).paragraphs]
+    assert texts[0] == "Reunião"
+    assert texts[1].endswith("Participantes: Ana")
+    assert texts[2:] == ["Resumo", "Pontos", "Um", "Transcrição", "Ana [00:00:00]: bom dia"]
+
+
+def test_docx_of_a_stored_text_with_characters_xml_refuses(owner: dict[str, Any], services: Services):
+    api: Api = owner["api"]
+    recording_id = _recording(owner, services)
+    url, odd = f"/api/v1/recordings/{recording_id}", "\x01\ufffe\uffff"
+    transcript = f"/api/v1/transcripts/{api.get(url).json()['transcript_id']}"
+    summary = {"content_md": f"Tex{odd}to", "base_version": 1}
+    for response in (
+        api.patch(url, json={"title": f"Reu{odd}nião"}),
+        api.patch(f"{transcript}/segments/{_segments()[0]['id']}", json={"text": f"bom{odd} dia"}),
+        api.put(f"{url}/summary", json=summary),
+    ):
+        assert response.status_code == 200, response.text
+    texts = [p.text for p in _docx(api, recording_id).paragraphs]
+    assert texts[0] == "Reunião"
+    assert "Texto" in texts
+    assert any(text.endswith(": bom dia") for text in texts)
+    # Only the file loses them.
+    assert api.get(url).json()["title"] == f"Reu{odd}nião"
+    assert f"bom{odd} dia" in _export(api, recording_id, "txt").text

@@ -319,6 +319,27 @@ def test_silence_is_not_rewritten(api: Api, services: Services):
     assert _agent_requests(api) == 0
 
 
+def test_a_character_that_cannot_be_encoded_does_not_cost_the_dictation(api: Api, services: Services):
+    url = f"{TRANSCRIPTIONS}?template_id={_templates(api)[0]['id']}"
+    bad = "\x00\ud83d"
+    gpu = Gpu(
+        reply={"ok": True, "text": f"{bad} manda{bad} \ufffe\U0001f600", "language": f"pt{bad}", "duration_ms": 9}
+    )
+    agents = FakeAgents(replies={"summaries": [f"Preza{bad}dos."]})
+    with listening(services.settings, gpu=gpu, agents=agents):
+        response = api.post(url, content=CLIP, headers=WAV)
+        gpu.reply = {**gpu.reply, "text": bad}
+        nothing = api.post(url, content=CLIP, headers=WAV)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["text"], body["language"]) == ("manda \ufffe\U0001f600", "pt")
+    assert (body["rewritten_text"], body["rewrite_error"]) == ("Prezados.", None)
+    # The text that went to be rewritten is the clean one, and one with nothing left is silence.
+    [(_, _, prompt)] = agents.calls
+    assert "manda \ufffe\U0001f600" in prompt
+    assert (nothing.status_code, nothing.json()["text"], nothing.json()["rewritten_text"]) == (200, "", None)
+
+
 @pytest.mark.parametrize(
     ("provider_code", "status", "code"),
     [

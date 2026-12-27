@@ -29,6 +29,13 @@ def _refused(response: Any, field: str) -> None:  # noqa: ANN401
     assert response.json()["errors"][0]["field"].startswith(field), response.text
 
 
+def test_what_xml_refuses_is_all_that_is_taken_out():
+    everything = "".join(map(chr, range(0x110000)))
+    # The production `Char` of XML 1.0.
+    char = [(0x9, 0xA), (0xD, 0xD), (0x20, 0xD7FF), (0xE000, 0xFFFD), (0x10000, 0x10FFFF)]
+    assert lim.drop_not_in_xml(everything) == "".join(chr(c) for first, last in char for c in range(first, last + 1))
+
+
 def test_segment_text(api: Api, services: Services):
     base = f"/api/v1/transcripts/{transcribed(api, services.settings)['transcript_id']}/segments/seg-0001"
     assert api.patch(base, json={"text": "a" * lim.MAX_SEGMENT_TEXT}).status_code == 200

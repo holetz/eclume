@@ -26,6 +26,7 @@ from eclume_server.crypto import SecretDecryptError
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.health import models_json
+from eclume_server.input_limits import drop_unstorable
 from eclume_server.problems import ApiProblemError, unsupported_media_type
 from eclume_server.queue import GPU_HEALTH_KEY, transcribe_options
 from eclume_server.quotas import agent_limit, effective, gpu_minutes_used, quota_exceeded, refunding, take_agent_request
@@ -233,6 +234,8 @@ async def transcribe(ctx: AppContext, owner_id: UUID, audio: bytes) -> dict[str,
     except (rpc.NoListenerError, rpc.ReplyTimeoutError) as exc:
         log.warning("dictation unavailable: %s", exc)
         raise _dictation_unavailable() from exc
+    # Never stored, but an answer with a lone surrogate cannot be encoded, nor can the text sent to be rewritten.
+    reply = drop_unstorable(reply)
     if not reply.get("ok"):
         raise _asr_problem(reply.get("error_code"))
     try:  # the text is here: a mark left to expire must not lose it
