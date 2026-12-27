@@ -257,6 +257,12 @@ and exits with the command's code. While another session has them it waits and s
 process, so nobody removes it. Services it did not start are refused and left alone. CI and the host gate do not
 use it: a runner has nobody to share with, and the gate has projects of its own.
 
+A waiting session speaks within about two seconds and once a minute, whoever holds the lock: it names the processes
+that hold it now or, when it cannot see them, gives the command that does. It never takes the services from them.
+The lock file, `/tmp/eclume-test.lock`, is readable and writable by its owner only; one of another user, or a symbolic
+link in its place, is refused. Copies of the script in older worktrees share the same lock, so its path and the line
+a run writes in it do not change.
+
 The default ports of the test services, and the ones the host gate gives them, stay below 32768, where Linux's
 ephemeral range begins: an outgoing connection may hold a higher one, and the services then fail to start
 (`deploy/test_compose_test_ports.py`).
