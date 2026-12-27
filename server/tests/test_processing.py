@@ -493,6 +493,16 @@ def test_fixed_tags_match_variations_and_drop_the_new_ones(user: Api, services: 
     assert "inventada" not in names
 
 
+def test_the_agent_gets_the_registered_tag_it_named(user: Api, services: Services):
+    # In no script with an ASCII form, and one that is the plural of another registered tag.
+    named = ["発表", "relatórios", "会議"]
+    for name in ("relatório", *named):
+        assert user.post("/api/v1/tags", json={"name": name}).status_code == 201
+    reply = json.dumps({"tags": [*named, "決算"]})
+    recording = _process(user, services, FakeAgents(replies={"fields": [reply]}))
+    assert recording["tags"] == [*named, "interno", "planejamento"]
+
+
 def test_self_managed_tags_respect_the_limit_and_the_ceiling(
     user: Api, services: Services, monkeypatch: pytest.MonkeyPatch
 ):
