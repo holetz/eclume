@@ -7,7 +7,24 @@ tags: [code, desktop, design-system, ui, css, tauri, playwright, atalhos, openco
 timestamp: 2026-12-25
 audience: both
 authority: current
-source: holetz/eclume#40, holetz/eclume#57, holetz/eclume#88, holetz/eclume#125, holetz/eclume#130, holetz/eclume#114, holetz/eclume#120, holetz/eclume#141, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, holetz/eclume#760, holetz/eclume#817, quenching:specs/818.md
+source:
+  - holetz/eclume#40
+  - holetz/eclume#120
+  - holetz/eclume#130
+  - holetz/eclume#400
+  - holetz/eclume#760
+  - holetz/eclume#141
+  - holetz/eclume#401
+  - holetz/eclume#114
+  - holetz/eclume#125
+  - holetz/eclume#435
+  - holetz/eclume#57
+  - holetz/eclume#147
+  - holetz/eclume#637
+  - holetz/eclume#817
+  - holetz/eclume#88
+  - holetz/eclume#628
+  - quenching:specs/818.md
 maintainer: holetz
 ---
 

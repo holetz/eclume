@@ -4,7 +4,7 @@ title: Versioning and CHANGELOG
 description: The three SemVer version lines of eclume — the product (server, GPU worker, engines and web, which go up in the same deploy), the desktop app and the phone app — with the contract on its own line; where each version lives and the deploy/version.py that moves them together and checks them; when each line goes up (MAJOR, MINOR, PATCH and the 0.x rule); the Keep a Changelog format in pt-BR with the Para quem hospeda (For self-hosters) block; the app release notes taken from the CHANGELOG; the v<versão> tag on the first deploy; who writes entries (each spec's conclude, under [Unreleased]) and who cuts the version (the release act); and what each spec's conclude attaches to the merge.
 resource: deploy/version.py, deploy/test_version.py, CHANGELOG.md, desktop/CHANGELOG.md, mobile/CHANGELOG.md, deploy/deploy.sh, deploy/release-desktop.sh, deploy/release-mobile.sh, .github/workflows/desktop-release.yml
 tags: [code, versao, changelog, release, deploy, semver]
-timestamp: 2026-10-01
+timestamp: 2026-12-26
 audience: both
 authority: current
 source: holetz/eclume#128
@@ -65,8 +65,8 @@ before the deploy or the app release that publishes it.
 **The conclude** reads the spec's whole diff and, for each line it changes in what is delivered:
 
 1. Decides the level by the section above and records it in the entry.
-2. Writes the entries under `## [Unreleased]` of the line's CHANGELOG and, for the product, the Para quem
-   hospeda (For self-hosters) block, citing every new migration by name.
+2. Writes the entries under `## [Unreleased]` of the line's CHANGELOG, each [at its place](#where-an-entry-goes), and, for
+   the product, the Para quem hospeda (For self-hosters) block, citing every new migration by name.
 3. Runs `uv run pytest deploy/test_version.py`.
 
 It does not run `deploy/version.py set`, whether or not the line's current version was already published:
@@ -105,6 +105,41 @@ first.
   - the **contract version** the version carries;
   - the **compatible app versions**.
 - In the apps, the entries speak to whoever uses the app: the version's section is the release note.
+
+### Where an entry goes
+
+Inside its group, under `[Unreleased]`, the entries are ordered by the **last digit of the spec number, then by the
+number**: 910, 911, 895, 905, 906. An entry with no number goes first. Specs built side by side have neighbouring
+numbers, so at the end of the list, or in the order of the numbers, two branches always write at the same place and
+conflict; by the last digit they rarely do. A release act may reorder the section it cuts.
+
+**When the merge of `main` still conflicts in a CHANGELOG**, which the first two entries after a release always do, there
+is nothing to judge, and an autonomous conclude does this instead of stopping. The steps are for a CHANGELOG only: on any
+other file, step 2 would drop the rest of what the branch wrote in it. A `source:` list has
+[its own](monorepo.md#the-source-list-of-a-front-matter).
+
+1. `git merge --abort`.
+2. Give the file back the text of the merge base, in one commit:
+   `git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > CHANGELOG.md`.
+3. `git merge --no-edit origin/main`: with nothing of the branch left in the file, it cannot conflict there.
+4. Put the entry back at its place, in a new commit. Copy it from the history of the branch, never from memory. Right after
+   the merge, the commit before step 2 is `HEAD~2`, and this prints what the branch had added:
+   `git diff "$(git merge-base HEAD~2 origin/main)" HEAD~2 -- CHANGELOG.md`.
+5. Check: `git diff origin/main -- CHANGELOG.md` removes nothing and adds the same lines as step 4 printed, except a group
+   heading that `main` now has too.
+
+It holds for a branch that only added entries. One that corrected or removed an entry has a real conflict, and a person
+decides.
+
+**After merging a `main` that cut a release, look for the entry.** Git puts it in the section just published, with no
+conflict: `python3 deploy/version.py notes <line> Unreleased` must show it; if it does not, move it back under
+`[Unreleased]`.
+
+**`merge=union` is not used for these files.** It joins two added entries well, but where one side corrects or removes
+an entry and the other adds one after it, the old text comes back; and where both add `### For those who host`, the
+heading repeats and a fix lands under it. Neither gives a conflict, and `deploy/version.py check` sees neither. It
+may not help on GitHub either: a reply of its Support, quoted in community discussion 9288, says it does not consider the
+`.gitattributes` of a repository. That was read, not tried here.
 
 ## App release notes
 

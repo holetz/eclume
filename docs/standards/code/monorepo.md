@@ -7,7 +7,24 @@ tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md, quenching:specs/903.md
+source:
+  - holetz/eclume#90
+  - holetz/eclume#130
+  - quenching:specs/440.md
+  - holetz/eclume#760
+  - quenching:specs/800.md
+  - holetz/eclume#41
+  - holetz/eclume#2
+  - holetz/eclume#113
+  - quenching:specs/793.md
+  - quenching:specs/813.md
+  - quenching:specs/903.md
+  - holetz/eclume#125
+  - quenching:specs/845.md
+  - holetz/eclume#126
+  - quenching:specs/806.md
+  - holetz/eclume#127
+  - holetz/eclume#89
 maintainer: holetz
 ---
 
@@ -256,6 +273,12 @@ It takes a lock that every worktree of the machine shares, brings the services u
 and exits with the command's code. While another session has them it waits and says which one; the lock ends with the
 process, so nobody removes it. Services it did not start are refused and left alone. CI and the host gate do not
 use it: a runner has nobody to share with, and the gate has projects of its own.
+
+A waiting session speaks within about two seconds and once a minute, whoever holds the lock: it names the processes
+that hold it now or, when it cannot see them, gives the command that does. It never takes the services from them.
+The lock file, `/tmp/eclume-test.lock`, is readable and writable by its owner only; one of another user, or a symbolic
+link in its place, is refused. Copies of the script in older worktrees share the same lock, so its path and the line
+a run writes in it do not change.
 
 The default ports of the test services, and the ones the host gate gives them, stay below 32768, where Linux's
 ephemeral range begins: an outgoing connection may hold a higher one, and the services then fail to start
@@ -549,7 +572,8 @@ path that deliberately does not exist (generated at run time, from another repos
 goes into `EXCECOES`, in the script itself, with the reason; an exception that is no longer needed also
 fails. External links are not followed. The pillar also runs `cq design build --check`: the projections
 of the design front (`.design/build/`, generated from `.design/tokens.json`) are versioned, with the
-exception `!.design/build/` in `.gitignore` and out of ruff, and `--check` flags the drift.
+exception `!.design/build/` in `.gitignore` and out of ruff, and `--check` flags the drift. The form of `source:` is
+in [The source list of a front matter](#the-source-list-of-a-front-matter).
 
 **The host side.** `bash deploy/gate.sh [<ref>]` sends the `git archive` of the
 commit to the GPU host and runs `deploy/gate-host.sh` there. Each pillar that runs there gets a container of the `eclume-gate:<versão do Rust>` image (`deploy/gate.Dockerfile`, `--cpus 3`,
@@ -727,3 +751,34 @@ failing. GitHub deletes the log after 90 days, so the spec keeps it in `## Disco
 git push origin --delete red/<id>
 git worktree remove .quenching/red && rmdir .quenching
 ```
+
+### The source list of a front matter
+
+`source:` names the specs a document comes from. One id, or a sentence, stays on the line of the key; two or more are a
+YAML list, one id per line, ordered by the **last digit of the number, then by the number**:
+
+```yaml
+source:
+  - holetz/eclume#150
+  - quenching:specs/910.md
+  - quenching:specs/903.md
+```
+
+On one line, two branches that each added their id always conflicted; at the end of a list, or in the order of the numbers,
+they still would, because specs built side by side have neighbouring numbers. By the last digit they rarely write at the
+same place. `cq knowledge validate` warns above 40 ids.
+
+**When the merge of `main` still conflicts in a `source:`**, and nowhere else in the document, an autonomous conclude does
+this instead of stopping. Only the key changes, never the whole file, so what the branch wrote in the document stays:
+
+1. `git merge --abort`.
+2. Edit the `source:` key back to what the merge base has, and nothing else, in one commit:
+   `git show "$(git merge-base HEAD origin/main)":<document>` prints it. The ids it does not have are the branch's own.
+   With a CHANGELOG in conflict too, [its step 2](versionamento.md#where-an-entry-goes) goes in this same commit.
+3. `git merge --no-edit origin/main`.
+4. Put the ids of the branch back at their place, in a new commit. Right after the merge, `git show HEAD~2:<document>` is the
+   document before step 2.
+5. Check: in `git diff origin/main -- <document>`, `source:` only gains the ids of the branch, and the rest is what the
+   branch wrote.
+
+It holds where the branch only added ids. A conflict in any other line is a real one.

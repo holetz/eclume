@@ -6,6 +6,7 @@ The lock file is the test's own: the machine's may be held by a session that is 
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import pty
 import signal
@@ -29,6 +30,9 @@ spec = importlib.util.spec_from_file_location("with_test_services", {str(SCRIPT)
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 tool.LOCK = pathlib.Path(os.environ["STATE"], "lock")
+tool.REPEAT = 1
+if os.path.exists(os.environ["STATE"] + "/another-user"):
+    os.geteuid = lambda: os.getuid() + 1
 if os.isatty(0):
     os.close(os.open(os.ttyname(0), os.O_RDWR))
 sys.exit(tool.main(sys.argv[1:]))
@@ -259,3 +263,79 @@ def test_what_the_command_leaves_running_does_not_hold_the_lock(host: Host) -> N
     first = host.bash("sleep 60 > /dev/null 2>&1 &")
     assert first.wait(WAIT) == 0
     assert host.bash("true").wait(WAIT) == 0
+
+
+@pytest.fixture
+def stranger(host: Host):
+    """A process that is not a run of the script and locks the file, opened only for reading."""
+    lock = host.state / "lock"
+    lock.touch()
+    with lock.open() as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        process = subprocess.Popen(["sleep", "60"], stdin=file, cwd=host.state)  # noqa: S607
+    yield process
+    process.kill()
+    process.wait()
+
+
+def test_a_holder_that_is_not_a_run_is_named_and_the_wait_is_said_again(
+    host: Host, stranger: subprocess.Popen[bytes]
+) -> None:
+    run = host.bash("exit 3")
+    _until(lambda: host.stderr(run).count("locked by a process that did not write who it is") >= 2)
+    assert f"Held now by PID {stranger.pid} (sleep, in {host.state})\n" in host.stderr(run)
+    assert f"PID {run.pid} " not in host.stderr(run)
+    assert "The run named there is gone" not in host.stderr(run)
+    assert host.lines("calls") == []
+    stranger.kill()
+    assert run.wait(WAIT) == 3
+
+
+def test_a_run_that_is_gone_is_not_taken_for_the_holder(host: Host, stranger: subprocess.Popen[bytes]) -> None:
+    host.set("lock", "PID 0, since yesterday, /checkout: pytest")
+    run = host.bash("true")
+    _until(lambda: "The run named there is gone: PID 0, since yesterday" in host.stderr(run))
+    assert "in use by" not in host.stderr(run)
+    assert f"Held now by PID {stranger.pid} " in host.stderr(run)
+
+
+def test_the_lock_file_becomes_its_owner_s_only_while_another_holds_it(
+    host: Host, stranger: subprocess.Popen[bytes]
+) -> None:
+    lock = host.state / "lock"
+    lock.chmod(0o644)
+    run = host.bash("true")
+    _until(lambda: "waiting for" in host.stderr(run))
+    assert lock.stat().st_mode & 0o777 == 0o600
+    assert host.lines("calls") == []
+    stranger.kill()
+    assert run.wait(WAIT) == 0
+
+
+def test_a_new_lock_file_is_its_owner_s_only(host: Host) -> None:
+    assert host.bash("true").wait(WAIT) == 0
+    assert (host.state / "lock").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o444], ids=["it opens", "it does not open"])
+def test_a_lock_file_of_another_user_is_refused_and_left_as_it_is(host: Host, mode: int) -> None:
+    lock = host.state / "lock"
+    lock.write_text("theirs", encoding="utf-8")
+    lock.chmod(mode)
+    host.set("another-user", "")
+    run = host.bash("true")
+    assert run.wait(WAIT) == 125
+    assert f"it belongs to another user (uid {os.getuid()})" in host.stderr(run)
+    assert (lock.read_text(encoding="utf-8"), lock.stat().st_mode & 0o777) == ("theirs", mode)
+    assert host.lines("calls") == []
+
+
+def test_a_symbolic_link_in_place_of_the_lock_is_refused(host: Host) -> None:
+    target = host.state / "target"
+    target.write_text("untouched", encoding="utf-8")
+    (host.state / "lock").symlink_to(target)
+    run = host.bash("true")
+    assert run.wait(WAIT) == 125
+    assert "it is a symbolic link" in host.stderr(run)
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert host.lines("calls") == []

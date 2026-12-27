@@ -5,8 +5,8 @@
 `deploy/docker-compose.test.yml`, runs the command and takes the services down, also after a failed `up`,
 Ctrl+C, SIGTERM or SIGHUP. Services it did not start belong to someone else: it refuses and leaves them alone.
 
-The lock is the same file for every worktree. It ends with the process, so nobody ever removes it; a session
-that finds it taken waits and says who holds it.
+The lock is the same file for every worktree, readable and writable by its owner only. It ends with the process,
+so nobody ever removes it; a session that finds it taken waits, and says who holds it now and once a minute.
 
 Exits with the command's code (128 + N when signal N ended it), 125 when the command never ran because of the
 lock, Docker or the services, and 127 when there is no such command.
@@ -15,10 +15,12 @@ lock, Docker or the services, and 127 when there is no such command.
 from __future__ import annotations
 
 import fcntl
+import glob
 import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -37,6 +39,9 @@ CONTAINERS = (
     *("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={PROJECT}"),
     *("--format", '  {{.Names}} ({{.Status}}), from {{.Label "com.docker.compose.project.working_dir"}}'),
 )
+QUIET = 2.0  # seconds of silence for a holder that did not write who it is: a run writes it in less
+REPEAT = 60.0
+OWNER_ONLY = 0o600
 NEVER_RAN = 125
 NO_SUCH_COMMAND = 127
 
@@ -55,21 +60,84 @@ def holder(lock: int) -> str:
     return os.pread(lock, 4096, 0).decode(errors="replace").strip()
 
 
+def holding(lock: int) -> dict[int, str]:
+    """Processes that hold the lock now, by PID: only the ones this user may inspect, and none without /proc."""
+    file = os.fstat(lock)
+    found = {}
+    for name in glob.iglob("/proc/[0-9]*/fd/*"):  # noqa: PTH207  # Path.glob stops at a process that ends meanwhile
+        descriptor = Path(name)
+        process = descriptor.parents[1]
+        try:
+            if not os.path.samestat(descriptor.stat(), file):
+                continue
+            # The kernel writes `lock:` for the open file that has it, also in a process that inherited it.
+            if "\nlock:" in (process / "fdinfo" / descriptor.name).read_text(encoding="utf-8"):
+                program = (process / "comm").read_text(encoding="utf-8", errors="replace").strip()
+                found[int(process.name)] = f"PID {process.name} ({program}, in {(process / 'cwd').readlink()})"
+        except OSError:  # it ended, or belongs to another user
+            continue
+    return found
+
+
+def waiting_for(lock: int) -> str:
+    """Who has the services, as far as the lock file and the system tell."""
+    written, holders = holder(lock), holding(lock)
+    message = f"waiting for the {PROJECT} services, "
+    if written and (not holders or any(written.startswith(f"PID {pid},") for pid in holders)):
+        message += f"in use by {written}"
+    else:
+        message += f"locked by a process that did not write who it is in {LOCK}"
+        if written:
+            message += f"\nThe run named there is gone: {written}"
+    if holders:
+        return f"{message}\nHeld now by {', '.join(holders.values())}"
+    return f"{message}\nTo see who holds it: sudo lsof {LOCK}"
+
+
+def open_lock() -> int:
+    """Descriptor of the lock file, which has to be this user's own; nobody else may open it from here on."""
+    try:
+        lock = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, OWNER_ONLY)
+    except OSError as error:
+        raise RefusedError(f"cannot open the lock {LOCK}: {why_not(error)}") from error
+    file = os.fstat(lock)
+    if file.st_uid != os.geteuid():
+        raise RefusedError(f"cannot use the lock {LOCK}: {belongs_to(file.st_uid)}")
+    if stat.S_IMODE(file.st_mode) != OWNER_ONLY:  # an older copy of this script made it; who holds it keeps it
+        os.fchmod(lock, OWNER_ONLY)
+    return lock
+
+
+def why_not(error: OSError) -> str:
+    """Reason the lock file did not open, by what is in its place."""
+    try:
+        file = os.lstat(LOCK)
+    except OSError:
+        return str(error.strerror)
+    if stat.S_ISLNK(file.st_mode):
+        return "it is a symbolic link, which this script never makes"
+    if file.st_uid != os.geteuid():
+        return belongs_to(file.st_uid)
+    return str(error.strerror)
+
+
+def belongs_to(uid: int) -> str:
+    """Refusal of a file of another user, whose run may be using it."""
+    return f"it belongs to another user (uid {uid}); only they can remove it, when no run is using it"
+
+
 def take_lock() -> int:
     """Descriptor of the lock file, locked; says who holds it while it waits."""
-    try:
-        lock = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-    except OSError as error:
-        raise RefusedError(f"cannot open the lock {LOCK}: {error.strerror}") from error
-    told = ""
+    lock = open_lock()
+    told, next_time = "", time.monotonic() + QUIET
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             current = holder(lock)
-            if current and current != told:
-                say(f"waiting for the {PROJECT} services, in use by {current}")
-                told = current
+            if (current and current != told) or time.monotonic() >= next_time:
+                say(waiting_for(lock))
+                told, next_time = current, time.monotonic() + REPEAT
             time.sleep(0.5)
         else:
             return lock

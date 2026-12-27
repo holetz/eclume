@@ -7,7 +7,20 @@ tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, clau
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#9, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#34, holetz/eclume#96, holetz/eclume#129, holetz/eclume#99, holetz/eclume#98, holetz/eclume#116, holetz/eclume#142, holetz/eclume#145
+source:
+  - holetz/eclume#32
+  - holetz/eclume#142
+  - holetz/eclume#33
+  - holetz/eclume#34
+  - holetz/eclume#145
+  - holetz/eclume#96
+  - holetz/eclume#116
+  - holetz/eclume#28
+  - holetz/eclume#98
+  - holetz/eclume#9
+  - holetz/eclume#29
+  - holetz/eclume#99
+  - holetz/eclume#129
 maintainer: holetz
 ---
 

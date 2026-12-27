@@ -7,7 +7,21 @@ tags: [code, desktop, audio, opus, fila, sqlite, tauri]
 timestamp: 2026-12-27
 audience: both
 authority: current
-source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, quenching:specs/821.md
+source:
+  - holetz/eclume#40
+  - holetz/eclume#400
+  - holetz/eclume#41
+  - holetz/eclume#121
+  - holetz/eclume#401
+  - quenching:specs/821.md
+  - holetz/eclume#435
+  - holetz/eclume#6
+  - holetz/eclume#57
+  - holetz/eclume#147
+  - holetz/eclume#637
+  - holetz/eclume#28
+  - holetz/eclume#118
+  - holetz/eclume#628
 maintainer: holetz
 ---
 

@@ -7,7 +7,11 @@ tags: [api, dictation, redis, pubsub, privacy, templates, warm-up, timeouts]
 timestamp: 2026-12-25
 audience: both
 authority: current
-source: holetz/eclume#433, holetz/eclume#432, holetz/eclume#628, holetz/eclume#760
+source:
+  - holetz/eclume#760
+  - holetz/eclume#432
+  - holetz/eclume#433
+  - holetz/eclume#628
 maintainer: holetz
 ---
 

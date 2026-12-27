@@ -7,7 +7,12 @@ tags: [worker-gpu, whisperx, gpu, benchmark, runbook]
 timestamp: 2026-12-22
 audience: both
 authority: current
-source: holetz/eclume#8, holetz/eclume#12, holetz/eclume#26, holetz/eclume#33, holetz/eclume#476
+source:
+  - holetz/eclume#12
+  - holetz/eclume#33
+  - holetz/eclume#26
+  - holetz/eclume#476
+  - holetz/eclume#8
 maintainer: holetz
 ---
 

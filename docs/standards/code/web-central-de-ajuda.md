@@ -7,7 +7,11 @@ tags: [code, web, ajuda, documentacao, acessibilidade]
 timestamp: 2026-11-05
 audience: both
 authority: current
-source: holetz/eclume#38, holetz/eclume#125, holetz/eclume#142, holetz/eclume#252
+source:
+  - holetz/eclume#142
+  - holetz/eclume#252
+  - holetz/eclume#125
+  - holetz/eclume#38
 maintainer: holetz
 ---
 

@@ -7,7 +7,23 @@ tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
 timestamp: 2026-12-27
 audience: both
 authority: current
-source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400, holetz/eclume#401
+source:
+  - holetz/eclume#40
+  - holetz/eclume#400
+  - holetz/eclume#41
+  - holetz/eclume#101
+  - holetz/eclume#121
+  - holetz/eclume#141
+  - holetz/eclume#401
+  - holetz/eclume#102
+  - holetz/eclume#13
+  - holetz/eclume#153
+  - holetz/eclume#144
+  - holetz/eclume#57
+  - holetz/eclume#117
+  - holetz/eclume#147
+  - holetz/eclume#28
+  - holetz/eclume#118
 maintainer: holetz
 ---
 

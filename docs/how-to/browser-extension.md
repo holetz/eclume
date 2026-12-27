@@ -6,7 +6,10 @@ resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/f
 tags: [extension, chrome, edge, firefox, teams, meet, instalacao]
 timestamp: 2026-12-24
 audience: both
-source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md
+source:
+  - quenching:specs/820.md
+  - quenching:specs/806.md
+  - quenching:specs/818.md
 maintainer: holetz
 ---
 
