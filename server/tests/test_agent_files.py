@@ -21,6 +21,7 @@ from eclume_server.agent_files import (
     output_name,
     render_output,
 )
+from eclume_server.input_limits import NOT_IN_XML
 from eclume_server_testing.api import OVERSIZED_CMAP, pdf_bytes
 
 
@@ -145,6 +146,14 @@ def test_generates_markdown_csv_and_docx():
     docx = render_output("relatorio", "docx", "# Título\n\nTexto **forte**.\n- um\n- dois")
     doc = Document(BytesIO(docx.data))
     assert [p.text for p in doc.paragraphs if p.text] == ["Título", "Texto forte.", "um", "dois"]
+
+
+def test_a_docx_leaves_out_every_character_xml_refuses():
+    refused = "".join(NOT_IN_XML.findall("".join(map(chr, range(0x110000)))))
+    docx = render_output("ata", "docx", f"# Tí{refused}tulo\n\n- **for{refused}te**")
+    assert [p.text for p in Document(BytesIO(docx.data)).paragraphs] == ["Título", "forte"]
+    # Kept where it is no XML: the text of an attachment is stored.
+    assert extract_text("a.txt", "a\ufffeb".encode()).text == "a\ufffeb"
 
 
 def test_unlisted_format_is_refused():

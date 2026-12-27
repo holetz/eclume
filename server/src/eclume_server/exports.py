@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from eclume_server.agents.prompting import hms
 from eclume_server.db import tables as t
+from eclume_server.input_limits import drop_not_in_xml
 from eclume_server.problems import conflict
 from eclume_server.summaries import SUMMARY_MISSING, current_version, recording_transcript
 from eclume_server.transcripts import load_transcript
@@ -36,10 +37,6 @@ MEDIA_TYPES = {
     "md": "text/markdown; charset=utf-8",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
-
-
-# Control characters the DOCX XML does not accept (python-docx refuses the whole text).
-_XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def slug(title: str, fallback: str = "transcricao") -> str:
@@ -210,15 +207,16 @@ def render_docx(export: Export) -> bytes:
 
 
 def _xml_safe(export: Export) -> Export:
-    def clean(text: str) -> str:
-        return _XML_INVALID.sub("", text)
-
+    """Without what XML refuses: python-docx raises on the whole text over one such character."""
     return replace(
         export,
-        title=clean(export.title),
-        participants=[clean(name) for name in export.participants],
-        lines=[replace(line, speaker=clean(line.speaker), text=clean(line.text)) for line in export.lines],
-        summary_md=clean(export.summary_md) if export.summary_md else export.summary_md,
+        title=drop_not_in_xml(export.title),
+        participants=[drop_not_in_xml(name) for name in export.participants],
+        lines=[
+            replace(line, speaker=drop_not_in_xml(line.speaker), text=drop_not_in_xml(line.text))
+            for line in export.lines
+        ],
+        summary_md=drop_not_in_xml(export.summary_md) if export.summary_md else export.summary_md,
     )
 
 
