@@ -131,6 +131,14 @@ test("the queue shows vocabulary badges, voice note, import and visible error", 
   await expect(rows.nth(2).locator('.queue-error')).toHaveText('HTTP 413: arquivo grande demais')
   await expect(rows.nth(3)).toContainText('kickoff-guion · 47 min')
   await expect(page.locator('#queue-summary')).toHaveText('1 de 4 enviadas')
+  await expect(page.locator('.queue-left-out')).toHaveCount(0)
+})
+
+test("the queue says which details the server refused", async ({ open }) => {
+  const page = await open('leftOut')
+  const told = page.locator('#queue li .queue-left-out')
+  await expect(told).toHaveText(['Ficou de fora, o servidor recusou: tipo de agenda, contexto da gravação, consent'])
+  await expect(told).toBeVisible()
 })
 
 test("the queue shows the title given on stopping, otherwise the server title", async ({ open }) => {
