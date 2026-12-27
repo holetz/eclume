@@ -42,6 +42,8 @@ NOT_STORABLE = "has a character the database cannot store"
 # The text of a body, a query or a path that goes to the database. A pattern stacks with the field's own limits and
 # keeps their messages; pydantic refuses by itself a lone surrogate in a text that has one.
 StoredText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
+# A tag of a recording, at the upload and at an edit: the registry (`tags`) takes no longer one.
+RecordingTag = Annotated[StoredText, Field(min_length=1, max_length=MAX_RECORDING_TAG_LENGTH)]
 
 
 def _storable(value: Any) -> Any:  # noqa: ANN401 — a text, or any value of a JSON column

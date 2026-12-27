@@ -17,8 +17,10 @@ import pytest
 from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import fields, meeting_tracks, worker
-from eclume_server.db.session import make_engine
+from eclume_server import fields, meeting_tracks, tags, worker
+from eclume_server.db.session import make_engine, user_tx
+from eclume_server.operations import edit_tags
+from eclume_server.routes import recordings as recording_routes
 from eclume_server.storage import Storage
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
@@ -384,6 +386,17 @@ def test_an_update_of_many_recordings_and_a_track_do_not_deadlock(  # noqa: PLR0
         assert updated.status_code in {200, 204}, updated.text
 
 
+def _tag_id(api: Api, name: str) -> str:
+    return next(item["id"] for item in api.get("/api/v1/tags").json()["items"] if item["name"] == name)
+
+
+def _assert_gone(api: Api, recording: dict[str, Any], *left: str) -> None:
+    """The tag "gone" is nowhere, the recording has the tags in `left`, and each of its tags is registered."""
+    registered = {item["name"] for item in api.get("/api/v1/tags").json()["items"]}
+    assert "gone" not in registered
+    assert {*left} <= {*_recording(api, recording)["tags"]} <= registered
+
+
 def _mcp_update(client: TestClient, token: str, **arguments: Any) -> httpx.Response:  # noqa: ANN401
     body = {
         "jsonrpc": "2.0",
@@ -410,17 +423,17 @@ def test_a_tag_rename_and_an_edit_of_its_recording_do_not_deadlock(  # noqa: PLR
     assert token is not None
     recording = _upload(api, tags=["one"])
     url = f"/api/v1/recordings/{recording['id']}"
-    tags = {tag["name"]: tag["id"] for tag in api.get("/api/v1/tags").json()["items"]}
+    one = _tag_id(api, "one")
     into = api.post("/api/v1/tags", json={"name": "other"}).json()["id"]
     edits = {
         "patch": lambda: api.patch(url, json={"title": "Mine", "tags": ["new"]}),
         "mcp": lambda: _mcp_update(client, token, recording_id=recording["id"], title="Mine", tags=["new"]),
-        "merge": lambda: api.post(f"/api/v1/tags/{tags['one']}/merge", json={"into": into}),
-        "delete": lambda: api.delete(f"/api/v1/tags/{tags['one']}"),
+        "merge": lambda: api.post(f"/api/v1/tags/{one}/merge", json={"into": into}),
+        "delete": lambda: api.delete(f"/api/v1/tags/{one}"),
     }
     gate = Gate(monkeypatch, AsyncConnection, "execute", writes(Update, "tags"), after=True)
     renamed, edited = overlapping(
-        services, gate, lambda: api.patch(f"/api/v1/tags/{tags['one']}", json={"name": "new"}), edits[edit]
+        services, gate, lambda: api.patch(f"/api/v1/tags/{one}", json={"name": "new"}), edits[edit]
     )
     assert renamed.status_code == 200, renamed.text
     assert edited.status_code in {200, 204}, edited.text
@@ -498,6 +511,98 @@ def test_a_new_tag_of_the_agent_after_the_deletion_of_the_account_is_no_failure(
     assert deleted.status_code == 204, deleted.text
     assert agents.of("fields")
     assert broken == []
+
+
+@pytest.mark.parametrize("edit", ["field", "mcp", "agent"])
+def test_a_tag_deleted_while_an_edit_adopts_it_does_not_come_back(  # noqa: PLR0913, PLR0917
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    account = make_user()
+    api = as_user(account)
+    token = api.pat("recordings:write").token
+    assert token is not None
+    recording = _upload(api, tags=["gone"])
+    rid = recording["id"]
+    field = next(item["id"] for item in api.get("/api/v1/fields").json()["items"] if item["builtin"] == "tags")
+
+    async def add_a_tag() -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            async with user_tx(engine, account.user_id) as conn:
+                assert await edit_tags(conn, account.user_id, UUID(rid), add=["kept"], remove=[])
+        finally:
+            await engine.dispose()
+
+    edits = {
+        "field": lambda: api.put(f"/api/v1/recordings/{rid}/fields/{field}", json={"value": ["gone"]}),
+        # The same field twice: by its name and by its id.
+        "mcp": lambda: _mcp_update(client, token, recording_id=rid, tags=["gone"], fields={field: ["gone"]}),
+        "agent": lambda: run(add_a_tag()),
+    }
+    delete = f"/api/v1/tags/{_tag_id(api, 'gone')}"
+    gate = Gate(monkeypatch, tags, "catalog", after=True)
+    _, deleted = overlapping(services, gate, edits[edit], lambda: api.delete(delete))
+    assert deleted.status_code == 204, deleted.text
+    _assert_gone(api, recording, *(["kept"] if edit == "agent" else []))
+
+
+def test_an_edit_of_tags_and_the_deletions_of_the_tag_and_of_the_recording_do_not_deadlock(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    url = f"/api/v1/recordings/{_upload(api, tags=['gone'])['id']}"
+    delete = f"/api/v1/tags/{_tag_id(api, 'gone')}"
+    adopting = Gate(monkeypatch, tags, "catalog", after=True)
+    locked = Gate(monkeypatch, recording_routes, "get_visible")
+    with ThreadPoolExecutor(3) as pool:
+        requests = [pool.submit(api.patch, url, json={"tags": ["gone"]})]
+        try:
+            for gate, path in ((adopting, delete), (locked, url)):
+                assert gate.reached.wait(30)
+                requests.append(pool.submit(api.delete, path))
+                finished_or_blocked(services, requests[-1])
+                gate.release.set()
+        finally:
+            adopting.release.set()
+            locked.release.set()
+        assert [request.result(30).status_code for request in requests] == [200, 204, 204]
+    assert "gone" not in {item["name"] for item in api.get("/api/v1/tags").json()["items"]}
+
+
+@pytest.mark.usefixtures("platform")
+def test_a_tag_deleted_while_the_agent_works_does_not_come_back(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    account = make_user()
+    api = as_user(account)
+    recording = _upload(api)
+    ids = {name: api.post("/api/v1/tags", json={"name": name}).json()["id"] for name in ("gone", "Stays")}
+    execute_sql(services, "UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id", id=account.user_id)
+    run_gpu(services.settings)
+    gate = Gate(monkeypatch, fields, "call_agent_step", after=True)
+    agents = FakeAgents(replies={"fields": ['{"tags": ["gone", "stays", "new"]}']})
+    _, deleted = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings, agents),
+        lambda: api.delete(f"/api/v1/tags/{ids['gone']}"),
+    )
+    assert deleted.status_code == 204, deleted.text
+    _assert_gone(api, recording, "Stays", "new")
 
 
 def test_two_requests_that_register_the_same_tags_do_not_deadlock(

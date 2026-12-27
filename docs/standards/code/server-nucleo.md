@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md
 maintainer: holetz
 ---
 
@@ -599,9 +599,10 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   deleting a recording, a person or the account, forgetting a person's voice, renaming a person, a
   collection or a tag, merging or deleting a collection or a tag, deleting an agenda type, turning the
   naming preference on or off, and the nightly purge of the account's stale rows.
-  `adopt` takes it too when it registers a tag: the new tag holds the user row by its foreign key, and the
-  deletion of the account wants that row after the recordings. Without it a track closed while its
-  recording is being written would miss it, and the reverse; a track could be matched to a recording
+  `adopt` takes it too, whenever a request writes tags: a new tag holds the user row by its foreign key, and the
+  deletion of the account wants that row after the recordings; and a tag already registered could be deleted
+  before the recording that gets it is written, which the deletion would not see. Without the lock a track
+  closed while its recording is being written would miss it, and the reverse; a track could be matched to a recording
   being deleted; and two updates of many recordings could each hold what the other wants. Changing a
   field's kind and deleting a field take it as well, though they lock no recording: the deletion of the
   account reaches the fields and their values by cascades, whose order is that of the names Postgres gave
@@ -610,7 +611,8 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   1. the upload row and the account's upload lock (`lock_owner_uploads`), only in an upload and, for the
      rows, ascending by id, in the deletion of the account and in the nightly purge;
   2. the account lock, when taken;
-  3. the tag catalog (`tags`): `adopt` registers a tag the user writes, and a rename changes its row;
+  3. the tag catalog (`tags`): `adopt` registers a tag the user writes, and a rename changes its row. A request
+     adopts its tags once, here: `set_value` locks the recording and receives them adopted (spec 911);
   4. the recording rows (`lock_recording_rows`), ascending when they are several;
   5. what hangs from a recording: field values, transcript, speakers, segments, steps, markers, summaries
      (under `lock_versions`, which locks the recording first) and the adjustment chat;
@@ -647,8 +649,7 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,
-  as long as the tag catalog comes first. An upload registers its tags after inserting its recording,
-  which nobody else sees yet, and before locking any other. Merging and deleting a tag write its row last:
+  as long as the tag catalog comes first. Merging and deleting a tag write its row last:
   who registers a tag holds no recording while waiting for that row. An `UPDATE` or a `SELECT` with no order
   locks rows as it reads them, by index or not, so several recordings are always locked by
   `lock_recording_rows` first. These write without locking the recording, and ask for none after what they

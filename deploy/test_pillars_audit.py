@@ -157,9 +157,11 @@ def test_the_forms_cargo_deny_documents_pass_with_a_future_deadline(tmp_path: Pa
 
 
 def test_a_future_deadline_and_a_commented_line_pass(tmp_path: Path) -> None:
+    # Read here: a run that started before midnight UTC has yesterday in TODAY.
+    tomorrow = datetime.datetime.now(tz=datetime.UTC).date() + datetime.timedelta(days=1)
     result = audit(
         tmp_path,
-        desktop=exception(TODAY + datetime.timedelta(days=1)),
+        desktop=exception(tomorrow),
         mobile='#   ignore = [{ reason = "deadline 2000-01-01" }]\nignore = []',
     )
     assert result.returncode == 0, result.stderr

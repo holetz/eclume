@@ -12,6 +12,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Deleting a tag while a recording that has it is being edited, or while the agent fills its fields, no longer brings
+  the tag back or leaves it only on the recording. Deleting the recording at that same moment no longer ends in a
+  server error with the recording still there (spec 911).
 - One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
   the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
   out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
@@ -35,6 +38,9 @@ v1) has its own line and each entry cites it.
   session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
   than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
   has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
+- An upload with a tag of more than 64 characters is refused before its audio is sent. Before, the whole audio went up
+  and no recording was created. An upload that was already open with such a tag, or with a date, a duration or a marker
+  outside the limits of today, now becomes a recording without that value (contract 2.42.6, spec 917).
 - A PDF whose fonts are badly mapped can be attached to a conversation: before, one character the database cannot store
   ended in a server error. The same character in a transcript no longer costs the whole transcript, nor leaves a failed
   transcription running; and a reply made only of such characters is an empty reply, tried again, not a summary with

@@ -199,13 +199,10 @@ async def set_value(  # noqa: PLR0913 — the value, the origin and the snapshot
 
     Serves the routes (under the owner's RLS) and automatic filling (connection role). An `auto`
     value only replaces another `auto`: what the user wrote or accepted in the meantime stays, and
-    the function returns `False`.
+    the function returns `False`. Tags arrive already adopted (`tags.adopt`): that takes the account lock,
+    which comes before the recording locked here.
     """
-    if field["builtin"] == "tags" and origin != "auto" and value:
-        # A tag the user writes enters the catalog, and the recording keeps the user's spelling.
-        value = await adopt(conn, field["owner_id"], value, recording_id=recording_id)
-    # The recording before its values, as a meeting track applying its title does. After the tag catalog,
-    # which a tag rename also takes before the recordings.
+    # The recording before its values, as a meeting track applying its title does.
     await lock_recording_rows(conn, t.recordings.c.id == recording_id)
     fv = t.field_values
     values = {
@@ -252,7 +249,7 @@ async def builtin_fields(conn: AsyncConnection, owner_id: UUID) -> dict[str, Row
 
 
 async def mark_edited(conn: AsyncConnection, recording_id: UUID, owner_id: UUID, changes: dict[str, Any]) -> None:
-    """Title and tags the user wrote (edit or upload) get origin `edited`."""
+    """Title and tags the user wrote (edit or upload) get origin `edited`; the tags arrive adopted."""
     builtins = await builtin_fields(conn, owner_id)
     for builtin in ("title", "tags"):
         if builtin in changes and builtin in builtins:
@@ -423,13 +420,18 @@ async def apply_collections(conn: AsyncConnection, recording_id: UUID, chosen: l
     return len(chosen)
 
 
-async def _register(conn: AsyncConnection, recording: Row, new: list[str]) -> bool:
-    """Register the agent's new tags; `False` when the recording, or its account, was deleted meanwhile."""
+async def _adopt_chosen(conn: AsyncConnection, recording: Row, chosen: list[str], new: list[str]) -> list[str] | None:
+    """The agent's tags as the catalog has them now, with the `new` ones registered.
+
+    A tag deleted or renamed while the agent worked is left out, not registered again. `None` when the recording, or
+    its account, was deleted meanwhile.
+    """
     await lock_account(conn, recording["owner_id"])
     if not await recording_exists(conn, recording["id"]):
-        return False
-    await adopt(conn, recording["owner_id"], new, origin="auto")
-    return True
+        return None
+    names = [row["name"] for row in await catalog(conn, recording["owner_id"])]
+    current, _ = resolve(chosen, [*names, *new], allow_new=0, room=0)
+    return await adopt(conn, recording["owner_id"], current, origin="auto")
 
 
 async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int) -> str:
@@ -492,9 +494,10 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             kept, new = resolve(
                 values["tags"], catalog_names, allow_new=tags.allow_new, room=MAX_CATALOG - len(catalog_names)
             )
-            if new and not await _register(conn, recording, new):
+            adopted = await _adopt_chosen(conn, recording, kept, new) if kept else []
+            if adopted is None:
                 return GONE
-            values["tags"] = kept or None
+            values["tags"] = adopted or None
         # After the catalog, and before reading what is still open: the user, or the meeting's title, may have
         # filled a field while the agent worked, and that value stays.
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -32,7 +32,7 @@ from eclume_server.db.session import system_tx, user_tx
 from eclume_server.db.violations import refusing
 from eclume_server.dispatch import dispatch_after_commit
 from eclume_server.fields import mark_edited
-from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, StoredBigInt, StoredText
+from eclume_server.input_limits import IN_RANGE, MAX_CONTENT_TYPE, RecordingTag, StoredBigInt, StoredText
 from eclume_server.markers import MAX_BATCH, MarkerInput, upsert_markers
 from eclume_server.meeting_tracks import settle_recording
 from eclume_server.operations import check_collections
@@ -57,6 +57,7 @@ from eclume_server.redis_answers import ask
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
 from eclume_server.storage import MultipartGoneError, audio_key
+from eclume_server.tags import adopt
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -111,7 +112,7 @@ class UploadCreate(BaseModel):
     language: str | None = Field(default=None, pattern=LANGUAGE)
     source: Literal["desktop", "mobile", "upload", "api"] | None = None
     capture: Capture | None = None
-    tags: list[Annotated[StoredText, Field(min_length=1)]] = Field(default_factory=list)
+    tags: list[RecordingTag] = Field(default_factory=list)
     collection_ids: list[UUID] = Field(default_factory=list)
     metadata: dict[StoredText, StoredText] = Field(default_factory=dict)
 
@@ -587,6 +588,34 @@ def recorded_at_source(requested: dict[str, Any], source: str) -> str:
     return "capture" if source in {"desktop", "mobile"} else "user"
 
 
+def _still_taken(row: Row) -> dict[str, Any]:
+    """The stored request without what the create refuses today: a limit newer than the upload never costs its audio."""
+    requested = row["request"]
+    file = {key: row[key] for key in ("filename", "content_type", "size_bytes", "sha256")}
+    refused: set[tuple[int | str, ...]] = set()
+    try:
+        UploadCreate.model_validate({**requested, **file})
+    except ValidationError as exc:
+        refused = {error["loc"][:2] for error in exc.errors() if error["loc"][0] not in file}
+    if not refused:
+        return requested
+    taken: dict[str, Any] = {}
+    for name, value in requested.items():
+        if (name,) in refused:
+            continue
+        if isinstance(value, list):
+            taken[name] = [item for index, item in enumerate(value) if (name, index) not in refused]
+        elif isinstance(value, dict):
+            taken[name] = {key: item for key, item in value.items() if (name, key) not in refused}
+        else:
+            taken[name] = value
+    if "recorded_at" not in taken:
+        # The upload time takes its place, and its source with it.
+        taken.pop("recorded_at_source", None)
+    log.warning("upload %s: left out what is refused today in %s", row["id"], sorted({str(loc[0]) for loc in refused}))
+    return taken
+
+
 @dataclass(frozen=True)
 class _Finished:
     """What a completed upload left to do after the commit."""
@@ -604,7 +633,7 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
     """Writes the recording and job of the assembled object with hash `actual`."""
     key = row["audio_key"]
     matches = actual == row["sha256"]
-    requested = row["request"]
+    requested = _still_taken(row)
     recording_id = row["new_recording_id"]
     # Collections requested at creation that the user deleted while the upload ran are left out.
     wanted = [UUID(c) for c in dict.fromkeys(requested.get("collection_ids") or [])]
@@ -654,11 +683,12 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         return _Finished(duplicate, discard=True)
     # Before the new row is written: every path takes the account, then recording rows.
     await lock_account(conn, principal.user_id)
+    values["tags"] = await adopt(conn, principal.user_id, values["tags"])
     await conn.execute(insert(t.recordings).values(**values))
     await _add_markers(conn, recording_id, requested, principal)
     # Title and tags requested in the upload are the user's; with no title (the file name), the automatic one replaces it.
     await mark_edited(
-        conn, recording_id, principal.user_id, {key: requested[key] for key in ("title", "tags") if requested.get(key)}
+        conn, recording_id, principal.user_id, {key: values[key] for key in ("title", "tags") if requested.get(key)}
     )
     # The type chosen when stopping the recording is the user's (source `edited`): no detection needed.
     # After the user's values: the title pattern does not replace a title the user wrote.
