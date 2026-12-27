@@ -14,6 +14,7 @@ source:
   - holetz/eclume#121
   - holetz/eclume#401
   - quenching:specs/821.md
+  - quenching:specs/924.md
   - holetz/eclume#435
   - holetz/eclume#6
   - holetz/eclume#57
