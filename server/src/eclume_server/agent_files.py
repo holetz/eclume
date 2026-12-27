@@ -17,7 +17,7 @@ from io import BytesIO
 from typing import TYPE_CHECKING
 
 from eclume_server.exports import _markdown
-from eclume_server.input_limits import drop_unstorable
+from eclume_server.input_limits import drop_not_in_xml, drop_unstorable
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -47,7 +47,8 @@ OUTPUT_TYPES = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 ACCEPTED = ", ".join(f".{ext}" for ext in INPUT_TYPES)
-_XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# Taken out of an attachment, whose text is stored and never becomes XML.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _UNSAFE_NAME = re.compile(r"[\\/:*?\"<>|\x00-\x1f\ud800-\udfff]+")
 
 
@@ -93,7 +94,7 @@ def clean_name(name: str, fallback: str = "arquivo") -> str:
 
 def _clean(text: str) -> str:
     """The text without control characters nor what the database cannot store: a PDF's font map can yield either."""
-    return drop_unstorable(_XML_INVALID.sub("", text))
+    return drop_unstorable(_CONTROL.sub("", text))
 
 
 def _decode(data: bytes) -> str:
@@ -180,7 +181,7 @@ def render_output(name: str, fmt: str, content: str) -> Rendered:
         from docx import Document  # noqa: PLC0415
 
         doc = Document()
-        _markdown(doc, _XML_INVALID.sub("", content))
+        _markdown(doc, drop_not_in_xml(content))
         buffer = BytesIO()
         doc.save(buffer)
         data = buffer.getvalue()

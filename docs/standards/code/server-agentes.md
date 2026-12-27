@@ -22,6 +22,7 @@ source:
   - holetz/eclume#29
   - holetz/eclume#99
   - holetz/eclume#129
+  - quenching:specs/929.md
 maintainer: holetz
 ---
 
@@ -141,6 +142,17 @@ So the check for an empty value, the cut by length, the match with an option and
 text that is stored. A reply with no text left is an empty one: `Completion` strips the clean text and raises
 `provider_unavailable`, which is retried, so no provider checks it and nothing is ever `done` with no content. A provider returns a `Completion`; a new reader of a reply's JSON calls the function
 (`server/tests/test_agent_reply_text.py`).
+
+### What XML refuses
+
+XML 1.0 holds less than Postgres: no control character but tab, line feed and carriage return, no surrogate, no U+FFFE
+and no U+FFFF. python-docx raises on the whole text over one of them. The set is defined once,
+`input_limits.NOT_IN_XML`, and whatever the server writes as XML passes its text through `drop_not_in_xml` before the
+first call to the writer: today the two makers of a .docx, `exports.render_docx` (title, names, utterances and summary)
+and `agent_files.render_output`. A new one, or a new text in one of these (a document property, a comment, a header),
+does the same. It is done at the writer and never at the entrance: what is stored, what the API answers and the TXT, SRT
+and MD exports keep the character, and only the file loses it. The text of an attachment goes to the database, not
+to XML, so it has a set of its own ([Attachments](#agent)).
 
 ### Where the text goes: each provider's destination
 

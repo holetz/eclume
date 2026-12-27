@@ -4,7 +4,7 @@ title: Dictation (synchronous transcription and rewrite templates)
 description: The synchronous path of push-to-talk dictation — clips of up to 5 minutes, the `/dictation/*` routes, their limits and errors, the warm-up that loads the model while the person speaks, the wait for a cold load or a restarting GPU worker, the order of the time limits and every ceiling a clip crosses, the request/reply over Redis pub/sub with the GPU worker (transcription) and the CPU worker (rewrite), nothing of the audio or the text stored or logged, the per-user templates with seeded defaults and the `dictation` provider purpose.
 resource: engines/src/eclume_engines/rpc.py, server/src/eclume_server/dictation.py, server/src/eclume_server/routes/dictation.py, worker-gpu/src/eclume_worker/dictation.py, desktop/src-tauri/src/dictate_cli.rs, server/tests/test_dictation_limits.py
 tags: [api, dictation, redis, pubsub, privacy, templates, warm-up, timeouts]
-timestamp: 2026-12-25
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -12,6 +12,7 @@ source:
   - holetz/eclume#432
   - holetz/eclume#433
   - holetz/eclume#628
+  - quenching:specs/929.md
 maintainer: holetz
 ---
 
@@ -192,6 +193,10 @@ gives up at 10 s.
   body the audio. Reply `{ok, text, language, duration_ms}` or `{ok: false, error_code}`
   (`audio_decode_failed`, `audio_too_long`, `engine_busy`, `out_of_memory`, `asr_failed`,
   `internal_error`).
+- The API takes U+0000 and lone surrogates out of the whole reply where it arrives (`dictation.transcribe`, with
+  `input_limits.drop_unstorable`, as for a transcript): an answer with a lone surrogate cannot be encoded, and the
+  person would lose the dictation over a character nobody said. A text with nothing left is silence, and is not
+  rewritten.
 - Language: the account's (`/me/transcription`), then the platform default, then `pt`; `auto` is
   sent as `null` and detected. The vocabulary is the account's people, as for meetings
   ([jobs-transcricao.md](jobs-transcricao.md)).

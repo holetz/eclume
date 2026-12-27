@@ -38,6 +38,9 @@ StoredBigInt = Annotated[int, Field(le=MAX_BIGINT)]
 
 # U+0000 and lone surrogates: a JSON escape writes them, no Postgres text holds them.
 NOT_IN_POSTGRES = re.compile("[\x00\ud800-\udfff]")
+# What XML 1.0 refuses, the complement of its `Char`: the control characters but tab, line feed and carriage return, the
+# surrogates, U+FFFE and U+FFFF. Postgres holds most of them, so a text loses them on its way to a file, not when stored.
+NOT_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 NOT_STORABLE = "has a character the database cannot store"
 # The text of a body, a query or a path that goes to the database. A pattern stacks with the field's own limits and
 # keeps their messages; pydantic refuses by itself a lone surrogate in a text that has one.
@@ -91,6 +94,11 @@ def drop_unstorable[T](value: T) -> T:
     if isinstance(value, dict):
         return {drop_unstorable(key): drop_unstorable(item) for key, item in value.items()}
     return value
+
+
+def drop_not_in_xml(text: str) -> str:
+    """`text` without the characters of `NOT_IN_XML`: whatever writes XML (a .docx, for one) passes its text here."""
+    return NOT_IN_XML.sub("", text)
 
 
 def _in_range(value: datetime) -> datetime:
