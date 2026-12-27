@@ -48,7 +48,7 @@ from eclume_server_testing.api import (
     override_quotas,
     put_parts,
 )
-from eclume_server_testing.deletions import Kept, Sweep, forget, keep, said
+from eclume_server_testing.deletions import Kept, Sweep, said
 from eclume_server_testing.fakes import FakeAgents, run_cpu
 from eclume_server_testing.harness import run
 from eclume_server_testing.tracks import RECORDED_AT, captions, send_track, track_url, transcribed_call
@@ -318,9 +318,10 @@ def scene(services: Services, client: TestClient) -> Iterator[Scene]:
     account = new_user(services)
     api = login(client, account.email)
     try:
-        yield _scene(services, account, api, admin)
+        built = _scene(services, account, api, admin)
+        yield built
+        built.kept.forget()
     finally:
-        forget(services)
         admin.patch("/api/v1/admin/settings", json={"voice_identification": before})
         admin.delete(f"/api/v1/admin/agent-providers/{created['id']}")
 
@@ -453,7 +454,7 @@ def _scene(services: Services, account: Account, api: Api, admin: Api) -> Scene:
     scopes = ("recordings:read", "recordings:write", "recordings:delete", "transcripts:read", "summaries:read")
     token = api.pat(*scopes, "summaries:write")
     apis = {"session": api, "token": token, "admin": admin, "nobody": Api(api.client)}
-    return Scene(account, ids, apis, keep(services, account.user_id), again)
+    return Scene(account, ids, apis, Kept(services, account.user_id), again)
 
 
 @pytest.mark.parametrize("pair", PAIRS, ids=[f"{n}-{case.route}-{what}" for n, (case, what) in enumerate(PAIRS)])
