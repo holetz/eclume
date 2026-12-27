@@ -93,7 +93,9 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `parts_received`, whatever the deadline. It uses no new state or field because the installed clients go on only with
   `in_progress`, send what is missing from `parts_received` and then call `complete`: with nothing missing they only
   complete. The `etag` of those parts is fixed, and `complete` compares none. The same version declares the 409
-  `conflict` that `POST /uploads` already gave the loser of two simultaneous creates of one hash. When the server expires one is in
+  `conflict` that `POST /uploads` already gave the loser of two simultaneous creates of one hash. Since 2.42.9 the
+  server ends one that no client completed for over an hour: it becomes `completed` or `deduplicated`, two states the
+  clients already read, and a late `complete` returns its recording. When the server expires or ends one is in
   [server-nucleo.md](../code/server-nucleo.md) §Upload and audio.
 - **A signature or a token is compared as bytes (`security.same_secret`)**, never as text:
   `hmac.compare_digest` raises on a text outside ASCII, and a malformed one gets the same 401 as any

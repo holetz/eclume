@@ -23,14 +23,16 @@ info:
     \ character, as at its\n  creation. Outside them, 422 on the field.\n- **An assembled upload is completed,\
     \ not sent again** (since 2.42.8): when a `complete` fails\n  after the server assembled the audio,\
     \ the upload stays `in_progress`, past `expires_at` too,\n  with every part in `parts_received`; repeating\
-    \ the `complete` ends it.\n- **A key is one a request can carry** (since 2.42.10): the value of a\
-    \ platform secret and the\n  `api_key` of a provider, at its creation and at its edit, have only printable\
-    \ ASCII characters\n  (U+0020 to U+007E), with no space at either end. Outside them, 422 on the field.\n\
-    - Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n  `next_cursor:\
-    \ null` is the last page.\n- Errors in `application/problem+json` (RFC 9457) with the stable `code`\
-    \ field. Since 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected failure; the detail\
-    \ stays in the\n  server log) and any operation with a body, 413 `payload_too_large` (body above the\
-    \ route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*` and `/devices/*`,\n\
+    \ the `complete` ends it. Since 2.42.9, the server\n  ends it by itself when no client has for over\
+    \ an hour: the upload becomes `completed`, or\n  `deduplicated`, with its `recording_id`.\n- **A key\
+    \ is one a request can carry** (since 2.42.10): the value of a platform secret and the\n  `api_key`\
+    \ of a provider, at its creation and at its edit, have only printable ASCII characters\n  (U+0020\
+    \ to U+007E), with no space at either end. Outside them, 422 on the field.\n- Listings paginate by\
+    \ opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n  `next_cursor: null` is the\
+    \ last page.\n- Errors in `application/problem+json` (RFC 9457) with the stable `code` field. Since\
+    \ 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected failure; the detail stays in\
+    \ the\n  server log) and any operation with a body, 413 `payload_too_large` (body above the route's\n\
+    \  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*` and `/devices/*`,\n\
     \  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also without\n  `Content-Length`.\n\
     - **Per-account quotas** (since 2.15.0): storage, size per file, open uploads, audio\n  minutes and\
     \ agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded, 403\n  `quota_exceeded` with\
@@ -1298,7 +1300,9 @@ paths:
 
         that failed afterwards, is `in_progress` with every part there: the client only calls
 
-        `complete`. Before, it was `expired`.
+        `complete`. Before, it was `expired`. Since 2.42.9, one left like that for over an hour may be
+
+        found `completed` or `deduplicated`: the server ended it.
 
         '
       security:
@@ -1466,7 +1470,11 @@ paths:
 
         `upload_completing` with `Retry-After`: it is transient, try again. When an earlier
 
-        `complete` already assembled the audio, the `etag` of each part is not compared.
+        `complete` already assembled the audio, the `etag` of each part is not compared. Since 2.42.9,
+
+        the server may be the one completing it (409 `upload_completing`) or may have done it (the
+
+        same recording).
 
         '
       security:

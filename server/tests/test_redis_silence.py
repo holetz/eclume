@@ -21,13 +21,12 @@ from redis.exceptions import RedisError
 from sqlalchemy import text
 
 from eclume_engines import rpc
-from eclume_server import agent_actions, dictation, quotas
+from eclume_server import agent_actions, dictation, quotas, upload_completion
 from eclume_server.db import session
 from eclume_server.problems import ApiProblemError
 from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, Queue, _limit_silence
 from eclume_server.quotas import agent_requests_used, refund_agent_request, take_agent_request
 from eclume_server.resume import resume
-from eclume_server.routes import uploads
 from eclume_server.storage_deletions import drain, reconcile
 from eclume_server_testing.api import PASSWORD
 from eclume_server_testing.fakes import run_cpu
@@ -254,7 +253,7 @@ def test_the_lock_of_a_complete_is_renewed_again_after_redis_went_silent_once(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     ctx = client.app.state.ctx  # type: ignore[attr-defined]
-    monkeypatch.setattr(uploads, "COMPLETING_RENEW_S", 0.05)
+    monkeypatch.setattr(upload_completion, "COMPLETING_RENEW_S", 0.05)
     real = ctx.queue.pool.expire
     renewals: list[int] = []
 
@@ -267,7 +266,7 @@ def test_the_lock_of_a_complete_is_renewed_again_after_redis_went_silent_once(
     monkeypatch.setattr(ctx.queue.pool, "expire", expire)
 
     async def complete() -> None:
-        async with uploads._completing(ctx, uuid4()):  # noqa: SLF001
+        async with upload_completion._completing(ctx.queue.pool, uuid4()):  # noqa: SLF001
             await asyncio.sleep(0.3)
 
     client.portal.call(complete)  # type: ignore[attr-defined]

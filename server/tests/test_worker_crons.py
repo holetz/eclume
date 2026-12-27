@@ -22,6 +22,7 @@ from eclume_server.queue import GPU_QUEUE, transcribe_job_id
 from eclume_server.storage import Storage
 from eclume_server.summary_chat import reap_stalled_chats
 from eclume_server.worker import (
+    complete_uploads,
     dispatch_transcriptions,
     drain_storage_deletions,
     expire_pairing_codes,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
 # (function, minute, hour, weekday, second): what arq stores in each schedule field.
 CRONS = [
     (expire_uploads, {0, 30}, None, None, 0),
+    (complete_uploads, {10, 40}, None, None, 0),
     (expire_pairing_codes, 15, None, None, 0),
     (purge_expired, 40, 3, None, 0),
     (purge_audio, 50, 3, None, 0),
@@ -58,7 +60,7 @@ CRONS = [
 ]
 
 
-def test_registry_of_the_nine_crons_with_schedule_unique_and_no_run_at_startup():
+def test_registry_of_the_crons_with_schedule_unique_and_no_run_at_startup():
     registered = worker_settings(Settings())["cron_jobs"]
     assert [job.coroutine for job in registered] == [c[0] for c in CRONS]
     for job, (func, minute, hour, weekday, second) in zip(registered, CRONS, strict=True):

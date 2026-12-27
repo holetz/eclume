@@ -652,7 +652,8 @@ export interface paths {
          * @description `parts_received` lists the parts the storage has already confirmed; the client uploads only
          *     the missing ones. Since 2.42.8, an upload whose audio is already assembled, by a `complete`
          *     that failed afterwards, is `in_progress` with every part there: the client only calls
-         *     `complete`. Before, it was `expired`.
+         *     `complete`. Before, it was `expired`. Since 2.42.9, one left like that for over an hour may be
+         *     found `completed` or `deduplicated`: the server ended it.
          */
         get: operations["getUpload"];
         put?: never;
@@ -735,7 +736,9 @@ export interface paths {
          *     returns the same recording. Since 2.14.0, another `complete` of the same upload while one
          *     is in progress (the server assembling the object and checking the hash) answers 409
          *     `upload_completing` with `Retry-After`: it is transient, try again. When an earlier
-         *     `complete` already assembled the audio, the `etag` of each part is not compared.
+         *     `complete` already assembled the audio, the `etag` of each part is not compared. Since 2.42.9,
+         *     the server may be the one completing it (409 `upload_completing`) or may have done it (the
+         *     same recording).
          */
         post: operations["completeUpload"];
         delete?: never;

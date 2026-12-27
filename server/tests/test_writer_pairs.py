@@ -32,6 +32,7 @@ from eclume_server import (
     summaries,
     summary_chat,
     transcripts,
+    upload_completion,
     worker,
 )
 from eclume_server.accounts import purge_user
@@ -45,7 +46,7 @@ from eclume_server.meeting_tracks import TrackComplete, TrackPart, TrackStart
 from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.routes import admin as admin_routes
 from eclume_server.routes import agenda_types as type_routes
-from eclume_server.routes import collections, markers, meeting_tracks, people, speaker_naming, tags, uploads, voice
+from eclume_server.routes import collections, markers, meeting_tracks, people, speaker_naming, tags, voice
 from eclume_server.routes import devices as device_routes
 from eclume_server.routes import fields as field_routes
 from eclume_server.routes import recordings as recording_routes
@@ -353,8 +354,8 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
 
     async def finish_upload() -> None:
         async with user_tx(engine, scene.owner) as conn:
-            row = await uploads._get_upload(conn, ids["upload"], lock=True)  # noqa: SLF001
-            await uploads._finish(conn, row, me, row["sha256"])  # noqa: SLF001
+            row = await upload_completion.upload_row(conn, ids["upload"], lock=True)
+            await upload_completion._finish(conn, row, row["sha256"], "upload")  # noqa: SLF001
 
     async def commit_split() -> None:
         async with system_tx(engine) as conn:
