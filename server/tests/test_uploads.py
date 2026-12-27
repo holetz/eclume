@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -339,6 +340,26 @@ def test_aborting_an_assembled_upload_removes_its_object(
     key, _ = _multipart(services, upload["id"])
     assert api.delete(f"/api/v1/uploads/{upload['id']}").status_code == 204
     assert services.s3().list_objects_v2(Bucket=services.settings.s3_bucket, Prefix=key)["KeyCount"] == 0
+
+
+def test_a_complete_whose_upload_is_aborted_before_the_hash_answers_the_409_of_an_aborted_one(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    api = as_user(make_user())
+    data = audio_bytes(1665)
+    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    url = f"/api/v1/uploads/{upload['id']}"
+    sent = put_parts(api, upload, data)
+    digest = Storage.sha256
+
+    async def aborted_first(storage: Storage, key: str) -> str:
+        assert (await asyncio.to_thread(api.delete, url)).status_code == 204
+        return await digest(storage, key)
+
+    monkeypatch.setattr(Storage, "sha256", aborted_first)
+    done = api.post(f"{url}/complete", json={"parts": sent})
+    assert (done.status_code, done.json()["code"]) == (409, "conflict"), done.text
+    assert api.get(url).json()["status"] == "aborted"
 
 
 def test_complete_whose_assembly_is_repeated_by_the_s3_client_completes(

@@ -56,7 +56,7 @@ from eclume_server.recordings import get_visible, insert_job, render
 from eclume_server.redis_answers import ask
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
-from eclume_server.storage import MultipartGoneError, audio_key
+from eclume_server.storage import MultipartGoneError, ObjectGoneError, audio_key
 from eclume_server.tags import adopt
 
 if TYPE_CHECKING:
@@ -227,26 +227,27 @@ async def _get_upload(conn: AsyncConnection, upload_id: UUID, *, lock: bool = Fa
     return row
 
 
-def _expired() -> Exception:
-    return conflict("The upload expired; start another one.", code="upload_expired")
+def _closed(status: str) -> Exception:
+    if status == "expired":
+        return conflict("The upload expired; start another one.", code="upload_expired")
+    return conflict(f"The upload is {status}.")
 
 
-async def _expire(ctx: AppContext, upload_id: UUID) -> None:
-    """The multipart is gone from the bucket (expired in MinIO or aborted) with no object: the upload is `expired`."""
+async def _expire(ctx: AppContext, upload_id: UUID) -> Row:
+    """The upload has neither multipart nor object: it is `expired`, unless what removed them closed it; the row."""
     async with system_tx(ctx.engine) as conn:
         await conn.execute(
             update(t.uploads)
             .where(t.uploads.c.id == upload_id, t.uploads.c.status == "in_progress")
             .values(status="expired")
         )
+        return await _get_upload(conn, upload_id)
 
 
 def _require_open(row: Row, *, assembled: bool = False) -> None:
     status = row["status"] if assembled else _status(row)
-    if status == "expired":
-        raise _expired()
     if status != "in_progress":
-        raise conflict(f"The upload is {status}.")
+        raise _closed(status)
 
 
 @router.post("/uploads", status_code=201)
@@ -375,7 +376,8 @@ async def get_upload(upload_id: UUID, principal: Writer, ctx: Ctx) -> dict[str, 
         row = await _get_upload(conn, upload_id)
     status, received = await _progress(ctx, row)
     if status == "expired" and _status(row) == "in_progress":
-        await _expire(ctx, upload_id)
+        row = await _expire(ctx, upload_id)
+        status = row["status"]
     return upload_json(row, status, received, [])
 
 
@@ -441,8 +443,8 @@ async def put_part(
         etag = await ctx.storage.upload_part(row["audio_key"], row["s3_upload_id"], part_number, data)
     except MultipartGoneError:
         if not await _assembled(ctx, row):
-            await _expire(ctx, upload_id)
-            raise _expired() from None
+            closed = await _expire(ctx, upload_id)
+            raise _closed(closed["status"]) from None
         etag = ASSEMBLED_ETAG
     return Response(status_code=200, headers={"ETag": etag})
 
@@ -518,9 +520,9 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
     async with _completing(ctx, upload_id):
         try:
             actual = await _assemble(ctx, row, body)
-        except MultipartGoneError:
-            await _expire(ctx, upload_id)
-            raise _expired() from None
+        except (MultipartGoneError, ObjectGoneError):
+            closed = await _expire(ctx, upload_id)
+            raise _closed(closed["status"]) from None
         taken = conflict("Another upload of this content completed at the same time; try again.")
         with refusing("recordings_owner_id_content_hash_key", taken):
             async with user_tx(ctx.engine, principal.user_id) as conn:
@@ -543,7 +545,8 @@ async def _assemble(ctx: AppContext, row: Row, body: UploadComplete) -> str:
     """Closes the multipart (if not yet assembled) and returns the object's SHA-256.
 
     A missing multipart with the object present was already assembled, by a `complete` whose commit failed or by a call
-    whose answer was lost: it goes on without reassembling. Missing with no object is `MultipartGoneError`.
+    whose answer was lost: it goes on without reassembling. Missing with no object is `MultipartGoneError`, and an
+    object removed before its hash is known, `ObjectGoneError`.
     """
     key = row["audio_key"]
     try:
