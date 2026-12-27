@@ -177,6 +177,16 @@ const ptBR: Catalog<typeof en> = {
     heading: 'Neste celular',
     empty: 'Nenhuma gravação ainda.',
     untitled: 'Sem título',
+    leftOut: 'Ficou de fora, o servidor recusou: {fields}',
+    leftOutField: {
+      title: 'título',
+      agenda_type_id: 'tipo de agenda',
+      markers: 'marcadores',
+      language: 'idioma',
+      recorded_at: 'data',
+      filename: 'nome do arquivo',
+      capture: 'contexto da gravação',
+    },
   },
   formats: {
     // The prefix of the core's estimates (`estimates::about`).

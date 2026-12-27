@@ -173,6 +173,8 @@ pub struct LocalRecording {
     pub agenda_type: Option<String>,
     #[serde(rename = "ultimo_erro")]
     pub last_error: Option<String>,
+    /// The details the server refused, by contract field name: the recording goes without them.
+    pub left_out: Vec<String>,
 }
 
 /// A recording's detail: the row, the markers, the server steps and the queue wait (cached off the
@@ -818,6 +820,7 @@ impl Core {
             purged: rec.purged_at.is_some(),
             agenda_type,
             last_error: rec.last_error.clone(),
+            left_out: rec.left_out.clone(),
         })
     }
 

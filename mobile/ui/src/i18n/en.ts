@@ -174,6 +174,16 @@ const en = {
     heading: 'On this phone',
     empty: 'No recordings yet.',
     untitled: 'Untitled',
+    leftOut: 'Left out, the server refused it: {fields}',
+    leftOutField: {
+      title: 'title',
+      agenda_type_id: 'agenda type',
+      markers: 'markers',
+      language: 'language',
+      recorded_at: 'date',
+      filename: 'file name',
+      capture: 'recording context',
+    },
   },
   formats: {
     // The prefix of the core's estimates (`estimates::about`).
