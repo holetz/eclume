@@ -7,7 +7,14 @@ tags: [code, server, pipeline, campos, tipos-de-agenda, resumos, agentes]
 timestamp: 2026-10-05
 audience: both
 authority: current
-source: holetz/eclume#33, holetz/eclume#76, holetz/eclume#77, holetz/eclume#78, holetz/eclume#96, holetz/eclume#114, holetz/eclume#144
+source:
+  - holetz/eclume#33
+  - holetz/eclume#114
+  - holetz/eclume#144
+  - holetz/eclume#76
+  - holetz/eclume#96
+  - holetz/eclume#77
+  - holetz/eclume#78
 maintainer: holetz
 ---
 

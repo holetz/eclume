@@ -7,7 +7,18 @@ tags: [code, server, admin, configuracao, segredos, usuarios, saude, cli]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121, holetz/eclume#471
+source:
+  - holetz/eclume#121
+  - holetz/eclume#471
+  - holetz/eclume#12
+  - holetz/eclume#32
+  - holetz/eclume#33
+  - holetz/eclume#93
+  - holetz/eclume#95
+  - holetz/eclume#26
+  - holetz/eclume#98
+  - holetz/eclume#29
+  - holetz/eclume#119
 maintainer: holetz
 ---
 

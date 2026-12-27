@@ -6,7 +6,9 @@ resource: deploy/deploy.sh, deploy/docker-compose.prod.yml, deploy/docker-compos
 tags: [deploy, auto-hospedagem, gpu, cpu, instalacao]
 timestamp: 2026-11-05
 audience: both
-source: holetz/eclume#126, holetz/eclume#151
+source:
+  - holetz/eclume#151
+  - holetz/eclume#126
 maintainer: holetz
 ---
 

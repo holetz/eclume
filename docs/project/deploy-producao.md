@@ -7,7 +7,25 @@ tags: [deploy, producao, host, caddy, backup, runbook]
 timestamp: 2026-12-25
 audience: both
 authority: current
-source: holetz/eclume#14, holetz/eclume#26, holetz/eclume#28, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#35, holetz/eclume#39, holetz/eclume#60, holetz/eclume#110, holetz/eclume#92, holetz/eclume#101, holetz/eclume#151, holetz/eclume#398, holetz/eclume#477, holetz/eclume#501, holetz/eclume#451, holetz/eclume#797
+source:
+  - holetz/eclume#60
+  - holetz/eclume#110
+  - holetz/eclume#101
+  - holetz/eclume#151
+  - holetz/eclume#451
+  - holetz/eclume#501
+  - holetz/eclume#32
+  - holetz/eclume#92
+  - holetz/eclume#33
+  - holetz/eclume#14
+  - holetz/eclume#35
+  - holetz/eclume#26
+  - holetz/eclume#477
+  - holetz/eclume#797
+  - holetz/eclume#28
+  - holetz/eclume#398
+  - holetz/eclume#29
+  - holetz/eclume#39
 maintainer: holetz
 ---
 

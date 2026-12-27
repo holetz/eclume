@@ -7,7 +7,15 @@ tags: [code, server, mcp, dispositivos, pareamento, tokens, escopos]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#35, holetz/eclume#57, holetz/eclume#101, holetz/eclume#102, holetz/eclume#144, holetz/eclume#145, holetz/eclume#479, holetz/eclume#501
+source:
+  - holetz/eclume#101
+  - holetz/eclume#501
+  - holetz/eclume#102
+  - holetz/eclume#144
+  - holetz/eclume#35
+  - holetz/eclume#145
+  - holetz/eclume#57
+  - holetz/eclume#479
 maintainer: holetz
 ---
 
