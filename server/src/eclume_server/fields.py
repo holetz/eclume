@@ -27,6 +27,7 @@ from eclume_server.agents.extraction import (
     TagGuide,
     extract,
 )
+from eclume_server.collection_ids import existing
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
 from eclume_server.input_limits import NOT_IN_POSTGRES, NOT_STORABLE, StoredInteger, StoredText
@@ -313,13 +314,11 @@ async def eligible_fields(conn: AsyncConnection, recording_id: UUID, owner_id: U
     return list((await conn.execute(query)).mappings().all())
 
 
-async def tag_guide(conn: AsyncConnection, owner_id: UUID) -> tuple[TagGuide, list[str]]:
-    """The tag catalog and the account mode, for the agent, and the catalogued names."""
+async def tag_guide(conn: AsyncConnection, owner_id: UUID) -> TagGuide:
+    """The tag catalog and the account mode, for the agent."""
     rows = await catalog(conn, owner_id)
     _, limit = await prefs(conn, owner_id)
-    names = [row["name"] for row in rows]
-    guide = TagGuide(tags=tuple((row["name"], row["description"]) for row in rows), allow_new=limit)
-    return guide, names
+    return TagGuide(tags=tuple((row["name"], row["description"]) for row in rows), allow_new=limit)
 
 
 def spec(row: Row, title: str | None = None) -> FieldSpec:
@@ -392,13 +391,16 @@ async def apply_collections(conn: AsyncConnection, recording_id: UUID, chosen: l
 
     Origin `edited` (the user touched them while the agent worked): nothing changes. Otherwise the
     chosen ones replace the ones the agent added earlier (`auto_collection_ids`), and every other
-    collection stays: the agent only ever removes its own additions.
+    collection stays: the agent only ever removes its own additions. A collection deleted while the agent
+    worked is left out; the caller holds the account lock when there is any to add.
     """
     recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == recording_id))).mappings().first()
     if recording is None or recording["collections_origin"] == "edited":
         return 0
     previous = set(recording["auto_collection_ids"] or ())
-    kept = [c for c in recording["collection_ids"] if c not in previous]
+    there = await existing(conn, [*recording["collection_ids"], *chosen])
+    chosen = [c for c in chosen if c in there]
+    kept = [c for c in recording["collection_ids"] if c in there and c not in previous]
     updated = list(dict.fromkeys([*kept, *chosen]))
     origin = "auto" if chosen or recording["collections_origin"] == "auto" else None
     added = [c for c in dict.fromkeys(chosen) if c not in kept] if origin else None
@@ -420,18 +422,30 @@ async def apply_collections(conn: AsyncConnection, recording_id: UUID, chosen: l
     return len(chosen)
 
 
-async def _adopt_chosen(conn: AsyncConnection, recording: Row, chosen: list[str], new: list[str]) -> list[str] | None:
-    """The agent's tags as the catalog has them now, with the `new` ones registered.
+async def _lock_for_answer(
+    conn: AsyncConnection, recording: Row, values: dict[str, Any], guide: TagGuide, *, collects: bool
+) -> bool:
+    """Lock the recording to write what the agent answered, after what comes before it: the account, the tag catalog.
 
-    A tag deleted or renamed while the agent worked is left out, not registered again. `None` when the recording, or
-    its account, was deleted meanwhile.
+    The tags in `values` become the ones of the catalog as it is now: only the ones the agent was shown (`guide`), or
+    variations of them, and, in self-managed mode and up to the limit, new ones, registered with origin `auto`. One
+    deleted or renamed while the agent worked is left out, not registered again. `collects`: there are collections to
+    add, which need the account too. `False` when the recording, or its account, was deleted meanwhile.
     """
-    await lock_account(conn, recording["owner_id"])
-    if not await recording_exists(conn, recording["id"]):
-        return None
-    names = [row["name"] for row in await catalog(conn, recording["owner_id"])]
-    current, _ = resolve(chosen, [*names, *new], allow_new=0, room=0)
-    return await adopt(conn, recording["owner_id"], current, origin="auto")
+    shown = [name for name, _ in guide.tags]
+    kept, new = resolve(values.get("tags"), shown, allow_new=guide.allow_new, room=MAX_CATALOG - len(shown))
+    if kept or collects:
+        await lock_account(conn, recording["owner_id"])
+        if not await recording_exists(conn, recording["id"]):
+            return False
+    if kept:
+        names = [row["name"] for row in await catalog(conn, recording["owner_id"])]
+        current, _ = resolve(kept, [*names, *new], allow_new=0, room=0)
+        kept = await adopt(conn, recording["owner_id"], current, origin="auto")
+    if "tags" in values:
+        values["tags"] = kept or None
+    await lock_recording_rows(conn, t.recordings.c.id == recording["id"])
+    return True
 
 
 async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int) -> str:
@@ -468,7 +482,7 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             await conn.execute(select(t.transcripts.c.id).where(t.transcripts.c.recording_id == recording_id))
         ).scalar_one()
         transcript = await transcript_text(conn, transcript_id)
-        tags, catalog_names = await tag_guide(conn, recording["owner_id"])
+        tags = await tag_guide(conn, recording["owner_id"])
         rule = await title_rule(conn, recording)
         locale = await job_locale(conn, recording["owner_id"])
         started = step["started_at"] if step is not None and step["started_at"] else None
@@ -487,20 +501,12 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
             await refresh_title(conn, recording_id)
         return outcome
     values, completion = outcome.values, outcome.completion
+    chosen = [collections[index]["id"] for index in outcome.collections]
     async with system_tx(engine) as conn:
-        if "tags" in values:
-            # Only catalog tags (or variations of them); new ones, in self-managed mode and up to the
-            # limit, enter the catalog with origin `auto`.
-            kept, new = resolve(
-                values["tags"], catalog_names, allow_new=tags.allow_new, room=MAX_CATALOG - len(catalog_names)
-            )
-            adopted = await _adopt_chosen(conn, recording, kept, new) if kept else []
-            if adopted is None:
-                return GONE
-            values["tags"] = adopted or None
-        # After the catalog, and before reading what is still open: the user, or the meeting's title, may have
-        # filled a field while the agent worked, and that value stays.
-        await lock_recording_rows(conn, t.recordings.c.id == recording_id)
+        # Before reading what is still open: the user, or the meeting's title, may have filled a field while the
+        # agent worked, and that value stays.
+        if not await _lock_for_answer(conn, recording, values, tags, collects=bool(chosen)):
+            return GONE
         still = {row["id"] for row in await eligible_fields(conn, recording_id, recording["owner_id"])}
         filled = 0
         for row in fields:
@@ -518,7 +524,6 @@ async def run_fill_fields(ctx: dict[str, Any], recording_id: UUID, revision: int
                 model=completion.model,
             )
             filled += written and value is not None
-        chosen = [collections[index]["id"] for index in outcome.collections]
         placed = await apply_collections(conn, recording_id, chosen) if collections else 0
         await refresh_title(conn, recording_id)
         await set_step(

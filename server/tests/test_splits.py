@@ -502,7 +502,8 @@ def test_the_parts_inherit_the_collections_the_agent_added(
     automatic = "5b0f3c3e-7e0a-4c8e-9a53-0d4f1f3d2c11"
     _sql(
         services,
-        "UPDATE recordings SET collections_origin = 'auto', auto_collection_ids = ARRAY[CAST(:c AS uuid)]"
+        "UPDATE recordings SET collections_origin = 'auto', auto_collection_ids = ARRAY[CAST(:c AS uuid)],"
+        " collection_ids = ARRAY[CAST(:c AS uuid)]"
         " WHERE id = :id",
         id=recording["id"],
         c=automatic,
@@ -515,10 +516,11 @@ def test_the_parts_inherit_the_collections_the_agent_added(
     for part_id in (first_id, second_id):
         copied = _sql(
             services,
-            "SELECT collections_origin, auto_collection_ids FROM recordings WHERE id = :id",
+            "SELECT collections_origin, auto_collection_ids, collection_ids FROM recordings WHERE id = :id",
             id=part_id,
         )
-        assert [(origin, [str(c) for c in ids]) for origin, ids in copied] == [("auto", [automatic])]
+        # That collection does not exist: the parts do not take it.
+        assert [(origin, [str(c) for c in ids], here) for origin, ids, here in copied] == [("auto", [automatic], [])]
 
 
 def _lose_the_commit_reply(monkeypatch: pytest.MonkeyPatch, *, stay_down: bool) -> None:

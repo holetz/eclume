@@ -17,10 +17,11 @@ import pytest
 from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import fields, meeting_tracks, tags, worker
+from eclume_server import fields, meeting_tracks, operations, tags, worker
 from eclume_server.db.session import make_engine, user_tx
-from eclume_server.operations import edit_tags
+from eclume_server.operations import edit_collections, edit_tags
 from eclume_server.routes import recordings as recording_routes
+from eclume_server.routes import uploads as upload_routes
 from eclume_server.storage import Storage
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
@@ -603,6 +604,74 @@ def test_a_tag_deleted_while_the_agent_works_does_not_come_back(
     )
     assert deleted.status_code == 204, deleted.text
     _assert_gone(api, recording, "Stays", "new")
+
+
+def _collections_left(api: Api) -> set[str]:
+    return {cid for item in api.get("/api/v1/recordings").json()["items"] for cid in item["collection_ids"]}
+
+
+@pytest.mark.parametrize("edit", ["patch", "agent-adds", "agent-removes", "upload"])
+def test_a_collection_deleted_during_an_edit_is_left_on_no_recording(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: str,
+):
+    account = make_user()
+    api = as_user(account)
+    gone, kept = (api.post("/api/v1/collections", json={"name": name}).json()["id"] for name in ("gone", "kept"))
+    rid = _upload(api, collection_ids=[gone, kept] if edit == "agent-removes" else [kept])["id"]
+
+    async def by_the_agent(**changes: list[UUID]) -> None:
+        engine = make_engine(services.settings.database_url)
+        try:
+            async with user_tx(engine, account.user_id) as conn:
+                assert await edit_collections(conn, account.user_id, UUID(rid), **{"add": [], "remove": [], **changes})
+        finally:
+            await engine.dispose()
+
+    # Each is held after its last read of the collections or of the recording, before it writes.
+    edits = {
+        "patch": lambda: api.patch(f"/api/v1/recordings/{rid}", json={"collection_ids": [gone, kept]}),
+        "agent-adds": lambda: run(by_the_agent(add=[UUID(gone)])),
+        "agent-removes": lambda: run(by_the_agent(remove=[UUID(kept)])),
+        "upload": lambda: _upload(api, 600, collection_ids=[gone]),
+    }
+    held = {"patch": (recording_routes, "recording_period"), "upload": (upload_routes, "lock_owner_uploads")}
+    gate = Gate(monkeypatch, *held.get(edit, (operations, "get_visible")), after=True)
+    _, deleted = overlapping(services, gate, edits[edit], lambda: api.delete(f"/api/v1/collections/{gone}"))
+    assert deleted.status_code == 204, deleted.text
+    assert _collections_left(api) == (set() if edit == "agent-removes" else {kept})
+
+
+@pytest.mark.usefixtures("platform")
+def test_a_collection_deleted_while_the_agent_works_is_left_on_no_recording(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    admin: Api,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider = {"name": "Claude", "kind": "claude-cli", "model": "sonnet"}
+    assert admin.post("/api/v1/admin/agent-providers", json=provider).status_code == 201
+    api = as_user(make_user())
+    rule = {"instructions": "All of them.", "auto_assign": True}
+    gone, kept = (
+        api.post("/api/v1/collections", json={"name": name, **rule}).json()["id"] for name in ("gone", "kept")
+    )
+    _upload(api)
+    run_gpu(services.settings)
+    gate = Gate(monkeypatch, fields, "call_agent_step", after=True)
+    agents = FakeAgents(replies={"fields": ['{"colecoes": ["C1", "C2"]}']})
+    _, deleted = overlapping(
+        services,
+        gate,
+        lambda: run_cpu(services.settings, agents),
+        lambda: api.delete(f"/api/v1/collections/{gone}"),
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert _collections_left(api) == {kept}
 
 
 def test_two_requests_that_register_the_same_tags_do_not_deadlock(

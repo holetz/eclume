@@ -16,6 +16,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from eclume_server.auth import Principal, requires
+from eclume_server.collection_ids import settled
 from eclume_server.context import AppContext, get_ctx
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
@@ -33,7 +34,7 @@ from eclume_server.input_limits import (
     StoredText,
 )
 from eclume_server.meeting_tracks import recording_period, settle
-from eclume_server.operations import change_agenda_type, check_collections
+from eclume_server.operations import change_agenda_type
 from eclume_server.pagination import Cursor, Limit
 from eclume_server.pipeline import lock_account, lock_recording_rows
 from eclume_server.problems import ApiProblemError, conflict, forbidden, invalid_field, not_found, unauthorized
@@ -53,6 +54,7 @@ from eclume_server.recordings import (
 )
 from eclume_server.routes.uploads import LANGUAGE, Kind
 from eclume_server.security import sign, signature_matches
+from eclume_server.serialize import Row
 from eclume_server.settings_admin import SpeakerCount
 from eclume_server.speaker_naming import CONTINUED, release
 from eclume_server.splits import get_split, request_split
@@ -166,12 +168,12 @@ async def get_recording(recording_id: UUID, principal: Reader, ctx: Ctx) -> dict
 
 
 async def _write(
-    conn: AsyncConnection, owner_id: UUID, recording_id: UUID, values: dict[str, Any], now: datetime
+    conn: AsyncConnection, owner_id: UUID, recording: Row, values: dict[str, Any], now: datetime
 ) -> list[tuple[UUID, int]]:
     """Writes the edited columns; with a new date, returns the chains the meeting tracks released (`settle`)."""
+    recording_id = recording["id"]
     if "collection_ids" in values:
-        await check_collections(conn, values["collection_ids"])
-        values["collection_ids"] = list(dict.fromkeys(values["collection_ids"]))
+        values["collection_ids"] = await settled(conn, values["collection_ids"], recording["collection_ids"])
         # The user touched the collections: the agent no longer changes them.
         values["collections_origin"] = "edited"
     before = await recording_period(conn, owner_id, recording_id)
@@ -217,15 +219,15 @@ async def update_recording(recording_id: UUID, body: RecordingPatch, principal: 
     released: list[tuple[UUID, int]] = []
     async with user_tx(ctx.engine, principal.user_id) as conn:
         # In this order: the account, the tag catalog, the recording.
-        if "recorded_at" in values:
+        if "recorded_at" in values or values.get("collection_ids"):
             await lock_account(conn, principal.user_id)
         if "tags" in values:
             values["tags"] = await adopt(conn, principal.user_id, values["tags"], recording_id=recording_id)
         await lock_recording_rows(conn, t.recordings.c.id == recording_id)
-        await get_visible(conn, recording_id)
+        recording = await get_visible(conn, recording_id)
         now = datetime.now(UTC)
         if values:
-            released = await _write(conn, principal.user_id, recording_id, values, now)
+            released = await _write(conn, principal.user_id, recording, values, now)
         # Title, date and tags appear in the transcript: `?since=` must see the change.
         await conn.execute(
             update(t.transcripts).where(t.transcripts.c.recording_id == recording_id).values(updated_at=now)
