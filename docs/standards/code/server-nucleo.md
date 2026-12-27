@@ -4,7 +4,7 @@ title: Server core — persistence, isolation, authentication, upload, people an
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
 resource: server/**, engines/src/eclume_engines/logs.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
-timestamp: 2026-12-26
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -16,6 +16,7 @@ source:
   - holetz/eclume#32
   - holetz/eclume#92
   - quenching:specs/922.md
+  - quenching:specs/932.md
   - holetz/eclume#93
   - quenching:specs/903.md
   - quenching:specs/923.md
@@ -503,6 +504,25 @@ Only through the session (the PAT does not serve) and with the credentials' atte
     hash. `Storage.sha256` turns any failure of that read into `ObjectGoneError` once the object is not there, never
     into the hash of what was read, and the `complete` answers as in the previous item. What a deleted account or a purged upload leaves is
     for the weekly reconciliation (`§Deletion`).
+- **The server ends an assembled upload whose client never comes back** (spec 932). The cron `complete_uploads`
+  (minutes 10 and 40, `unique`) calls the function of the route, `upload_completion.complete`, with the same lock, order
+  of locks and answers; the module loads no web framework, because the worker imports it.
+  - It takes an `in_progress` upload of an active account whose object, at the declared size, is over one hour old
+    (`CLIENT_WAIT`), whatever the deadline. One `complete` of the desktop or the phone lasts at most 43 minutes: 4
+    attempts of 600 s and waits of up to 60 s. Raise the hour if `desktop/crates/sync` comes to wait longer. The age is
+    the object's `LastModified`, which MinIO sets at the assembly; Amazon S3 sets it when the multipart starts, and
+    there the wait may be shorter. Losing the race is harmless, for the lock and the row decide.
+  - The hash is read in blocks of 1 MiB, outside any transaction and holding only the lock of that upload. Each upload has
+    its own transaction, as its owner.
+  - A run ends, or fails to end, at most 5 (`ENDED_PER_RUN`): first those that failed less, then the oldest. An upload
+    that fails 5 times (`MAX_TRIES`) is left alone until 24 h after the last try. The count is in Redis
+    (`eclume:upload:ending:{id}`) and is taken before the hash, so a process that dies in it counts.
+  - A client that comes back finds the recording by `GET`, by the hash or by `complete`; during the hash, its `complete`
+    is 409 `upload_completing`.
+  - A recording with no declared date gets the time its audio was assembled. One with no declared `source` gets the one of
+    the credential that opened it, which the create stores in `request` as `opened_with`.
+  - An aborted upload is never read, and one aborted or deleted with its account during the hash leaves no recording. An
+    upload whose parts all arrived but that nobody ever asked to complete has no object, and expires.
 - **Dedup and resume by hash:** the same `sha256` as one of the user's recordings → 200 `deduplicated`;
   as one of their `in_progress` uploads → the same upload, with URLs for the missing parts.
 - **`complete`** closes the multipart, rereads the object in streaming to check the SHA-256 and creates

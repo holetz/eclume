@@ -21,6 +21,9 @@ v1) has its own line and each entry cites it.
 - Deleting an account while the server clears its old pairing codes, or fails its abandoned summary adjustments, no
   longer makes one of the two fail: before, the deletion could end in a server error with the account still there. Each
   of the two sweeps now leaves what is being deleted at that moment for its next run (spec 922).
+- An upload whose audio arrived whole, but whose app, phone or browser never came back to finish it, becomes a recording
+  by itself about an hour later. Before, it waited for ever, out of sight. A device that comes back finds that recording
+  (contract 2.42.9, spec 932).
 - Four malformed requests are refused instead of ending in a server error: a signed audio or upload address, or a
   session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
   than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
