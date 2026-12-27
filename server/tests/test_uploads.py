@@ -6,19 +6,22 @@ import asyncio
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import redis
+from arq.connections import RedisSettings, create_pool
 from sqlalchemy import text
 
+from eclume_server import upload_completion
 from eclume_server.storage import Storage
-from eclume_server.worker import expire_uploads, shutdown, startup
-from eclume_server_testing.api import audio_bytes, put_parts, upload_file
+from eclume_server.worker import complete_uploads, expire_uploads, shutdown, startup
+from eclume_server_testing.api import PASSWORD, audio_bytes, put_parts, upload_file
 from eclume_server_testing.harness import run
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
     from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -255,9 +258,9 @@ def test_repeated_complete_after_object_assembled_completes(
     assert done.json()["status"] == "queued"
 
 
-def _assembled(api: Api, data: bytes, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _assembled(api: Api, data: bytes, monkeypatch: pytest.MonkeyPatch, **fields: object) -> dict[str, Any]:
     """An upload whose `complete` failed after the storage assembled the object."""
-    upload = api.post("/api/v1/uploads", json=_body(data)).json()
+    upload = api.post("/api/v1/uploads", json=_body(data, **fields)).json()
     sent = put_parts(api, upload, data)
 
     async def fail(*_args: object) -> None:
@@ -494,13 +497,15 @@ def _age(services: Services, upload_id: str) -> str:
     return run(services.sql(age))
 
 
-async def _sweep(services: Services) -> int:
-    ctx: dict[str, object] = {"settings": services.settings}
+async def _sweep(services: Services, cron: Callable[[dict[str, Any]], Awaitable[int]] = expire_uploads) -> int:
+    ctx: dict[str, Any] = {"settings": services.settings}
+    ctx["redis"] = await create_pool(RedisSettings.from_dsn(services.settings.redis_url))
     await startup(ctx)
     try:
-        return await expire_uploads(ctx)
+        return await cron(ctx)
     finally:
         await shutdown(ctx)
+        await ctx["redis"].aclose()
 
 
 def test_expired_uploads_are_discarded_by_worker(
@@ -516,6 +521,110 @@ def test_expired_uploads_are_discarded_by_worker(
     assert api.get(f"/api/v1/uploads/{upload['id']}").json()["status"] == "expired"
     pending = services.s3().list_multipart_uploads(Bucket=services.settings.s3_bucket).get("Uploads", [])
     assert s3_upload_id not in {u["UploadId"] for u in pending}
+
+
+def test_the_server_ends_an_assembled_upload_no_client_completed(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    data = audio_bytes(1680)
+    upload = _assembled(api, data, monkeypatch, title="Kept")
+    url = f"/api/v1/uploads/{upload['id']}"
+    parts = {"parts": [{"part_number": 1, "etag": "any"}]}
+    digest = Storage.sha256
+    meanwhile = []
+
+    async def client_comes_back(storage: Storage, key: str) -> str:
+        meanwhile.append(await asyncio.to_thread(api.post, f"{url}/complete", json=parts))
+        return await digest(storage, key)
+
+    monkeypatch.setattr(Storage, "sha256", client_comes_back)
+    run(_sweep(services, complete_uploads))
+    assert (meanwhile, api.get(url).json()["status"]) == ([], "in_progress"), "its client still has its hour"
+    monkeypatch.setattr(upload_completion, "CLIENT_WAIT", timedelta(0))
+    assert run(_sweep(services, complete_uploads)) == 1
+    assert [(r.status_code, r.json()["code"]) for r in meanwhile] == [(409, "upload_completing")]
+
+    read = api.get(url).json()
+    assert read["status"] == "completed"
+    completed, created = api.post(f"{url}/complete", json=parts), api.post("/api/v1/uploads", json=_body(data))
+    assert (completed.status_code, created.status_code) == (201, 200)
+    assert completed.json()["id"] == created.json()["recording_id"] == read["recording_id"]
+    recording = completed.json()
+    assert (recording["title"], recording["status"], recording["source"]) == ("Kept", "queued", "upload")
+    key, _ = _multipart(services, upload["id"])
+    assembled_at = services.s3().head_object(Bucket=services.settings.s3_bucket, Key=key)["LastModified"]
+    assert datetime.fromisoformat(recording["recorded_at"]) == assembled_at
+    assert _queued_job(services, f"transcribe:{recording['id']}:1") is not None
+
+
+def test_an_upload_the_server_cannot_end_goes_after_the_others_and_has_a_limit_of_tries(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    api = as_user(make_user())
+    broken, sound = (_assembled(api, audio_bytes(size), monkeypatch) for size in (1690, 1695))
+    key, _ = _multipart(services, broken["id"])
+    digest = Storage.sha256
+    tries = []
+
+    async def fails(storage: Storage, asked: str) -> str:
+        if asked != key:
+            return await digest(storage, asked)
+        tries.append(asked)
+        raise ConnectionError
+
+    monkeypatch.setattr(Storage, "sha256", fails)
+    monkeypatch.setattr(upload_completion, "CLIENT_WAIT", timedelta(0))
+    monkeypatch.setattr(upload_completion, "ENDED_PER_RUN", 1)
+    ended = [run(_sweep(services, complete_uploads)) for _ in range(upload_completion.MAX_TRIES + 3)]
+    assert ended[:3] == [0, 1, 0]
+    assert len(tries) == upload_completion.MAX_TRIES
+    states = [api.get(f"/api/v1/uploads/{upload['id']}").json()["status"] for upload in (broken, sound)]
+    assert states == ["in_progress", "completed"]
+
+
+@pytest.mark.parametrize("change", ["aborted", "deleted", "deactivated"])
+def test_the_server_ends_no_upload_that_was_aborted_or_whose_account_is_gone(
+    as_user: Callable[[Account], Api],
+    make_user: Callable[..., Account],
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+):
+    account = make_user()
+    api = as_user(account)
+    upload = _assembled(api, audio_bytes(1710), monkeypatch)
+    digest = Storage.sha256
+
+    async def meanwhile(storage: Storage, key: str) -> str:
+        actual = await digest(storage, key)
+        if change == "aborted":
+            gone = await asyncio.to_thread(api.delete, f"/api/v1/uploads/{upload['id']}")
+        else:
+            gone = await asyncio.to_thread(api.post, "/api/v1/me/delete", json={"password": PASSWORD})
+        assert gone.status_code == 204, gone.text
+        return actual
+
+    async def recordings(conn: AsyncConnection) -> int:
+        query = text("SELECT count(*) FROM recordings WHERE owner_id = :u")
+        return (await conn.execute(query, {"u": account.user_id})).scalar_one()
+
+    async def deactivate(conn: AsyncConnection) -> None:
+        await conn.execute(text("UPDATE users SET active = false WHERE id = :u"), {"u": account.user_id})
+
+    if change == "deactivated":
+        run(services.sql(deactivate))
+    else:
+        monkeypatch.setattr(Storage, "sha256", meanwhile)
+    monkeypatch.setattr(upload_completion, "CLIENT_WAIT", timedelta(0))
+    assert run(_sweep(services, complete_uploads)) == 0
+    assert run(services.sql(recordings)) == 0
 
 
 def test_part_without_content_length_above_expected_is_413(

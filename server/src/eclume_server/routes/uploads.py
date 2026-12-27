@@ -177,6 +177,8 @@ async def create_upload(
     now = _now()
     expires_at = now + timedelta(days=ctx.settings.upload_ttl_days)
     request_fields = body.model_dump(mode="json", exclude={"filename", "content_type", "size_bytes", "sha256"})
+    # For the server to end the upload by itself (`upload_completion._end`), with no credential at hand.
+    request_fields["opened_with"] = principal.method
     base = {
         "owner_id": principal.user_id,
         "filename": body.filename,

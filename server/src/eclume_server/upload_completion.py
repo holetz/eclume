@@ -10,7 +10,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -57,6 +57,15 @@ COMPLETING_RETRY_S = 5
 COMPLETED = ("completed", "deduplicated")
 # Releases the lock only if it is still this request's.
 _UNLOCK = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end"
+# How long the server leaves an assembled object to its client. The longest one `complete` of a client lasts is the
+# 43 minutes of the desktop and the phone: 4 attempts of 600 s, with waits of up to 60 s (`desktop/crates/sync`).
+CLIENT_WAIT = timedelta(hours=1)
+# What one run ends or fails to end; looking at an upload that is not ready does not count.
+ENDED_PER_RUN = 5
+# An upload that fails this many times waits until `TRIES_TTL_S` after the last one.
+MAX_TRIES = 5
+TRIES_TTL_S = 24 * 3600
+_COUNT_TRY = "redis.call('INCR', KEYS[1]) redis.call('EXPIRE', KEYS[1], ARGV[1])"
 
 # A language (`pt`, `pt-BR`) or `auto`: the engine detects it and the recording stores the detected one.
 LANGUAGE = r"^(auto|[a-z]{2,3}(-[A-Z]{2})?)$"
@@ -178,11 +187,13 @@ async def complete(  # noqa: PLR0913
     digest: Callable[[], Awaitable[str]],
     *,
     source: str,
+    received_at: datetime | None = None,
 ) -> Row:
     """Ends an open upload under its lock and returns the recording.
 
     `digest` leaves the object assembled and returns its SHA-256, outside any transaction; a short `FOR UPDATE` one,
-    as the owner, then writes recording and job. `source` is the one of an upload that declared none.
+    as the owner, then writes recording and job. `source` is the one of an upload that declared none,
+    and `received_at` (now) its date.
     """
     upload_id, owner_id = row["id"], row["owner_id"]
     async with _completing(redis, upload_id):
@@ -198,7 +209,7 @@ async def complete(  # noqa: PLR0913
                 if row["status"] in COMPLETED:
                     finished = _Finished(row["recording_id"])
                 elif row["status"] == "in_progress":
-                    finished = await _finish(conn, row, actual, source)
+                    finished = await _finish(conn, row, actual, source, received_at)
                 else:
                     raise closed(row["status"])
                 recording = await get_visible(conn, finished.recording_id)
@@ -208,6 +219,81 @@ async def complete(  # noqa: PLR0913
     if finished.dispatch:
         await dispatch_after_commit(engine, redis, owner_id)
     return recording
+
+
+def _tries_key(upload_id: UUID) -> str:
+    return f"eclume:upload:ending:{upload_id}"
+
+
+async def _count_try(redis: ArqRedis, upload_id: UUID) -> None:
+    await ask(redis, quotas.REDIS_TIMEOUT_S, "EVAL", _COUNT_TRY, 1, _tries_key(upload_id), TRIES_TTL_S)
+
+
+async def _waiting(engine: AsyncEngine, redis: ArqRedis) -> list[Row]:
+    """The open uploads the server may look at, those that failed less first and then the oldest."""
+    u = t.uploads.c
+    query = (
+        select(t.uploads)
+        .join(t.users, t.users.c.id == u.owner_id)
+        # A deactivated account cannot complete its uploads either: they wait for it.
+        .where(u.status == "in_progress", u.created_at <= datetime.now(UTC) - CLIENT_WAIT, t.users.c.active)
+        .order_by(u.created_at, u.id)
+    )
+    async with system_tx(engine) as conn:
+        rows = (await conn.execute(query)).mappings().all()
+    if not rows:
+        return []
+    counts = await ask(redis, quotas.REDIS_TIMEOUT_S, "MGET", *(_tries_key(row["id"]) for row in rows))
+    tried = {row["id"]: int(count or 0) for row, count in zip(rows, counts, strict=True)}
+    return sorted((row for row in rows if tried[row["id"]] < MAX_TRIES), key=lambda row: tried[row["id"]])
+
+
+async def _end(engine: AsyncEngine, storage: Storage, redis: ArqRedis, row: Row, received_at: datetime) -> None:
+    async def digest() -> str:
+        # Read again under the lock: the list is as old as the hashes of the uploads before this one.
+        async with system_tx(engine) as conn:
+            status = (await upload_row(conn, row["id"]))["status"]
+        if status != "in_progress":
+            raise closed(status)
+        # Before the hash: a process that dies in it has tried too.
+        await _count_try(redis, row["id"])
+        return await storage.sha256(row["audio_key"])
+
+    source = "api" if row["request"].get("opened_with") == "pat" else "upload"
+    await complete(engine, storage, redis, row, digest, source=source, received_at=received_at)
+
+
+async def complete_assembled(engine: AsyncEngine, storage: Storage, redis: ArqRedis) -> int:
+    """Ends the uploads assembled over `CLIENT_WAIT` ago that no client completed; how many it ended.
+
+    One at a time, each in its own transaction: one that fails is logged and left for a later run, and the others go on.
+    """
+    ended = tried = 0
+    for row in await _waiting(engine, redis):
+        if tried == ENDED_PER_RUN:
+            break
+        try:
+            stored = await storage.object_stat(row["audio_key"])
+        except Exception:
+            log.exception("upload %s: the storage did not say whether its object is there", row["id"])
+            tried += 1
+            await _count_try(redis, row["id"])
+            continue
+        if stored is None or stored.size_bytes != row["size_bytes"]:
+            continue
+        if stored.last_modified > datetime.now(UTC) - CLIENT_WAIT:
+            continue
+        tried += 1
+        try:
+            await _end(engine, storage, redis, row, stored.last_modified)
+        except ApiProblemError as exc:  # a client is completing it, or it was closed or deleted meanwhile
+            log.info("upload %s was not ended by the server: %s", row["id"], exc)
+        except Exception:
+            log.exception("upload %s: the server could not end it", row["id"])
+        else:
+            ended += 1
+            log.info("upload %s ended by the server: no client completed it", row["id"])
+    return ended
 
 
 async def agenda_type_row(conn: AsyncConnection, agenda_type_id: UUID) -> Row | None:
@@ -277,7 +363,9 @@ class _Finished:
     released: Sequence[tuple[UUID, int]] = ()
 
 
-async def _finish(conn: AsyncConnection, row: Row, actual: str, source: str) -> _Finished:
+async def _finish(
+    conn: AsyncConnection, row: Row, actual: str, source: str, received_at: datetime | None = None
+) -> _Finished:
     """Writes the recording and job of the assembled object with hash `actual`; `source` if the request has none."""
     owner_id = row["owner_id"]
     key = row["audio_key"]
@@ -294,7 +382,9 @@ async def _finish(conn: AsyncConnection, row: Row, actual: str, source: str) -> 
         "status": "queued" if matches else "failed",
         "kind": requested.get("kind") or "meeting",
         "source": source,
-        "recorded_at": datetime.fromisoformat(requested["recorded_at"]) if requested.get("recorded_at") else now,
+        "recorded_at": datetime.fromisoformat(requested["recorded_at"])
+        if requested.get("recorded_at")
+        else received_at or now,
         "recorded_at_source": recorded_at_source(requested, source),
         "duration_ms": requested.get("duration_ms"),
         "language": requested.get("language"),
