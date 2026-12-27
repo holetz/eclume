@@ -68,6 +68,9 @@ v1) has its own line and each entry cites it.
 - A platform secret sent to the API with a space or a line break at either end is refused, naming the field, instead of
   being trimmed without saying so. The panel already sends it without them, and what is stored does not change
   (contract 2.42.7, spec 919).
+- A dictation is no longer lost over a character that cannot be encoded in what the engine heard, nor a Word file of the
+  Agent or of a recording's export over one that the format does not hold: each ended in a server error. The character
+  is left out and the rest is kept; in the case of the file, what is stored does not change (spec 929).
 
 ## [0.4.0] - 2026-12-26
 
