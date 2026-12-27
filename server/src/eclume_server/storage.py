@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from starlette.concurrency import run_in_threadpool
 
 if TYPE_CHECKING:
@@ -65,6 +65,10 @@ class StorageDeleteError(Exception):
 
 class MultipartGoneError(Exception):
     """The multipart upload no longer exists in the bucket (`NoSuchUpload`: expired or aborted)."""
+
+
+class ObjectGoneError(Exception):
+    """The object was removed before or while it was read."""
 
 
 def _no_such_upload(exc: ClientError) -> bool:
@@ -239,7 +243,7 @@ class Storage:
         return await run_in_threadpool(listed)
 
     async def sha256(self, key: str) -> str:
-        """SHA-256 (hex) of the object, read as a stream."""
+        """SHA-256 (hex) of the object, read as a stream; one removed before the end is `ObjectGoneError`."""
 
         def digest() -> str:
             body = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"]
@@ -248,7 +252,13 @@ class Storage:
                 hasher.update(chunk)
             return hasher.hexdigest()
 
-        return await run_in_threadpool(digest)
+        try:
+            return await run_in_threadpool(digest)
+        except (ClientError, BotoCoreError) as exc:
+            # Removed in the middle, the stream only breaks: the error alone does not say it.
+            if await self.object_size(key) is None:
+                raise ObjectGoneError(key) from exc
+            raise
 
     async def read_json(self, key: str) -> Any:  # noqa: ANN401 — arbitrary JSON from the worker
         """Read and decode a JSON object."""

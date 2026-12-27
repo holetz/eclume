@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.7
+  version: 2.42.8
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -21,22 +21,25 @@ info:
     \ as sent or refused** (since 2.42.7): the value of a platform secret\n  cannot start or end with\
     \ a space or a line break, which the server used to remove, and the\n  `api_key` of a provider's edit,\
     \ when it is not `null`, has at least one character, as at its\n  creation. Outside them, 422 on the\
-    \ field.\n- Listings paginate by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n\
-    \  `next_cursor: null` is the last page.\n- Errors in `application/problem+json` (RFC 9457) with the\
-    \ stable `code` field. Since 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected\
-    \ failure; the detail stays in the\n  server log) and any operation with a body, 413 `payload_too_large`\
-    \ (body above the route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*`\
-    \ and `/devices/*`,\n  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also\
-    \ without\n  `Content-Length`.\n- **Per-account quotas** (since 2.15.0): storage, size per file, open\
-    \ uploads, audio\n  minutes and agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded,\
-    \ 403\n  `quota_exceeded` with `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording\
-    \ waits in the queue until the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH\
-    \ /me/speaker-naming` on,\n  the `speakers` step stays `waiting` while some speaker has no person,\
-    \ and the chain (type,\n  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n\
-    \  filter show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`,\
-    \ with input\n  attachments and generated files to download; the chat over the base (`/base-chat`)\
-    \ is\n  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says\
-    \ why it waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
+    \ field.\n- **An assembled upload is completed, not sent again** (since 2.42.8): when a `complete`\
+    \ fails\n  after the server assembled the audio, the upload stays `in_progress`, past `expires_at`\
+    \ too,\n  with every part in `parts_received`; repeating the `complete` ends it.\n- Listings paginate\
+    \ by opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n  `next_cursor: null` is\
+    \ the last page.\n- Errors in `application/problem+json` (RFC 9457) with the stable `code` field.\
+    \ Since 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected failure; the detail stays\
+    \ in the\n  server log) and any operation with a body, 413 `payload_too_large` (body above the route's\n\
+    \  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*` and `/devices/*`,\n\
+    \  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also without\n  `Content-Length`.\n\
+    - **Per-account quotas** (since 2.15.0): storage, size per file, open uploads, audio\n  minutes and\
+    \ agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded, 403\n  `quota_exceeded` with\
+    \ `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording waits in the queue until\
+    \ the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH /me/speaker-naming`\
+    \ on,\n  the `speakers` step stays `waiting` while some speaker has no person, and the chain (type,\n\
+    \  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n  filter\
+    \ show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`, with\
+    \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
+    \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
+    \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
     \  labelled as an estimate and whether the processor is up. Since 2.42.1 it is `null` while the\n\
     \  server cannot read its queue.\n- **Dictation** (since 2.32.0): `/dictation/*` turns a short clip\
     \ into text synchronously and\n  rewrites it with the user's templates; nothing becomes a recording\
@@ -1214,6 +1217,11 @@ paths:
         before any byte is uploaded. Deduplicating and resuming do not go through the quota.
 
 
+        The hash of an upload still open answers **201** with that upload, to resume as in
+
+        `GET /uploads/{upload_id}`.
+
+
         Parts: all of `part_size` bytes, except the last; at most 10,000. Each part goes by `PUT`
 
         to the part''s `url`, with the given `headers`; the response''s `ETag` is kept for the
@@ -1263,6 +1271,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Another upload of the same file started at the same moment (`code: conflict`):
+            repeat the request, which resumes it or deduplicates. Declared since 2.42.8; the server already
+            answered it.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
           $ref: '#/components/responses/ValidationFailed'
   /api/v1/uploads/{upload_id}:
@@ -1274,7 +1290,15 @@ paths:
       operationId: getUpload
       summary: Upload state, to resume
       description: '`parts_received` lists the parts the storage has already confirmed; the client uploads
-        only the missing ones.'
+        only
+
+        the missing ones. Since 2.42.8, an upload whose audio is already assembled, by a `complete`
+
+        that failed afterwards, is `in_progress` with every part there: the client only calls
+
+        `complete`. Before, it was `expired`.
+
+        '
       security:
       - sessionCookie: []
       - pat:
@@ -1300,6 +1324,7 @@ paths:
       - uploads
       operationId: abortUpload
       summary: Abort the upload and discard the parts
+      description: Since 2.42.8, also discards the audio of an upload already assembled.
       security:
       - sessionCookie: []
       - pat:
@@ -1381,7 +1406,9 @@ paths:
 
         A `Content-Length` other than the part size is 409; without the header, the body is read
 
-        in chunks and going past the part size is 413 `payload_too_large` (since 2.14.0).
+        in chunks and going past the part size is 413 `payload_too_large` (since 2.14.0). Since
+
+        2.42.8, a part of an upload already assembled is 200, and what is stored does not change.
 
         '
       security:
@@ -1435,7 +1462,9 @@ paths:
 
         is in progress (the server assembling the object and checking the hash) answers 409
 
-        `upload_completing` with `Retry-After`: it is transient, try again.
+        `upload_completing` with `Retry-After`: it is transient, try again. When an earlier
+
+        `complete` already assembled the audio, the `etag` of each part is not compared.
 
         '
       security:
@@ -8077,6 +8106,7 @@ components:
           minimum: 1
           maximum: 10000
         etag:
+          description: To return in the `complete`. Since 2.42.8, a fixed value once the audio is assembled.
           type: string
         size_bytes:
           type: integer
@@ -8137,7 +8167,8 @@ components:
           - 'null'
           format: uuid
         expires_at:
-          description: After this the unfinished upload is discarded (`upload_expired`).
+          description: After this the unfinished upload is discarded (`upload_expired`). Since 2.42.8,
+            one whose audio is already assembled is not, and may still be completed.
           type: string
           format: date-time
         created_at:

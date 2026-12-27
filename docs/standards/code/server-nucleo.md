@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/914.md, quenching:specs/922.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/914.md, quenching:specs/922.md, quenching:specs/923.md
 maintainer: holetz
 ---
 
@@ -455,12 +455,27 @@ Only through the session (the PAT does not serve) and with the credentials' atte
   `part-urls`. An upload is valid for 7 days; the CPU worker aborts the expired ones every 30 min. The MinIO of every
   compose keeps the incomplete multipart for `MINIO_API_STALE_UPLOADS_EXPIRY=192h` (8 days, above
   the 7), so resume holds until the end.
-- **A vanished multipart is never a 500.** `Storage` translates `NoSuchUpload` into `MultipartGoneError`:
-  `GET /uploads/{id}` marks the upload `expired` and answers with it; resume by hash marks the
-  old one `expired` and opens another; the part `PUT` and `complete` mark `expired` and answer 409
-  `upload_expired`. On `complete`, a vanished multipart with the object present (`head_object`) is the
-  earlier `complete` whose commit failed: it goes on to the hash and the recording without reassembling. The desktop and
-  the phone (`eclume-sync`) restart the upload once on receiving that 409.
+- **A vanished multipart is never a 500.** `Storage` translates `NoSuchUpload` into `MultipartGoneError`. With no
+  object of the declared size, `GET /uploads/{id}` marks the upload `expired` and answers with it; resume by hash marks
+  the old one `expired` and opens another; the part `PUT` and `complete` mark `expired` and answer 409
+  `upload_expired`. Only an upload still `in_progress` is marked, and the answer is the status found then: one
+  aborted meanwhile stays `aborted`, with its 409 `conflict`. The desktop and the phone (`eclume-sync`) restart the upload once on receiving that 409.
+- **An assembled upload is never expired** (spec 923). A multipart is gone because it was discarded or because it was
+  assembled, and only the object tells: nobody marks an upload `expired` without looking for it, and a storage that
+  does not answer is an error, not an absence. With the object there at the declared size, the `complete` that assembled
+  it failed later, and only `complete` is missing:
+  - `GET /uploads/{id}` and resume by hash answer `in_progress` with every part received, under the fixed
+    `ASSEMBLED_ETAG`, so the clients call `complete` without sending anything; a late part `PUT` answers 200;
+  - `complete` goes on to the hash and the recording without reassembling, also when the multipart is found gone at the
+    assembly itself, which is what a retry inside boto3 sees after a lost answer;
+  - the deadline does not count: the cron leaves it and the reads and `complete` take it. It is not renewed, so the
+    upload leaves the open-uploads quota;
+  - past the deadline, abort the multipart first and look for the object after: once aborted, no `complete` can
+    assemble it in between;
+  - `DELETE /uploads/{id}` deletes the object with the multipart, also under a `complete` that is reading it for the
+    hash. `Storage.sha256` turns any failure of that read into `ObjectGoneError` once the object is not there, never
+    into the hash of what was read, and the `complete` answers as in the previous item. What a deleted account or a purged upload leaves is
+    for the weekly reconciliation (`§Deletion`).
 - **Dedup and resume by hash:** the same `sha256` as one of the user's recordings → 200 `deduplicated`;
   as one of their `in_progress` uploads → the same upload, with URLs for the missing parts.
 - **`complete`** closes the multipart, rereads the object in streaming to check the SHA-256 and creates
