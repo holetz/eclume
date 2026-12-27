@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/914.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/914.md, quenching:specs/922.md
 maintainer: holetz
 ---
 
@@ -674,10 +674,25 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   row the other still needs, and never holds rows of one account while it waits for another. `purge_audio` locks one
   recording per transaction and asks for nothing after it. The reaper and the resume go through the writers of a
   recording (`fail`, `start_auto_summary`, `fail_summary`). The others write a single table: the
-  dispatch updates one job, the expiry of uploads and the drain never wait (`SKIP LOCKED`), and the reconciliation only
-  inserts. The purge of pairing codes and the sweep of abandoned chat replies are one statement each over rows of many
-  accounts, locked in the order they are read, which `test_writer_pairs.py` does not see. A cron that comes to write a
-  second table goes in its list.
+  dispatch updates one job and the reconciliation only inserts. A cron that comes to write a second table goes in
+  the list of `test_writer_pairs.py`.
+- **A sweep over rows of many accounts skips the ones somebody holds** (spec 922). It takes no account lock, and a
+  single `DELETE` or `UPDATE` locks its rows in the order of the plan Postgres picks, which need not be the one of the
+  account's cascade: two rows of one account are enough for a deadlock. `purge_pairing_codes` and
+  `reap_stalled_chats` did, with the plans of a database whose statistics were taken with no such row, the usual state:
+  the sweep reads a small partial index, the cascade the table as stored or another index. They now pick the rows
+  with `FOR UPDATE SKIP LOCKED`, by id, inside the statement, as the expiry of uploads and the drain already did: who
+  never waits deadlocks with nobody, and the next run takes what was left. The other periodic statements over several
+  rows of one account are safe without it:
+  - the purge of an account locks its uploads by id, and deletes its unmatched tracks and expired sessions under the
+    account lock;
+  - ending the sessions of an account (a new password, a deactivation) takes no such lock, but reads the rows as
+    stored, like the purge: the only index either can use is on the account alone, which keeps equal keys in the order
+    of the table, and no session is updated. The admin sessions, the same. An index with a second column, or an
+    `UPDATE` of a session, ends this.
+
+  `test_writer_pairs.py` does not see two statements that take the same rows in different orders: a new sweep has a
+  test that holds one of its rows (`test_worker_crons.py`).
 - **Why the ascending order is not enough.** An ingest holds its own recording and then, settling, locks
   neighbours that may have a smaller id. The account lock is what keeps it apart from the other paths
   that hold several. A path that holds one recording needs neither: it waits for nothing the others hold,

@@ -274,16 +274,26 @@ async def abandon_reply(engine: AsyncEngine, message_id: UUID) -> None:
 
 
 async def reap_stalled_chats(engine: AsyncEngine) -> int:
-    """Fails the replies open for longer than `CHAT_STALE_S`, which nobody will finish anymore."""
+    """Fails the replies open for longer than `CHAT_STALE_S`, which nobody will finish anymore.
+
+    A reply somebody else holds, such as the deletion of its account, is left for the next run: waiting for it while
+    holding another of the same account could deadlock.
+    """
     m = t.summary_chat_messages.c
+    free = (
+        select(m.id)
+        .where(
+            m.role == "assistant",
+            m.status.in_(["queued", "running"]),
+            m.created_at < func.now() - timedelta(seconds=CHAT_STALE_S),
+        )
+        .order_by(m.id)
+        .with_for_update(skip_locked=True)
+    )
     async with system_tx(engine) as conn:
         result = await conn.execute(
             update(t.summary_chat_messages)
-            .where(
-                m.role == "assistant",
-                m.status.in_(["queued", "running"]),
-                m.created_at < func.now() - timedelta(seconds=CHAT_STALE_S),
-            )
+            .where(m.id.in_(free))
             .values(
                 status="failed",
                 error_code=INTERNAL_ERROR,
