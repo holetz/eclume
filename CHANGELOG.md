@@ -18,32 +18,38 @@ v1) has its own line and each entry cites it.
 - Deleting a tag while a recording that has it is being edited, or while the agent fills its fields, no longer brings
   the tag back or leaves it only on the recording. Deleting the recording at that same moment no longer ends in a
   server error with the recording still there (spec 911).
-- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
-  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
-  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
-- Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
-  the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
-  of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).
-- `deploy.sh --plan` marks the versions with an older Valkey also after a deploy that started a newer one and
-  stopped before it finished. Before, it printed `reachable` with no warning. It reads the image of the `redis`
-  container on the host and, when it cannot, says `Valkey not checked against the redis container on the host`
-  and why: treat that as the mark (spec 905).
-- A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
-  ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
-  exists or, with nothing left to change, may answer as done (spec 869).
-- A list or a search asked for with a page cursor that eclume did not issue, holding a number too large or a character
-  the database cannot store, is refused as an invalid cursor instead of ending in a server error; the same on MCP,
-  where a search cursor that is not a number no longer answers the first page (contract 2.42.3, spec 895).
-- A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
-  the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
-  still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
 - Four malformed requests are refused instead of ending in a server error: a signed audio or upload address, or a
   session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
   than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
   has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
+- A list or a search asked for with a page cursor that eclume did not issue, holding a number too large or a character
+  the database cannot store, is refused as an invalid cursor instead of ending in a server error; the same on MCP,
+  where a search cursor that is not a number no longer answers the first page (contract 2.42.3, spec 895).
+- `deploy.sh --plan` marks the versions with an older Valkey also after a deploy that started a newer one and
+  stopped before it finished. Before, it printed `reachable` with no warning. It reads the image of the `redis`
+  container on the host and, when it cannot, says `Valkey not checked against the redis container on the host`
+  and why: treat that as the mark (spec 905).
+- A number too large for the database, or a text with a character it cannot store, sent when saving or searching on
+  the API or on MCP, is refused naming the field instead of ending in a server error; and a new field or agenda type
+  still goes to the end of a list whose last one has the highest position there is (contract 2.42.4, spec 906).
 - An upload with a tag of more than 64 characters is refused before its audio is sent. Before, the whole audio went up
   and no recording was created. An upload that was already open with such a tag, or with a date, a duration or a marker
   outside the limits of today, now becomes a recording without that value (contract 2.42.6, spec 917).
+- The log of the server no longer writes what was being stored when something fails: a database error used to print the
+  values of the statement, which can be a summary, a segment, a name or an e-mail, and arq printed the arguments of each
+  job. An error now says its class, SQLSTATE, constraint, statement without values, files and lines, in the API, the
+  workers, the CLI and the migrations. The name of the agenda type the agent chose leaves the log too. A 500 answer
+  carries its `X-Request-ID` and its log line the same `request_id`. The GPU worker's log does not change, and lines
+  already written stay as they are (spec 927).
+- One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
+  the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
+  out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
+- A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
+  ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
+  exists or, with nothing left to change, may answer as done (spec 869).
+- Deleting an account while the nightly purge of old sessions, uploads and meeting tracks runs no longer makes one of
+  the two fail: before, the deletion could end in a server error with the account still there, or the whole purge
+  of that night was undone. The purge now goes account by account, and one that fails does not stop the others (spec 909).
 - A PDF whose fonts are badly mapped can be attached to a conversation: before, one character the database cannot store
   ended in a server error. The same character in a transcript no longer costs the whole transcript, nor leaves a failed
   transcription running; and a reply made only of such characters is an empty reply, tried again, not a summary with
@@ -51,12 +57,6 @@ v1) has its own line and each entry cites it.
 - A platform secret sent to the API with a space or a line break at either end is refused, naming the field, instead of
   being trimmed without saying so. The panel already sends it without them, and what is stored does not change
   (contract 2.42.7, spec 919).
-- The log of the server no longer writes what was being stored when something fails: a database error used to print the
-  values of the statement, which can be a summary, a segment, a name or an e-mail, and arq printed the arguments of each
-  job. An error now says its class, SQLSTATE, constraint, statement without values, files and lines, in the API, the
-  workers, the CLI and the migrations. The name of the agenda type the agent chose leaves the log too. A 500 answer
-  carries its `X-Request-ID` and its log line the same `request_id`. The GPU worker's log does not change, and lines
-  already written stay as they are (spec 927).
 
 ## [0.4.0] - 2026-12-26
 
