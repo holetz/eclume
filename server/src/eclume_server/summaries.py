@@ -685,7 +685,7 @@ async def fail_summary(engine: AsyncEngine, summary_id: UUID, code: str, message
     )
     async with system_tx(engine) as conn:
         await _finish_step(conn, summary_id, "failed", (code, message))
-    log.warning("summary %s failed: %s — %s", summary_id, code, message)
+    log.warning("summary %s failed: %s", summary_id, code)  # the message may quote what the provider answered
     return f"falhou: {code}"
 
 

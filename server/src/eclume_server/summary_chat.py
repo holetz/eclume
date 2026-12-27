@@ -264,7 +264,7 @@ async def _fail(engine: AsyncEngine, message_id: UUID, code: str, message: str) 
             .where(m.id == message_id, m.status.in_(["queued", "running"]))
             .values(status="failed", error_code=code, error_message=message, completed_at=func.now())
         )
-    log.warning("chat %s failed: %s — %s", message_id, code, message)
+    log.warning("chat %s failed: %s", message_id, code)  # the message may quote what the provider answered
     return f"falhou: {code}"
 
 

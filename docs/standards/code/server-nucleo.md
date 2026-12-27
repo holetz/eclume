@@ -2,12 +2,12 @@
 type: standard
 title: Server core — persistence, isolation, authentication, upload, people and search
 description: How the eclume_server package stores and isolates data (SQL migrations by the migrator, the application connecting as eclume_server without superuser, a credential of its own per service in Redis and MinIO, per-owner RLS under the eclume_app role, platform tables outside RLS), authenticates (user session with CSRF and notice acceptance, personal or device PAT with scopes, attempt limit, separate admin session), receives uploads (part URL signed by the API itself, dedup and resume by hash, kind, date origin and markers), serves the library (time range and repeatable filters), organizes (people, collections and transcript editing, all of the owner), deletes in cascade, searches (eclume_pt full-text under RLS), runs lean (single worker with the default and agents queues in the same loop, light probe, lazy imports, pool and PAT with no write on every request) and is tested (real services, conformance with the bundled OpenAPI).
-resource: server/**, engines/src/eclume_engines/registro.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
+resource: server/**, engines/src/eclume_engines/logs.py, deploy/server.Dockerfile, deploy/docker-compose.test.yml, deploy/docker-compose.prod.yml
 tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md
 maintainer: holetz
 ---
 
@@ -49,11 +49,14 @@ Everything by environment (`eclume_server/config.py`):
 ## Logs
 
 - **Format:** API, CLI, `worker` and GPU worker write one JSON line per
-  record (`eclume_engines/registro.py`, `configurar_logs()`), with `ts` (RFC 3339 UTC), `level`,
+  record (`eclume_engines/logs.py`, `configure_logs()`), with `ts` (RFC 3339 UTC), `level`,
   `logger`, `msg`, `exc` when there is an exception and, when set, `request_id`, `recording_id`,
   `revision` and `job_id`. It applies to `eclume_server.*`, `eclume_worker.*`, `eclume_engines.*`,
   `uvicorn.*` and `arq.*`. API and workers write to stdout (`docker compose logs`); the CLI to
-  stderr, because its stdout is data (`saude --json`, `discover`).
+  stderr, because its stdout is data (`saude --json`, `discover`). The processes of the server configure
+  it through `eclume_server/logs.py` (`configure_logs()`), which puts the handler on the root logger too:
+  the WARNING of any library comes out as JSON, and a library that would install its own handler there, as
+  the MCP one, finds it taken.
 - **Context through `ContextVar`, not through arguments:** the `RequestIdMiddleware` middleware sets
   `request_id`; the `on_job_start` of the arq workers and the GPU worker's `transcribe` set `job_id`,
   `recording_id` and `revision`, read from the `_job_id` `{job}:{recording_id}:{revision}`.
@@ -73,8 +76,34 @@ Everything by environment (`eclume_server/config.py`):
   the rest and on `/mcp`),
   refuses by `Content-Length` without reading and counts the bytes of `receive` when the header is
   missing; past the ceiling, it discards what the app would answer and returns 413 `payload_too_large`.
+- **An exception is described, never quoted.** The text of an exception may be what was being stored:
+  SQLAlchemy adds the parameters, asyncpg the argument it could not encode, Postgres the row in its DETAIL
+  and sometimes the value in its message, pydantic the input. `eclume_server/logs.py` (`SafeFormatter`) is
+  the one place that writes exceptions, for the API, the arq workers, the CLI and the migrations:
+  - The traceback keeps the class, files, lines and lines of code of each exception of the chain and of
+    each member of a group. No text and no locals.
+  - `describe(exc)` adds the facts read from attributes known to be safe: SQLSTATE, constraint, table,
+    column, the number of the argument (`$9`) and the statement with its placeholders, its literals and
+    comments left out; the errno, also the one behind a Redis `ConnectionError`; the operation, code and status of S3; the types of a `ValidationError`;
+    the `code` of our own exceptions. A class it does not know is only its name. To show more of a class,
+    add an attribute to `_FACTS`; never the text.
+  - In a log call, pass the exception itself (`log.warning("… %s", exc)`), never `str(exc)` nor an
+    f-string: the formatter describes it. An argument of a type not known to be safe is written as its type.
+  - arq prints the arguments and the result of each job: a textual one comes out as `…`. The message of a
+    library other than uvicorn and arq is replaced by the line of its code that logged, because asyncio, for
+    one, writes the exception inside the message.
+  - What nobody caught (interpreter, thread, `__del__`) goes through the same formatter.
+  - A process that does not start says why. The lifespan of `create_app` logs its own failure, at startup and
+    at shutdown, because Starlette hands uvicorn the traceback as text, which is not repeated. An invalid
+    setting is logged by the name of its field, also under the `arq` CLI, which reads the settings on import.
+  - What a job returns is logged: it carries ids, counts and codes, never a name, a title or a tag.
+  - The text of an unexpected exception is not stored nor answered either: the class name is
+    (`storage_deletions.last_error` stores `describe`). The message of a `ProviderError`, which may quote
+    the provider, is stored and does not go to the log.
+  - The GPU worker keeps the shared formatter, which writes the text.
 - **Never in the log:** query string (the part and audio URLs are signed), credential
-  headers, e-mail, title, transcript or summary text, tokens and keys.
+  headers, e-mail, title, transcript or summary text, tokens and keys. `server/tests/test_log_values.py`
+  provokes a failure of each kind in the API, a worker and the CLI and looks for the text in all they wrote.
 
 ## Processes, queues and probe
 

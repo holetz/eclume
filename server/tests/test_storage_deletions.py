@@ -133,7 +133,7 @@ def test_failure_postpones_with_growing_backoff_and_never_gives_up(services: Ser
             services, "SELECT attempts, last_error, next_attempt_at FROM storage_deletions WHERE key = :k", k=key
         )[0]
         assert (row.attempts, row.next_attempt_at - now) == (attempt, delay)
-        assert "S3 fora do ar" in row.last_error
+        assert row.last_error == "ConnectionError"
         now = row.next_attempt_at
     assert retry_delay(20) == timedelta(hours=1)
     _run_with_engine(services, drain, Storage(services.settings), now=now)

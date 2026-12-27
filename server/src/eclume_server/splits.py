@@ -375,8 +375,10 @@ async def _after_failure(  # noqa: PLR0913, PLR0917
     exc: Exception,
 ) -> str:
     """Fail the split and delete its parts, unless the commit landed or its outcome cannot be read."""
+    # An unexpected failure may be of the database, and its text quotes what was being stored.
+    message = type(exc).__name__ if code == STORAGE_FAILED else str(exc)[:500]
     try:
-        failed = await _settle_failure(engine, split_id, code, str(exc)[:500] or code)
+        failed = await _settle_failure(engine, split_id, code, message or code)
     except Exception:
         # The outcome of the commit is unknown and cannot be read: the parts stay for the storage reconciliation.
         log.exception("split %s: the stored state could not be read; the parts are kept", split_id)

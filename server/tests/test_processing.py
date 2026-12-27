@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -182,7 +183,10 @@ def _types(api: Api) -> dict[str, dict[str, Any]]:
     return {item["name"]: item for item in api.get("/api/v1/agenda-types").json()["items"]}
 
 
-def test_detection_applies_the_type_and_the_summary_follows_its_instructions(user: Api, services: Services):
+def test_detection_applies_the_type_and_the_summary_follows_its_instructions(
+    user: Api, services: Services, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(logging.getLogger("eclume_server.worker"), "handlers", [caplog.handler])
     types = _types(user)
     user.patch(
         f"/api/v1/agenda-types/{types['Conversa com cliente']['id']}",
@@ -204,6 +208,9 @@ def test_detection_applies_the_type_and_the_summary_follows_its_instructions(use
         "name": "Conversa com cliente",
         "origin": "auto",
     }
+    # The log names the type by its id: the name is the user's text.
+    assert f"tipo: {types['Conversa com cliente']['id']}" in caplog.text
+    assert "Conversa com cliente" not in caplog.text
     assert recording["title"] == "Serra Azul · Proposta de manutenção · 18/09/2026"
     assert recording["tags"] == ["proposta", "cliente"]
     # The title with the pattern stays automatic.

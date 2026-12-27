@@ -10,8 +10,8 @@ import logging
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from eclume_engines import registro
 from eclume_server.app import RequestIdMiddleware
+from eclume_server.logs import configure_logs
 from eclume_server.worker import job_start
 
 
@@ -41,7 +41,7 @@ def _app() -> FastAPI:
 
 def test_new_request_id_goes_in_the_response_and_the_log():
     stream = io.StringIO()
-    registro.configurar_logs(stream=stream)
+    configure_logs(stream=stream)
     response = TestClient(_app()).get("/eco?sig=segredo&token=x")
     rid = response.headers["x-request-id"]
     assert len(rid) == 32
@@ -55,7 +55,7 @@ def test_new_request_id_goes_in_the_response_and_the_log():
 
 def test_access_log_skips_the_successful_health_check():
     stream = io.StringIO()
-    registro.configurar_logs(stream=stream)
+    configure_logs(stream=stream)
     client = TestClient(_app())
     assert client.get("/api/v1/health/ready").status_code == 200
     assert _lines(stream) == []
@@ -66,7 +66,7 @@ def test_access_log_skips_the_successful_health_check():
 
 def test_received_request_id_is_reused_only_if_safe():
     stream = io.StringIO()
-    registro.configurar_logs(stream=stream)
+    configure_logs(stream=stream)
     client = TestClient(_app())
     assert client.get("/eco", headers={"X-Request-ID": "abc-123"}).headers["x-request-id"] == "abc-123"
     injected = client.get("/eco", headers={"X-Request-ID": "a b\nlevel=ERROR"}).headers["x-request-id"]
@@ -81,7 +81,7 @@ def test_real_api_response_carries_x_request_id(client: TestClient):
 
 def test_job_start_sets_the_job_context():
     stream = io.StringIO()
-    registro.configurar_logs(stream=stream)
+    configure_logs(stream=stream)
 
     async def job() -> None:
         await job_start({"job_id": "ingest_transcript:rec-1:2"})
