@@ -1,10 +1,10 @@
 ---
 type: standard
 title: Recording in the desktop app
-description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v6, with kind, date origin, source, markers, title, agenda type and language chosen on stop, and the server title) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the stall limit and what happens to lost audio, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
+description: The desktop app records mic and system audio mixed into Ogg/Opus mono 16 kHz (24 kbps), and the voice note with the microphone only, stopped by silence; it registers each recording in a local SQLite queue (v7, with kind, date origin, source, markers, title, agenda type and language chosen on stop, the server title and what the upload left out) with states recording → pending → syncing → synced or failed, resumption, backoff and retention, and exposes the Uploader and MeetingDetector traits that sync and detection implement — this is the format, the lifecycle, the pause and audio time, the stall limit and what happens to lost audio, the silence detector, the markers, the forgotten-recording guard, splitting a recording at a meeting change and the extension points; the crates are shared with the mobile app.
 resource: desktop/crates/recorder/**, desktop/crates/audio-capture/**, desktop/src-tauri/src/**
 tags: [code, desktop, audio, opus, fila, sqlite, tauri]
-timestamp: 2026-12-24
+timestamp: 2026-12-27
 audience: both
 authority: current
 source: holetz/eclume#6, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#118, holetz/eclume#121, holetz/eclume#147, holetz/eclume#400, holetz/eclume#401, holetz/eclume#435, holetz/eclume#628, holetz/eclume#637, quenching:specs/821.md
@@ -296,14 +296,18 @@ stopping, is `Busy`; with nothing recording it is an error.
   server gave the recording, read from the listing by `?since=` (desktop) or in the network cycle
   and in the detail (phone); the queue shows the title given on stop, else this one. Schema v6
   (`user_version = 6`, holetz/eclume#121) adds `language`, the recording's transcription language
-  (`auto` requests detection), which the upload sends ahead of the device language. A v1 to v5
-  queue gains the columns on open, without losing rows.
+  (`auto` requests detection), which the upload sends ahead of the device language. Schema v7
+  (`user_version = 7`, spec 924) adds `left_out`, the contract fields the server refused and the
+  upload goes without ([desktop-deteccao-e-sync.md](desktop-deteccao-e-sync.md) §Sync), and opening
+  an older queue gives its `failed` rows a count of zero and no wait, once: what had stopped is taken
+  up. A v1 to v6 queue gains the columns on open, without losing rows.
 - v3 methods: `set_kind`, `begin_import` (the import is born `pending`,
   [desktop-importacao.md](desktop-importacao.md)), `discard`, `add_marker`, `set_marker_note` and
   `markers(recording_id)`. From v4: `set_source`, `set_details_pending`, `save_details(id, título,
   tipo, idioma)` (empty values become null; releases the sync; only before the upload; the
   language since v6) and `release_details_pending`. From
-  v5: `set_server_title(remote_id, título)`, which returns whether any row changed.
+  v5: `set_server_title(remote_id, título)`, which returns whether any row changed. From v7:
+  `set_left_out(id, campos)`, which `save_details` clears.
 
 ```
 recording ──stop──▶ pending ──claim_next──▶ syncing ──▶ synced ──retention──▶ (purged_at)
@@ -335,7 +339,8 @@ recording ──stop──▶ pending ──claim_next──▶ syncing ──�
   `DETAILS_WAIT_MS` (10 min) after the end: a sheet left open and forgotten does not hold the sync
   forever. `mark_failed` schedules `next_attempt_at` by
   `retry_backoff_ms` (30 s doubling on each attempt, up to 1 h); `retry_due(agora, max)` returns
-  to the queue the failures whose time has come, and `retry_failed(max)` returns them at once.
+  to the queue the failures whose time has come, and `retry_failed()` returns them all at once,
+  whatever their attempts: only the automatic retries have a limit.
 - `purge_candidates(até)` lists the `synced` ones with a `remote_id` whose file still exists;
   `mark_purged` records the removal. Nothing the server has not confirmed leaves the disk.
 

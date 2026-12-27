@@ -4,7 +4,7 @@ title: Meeting detection and sync in the desktop app
 description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, notices when the meeting changes (title or rejoin) and splits, asks or only marks, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
 resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
-timestamp: 2026-12-24
+timestamp: 2026-12-27
 audience: both
 authority: current
 source: holetz/eclume#13, holetz/eclume#28, holetz/eclume#40, holetz/eclume#41, holetz/eclume#57, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#141, holetz/eclume#144, holetz/eclume#147, holetz/eclume#153, holetz/eclume#400, holetz/eclume#401
@@ -161,18 +161,40 @@ recording, ask for a manual one), `split`, `ask` or `ignore`; a missing field re
 |---|---|---|---|---|---|
 | meeting | `2026-09-24 14-00 Teams.ogg` (local time) | `meeting` | `desktop` | `capture` | `audio/ogg; codecs=opus` |
 | note | `2026-09-26 10-42 nota.ogg` | `note` | `desktop` | `capture` | `audio/ogg; codecs=opus` |
-| import | `<nome original>.<extensão enviada>` | `meeting` | `upload` | `file_metadata` or `user` | Ogg/Opus, or the copied file's |
+| import | `<nome original>.<extensão enviada>`, the name cut to fit 255 characters | `meeting` | `upload` | `file_metadata` or `user` | Ogg/Opus, or the copied file's |
 
    Markers go with `client_id`, `at_ms` and the note; the `capture`'s `device_name` is the
    hostname, which the server copies to each marker. Markers stay editable until the upload is
    created (`upload_id` in the queue): resumption reuses the upload with the markers from when it
-   was born, and from then on editing happens on the web.
+   was born, and from then on editing happens on the web. The create takes the first 1000 in audio
+   order; the rest go up after step 4 (below).
 2. `200 deduplicated` → confirmed with the existing `recording_id`, without transferring anything.
 3. `201` → the `upload_id` goes to the queue before the first part; each missing part goes up by
    `PUT` to the received `url`, with its `headers`, and the `ETag` is kept. Missing URLs come from
    `part-urls` (up to 1000 per request).
 4. `POST /uploads/{id}/complete` with the ETags → `201` with the recording: that is the
    confirmation.
+5. Only when the create did not carry every marker: `POST /recordings/{id}/markers`, 1000 at a time.
+   The row becomes `synced` after it. A failure that may pass fails the attempt, and the next one
+   finds the upload completed and sends the markers alone, never the audio again.
+
+**A detail never keeps the audio from the server** (`details.rs`, spec 924). The rule lives once, in
+the crate the desktop and the phone share:
+
+- **The app does not build a request the contract refuses:** the file name and the markers fit their
+  limits.
+- **What only the server can refuse is left out.** On a `422` of the create, each field named in
+  `errors` goes out of the request (`agenda_type_id` of a type deleted meanwhile,
+  `capture.meeting_app`, any field a newer server refuses; `markers[3].note` is `markers`), and the
+  app sends it again, once per attempt. `recorded_at` takes `recorded_at_source` with it, and a
+  refused `filename` becomes `recording.<ext>`.
+- **The queue remembers** (`left_out`): the next attempt starts without those fields, so another
+  refused field does not stop the recording either.
+- **The person is told:** the queue row says what was left out (`.queue-left-out`); a field the app
+  does not know goes by its contract name. Refused markers are tried on the recording first, and are
+  told only when that is refused too.
+- **The file is not a detail.** A `422` that names `size_bytes`, `sha256`, `content_type`, or a field
+  the request does not carry, fails the attempt.
 
 - **Resumption:** with an `upload_id` kept, `GET /uploads/{id}` — `in_progress` uploads only what
   is missing in `parts_received`; `completed`/`deduplicated` confirms directly; `404`, `expired`
@@ -184,10 +206,13 @@ recording, ask for a manual one), `split`, `ask` or `ignore`; a missing field re
   `protocol.rs` carry the URL through `redact` (scheme, host and path), without the query string:
   a presigned URL's carries the signature.
 - **Per-request retry:** a network failure, `408`, `429` and `5xx` retry up to 3 times, with
-  1 s, 2 s and 4 s or the `Retry-After` (ceiling of 60 s). `401`, `403`, `422` and the rest fail
-  at once, with the problem's `code` and `detail` in the message.
+  1 s, 2 s and 4 s or the `Retry-After` (ceiling of 60 s). So does the `409` `conflict` of the create
+  (another create of the same file at the same moment), and no other `409`. `401`, `403`, `422` and
+  the rest fail at once, with the problem's `code` and `detail` in the message.
 - **Retry in the queue:** a failure schedules `next_attempt_at` (30 s doubling up to 1 h);
-  "Sincronizar agora" and saving the settings return the failures to the queue at once.
+  "Sincronizar agora" and saving the settings return the failures to the queue at once. An attempt is
+  one claim of the row, whatever requests it takes. The desktop has no limit of attempts: a request
+  that cannot succeed goes once an hour.
 - **"Sincronizando"** (Syncing) turns on through a guard (`AppState::syncing`) and goes back to
   normal even when the pass panics; the updater, which only runs when idle, is not held up by it.
 - **Loop** (`src-tauri/src/sync.rs`): every 30 s, and when a recording stops, the settings

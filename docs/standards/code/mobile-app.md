@@ -4,7 +4,7 @@ title: Mobile app
 description: The eclume mobile app (Tauri 2, Android) is a portable microphone — a React UI over the DS, Tauri commands and the estado event over eclume-mobile-core (the desktop recording and sync crates), and the native Kotlin plugin through the JNI bridge (microphone-type foreground service, notification, NsdManager, unmetered Wi-Fi, WorkManager, installer); the connection through the three paths with the pinned CA, the eclume network, the session with audio time and markers, the sync, the screens and the proof on the emulator.
 resource: mobile/**
 tags: [code, mobile, android, tauri, gravacao, sync, mdns, tls]
-timestamp: 2026-10-05
+timestamp: 2026-12-27
 audience: both
 authority: current
 source: holetz/eclume#41, holetz/eclume#122, holetz/eclume#130, holetz/eclume#114, holetz/eclume#123, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#144
@@ -115,10 +115,13 @@ UI (React, ui/src) ──invoke/listen──▶ src-tauri (comandos, evento esta
   every 60 s with the app visible, after stopping a recording and on "Sincronizar agora". Off
   unmetered Wi‑Fi it does not run, and no byte leaves over mobile data.
 - **Sync** (`sync.rs`): in `on_network`, with automatic sync on or through "Sincronizar agora"
-  (which returns failures to the queue without waiting for the backoff), the `sync_pending` with the
+  (which returns every failure to the queue, without waiting for the backoff and whatever its count of
+  attempts; the automatic retries stop at 10, `MAX_ATTEMPTS`), the `sync_pending` with the
   `HttpUploader` in pinned mode, `source: mobile`, the device's `capture.device_name` and
   `client_version: eclume-android/<versão>`. Per-part progress (bytes sent, rate) comes from the
-  transport (`Contador`), which also notices the 401.
+  transport (`Contador`), which also notices the 401. What the server refused and the upload left out
+  ([desktop-deteccao-e-sync.md](desktop-deteccao-e-sync.md) §Sync) is on the list row and in the
+  detail.
 - The recording with `details_pending` (the "Gravação salva" sheet open) waits up to 10 min or until
   Salvar/Pular. After the sync, with "Excluir depois de sincronizar", retention erases the files
   confirmed more than 7 days ago; "Excluir sincronizadas" (the low-storage notice) erases them now.
