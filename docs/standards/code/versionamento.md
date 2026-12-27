@@ -114,16 +114,22 @@ numbers, so at the end of the list, or in the order of the numbers, two branches
 conflict; by the last digit they rarely do. A release act may reorder the section it cuts.
 
 **When the merge of `main` still conflicts in a CHANGELOG**, which the first two entries after a release always do, there
-is nothing to judge, and an autonomous conclude does this instead of stopping:
+is nothing to judge, and an autonomous conclude does this instead of stopping. The steps are for a CHANGELOG only: on any
+other file, step 2 would drop the rest of what the branch wrote in it. A `source:` list has
+[its own](monorepo.md#the-source-list-of-a-front-matter).
 
 1. `git merge --abort`.
-2. Give the file back the text of the merge base and commit it:
+2. Give the file back the text of the merge base, in one commit:
    `git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > CHANGELOG.md`.
-3. Merge `main`: with nothing of the branch left in the file, it cannot conflict there.
-4. Put the entry back at its place, in a new commit.
+3. `git merge --no-edit origin/main`: with nothing of the branch left in the file, it cannot conflict there.
+4. Put the entry back at its place, in a new commit. Copy it from the history of the branch, never from memory. Right after
+   the merge, the commit before step 2 is `HEAD~2`, and this prints what the branch had added:
+   `git diff "$(git merge-base HEAD~2 origin/main)" HEAD~2 -- CHANGELOG.md`.
+5. Check: `git diff origin/main -- CHANGELOG.md` removes nothing and adds the same lines as step 4 printed, except a group
+   heading that `main` now has too.
 
-It holds for a branch that only added entries. One that corrected or removed an entry somebody else also touched has a
-real conflict, and a person decides.
+It holds for a branch that only added entries. One that corrected or removed an entry has a real conflict, and a person
+decides.
 
 **After merging a `main` that cut a release, look for the entry.** Git puts it in the section just published, with no
 conflict: `python3 deploy/version.py notes <line> Unreleased` must show it; if it does not, move it back under
@@ -131,8 +137,9 @@ conflict: `python3 deploy/version.py notes <line> Unreleased` must show it; if i
 
 **`merge=union` is not used for these files.** It joins two added entries well, but where one side corrects or removes
 an entry and the other adds one after it, the old text comes back; and where both add `### For those who host`, the
-heading repeats and a fix lands under it. Neither gives a conflict, and `deploy/version.py check` sees neither. GitHub
-does not follow the attribute in a pull request either (community discussion 9288).
+heading repeats and a fix lands under it. Neither gives a conflict, and `deploy/version.py check` sees neither. It
+may not help on GitHub either: a reply of its Support, quoted in community discussion 9288, says it does not consider the
+`.gitattributes` of a repository. That was read, not tried here.
 
 ## App release notes
 
