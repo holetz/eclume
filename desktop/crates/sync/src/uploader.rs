@@ -212,8 +212,9 @@ mod tests {
     use eclume_recorder::{NewImport, RecordedAtSource};
 
     use super::*;
+    use crate::protocol::script::{json, Script};
     use crate::protocol::RetryPolicy;
-    use crate::transport::UreqTransport;
+    use crate::transport::{Transport, UreqTransport};
 
     fn recording(meeting_app: Option<&str>) -> QueuedRecording {
         let queue = recorded_queue();
@@ -419,5 +420,128 @@ mod tests {
         let json = serde_json::to_value(uploader.create_request(&converted, &[], 10, "ab".into()))
             .unwrap();
         assert_eq!(json["content_type"], CONTENT_TYPE);
+    }
+
+    /// A queue with the finished recording `g1` over a real file.
+    fn queue_on_disk(name: &str) -> (Arc<Mutex<Queue>>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("eclume-{name}-{}.ogg", std::process::id()));
+        std::fs::write(&path, b"audio").unwrap();
+        let queue = Queue::open_in_memory().unwrap();
+        queue
+            .begin("g1", &path.with_extension("part"), 1_758_733_205_000)
+            .unwrap();
+        queue
+            .finish("g1", &path, 1_758_733_265_000, 60_000, 5)
+            .unwrap();
+        (Arc::new(Mutex::new(queue)), path)
+    }
+
+    /// The uploader of `queue` over the scripted transport, without waiting between retries.
+    fn scripted(queue: &Arc<Mutex<Queue>>, script: Script) -> (HttpUploader, Arc<Script>) {
+        let script = Arc::new(script);
+        let retry = RetryPolicy {
+            sleep: Arc::new(|_| ()),
+            ..RetryPolicy::default()
+        };
+        let transport = Arc::clone(&script) as Arc<dyn Transport>;
+        let client = Client::new(transport, "https://eclume.test", "eclp_x", retry).unwrap();
+        let uploader = HttpUploader::from_client(client, Arc::clone(queue), "eclume-desktop/0.1.0");
+        (uploader, script)
+    }
+
+    fn upload(uploader: &HttpUploader, queue: &Mutex<Queue>) -> Result<String> {
+        let recording = queue.lock().unwrap().get("g1").unwrap().unwrap();
+        uploader.upload(&recording)
+    }
+
+    fn body(script: &Script, request: usize) -> serde_json::Value {
+        serde_json::from_slice(&script.seen()[request].body).unwrap()
+    }
+
+    /// The server's 422 naming `fields`.
+    fn refusing(fields: &[&str]) -> Result<crate::HttpResponse> {
+        let errors: Vec<_> = fields
+            .iter()
+            .map(|field| serde_json::json!({"field": field, "message": "refused"}))
+            .collect();
+        json(
+            422,
+            serde_json::json!({"title": "Invalid data", "status": 422, "code": "validation_failed",
+                               "errors": errors}),
+        )
+    }
+
+    /// The server's answer to a file it already has: the shortest way to a confirmed recording.
+    fn deduplicated() -> Result<crate::HttpResponse> {
+        json(
+            200,
+            serde_json::json!({"id": "up-1", "status": "deduplicated", "part_size": 5,
+                               "part_count": 0, "recording_id": "rec-1"}),
+        )
+    }
+
+    #[test]
+    fn agenda_type_deleted_meanwhile_does_not_hold_the_recording() {
+        let (queue, path) = queue_on_disk("agenda-type");
+        queue
+            .lock()
+            .unwrap()
+            .save_details("g1", Some("Visita"), Some("7c0e2f7a"), None)
+            .unwrap();
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", refusing(&["agenda_type_id"]))
+                .expect("POST /api/v1/uploads", deduplicated()),
+        );
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert_eq!(body(&script, 0)["agenda_type_id"], "7c0e2f7a");
+        let resent = body(&script, 1);
+        assert!(resent.get("agenda_type_id").is_none(), "{resent}");
+        assert_eq!(resent["title"], "Visita");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn long_original_name_fits_the_contract_and_keeps_the_extension() {
+        let queue = Queue::open_in_memory().unwrap();
+        queue
+            .begin_import(&NewImport {
+                id: "i1",
+                path: Path::new("/tmp/i1.mp4"),
+                recorded_at: 1_758_733_205_000,
+                recorded_at_source: RecordedAtSource::User,
+                original_name: &"é".repeat(254),
+                content_type: Some("video/mp4"),
+                duration_ms: 1_000,
+                bytes: 10,
+            })
+            .unwrap();
+        let name = filename(&queue.get("i1").unwrap().unwrap());
+        assert_eq!(name.chars().count(), 255);
+        assert_eq!(name, format!("{}.mp4", "é".repeat(251)));
+    }
+
+    #[test]
+    fn markers_past_the_limit_go_up_after_the_recording_exists() {
+        let (queue, path) = queue_on_disk("markers");
+        for at in 0..1_001 {
+            queue.lock().unwrap().add_marker("g1", at, None).unwrap();
+        }
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", deduplicated())
+                .expect(
+                    "POST /api/v1/recordings/rec-1/markers",
+                    json(200, serde_json::json!({"items": []})),
+                ),
+        );
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert_eq!(body(&script, 0)["markers"].as_array().unwrap().len(), 1_000);
+        let rest = body(&script, 1);
+        assert_eq!(rest["markers"].as_array().unwrap().len(), 1);
+        assert_eq!(rest["markers"][0]["at_ms"], 1_000);
+        std::fs::remove_file(path).unwrap();
     }
 }
