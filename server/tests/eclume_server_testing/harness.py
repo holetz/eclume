@@ -20,9 +20,11 @@ from uuid import UUID
 
 import boto3
 import redis
+from argon2 import PasswordHasher
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from eclume_server import security
 from eclume_server.config import Settings
 from eclume_server.db import migrate as migrations
 
@@ -41,6 +43,10 @@ RUNTIME_PASSWORD = "eclume-test-runtime"  # test password of the connection role
 CLUSTER_LOCK_KEY = 0x65636C75  # advisory lock of the maintenance database (`eclu`)
 REDIS_DATABASES = 15  # Redis has 16; number 0 keeps the claims and no session flushes it
 REDIS_CLAIM_KEY = "eclume-test:redis-database:{}"
+# Nearly every test creates an account and signs in: with the product's parameters each of the two takes a quarter of
+# a second of CPU. `test_auth.py` proves those parameters, with `PRODUCT_HASHER`.
+PRODUCT_HASHER = security._hasher  # noqa: SLF001
+CHEAP_HASHER = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 
 
 def run[T](coro: Coroutine[Any, Any, T]) -> T:
