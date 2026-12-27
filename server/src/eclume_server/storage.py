@@ -55,7 +55,12 @@ def revision_prefix(recording_id: UUID | str, revision: int) -> str:
 
 
 class StorageDeleteError(Exception):
-    """`DeleteObjects` returned keys that were not removed."""
+    """`DeleteObjects` returned keys that were not removed; `code` is S3's, of the first one."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        """What was left in the bucket, and why."""
+        super().__init__(message)
+        self.code = code
 
 
 class MultipartGoneError(Exception):
@@ -291,7 +296,7 @@ class Storage:
                 )
                 if errors := response.get("Errors"):
                     msg = f"{len(errors)} chave(s) não saíram do bucket: {errors[0].get('Code')} em {errors[0].get('Key')}"
-                    raise StorageDeleteError(msg)
+                    raise StorageDeleteError(msg, errors[0].get("Code"))
 
         if keys:
             await run_in_threadpool(delete)

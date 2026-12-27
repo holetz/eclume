@@ -389,6 +389,11 @@ def _broken_cut(source: Path, *_: Any, **__: Any) -> list[Path]:  # noqa: ANN401
     raise AudioCutError(msg)
 
 
+def _crashed_cut(*_: Any, **__: Any) -> list[Path]:  # noqa: ANN401
+    msg = "what was being stored"
+    raise RuntimeError(msg)
+
+
 def test_a_failed_cut_leaves_the_original_untouched(
     as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
 ):
@@ -404,7 +409,12 @@ def test_a_failed_cut_leaves_the_original_untouched(
     assert api.get(f"/api/v1/recordings/{recording['id']}").json()["status"] == "transcribed"
     parts = _sql(services, "SELECT part_ids FROM recording_splits WHERE id = :id", id=split["id"])[0][0]
     assert not any(_exists(services, audio_key(account.user_id, part)) for part in parts)
-    assert _split(api, recording["id"]).status_code == 202
+    again = _split(api, recording["id"])
+    assert again.status_code == 202
+    # A failure nobody foresaw is told by its class: its text may quote content.
+    run_cpu(services.settings, cutter=_crashed_cut)
+    crashed = api.get(f"/api/v1/recording-splits/{again.json()['id']}").json()
+    assert crashed["error"] == {"code": "storage_failed", "message": "RuntimeError"}
 
 
 def test_a_transcription_started_meanwhile_fails_the_split(
