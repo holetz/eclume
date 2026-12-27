@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
-from eclume_engines.registro import configurar_logs, request_id
+from eclume_engines.logs import request_id
 from eclume_server import __version__
 from eclume_server.config import Settings, get_settings
 from eclume_server.context import AppContext
 from eclume_server.db.session import make_runtime_engine
 from eclume_server.limits import BodyLimitMiddleware
+from eclume_server.logs import configure_logs
 from eclume_server.mcp_server.app import mount_mcp
 from eclume_server.problems import install_handlers
 from eclume_server.queue import Queue
@@ -69,18 +70,23 @@ class RequestIdMiddleware:
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            # The 500 is answered and logged outside this middleware, in the same context: the id stays for it.
+            token = None
+            raise
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
             path = scope["path"]
             if status >= 400 or not (path == HEALTH_PATH or path.startswith(HEALTH_PATH + "/")):  # noqa: PLR2004
                 access_log.info("%s %s %d %.0fms", scope["method"], path, status, elapsed_ms)
-            request_id.reset(token)
+            if token is not None:
+                request_id.reset(token)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app; without `settings`, read them from the environment."""
+    configure_logs()
     settings = settings or get_settings()
-    configurar_logs()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

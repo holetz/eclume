@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from eclume_engines.logs import request_id
+
 # FastAPI is imported only when a response or a handler needs it: the worker uses the errors
 # (`invalid_field`, `conflict`…) without loading the web framework.
 if TYPE_CHECKING:
@@ -241,7 +243,10 @@ async def _redis_handler(request: Request, exc: Exception) -> JSONResponse:
 
 async def _internal_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("unhandled error in %s %s", request.method, request.url.path, exc_info=exc)
-    return internal_error().response()
+    response = internal_error().response()
+    if rid := request_id.get():  # this answer does not pass by the middleware that puts it in the others
+        response.headers["X-Request-ID"] = rid
+    return response
 
 
 def install_handlers(app: FastAPI) -> None:

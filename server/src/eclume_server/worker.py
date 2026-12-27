@@ -33,7 +33,7 @@ from arq.worker import Worker, func
 from sqlalchemy import delete, select, union, update
 
 from eclume_engines.fila import desserializar
-from eclume_engines.registro import configurar_logs, contexto_do_job
+from eclume_engines.logs import job_context
 from eclume_server.agenda_types import ensure_type, run_detect
 from eclume_server.agent_actions import run_agent_action_job
 from eclume_server.agent_sessions import run_agent_turn_job
@@ -47,6 +47,7 @@ from eclume_server.dictation import RewriteListener
 from eclume_server.dispatch import dispatch_waiting, next_for_recording
 from eclume_server.fields import run_fill_fields
 from eclume_server.glossary import correct_recording, record_correction
+from eclume_server.logs import configure_logs
 from eclume_server.meeting_tracks import unmatched_before
 from eclume_server.pipeline import GONE, STALE, current_revision, lock_account, set_step
 from eclume_server.previews import run_preview
@@ -106,7 +107,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     An `engine` and a `storage` already in `ctx` (the single worker shares them between the
     queues) are left as they are, and whoever created them closes them.
     """
-    configurar_logs()
+    configure_logs()
     settings: Settings = ctx.get("settings") or get_settings()
     ctx["settings"] = settings
     if "engine" not in ctx:
@@ -143,7 +144,7 @@ async def job_start(ctx: dict[str, Any]) -> None:
 
     arq calls this in the job's task, before the function; the context holds for that job only.
     """
-    contexto_do_job(ctx.get("job_id"))
+    job_context(ctx.get("job_id"))
 
 
 async def ingest_transcript(
