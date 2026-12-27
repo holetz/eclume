@@ -21,6 +21,7 @@ from eclume_server.agents.base import (
     ProviderConfig,
     ProviderError,
 )
+from eclume_server.agents.failures import no_connection
 
 if TYPE_CHECKING:
     import httpx2
@@ -121,7 +122,7 @@ class AnthropicProvider:
         except anthropic.APITimeoutError as exc:
             raise ProviderError(PROVIDER_TIMEOUT, "A API da Anthropic não respondeu a tempo.") from exc
         except anthropic.APIConnectionError as exc:
-            raise ProviderError(PROVIDER_UNAVAILABLE, f"Sem conexão com a API da Anthropic: {exc}") from exc
+            raise no_connection("the Anthropic API", exc) from exc
         _check_stop(message.stop_reason)
         text = "".join(block.text for block in message.content if block.type == "text")
         return Completion(text=text, model=message.model)

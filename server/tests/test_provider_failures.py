@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import socket
+import ssl
 from typing import TYPE_CHECKING, Any
 
+import httpx
+import httpx2
 import pytest
 from sqlalchemy import text
 
 from eclume_engines.registro import configurar_logs
 from eclume_server.agents import Provider, ProviderConfig, ProviderError, build_provider
-from eclume_server.agents.base import PROVIDER_NOT_CONFIGURED
+from eclume_server.agents.anthropic_api import AnthropicProvider
+from eclume_server.agents.base import PROVIDER_NOT_CONFIGURED, PROVIDER_UNAVAILABLE
+from eclume_server.agents.claude_cli import ClaudeCliProvider
 from eclume_server.agents.ollama import OllamaProvider
+from eclume_server.agents.openai_compat import OpenAICompatibleProvider
 from eclume_server.crypto import encrypt
 from eclume_server_testing.api import audio_bytes, upload_file
 from eclume_server_testing.fakes import run_cpu, run_gpu, transcribed
@@ -184,3 +191,75 @@ def test_a_bad_stored_key_fails_everywhere_with_the_same_words(  # noqa: PLR0913
     logged = "".join(capsys.readouterr())
     assert PROVIDER_NOT_CONFIGURED in logged
     assert MARK not in logged
+
+
+# --- a connection that failed ----------------------------------------------------------------------
+
+
+def _caused(cause: BaseException | None) -> Callable[[Any], Any]:
+    """What the transport of either library does when `cause` stops it, the library's own text included."""
+
+    def handler(request: Any) -> Any:  # noqa: ANN401
+        library = httpx if isinstance(request, httpx.Request) else httpx2
+        raise library.ConnectError(MARK, request=request) from cause
+
+    return handler
+
+
+def _providers(url: str, handler: Callable[[Any], Any] | None = None) -> list[Provider]:
+    """One of each kind that speaks HTTP: to `url` or, with a `handler`, to no network at all."""
+    transport = httpx.MockTransport(handler) if handler else None
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) if handler else None
+    config = {"model": "m", "base_url": url, "api_key": "sk-x", "options": {"timeout_s": 5}}
+    return [
+        OpenAICompatibleProvider(ProviderConfig(kind="openai-compatible", name="Local", **config), transport=transport),
+        OllamaProvider(ProviderConfig(kind="ollama", **config), gpu_idle=_idle, transport=transport),
+        AnthropicProvider(ProviderConfig(kind="anthropic", **config), http_client=client),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cause", "words"),
+    [
+        (socket.gaierror(-2, MARK), "the name in its address was not found"),
+        (ConnectionRefusedError(errno.ECONNREFUSED, MARK), "it refused the connection"),
+        (ExceptionGroup(MARK, [OSError(errno.ENETUNREACH, MARK)]), "the network does not reach it"),
+        (ssl.SSLCertVerificationError(1, MARK), "its certificate was not accepted"),
+        (ssl.SSLError(1, MARK), "the TLS handshake failed"),
+        (ConnectionResetError(errno.ECONNRESET, MARK), "the connection was closed halfway"),
+        (None, "the network failed"),
+    ],
+)
+def test_a_failed_connection_is_told_by_its_kind(cause: BaseException | None, words: str):
+    errors = [_error(provider) for provider in _providers("https://provider.example", _caused(cause))]
+    assert [(error.code, error.message) for error in errors] == [
+        (PROVIDER_UNAVAILABLE, f"No connection to {who}: {words}.") for who in ("Local", "Ollama", "the Anthropic API")
+    ]
+
+
+def test_the_kinds_are_the_ones_of_a_real_connection():
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}"
+    assert all("it refused the connection" in _error(provider).message for provider in _providers(url))
+
+
+def test_a_request_the_client_cannot_write_is_told_the_same_way(listener: socket.socket):
+    config = ProviderConfig(
+        kind="openai-compatible", model="m", base_url=f"http://127.0.0.1:{listener.getsockname()[1]}", api_key=BAD_KEY
+    )
+    error = _error(OpenAICompatibleProvider(config))
+    assert error.message == "No connection to the provider: the request could not be written in HTTP."
+
+
+def test_a_command_that_does_not_start_says_why(tmp_path: Any):  # noqa: ANN401
+    script = tmp_path / "claude"
+    script.write_text("#!/bin/sh\n")
+    config = ProviderConfig(kind="claude-cli", model="m", api_key="sk-x")
+    messages = [
+        _error(ClaudeCliProvider(config, claude_bin=str(command), env={})).message
+        for command in (tmp_path / "missing", script)
+    ]
+    assert messages == [
+        f"The command {tmp_path}/missing did not run: it is not installed in the worker.",
+        f"The command {script} did not run: the worker has no permission to run it.",
+    ]

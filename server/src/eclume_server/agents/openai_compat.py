@@ -22,6 +22,7 @@ from eclume_server.agents.base import (
     ProviderError,
     with_context,
 )
+from eclume_server.agents.failures import no_connection
 
 _UNAUTHORIZED = {401, 403}
 _RATE_LIMITED = 429
@@ -54,17 +55,21 @@ async def post_json(  # noqa: PLR0913 — URL, body and the call's context, all 
     body: dict[str, Any],
     *,
     who: str,
+    called: str,
     headers: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
-    """POST JSON with the provider's timeout; network and HTTP failures become `ProviderError`."""
+    """POST JSON with the provider's timeout; network and HTTP failures become `ProviderError`.
+
+    `called` is `who` in the English of a failed connection; the other messages are still Portuguese.
+    """
     try:
         async with httpx.AsyncClient(timeout=config.timeout_s, transport=transport) as client:
             response = await client.post(url, json=body, headers=headers)
     except httpx.TimeoutException as exc:
         raise ProviderError(PROVIDER_TIMEOUT, f"{who} não respondeu em {config.timeout_s:.0f} s.") from exc
     except httpx.HTTPError as exc:
-        raise ProviderError(PROVIDER_UNAVAILABLE, f"Sem conexão com {who}: {exc}") from exc
+        raise no_connection(called, exc) from exc
     if response.is_error:
         raise http_error(response, who)
     try:
@@ -102,7 +107,13 @@ class OpenAICompatibleProvider:
         headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else None
         url = self.config.base_url.rstrip("/") + "/chat/completions"
         document = await post_json(
-            self.config, url, body, who=self.config.name or "o provider", headers=headers, transport=self.transport
+            self.config,
+            url,
+            body,
+            who=self.config.name or "o provider",
+            called=self.config.name or "the provider",
+            headers=headers,
+            transport=self.transport,
         )
         try:
             choice = document["choices"][0]

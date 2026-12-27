@@ -31,6 +31,7 @@ from eclume_server.agents.base import (
     ProviderError,
     with_context,
 )
+from eclume_server.agents.failures import not_started
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -170,9 +171,7 @@ class ClaudeCliProvider:
                     env=self.env,
                 )
             except OSError as exc:
-                raise ProviderError(
-                    PROVIDER_NOT_CONFIGURED, f"Não foi possível executar {self.claude_bin}: {exc}"
-                ) from exc
+                raise not_started(self.claude_bin, exc) from exc
             try:
                 stdout, stderr = await asyncio.wait_for(
                     proc.communicate(with_context(context, prompt).encode()), self.config.timeout_s
