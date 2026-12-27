@@ -189,10 +189,7 @@ class ClaudeCliProvider:
                     await proc.wait()
         result = _parse(stdout.decode(errors="replace"))
         if proc.returncode == 0 and result is not None and not result.get("is_error"):
-            text = str(result.get("result") or "").strip()
-            if not text:
-                raise ProviderError(PROVIDER_UNAVAILABLE, "claude -p terminou sem texto.")
-            return Completion(text=text, model=_model(result, self.config.model))
+            return Completion(text=str(result.get("result") or ""), model=_model(result, self.config.model))
         detail = ""
         if result is not None:
             detail = str(result.get("result") or result.get("subtype") or "").strip()

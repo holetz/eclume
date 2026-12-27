@@ -54,7 +54,8 @@ class AgentProviderPatch(BaseModel):
     name: StoredText | None = Field(default=None, min_length=1)
     base_url: BaseUrl = None
     model: StoredText | None = Field(default=None, min_length=1)
-    api_key: str | None = None
+    # The limit is also what refuses a lone surrogate, which could not be encrypted.
+    api_key: str | None = Field(default=None, min_length=1)
     enabled: bool | None = None
     options: dict[StoredText, OptionValue] | None = None
     used_for: list[Purpose] | None = None
@@ -174,8 +175,6 @@ async def update_agent_provider(provider_id: UUID, body: AgentProviderPatch, _: 
             raise invalid_field(field, "cannot be null")
     if "api_key" in values:
         key = values.pop("api_key")
-        if key == "":
-            raise invalid_field("api_key", "cannot be empty")
         values["api_key_encrypted"] = encrypt(ctx.settings, key) if key is not None else None
         values["key_set_at"] = func.now() if key is not None else None
     if "used_for" in values:

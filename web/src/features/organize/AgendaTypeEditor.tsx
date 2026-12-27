@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { TAG_LENGTH_MAX } from '../../api/limits'
 import { errorMessage } from '../../api/problem'
 import { Dialog } from '../../app/Dialog'
 import { HelpHint } from '../../app/HelpHint'
@@ -241,6 +242,7 @@ export function AgendaTypeEditor({ type, onDirtyChange, onSaved, onDeleted, summ
           onChange={(value) => set({ default_tags: value })}
           listLabel={t('type.tags')}
           itemLabel="tag"
+          maxLength={TAG_LENGTH_MAX}
           invalid={Boolean(errors.default_tags)}
           describedBy={`${id}-default_tags-hint`}
         />

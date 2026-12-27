@@ -38,6 +38,16 @@ v1) has its own line and each entry cites it.
   session's `X-CSRF-Token`, with a character outside ASCII; an upload whose media type has a control character or more
   than 1024 characters; and a sign-up with an e-mail of more than 254 characters, a limit `eclume-server admin create`
   has too. An account that already has a longer e-mail still signs in (contract 2.42.5, spec 913).
+- An upload with a tag of more than 64 characters is refused before its audio is sent. Before, the whole audio went up
+  and no recording was created. An upload that was already open with such a tag, or with a date, a duration or a marker
+  outside the limits of today, now becomes a recording without that value (contract 2.42.6, spec 917).
+- A PDF whose fonts are badly mapped can be attached to a conversation: before, one character the database cannot store
+  ended in a server error. The same character in a transcript no longer costs the whole transcript, nor leaves a failed
+  transcription running; and a reply made only of such characters is an empty reply, tried again, not a summary with
+  nothing in it. An agent's API key with one is refused on its field (spec 919).
+- A platform secret sent to the API with a space or a line break at either end is refused, naming the field, instead of
+  being trimmed without saying so. The panel already sends it without them, and what is stored does not change
+  (contract 2.42.7, spec 919).
 
 ## [0.4.0] - 2026-12-26
 

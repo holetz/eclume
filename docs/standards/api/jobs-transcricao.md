@@ -4,7 +4,7 @@ title: Transcription job contract (server ↔ GPU worker)
 description: The arq queues (`eclume:gpu` and `eclume:default`), the `transcribe` job the server enqueues (with the admin settings, the preprocessing and the encrypted HF token in the options), the audio preprocessing with ffmpeg before ASR (edge trim and interior silence compaction, with the time map back to the original timeline), the listening rendition beside the original, the per-revision artifacts and the `ingest_transcript`/`transcription_failed` jobs the GPU worker returns with the revision in the `_job_id`, progress and heartbeat in Redis, idempotency by `(recording_id, revision)`, the retry of transient failures in the returns, dead-job detection by the server, the ASR kept resident between jobs, JSON serialization without unrestricted pickle and the container allowlist with `-protocol_whitelist` and a timeout in ffmpeg, and the queue wait (`Job.queue`) with the processor's last seen and the estimate from history.
 resource: engines/src/eclume_engines/fila.py, server/src/eclume_server/queue.py, server/src/eclume_server/queue_status.py, server/src/eclume_server/dispatch.py, server/src/eclume_server/worker.py, server/src/eclume_server/transcripts.py, worker-gpu/**
 tags: [api, jobs, arq, redis, worker, transcricao]
-timestamp: 2026-12-24
+timestamp: 2026-12-26
 audience: both
 authority: current
 source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
@@ -375,6 +375,13 @@ enqueue `detect_agenda_type` (`Ingested.waiting`); otherwise, `done` and the cha
 
 - **Non-finite embedding.** Ingestion also discards a vector with NaN or infinity (old worker, file
   already in the bucket): pgvector would refuse it and undo the whole ingestion.
+- **What the database cannot store.** An engine can write U+0000 (one Whisper tokenizer decodes a token to it) or a
+  lone surrogate, and one of them would undo the ingestion. `input_limits.drop_unstorable` takes out those
+  characters only, from the whole transcript and embeddings where the files are read (`_read_artifacts`), and from
+  `engine_info` at the top of `ingest`: a field the worker adds later needs nothing. The times do not move. A word
+  left with no text is dropped, as the contract has none; a segment left with none stays, with its times. `fail`
+  does the same to the code and the message, for `transcription_failed` and the reaper: refused by the database,
+  they would leave the job `running`.
 - **Only the message's revision job.** `ingest_transcript` and `transcription_failed` close only
   the message's `(recording_id, revision)` job. If that job is not `queued`/`running` — already
   ingested, failed by the reaper, or from a revision before a retranscription —, the message is

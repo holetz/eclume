@@ -55,14 +55,23 @@ class ProviderError(Exception):
 
 @dataclass(frozen=True)
 class Completion:
-    """Generated text and the model that answered, both without what the database cannot store."""
+    """Generated text and the model that answered, both without what the database cannot store.
+
+    The text is never empty: a reply with none is `provider_unavailable`, for every provider.
+    """
 
     text: str
     model: str
 
     def __post_init__(self) -> None:
-        """Clean here, where every provider's answer passes, so that nothing after it sees those characters."""
-        object.__setattr__(self, "text", drop_unstorable(self.text))
+        """Clean here, where every provider's answer passes, so that nothing after it sees those characters.
+
+        And only then ask whether there is a text: a reply made of them alone has none.
+        """
+        text = drop_unstorable(self.text).strip()
+        if not text:
+            raise ProviderError(PROVIDER_UNAVAILABLE, "O provider respondeu sem texto.")
+        object.__setattr__(self, "text", text)
         object.__setattr__(self, "model", drop_unstorable(self.model))
 
 

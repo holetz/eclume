@@ -106,13 +106,11 @@ class OpenAICompatibleProvider:
         )
         try:
             choice = document["choices"][0]
-            text = str(choice["message"].get("content") or "").strip()
+            text = str(choice["message"].get("content") or "")
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProviderError(PROVIDER_UNAVAILABLE, "Resposta sem choices[0].message.content.") from exc
         if choice.get("finish_reason") == "content_filter":
             raise ProviderError(PROVIDER_REFUSED, "O provider filtrou a resposta.")
         if choice.get("finish_reason") == "length":
             raise ProviderError(PROVIDER_OUTPUT_TRUNCATED, OUTPUT_TRUNCATED_MESSAGE)
-        if not text:
-            raise ProviderError(PROVIDER_UNAVAILABLE, "O provider respondeu sem texto.")
         return Completion(text=text, model=str(document.get("model") or self.config.model))

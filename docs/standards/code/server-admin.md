@@ -4,7 +4,7 @@ title: Admin panel in the server — admin account, settings, secrets, users and
 description: How the server serves the administration panel — the admin account and session separate from the user accounts, the platform's runtime settings (platform_settings with preprocessing, automatic language and the identification ⇒ diarization rule; per-field merge, validation and delivery to the worker through the transcribe options), the default agenda types, write-only encrypted secrets (platform_secrets; the HF token goes encrypted to the GPU worker), users with activate, deactivate and the password reset link, health with the queues, the GPU worker, the pipeline steps and the service probes, and the admin account CLI.
 resource: server/src/eclume_server/settings_admin.py, server/src/eclume_server/health.py, server/src/eclume_server/accounts.py, server/src/eclume_server/cli.py, server/src/eclume_server/routes/admin*.py, server/src/eclume_server/db/migrations/008_conta_por_usuario.sql, server/src/eclume_server/db/migrations/027_redefinicao_de_senha.sql, worker-gpu/src/eclume_worker/health.py, worker-gpu/src/eclume_worker/secrets.py
 tags: [code, server, admin, configuracao, segredos, usuarios, saude, cli]
-timestamp: 2026-10-01
+timestamp: 2026-12-26
 audience: both
 authority: current
 source: holetz/eclume#12, holetz/eclume#26, holetz/eclume#29, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#93, holetz/eclume#98, holetz/eclume#119, holetz/eclume#121, holetz/eclume#471
@@ -137,7 +137,8 @@ have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
 - `platform_secrets (name, value_encrypted, updated_at, updated_by)`, encrypted with
   `crypto.encrypt` (AES-256-GCM, [server-agentes.md](server-agentes.md)), with no `GRANT` at all to
   `eclume_app`. The API **never returns the value**: the listing brings each known name with `is_set` and
-  `updated_at`. `PUT` writes or replaces (204), `DELETE` deletes (404 if there was none).
+  `updated_at`. `PUT` writes or replaces (204), `DELETE` deletes (404 if there was none). The value is stored as
+  sent: one that starts or ends with a space or a line break is 422, never trimmed.
 - **Fixed names, each with one reader:** `hf_token` (GPU worker) and `anthropic_api_key` (an
   `anthropic` provider without its own key, which wins when it exists). Another name → 422. A new secret comes in
   here together with the code that reads it. Whoever reads it to work (enqueueing, CPU worker) uses

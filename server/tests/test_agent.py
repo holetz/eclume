@@ -55,6 +55,23 @@ def _ask(api: Api, session_id: str, message: str = "O que foi combinado?", attac
     return api.post(f"{SESSIONS}/{session_id}/messages", json={"message": message, "attachments": attachments or []})
 
 
+def test_an_attachment_with_what_the_database_cannot_store_is_kept(user: Api, services: Services):
+    session = _session(user)["id"]
+    cmap = b"1 beginbfchar\n<41> <D83D>\nendbfchar\n"
+    attached = _attach(user, session, "ata.pdf", pdf_bytes("Prazo Asexta", cmap))
+    assert (attached.status_code, attached.json()["text_chars"]) == (201, 11)
+    [[stored]] = _sql(services, "SELECT text_content FROM agent_files WHERE id = :id", id=attached.json()["id"])
+    assert stored == "Prazo sexta"
+    # The charset of the form says how its names are read, and UTF-7 can write half a pair.
+    part = b'Content-Disposition: form-data; name="file"; filename="+2D0-a.txt"\r\n\r\ntexto'
+    named = user.post(
+        f"{SESSIONS}/{session}/files",
+        content=b"--limit\r\n" + part + b"\r\n--limit--\r\n",
+        headers={"Content-Type": "multipart/form-data; boundary=limit; charset=utf-7"},
+    )
+    assert (named.status_code, named.json()["name"]) == (201, "a.txt")
+
+
 def test_session_created_listed_renamed_and_deleted(user: Api):
     first = _session(user, "Planejamento")
     second = _session(user)
