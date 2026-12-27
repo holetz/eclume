@@ -4,7 +4,7 @@ title: Agents — providers per purpose, agenda types, summaries, adjustment cha
 description: How the server talks to agents — four providers behind one interface (the server's claude -p with no tools, the Anthropic API, OpenAI-compatible and Ollama only with the GPU queue empty), encrypted API keys, platform providers with one purpose each (summaries, fields, chat, type detection, dictation rewrite), summaries versioned per transcript (generated from the agenda type's instructions in the summarize job, hand-edited with optimistic concurrency, adjusted by the chat) with typed errors and retries, map-reduce for long transcripts the adjustment chat (a JSON tool protocol over the transcript, in the summary_chat job) and the Agent (conversations stored under RLS, attachments with extracted text, generated files to download and an extensible tool registry, in the agent_turn job), the user's skills and the environment actions the agent proposes and the person confirms (agent_action job, through the same operations as the MCP); the matrix of what each provider requires and the optional claude CLI in the image.
 resource: server/src/eclume_server/agents/**, server/src/eclume_server/summaries.py, server/src/eclume_server/crypto.py, server/src/eclume_server/routes/summaries.py, server/src/eclume_server/routes/agent_providers.py, server/src/eclume_server/db/migrations/002_agentes.sql, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/011_plataforma_de_processamento.sql, server/src/eclume_server/db/migrations/014_gravacao_resumo.sql, server/src/eclume_server/summary_chat.py, server/src/eclume_server/routes/summary_chat.py, server/src/eclume_server/resume.py, server/src/eclume_server/privacy.py, server/src/eclume_server/routes/privacy.py, server/src/eclume_server/agent_sessions.py, server/src/eclume_server/agent_files.py, server/src/eclume_server/routes/agent.py, server/src/eclume_server/db/migrations/031_agente_conversas.sql, server/src/eclume_server/agent_skills.py, server/src/eclume_server/agent_actions.py, server/src/eclume_server/operations.py, server/src/eclume_server/routes/agent_skills.py, server/src/eclume_server/db/migrations/032_agente_habilidades_e_acoes.sql
 tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, claude, agente, arquivos, habilidades, acoes]
-timestamp: 2026-12-26
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -17,6 +17,7 @@ source:
   - holetz/eclume#116
   - holetz/eclume#28
   - holetz/eclume#98
+  - quenching:specs/938.md
   - holetz/eclume#9
   - holetz/eclume#29
   - holetz/eclume#99
@@ -113,6 +114,23 @@ chat). The retry rules are a single set (`summaries.next_try`), for the summary 
 per-agent steps; the chat has its own (below). `chat_tool_limit` (definitive) is the chat that went past the
 limit of transcript queries.
 
+### What a failure says
+
+The message of a `ProviderError` is stored and shown to who asked, so it is worded for
+them and never takes the text of an exception. `agents/failures.py` tells the failure in a sentence of ours, chosen by the
+classes of the exception, of the ones behind it and of the members of a group:
+
+- `no_connection(who, exc)`, `provider_unavailable`: the address was not found, the connection was refused, the
+  certificate was not accepted, the TLS handshake failed, the network does not reach it, it took too long, it did not
+  answer in HTTP, or the connection was closed halfway. A class it does not know is "the network failed".
+- `not_started(command, exc)`, `provider_not_configured`: the command is not installed, may not be run, or its
+  instructions are too long.
+
+A new kind is a line in that module, never the text; a new provider calls it. What the provider itself answered is quoted
+(`http_error`). Migration `050_failure_messages` replaced the older messages. `server/tests/test_provider_failures.py`
+proves the sentences
+and every place where a failure is stored, shown or logged.
+
 ### What the database cannot store
 
 A person's text with U+0000 or a lone surrogate is refused with 422 ([contract v1](../api/contrato-v1.md)). An agent's is
@@ -150,6 +168,11 @@ The response never carries `base_url`, the model, the key or the name the admin 
 HKDF-SHA256. **Changing `ECLUME_SECRET_KEY` without `ECLUME_ENCRYPTION_KEY` invalidates the stored
 keys**: the job fails with `provider_not_configured` asking for re-registration, never with 500. The API
 never returns the key, only `api_key_set`; `PATCH` with `api_key: null` deletes it.
+
+A key is saved by the rule of every secret ([server-admin.md](server-admin.md#secrets-adminsecrets)), and
+`build_provider` asks the same `input_limits.is_key` of the opened one before any use, the provider's own or the
+platform's: one stored before the rule ends in `provider_not_configured`, not retried, with a message that asks the admin
+to save it again. `ollama` sends no key, so none stops it.
 
 ## Provider routes and the boundary with the admin panel
 
@@ -545,7 +568,7 @@ The server image (`deploy/server.Dockerfile`) **does not carry the `claude` CLI 
 openly licensed software goes into the build without options. The CLI, at a pinned version, comes in with the build arg
 `ECLUME_CLAUDE_CLI=1`, which picks the `claudecli-1` stage instead of the empty `claudecli-0`. An
 image without the CLI registers `claude-cli` normally and the job fails with `provider_not_configured`
-("Não foi possível executar claude"). The production compose passes the arg from the deploy's
+("The command claude did not run: it is not installed in the worker."). The production compose passes the arg from the deploy's
 `.env.prod`, and `deploy.sh` refuses an env that does not declare `ECLUME_CLAUDE_CLI=0` or `1`,
 so production does not lose the CLI by omission.
 

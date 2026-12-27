@@ -4,7 +4,7 @@ title: Admin panel in the server — admin account, settings, secrets, users and
 description: How the server serves the administration panel — the admin account and session separate from the user accounts, the platform's runtime settings (platform_settings with preprocessing, automatic language and the identification ⇒ diarization rule; per-field merge, validation and delivery to the worker through the transcribe options), the default agenda types, write-only encrypted secrets (platform_secrets; the HF token goes encrypted to the GPU worker), users with activate, deactivate and the password reset link, health with the queues, the GPU worker, the pipeline steps and the service probes, and the admin account CLI.
 resource: server/src/eclume_server/settings_admin.py, server/src/eclume_server/health.py, server/src/eclume_server/accounts.py, server/src/eclume_server/cli.py, server/src/eclume_server/routes/admin*.py, server/src/eclume_server/db/migrations/008_conta_por_usuario.sql, server/src/eclume_server/db/migrations/027_redefinicao_de_senha.sql, worker-gpu/src/eclume_worker/health.py, worker-gpu/src/eclume_worker/secrets.py
 tags: [code, server, admin, configuracao, segredos, usuarios, saude, cli]
-timestamp: 2026-12-26
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -17,6 +17,7 @@ source:
   - holetz/eclume#95
   - holetz/eclume#26
   - holetz/eclume#98
+  - quenching:specs/938.md
   - holetz/eclume#29
   - holetz/eclume#119
 maintainer: holetz
@@ -149,7 +150,10 @@ have. A repeated name: 409 on `POST`, 422 on `name` in the `PATCH`.
   `crypto.encrypt` (AES-256-GCM, [server-agentes.md](server-agentes.md)), with no `GRANT` at all to
   `eclume_app`. The API **never returns the value**: the listing brings each known name with `is_set` and
   `updated_at`. `PUT` writes or replaces (204), `DELETE` deletes (404 if there was none). The value is stored as
-  sent: one that starts or ends with a space or a line break is 422, never trimmed.
+  sent or refused, never trimmed.
+- **One rule for every key an admin saves**, here and in the `api_key` of a provider: `input_limits.SecretText`, printable
+  ASCII with no space at either end, which is what a request can carry. Anything else is 422 on the field, and neither
+  the answer nor the log repeats it. A new field that takes a key or a token declares that type.
 - **Fixed names, each with one reader:** `hf_token` (GPU worker) and `anthropic_api_key` (an
   `anthropic` provider without its own key, which wins when it exists). Another name → 422. A new secret comes in
   here together with the code that reads it. Whoever reads it to work (enqueueing, CPU worker) uses

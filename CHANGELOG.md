@@ -51,6 +51,11 @@ v1) has its own line and each entry cites it.
 - One character the database cannot store in what an agent writes no longer costs the whole reply: before, it failed all
   the fields or the agenda type, and left a summary, an adjustment or a library question running. The character is taken
   out and the rest is kept. A summary or an adjustment that still cannot be stored now ends as failed (spec 918).
+- An agent provider's API key and a platform secret follow one rule: one with a character no key has, or with a space or a
+  line break at either end, is refused on its field when it is saved. One saved before is not used, and the summary, the
+  fields or the conversation that needed it says to save the key again in the admin panel. When a provider cannot be
+  reached, the message says why in plain words: address not found, connection refused, certificate not accepted. The old
+  messages of that kind become a short one (contract 2.42.10, migration 050_failure_messages, spec 938).
 - A change sent while its recording, its object or the account is being deleted, on the web and the MCP, no longer
   ends in a server error or in a refusal about something else, such as a name already taken: it says what no longer
   exists or, with nothing left to change, may answer as done (spec 869).

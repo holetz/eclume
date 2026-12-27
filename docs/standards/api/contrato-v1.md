@@ -4,7 +4,7 @@ title: API contract v1
 description: The conventions of the eclume API v1 — one account per user, user session and PAT with scopes, a separate admin session for /admin/*, device credential and public descriptor, /mcp outside /api/v1, RFC 9457 errors, cursor pagination, S3 multipart upload with hash dedup, transcript in JSON Schema, the browsable reference generated from the bundle and served by the web at /referencia-api.html — and the rule that v1 only evolves additively, with the redesign's 2.x line as the single exception.
 resource: contracts/**, deploy/docker-compose.mock.yml, server/**
 tags: [api, contrato, openapi, pat, upload, evolucao]
-timestamp: 2026-12-26
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -29,6 +29,7 @@ source:
   - holetz/eclume#98
   - holetz/eclume#118
   - holetz/eclume#128
+  - quenching:specs/938.md
   - holetz/eclume#99
   - holetz/eclume#119
 maintainer: holetz
@@ -57,7 +58,7 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   body, a query or a path (on `/mcp`, a tool error): a number above the largest its column holds
   (`position` 2147483647; `size_bytes`, `duration_ms` and `at_ms` 9223372036854775807), and a text with
   U+0000 or a lone surrogate. Nothing Postgres stores is refused by this rule, and a text that is never stored as
-  sent (a password, a code, a secret, an API key, the library chat, a dictation) may hold U+0000, but not a
+  sent (a password, a code, the library chat, a dictation) may hold U+0000, but not a
   lone surrogate: it is encoded to be hashed, encrypted or passed on. The limit of its field (`min_length` or
   another) is what refuses it there, so such a field always has one. The rule
   is one type per kind in `input_limits.py` (`StoredText`, `StoredInteger`, `StoredBigInt`; `STORABLE` where the
@@ -83,6 +84,10 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   server used to remove them, and `AgentProviderPatch.api_key` has at least one character when it is not `null`,
   as `AgentProviderCreate` has. A deliberate exception to "tightening validation"; what is already stored is not
   read again and keeps working.
+- **A key is one a request can carry (2.42.10).** `SecretPut.value` and the `api_key` of `AgentProviderCreate` and
+  `AgentProviderPatch` have only printable ASCII characters, with no space at either end: 422 on the field, by one type
+  (`SecretText` in `input_limits.py`). A deliberate exception to "tightening validation": a provider with another key
+  failed at every use. One already stored is refused when it is used, and the failure asks for it to be saved again.
 - **An assembled upload is completed, not sent again (2.42.8).** After a `complete` that failed once the object was
   assembled, `GET /uploads/{id}` and the create with the same hash answer `in_progress` with every part in
   `parts_received`, whatever the deadline. It uses no new state or field because the installed clients go on only with
