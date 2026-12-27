@@ -243,7 +243,9 @@ def provision() -> Services:
 
     async def create_database() -> None:
         await _admin(f'CREATE DATABASE "{database}"')
-        engine = create_async_engine(owner_url)
+        # The role's password is stored for one SCRAM iteration: the 4096 of the default are computed again by both
+        # sides at every connection, and the suite opens thousands.
+        engine = create_async_engine(owner_url, connect_args={"server_settings": {"scram_iterations": "1"}})
         try:
             async with cluster_lock():
                 await migrations.migrate(engine)
