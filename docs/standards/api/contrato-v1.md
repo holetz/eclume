@@ -60,6 +60,12 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   server used to remove them, and `AgentProviderPatch.api_key` has at least one character when it is not `null`,
   as `AgentProviderCreate` has. A deliberate exception to "tightening validation"; what is already stored is not
   read again and keeps working.
+- **An assembled upload is completed, not sent again (2.42.8).** After a `complete` that failed once the object was
+  assembled, `GET /uploads/{id}` and the create with the same hash answer `in_progress` with every part in
+  `parts_received`, whatever the deadline. It uses no new state or field because the installed clients go on only with
+  `in_progress`, send what is missing from `parts_received` and then call `complete`: with nothing missing they only
+  complete. The `etag` of those parts is fixed, and `complete` compares none. When the server expires one is in
+  [server-nucleo.md](../code/server-nucleo.md) §Upload and audio.
 - **A signature or a token is compared as bytes (`security.same_secret`)**, never as text:
   `hmac.compare_digest` raises on a text outside ASCII, and a malformed one gets the same 401 as any
   other wrong one.

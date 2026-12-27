@@ -623,6 +623,9 @@ export interface paths {
          *     or open uploads) answers **403** `quota_exceeded`, with `quota`, `limit` and `used`,
          *     before any byte is uploaded. Deduplicating and resuming do not go through the quota.
          *
+         *     The hash of an upload still open answers **201** with that upload, to resume as in
+         *     `GET /uploads/{upload_id}`.
+         *
          *     Parts: all of `part_size` bytes, except the last; at most 10,000. Each part goes by `PUT`
          *     to the part's `url`, with the given `headers`; the response's `ETag` is kept for the
          *     `complete`. The URL is opaque (MinIO presigned or the API's own
@@ -646,12 +649,18 @@ export interface paths {
         };
         /**
          * Upload state, to resume
-         * @description `parts_received` lists the parts the storage has already confirmed; the client uploads only the missing ones.
+         * @description `parts_received` lists the parts the storage has already confirmed; the client uploads only
+         *     the missing ones. Since 2.42.8, an upload whose audio is already assembled, by a `complete`
+         *     that failed afterwards, is `in_progress` with every part there: the client only calls
+         *     `complete`. Before, it was `expired`.
          */
         get: operations["getUpload"];
         put?: never;
         post?: never;
-        /** Abort the upload and discard the parts */
+        /**
+         * Abort the upload and discard the parts
+         * @description Since 2.42.8, also discards the audio of an upload already assembled.
+         */
         delete: operations["abortUpload"];
         options?: never;
         head?: never;
@@ -696,7 +705,8 @@ export interface paths {
          * @description Variant of the part URL served by the API itself, with the same semantics as the `PUT` to
          *     an S3 presigned URL. The client does not build this path: it uses the `url` it received.
          *     A `Content-Length` other than the part size is 409; without the header, the body is read
-         *     in chunks and going past the part size is 413 `payload_too_large` (since 2.14.0).
+         *     in chunks and going past the part size is 413 `payload_too_large` (since 2.14.0). Since
+         *     2.42.8, a part of an upload already assembled is 200, and what is stored does not change.
          */
         put: operations["putUploadPart"];
         post?: never;
@@ -724,7 +734,8 @@ export interface paths {
          *     `error.code: hash_mismatch`. Repeating the `complete` of an already completed upload
          *     returns the same recording. Since 2.14.0, another `complete` of the same upload while one
          *     is in progress (the server assembling the object and checking the hash) answers 409
-         *     `upload_completing` with `Retry-After`: it is transient, try again.
+         *     `upload_completing` with `Retry-After`: it is transient, try again. When an earlier
+         *     `complete` already assembled the audio, the `etag` of each part is not compared.
          */
         post: operations["completeUpload"];
         delete?: never;
@@ -3491,6 +3502,7 @@ export interface components {
         };
         ReceivedPart: {
             part_number: number;
+            /** @description To return in the `complete`. Since 2.42.8, a fixed value once the audio is assembled. */
             etag: string;
             size_bytes: number;
         };
@@ -3515,7 +3527,7 @@ export interface components {
             recording_id: string | null;
             /**
              * Format: date-time
-             * @description After this the unfinished upload is discarded (`upload_expired`).
+             * @description After this the unfinished upload is discarded (`upload_expired`). Since 2.42.8, one whose audio is already assembled is not, and may still be completed.
              */
             expires_at: string;
             /** Format: date-time */
