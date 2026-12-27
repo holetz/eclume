@@ -48,6 +48,11 @@ v1) has its own line and each entry cites it.
 - A platform secret sent to the API with a space or a line break at either end is refused, naming the field, instead of
   being trimmed without saying so. The panel already sends it without them, and what is stored does not change
   (contract 2.42.7, spec 919).
+- The log of the server no longer writes what was being stored when something fails: a database error used to print the
+  values of the statement, which can be a summary, a segment, a name or an e-mail, and arq printed the arguments of each
+  job. An error now says its class, SQLSTATE, constraint, statement without values, files and lines, in the API, the
+  workers, the CLI and the migrations. A 500 answer carries its `X-Request-ID` and its log line the same `request_id`.
+  The GPU worker's log does not change, and lines already written stay as they are (spec 927).
 
 ## [0.4.0] - 2026-12-26
 
