@@ -17,6 +17,7 @@ source:
   - holetz/eclume#116
   - holetz/eclume#28
   - holetz/eclume#98
+  - quenching:specs/938.md
   - holetz/eclume#9
   - holetz/eclume#29
   - holetz/eclume#99
@@ -114,6 +115,22 @@ chat). The retry rules are a single set (`summaries.next_try`), for the summary 
 per-agent steps; the chat has its own (below). `chat_tool_limit` (definitive) is the chat that went past the
 limit of transcript queries.
 
+### What a failure says
+
+The message of a `ProviderError` is stored and shown to who asked, so it is worded for
+them and never takes the text of an exception. `agents/failures.py` tells the failure in a sentence of ours, chosen by the
+classes of the exception, of the ones behind it and of the members of a group:
+
+- `no_connection(who, exc)`, `provider_unavailable`: the address was not found, the connection was refused, the
+  certificate was not accepted, the TLS handshake failed, the network does not reach it, it took too long, it did not
+  answer in HTTP, or the connection was closed halfway. A class it does not know is "the network failed".
+- `not_started(command, exc)`, `provider_not_configured`: the command is not installed, may not be run, or its
+  instructions are too long.
+
+A new kind is a line in that module, never the text; a new provider calls it. What the provider itself answered is quoted
+(`http_error`). Migration `050_failure_messages` replaced the older messages. `server/tests/test_provider_failures.py`
+proves the sentences and every place where a failure is stored, shown or logged.
+
 ### What the database cannot store
 
 A person's text with U+0000 or a lone surrogate is refused with 422 ([contract v1](../api/contrato-v1.md)). An agent's is
@@ -162,6 +179,11 @@ The response never carries `base_url`, the model, the key or the name the admin 
 HKDF-SHA256. **Changing `ECLUME_SECRET_KEY` without `ECLUME_ENCRYPTION_KEY` invalidates the stored
 keys**: the job fails with `provider_not_configured` asking for re-registration, never with 500. The API
 never returns the key, only `api_key_set`; `PATCH` with `api_key: null` deletes it.
+
+A key is saved by the rule of every secret ([server-admin.md](server-admin.md#secrets-adminsecrets)), and
+`build_provider` asks the same `input_limits.is_key` of the opened one before any use, the provider's own or the
+platform's: one stored before the rule ends in `provider_not_configured`, not retried, with a message that asks the admin
+to save it again. `ollama` sends no key, so none stops it.
 
 ## Provider routes and the boundary with the admin panel
 
@@ -557,7 +579,7 @@ The server image (`deploy/server.Dockerfile`) **does not carry the `claude` CLI 
 openly licensed software goes into the build without options. The CLI, at a pinned version, comes in with the build arg
 `ECLUME_CLAUDE_CLI=1`, which picks the `claudecli-1` stage instead of the empty `claudecli-0`. An
 image without the CLI registers `claude-cli` normally and the job fails with `provider_not_configured`
-("Não foi possível executar claude"). The production compose passes the arg from the deploy's
+("The command claude did not run: it is not installed in the worker."). The production compose passes the arg from the deploy's
 `.env.prod`, and `deploy.sh` refuses an env that does not declare `ECLUME_CLAUDE_CLI=0` or `1`,
 so production does not lose the CLI by omission.
 

@@ -61,6 +61,26 @@ def _storable(value: Any) -> Any:  # noqa: ANN401 — a text, or any value of a 
 # The same rule where the type is not a plain text, or its published schema stays as it is (the MCP tools).
 STORABLE = AfterValidator(_storable)
 
+# What an HTTP header and an environment variable both take: printable ASCII, with no space at either end.
+_KEY = re.compile(r"[!-~](?:[ -~]*[!-~])?")
+
+
+def is_key(value: str) -> bool:
+    """Whether `value` can be an API key or a token: something a request can carry as it is."""
+    return _KEY.fullmatch(value) is not None
+
+
+def _key(value: str) -> str:
+    if not is_key(value):
+        msg = "must have only printable ASCII characters, with no space or line break at either end"
+        raise ValueError(msg)
+    return value
+
+
+# A key or a token an admin saves. Refused, never trimmed: what is stored is what was sent. The message never quotes
+# it. The limit also refuses a lone surrogate, which could not be encrypted.
+SecretText = Annotated[str, Field(min_length=1), AfterValidator(_key)]
+
 
 def drop_unstorable[T](value: T) -> T:
     """`value`, a text or any JSON value, without the characters of `NOT_IN_POSTGRES`; the rest stays as it came.

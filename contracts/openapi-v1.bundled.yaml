@@ -3,44 +3,47 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.9
+  version: 2.42.10
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
     \n- Everything under `/api/v1`. Dates in RFC 3339 (UTC), durations in milliseconds, ids in UUID.\n\
     - **Numbers and text taken** (since 2.42.4): a number above the `maximum` of its field, and a\n  text\
     \ the database cannot store (one with U+0000 or a lone surrogate), are 422 on the field, in\n  a body,\
-    \ a query or a path. A text that is not stored as sent (a password, a code, a secret,\n  an API key)\
-    \ is not refused for U+0000, only for a lone surrogate.\n- **Limits of an account's e-mail and of\
-    \ an upload's media type** (since 2.42.5): the e-mail of a\n  sign-up has at most 254 characters,\
-    \ and an account that already has a longer one still signs in.\n  `content_type` has at most 1024\
-    \ characters and no control character other than tab. Outside\n  them, 422 on the field.\n- **Limit\
-    \ of an upload's tag** (since 2.42.6): a tag of `UploadCreate` has at most 64 characters,\n  as in\
-    \ `RecordingPatch`; a longer one is 422 on the field, before any audio is sent. An upload\n  already\
-    \ open with a value the create refuses today completes without that value.\n- **A secret is stored\
-    \ as sent or refused** (since 2.42.7): the value of a platform secret\n  cannot start or end with\
-    \ a space or a line break, which the server used to remove, and the\n  `api_key` of a provider's edit,\
-    \ when it is not `null`, has at least one character, as at its\n  creation. Outside them, 422 on the\
-    \ field.\n- **An assembled upload is completed, not sent again** (since 2.42.8): when a `complete`\
-    \ fails\n  after the server assembled the audio, the upload stays `in_progress`, past `expires_at`\
-    \ too,\n  with every part in `parts_received`; repeating the `complete` ends it. Since 2.42.9, the\
-    \ server\n  ends it by itself when no client has for over an hour: the upload becomes `completed`,\
-    \ or\n  `deduplicated`, with its `recording_id`.\n- Listings paginate by opaque cursor: `?cursor=&limit=`,\
-    \ response `{items, next_cursor}`;\n  `next_cursor: null` is the last page.\n- Errors in `application/problem+json`\
-    \ (RFC 9457) with the stable `code` field. Since 2.14.0,\n  any operation may answer 500 `internal_error`\
-    \ (unexpected failure; the detail stays in the\n  server log) and any operation with a body, 413 `payload_too_large`\
-    \ (body above the route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*`\
-    \ and `/devices/*`,\n  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also\
-    \ without\n  `Content-Length`.\n- **Per-account quotas** (since 2.15.0): storage, size per file, open\
-    \ uploads, audio\n  minutes and agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded,\
-    \ 403\n  `quota_exceeded` with `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording\
-    \ waits in the queue until the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH\
-    \ /me/speaker-naming` on,\n  the `speakers` step stays `waiting` while some speaker has no person,\
-    \ and the chain (type,\n  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n\
-    \  filter show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`,\
-    \ with input\n  attachments and generated files to download; the chat over the base (`/base-chat`)\
-    \ is\n  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says\
-    \ why it waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
+    \ a query or a path. A text that is not stored as sent (a password, a code) is not\n  refused for\
+    \ U+0000, only for a lone surrogate.\n- **Limits of an account's e-mail and of an upload's media type**\
+    \ (since 2.42.5): the e-mail of a\n  sign-up has at most 254 characters, and an account that already\
+    \ has a longer one still signs in.\n  `content_type` has at most 1024 characters and no control character\
+    \ other than tab. Outside\n  them, 422 on the field.\n- **Limit of an upload's tag** (since 2.42.6):\
+    \ a tag of `UploadCreate` has at most 64 characters,\n  as in `RecordingPatch`; a longer one is 422\
+    \ on the field, before any audio is sent. An upload\n  already open with a value the create refuses\
+    \ today completes without that value.\n- **A secret is stored as sent or refused** (since 2.42.7):\
+    \ the value of a platform secret\n  cannot start or end with a space or a line break, which the server\
+    \ used to remove, and the\n  `api_key` of a provider's edit, when it is not `null`, has at least one\
+    \ character, as at its\n  creation. Outside them, 422 on the field.\n- **An assembled upload is completed,\
+    \ not sent again** (since 2.42.8): when a `complete` fails\n  after the server assembled the audio,\
+    \ the upload stays `in_progress`, past `expires_at` too,\n  with every part in `parts_received`; repeating\
+    \ the `complete` ends it. Since 2.42.9, the server\n  ends it by itself when no client has for over\
+    \ an hour: the upload becomes `completed`, or\n  `deduplicated`, with its `recording_id`.\n- **A key\
+    \ is one a request can carry** (since 2.42.10): the value of a platform secret and the\n  `api_key`\
+    \ of a provider, at its creation and at its edit, have only printable ASCII characters\n  (U+0020\
+    \ to U+007E), with no space at either end. Outside them, 422 on the field.\n- Listings paginate by\
+    \ opaque cursor: `?cursor=&limit=`, response `{items, next_cursor}`;\n  `next_cursor: null` is the\
+    \ last page.\n- Errors in `application/problem+json` (RFC 9457) with the stable `code` field. Since\
+    \ 2.14.0,\n  any operation may answer 500 `internal_error` (unexpected failure; the detail stays in\
+    \ the\n  server log) and any operation with a body, 413 `payload_too_large` (body above the route's\n\
+    \  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*` and `/devices/*`,\n\
+    \  the part's bytes on the part `PUT`, 1 MiB everywhere else and on `/mcp`), also without\n  `Content-Length`.\n\
+    - **Per-account quotas** (since 2.15.0): storage, size per file, open uploads, audio\n  minutes and\
+    \ agent requests in 24 h (`GET /me/usage`). Once a quota is exceeded, 403\n  `quota_exceeded` with\
+    \ `quota`, `limit` and `used`; audio minutes never refuse: the\n  recording waits in the queue until\
+    \ the window opens.\n- **Required speaker naming** (since 2.22.0): with `GET`/`PATCH /me/speaker-naming`\
+    \ on,\n  the `speakers` step stays `waiting` while some speaker has no person, and the chain (type,\n\
+    \  fields, collections, summary) waits; `Recording.awaiting` and the `awaiting=speakers`\n  filter\
+    \ show those recordings.\n- **Agent** (since 2.23.0): conversations stored in `/agent/sessions`, with\
+    \ input\n  attachments and generated files to download; the chat over the base (`/base-chat`) is\n\
+    \  deprecated.\n- **Queue wait** (since 2.16.0): while the job is `queued`, `Job.queue` says why it\
+    \ waits\n  (processor queue, the account's own turn or minutes window), the position, a forecast\n\
     \  labelled as an estimate and whether the processor is up. Since 2.42.1 it is `null` while the\n\
     \  server cannot read its queue.\n- **Dictation** (since 2.32.0): `/dictation/*` turns a short clip\
     \ into text synchronously and\n  rewrites it with the user's templates; nothing becomes a recording\
@@ -12464,6 +12467,8 @@ components:
           type: string
           minLength: 1
         api_key:
+          description: Since 2.42.10, only printable ASCII characters, with no space at either end; otherwise
+            422.
           type: string
           minLength: 1
           writeOnly: true
@@ -12497,6 +12502,8 @@ components:
           type: string
           minLength: 1
         api_key:
+          description: Since 2.42.10, only printable ASCII characters, with no space at either end; otherwise
+            422.
           type:
           - string
           - 'null'
@@ -12740,7 +12747,7 @@ components:
       properties:
         value:
           description: Stored as sent. Since 2.42.7, a value that starts or ends with a space or a line
-            break is 422.
+            break is 422; since 2.42.10, so is one with a character that is not printable ASCII.
           type: string
           minLength: 1
           writeOnly: true

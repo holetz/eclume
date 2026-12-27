@@ -66,7 +66,7 @@ def _name() -> str:
 
 # Text that never reaches the database as sent: hashed or encrypted, compared in Python with what is stored, or kept in
 # Redis. It may hold U+0000. A lone surrogate it may not, as every one of these is encoded: a limit in its field refuses
-# it, and `NEVER_ENCODED` names the ones without a limit.
+# it, and `NEVER_ENCODED` names the ones without a limit. A key has a rule of its own (`SecretText`).
 NOT_STORED_TEXT = {
     "password",
     "current_password",
@@ -537,19 +537,15 @@ def test_what_postgres_holds_is_taken(api: Api, admin: Api):
     assert usage.status_code == 200, usage.text
 
 
-def test_a_password_and_a_secret_take_any_character(client: TestClient, api: Api, admin: Api):
-    """They are hashed or encrypted: no text of theirs reaches the database."""
+def test_a_password_and_a_question_take_any_character(client: TestClient, api: Api):
+    """One is hashed, the other is kept in Redis: no text of theirs reaches the database."""
     password = "a\x00long\x01password"
     email = api.get("/api/v1/me").json()["user"]["email"]
     changed = api.post("/api/v1/me/password", json={"current_password": PASSWORD, "new_password": password})
     assert changed.status_code == 204, changed.text
     signed_in = _ask(Api(client), "POST", "/api/v1/auth/login", {"email": email, "password": password})
-    secret = _ask(admin, "PUT", "/api/v1/admin/secrets/hf_token", {"value": "a\x00b"})
-    provider = {"name": "text", "kind": "anthropic", "model": "text", "api_key": "a\x00b", "used_for": []}
-    keyed = _created(admin, "/admin/agent-providers", provider)
-    rekeyed = _ask(admin, "PATCH", f"/api/v1/admin/agent-providers/{keyed}", {"api_key": "c\x00d"})
     chat = _ask(api, "POST", "/api/v1/base-chat", {"message": "a\x00b"})
-    assert (signed_in, secret, rekeyed, chat) == ("204", "204", "200", "202")
+    assert (signed_in, chat) == ("204", "202")
 
 
 @pytest.mark.parametrize(("url", "body"), [("/fields", _choice), ("/agenda-types", _agenda_type)])

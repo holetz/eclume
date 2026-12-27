@@ -63,7 +63,7 @@ class OllamaProvider:
             "options": options,
         }
         url = self.config.base_url.rstrip("/") + "/api/chat"
-        document = await post_json(self.config, url, body, who="o Ollama", transport=self.transport)
+        document = await post_json(self.config, url, body, who="o Ollama", called="Ollama", transport=self.transport)
         message = document.get("message")
         text = str(message.get("content") or "") if isinstance(message, dict) else ""
         if document.get("done_reason") == "length":

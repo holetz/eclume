@@ -33,6 +33,7 @@ source:
   - holetz/eclume#97
   - quenching:specs/927.md
   - holetz/eclume#98
+  - quenching:specs/938.md
   - holetz/eclume#99
   - holetz/eclume#119
   - quenching:specs/909.md
@@ -126,8 +127,9 @@ Everything by environment (`eclume_server/config.py`):
     setting is logged by the name of its field, also under the `arq` CLI, which reads the settings on import.
   - What a job returns is logged: it carries ids, counts and codes, never a name, a title or a tag.
   - The text of an unexpected exception is not stored nor answered either: the class name is
-    (`storage_deletions.last_error` stores `describe`). The message of a `ProviderError`, which may quote
-    the provider, is stored and does not go to the log.
+    (`storage_deletions.last_error` stores `describe`). An expected one is told in a sentence of ours, by its class
+    ([server-agentes.md](server-agentes.md#what-a-failure-says)): no `{exc}` of a library in a message. The message of a
+    `ProviderError`, which may quote the provider, is stored and does not go to the log.
   - The GPU worker keeps the shared formatter, which writes the text.
 - **Never in the log:** query string (the part and audio URLs are signed), credential
   headers, e-mail, title, transcript or summary text, tokens and keys. `server/tests/test_log_values.py`

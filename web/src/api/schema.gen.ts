@@ -5257,6 +5257,7 @@ export interface components {
             /** Format: uri */
             base_url?: string | null;
             model: string;
+            /** @description Since 2.42.10, only printable ASCII characters, with no space at either end; otherwise 422. */
             api_key?: string;
             enabled?: boolean;
             options?: {
@@ -5270,6 +5271,7 @@ export interface components {
             /** Format: uri */
             base_url?: string | null;
             model?: string;
+            /** @description Since 2.42.10, only printable ASCII characters, with no space at either end; otherwise 422. */
             api_key?: string | null;
             enabled?: boolean;
             options?: {
@@ -5356,7 +5358,7 @@ export interface components {
             }[];
         };
         SecretPut: {
-            /** @description Stored as sent. Since 2.42.7, a value that starts or ends with a space or a line break is 422. */
+            /** @description Stored as sent. Since 2.42.7, a value that starts or ends with a space or a line break is 422; since 2.42.10, so is one with a character that is not printable ASCII. */
             value: string;
         };
         /** @description The job created by `POST /api/v1/admin/jobs/{job_id}/retry`. */

@@ -19,7 +19,7 @@ from eclume_server.context import AppContext, get_ctx
 from eclume_server.crypto import encrypt
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx
-from eclume_server.input_limits import STORABLE, StoredText
+from eclume_server.input_limits import STORABLE, SecretText, StoredText
 from eclume_server.pagination import Cursor, Limit, decode_cursor, iso, page
 from eclume_server.problems import conflict, invalid_field, not_found
 from eclume_server.serialize import Row
@@ -42,7 +42,7 @@ class AgentProviderCreate(BaseModel):
     kind: Kind
     base_url: BaseUrl = None
     model: StoredText = Field(min_length=1)
-    api_key: str | None = Field(default=None, min_length=1)
+    api_key: SecretText | None = None
     enabled: bool = True
     options: dict[StoredText, OptionValue] = Field(default_factory=dict)
     used_for: list[Purpose] | None = None
@@ -54,8 +54,7 @@ class AgentProviderPatch(BaseModel):
     name: StoredText | None = Field(default=None, min_length=1)
     base_url: BaseUrl = None
     model: StoredText | None = Field(default=None, min_length=1)
-    # The limit is also what refuses a lone surrogate, which could not be encrypted.
-    api_key: str | None = Field(default=None, min_length=1)
+    api_key: SecretText | None = None
     enabled: bool | None = None
     options: dict[StoredText, OptionValue] | None = None
     used_for: list[Purpose] | None = None
