@@ -2,13 +2,19 @@
 # pre-commit — refuse a commit whose author or committer email is outside
 # `shared.gitIdentity.allowedEmails`, and a direct commit on a protected branch where
 # `shared.git.protectBranches` is on, both in .agents/quenching.json (no declaration, nothing
-# judged). Shipped by `cq deploy`; activate per clone: git config core.hooksPath .agents/quenching/assets/githooks
+# judged); and say, or refuse where `shared.git.leakCheck` is `block`, that a staged file looks like
+# it leaks a secret. Shipped by `cq deploy`; activate per clone: git config core.hooksPath .agents/quenching/assets/githooks
 set -eu
 ROOT="$(git rev-parse --show-toplevel)"
 # A repository without the launcher never adopted quenching: a hooksPath injected from the
 # environment (the OpenCode guard's GIT_CONFIG_*) reaches it too, and there nothing is judged.
 [ -f "$ROOT/.agents/quenching/bin/cq" ] || exit 0
 "$ROOT/.agents/quenching/bin/cq" git identity --staged --root "$ROOT"
+status=0
+"$ROOT/.agents/quenching/bin/cq" git leak --staged --root "$ROOT" || status=$?
+# 10 is the refusal of a declared block; any other code is a check that did not run, which fails open.
+[ "$status" -ne 10 ] || exit 1
+[ "$status" -eq 0 ] || echo "pre-commit: warning: cq exited $status; leaks were not judged" >&2 || :
 BODY="$ROOT/.agents/quenching/assets/hooks/protect-branches.py"
 [ -f "$BODY" ] || exit 0
 status=0

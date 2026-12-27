@@ -14,6 +14,7 @@ from quenching.common.output import shell_line
 from quenching.portal.panel import PortalContext, Refused
 from quenching.portal.panels import marcos
 from quenching.portal.panels.reading import lane, marked, person_of, progress
+from quenching.portal.words import order, tr
 
 
 def listing(verb: marcos.Verb, ctx: PortalContext) -> list[dict[str, Any]]:
@@ -32,7 +33,7 @@ def _detail(verb: marcos.Verb, ctx: PortalContext, ident: str) -> dict:
         return verb(ctx, "projects", wanted)
     except Refused as error:
         if error.code == "sp-unknown-project":
-            raise Refused(404, error.code, f"não há projeto `{wanted}`") from None
+            raise Refused(404, error.code, tr("não há projeto `{id}`", id=wanted)) from None
         raise
 
 
@@ -109,7 +110,7 @@ def view(verb: marcos.Verb, ctx: PortalContext, ident: str, everything: Mapping[
             "id": name, "name": str(meta.get("name") or name), "due": meta.get("due") or None,
             "delivered": meta.get("delivered") or None, "totals": totals, "specs": own,
             "outside": 0 if meta.get("delivered") else max(totals["remaining"] - len(own), 0),
-            "situation": {"key": word, "word": marcos.SITUATION[word][0], "tone": marcos.SITUATION[word][1]}
+            "situation": {"key": word, "word": tr(marcos.SITUATION[word][0]), "tone": marcos.SITUATION[word][1]}
             if word in ("delivered", "late") else None,
         })
     shown = {m["id"] for m in found}
@@ -123,7 +124,7 @@ def view(verb: marcos.Verb, ctx: PortalContext, ident: str, everything: Mapping[
         counts = (verb(ctx, "status", spec_id).get("composition") or {}).get("progress") or {}
         composites.append({**spec(row), "level": full["level"],
                            "progress": {k: int(counts.get(k, 0)) for k in ("done", "total")}})
-    composites.sort(key=lambda c: (c["level"] != "epic", c["title"]))
+    composites.sort(key=lambda c: (c["level"] != "epic", order(c["title"])))
     owner = item.get("owner")
     totals = detail.get("totals") or {}
     return {

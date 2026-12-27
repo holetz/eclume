@@ -1,7 +1,7 @@
 """The one directory every quenching cache lives under.
 
-Every cache (`git`, `github`, `azure`, `azure-sync`, `mirrors`) is `cache_root() / <name>`, so an
-antivirus policy or a cleanup names one path instead of five. Resolution order:
+Every cache (`git`, `github`, `azure`, `mirrors`) is `cache_root() / <name>`, so an
+antivirus policy or a cleanup names one path instead of four. Resolution order:
 
 1. `$XDG_CACHE_HOME/quenching` — whoever declared it wins, on every platform (the suites isolate
    with it).

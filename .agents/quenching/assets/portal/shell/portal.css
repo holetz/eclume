@@ -334,7 +334,7 @@ a.kpi:hover { border-color: var(--control); color: var(--text); }
 .seg-design { background: var(--accent-pale); }
 .seg-blocked, .seg-critical { background: var(--fill-critical); }
 .seg-attention { background: var(--fill-attention); }
-.seg-unknown { background: var(--track); }
+.seg-unknown, .seg-todo { background: var(--track); }
 .progress { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .track { flex: 1; min-width: 24px; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
 .fill { display: block; height: 4px; border-radius: 2px; }
@@ -422,6 +422,11 @@ a.kpi:hover { border-color: var(--control); color: var(--text); }
 .queue-text span { display: block; margin-top: 2px; }
 .queue-note { flex-basis: 100%; }
 .queue .action-error { flex-basis: 100%; color: var(--critical-fg); }
+.card-rows { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.card-rows li { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; line-height: 1.4; }
+.card-rows div { min-width: 0; }
+.card-rows a { font-weight: 600; text-decoration: none; }
+.card-rows .note { display: block; }
 .events { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .events li { display: flex; gap: 12px; line-height: 1.4; }
 .events time { flex: none; width: 44px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -567,17 +572,19 @@ h3 + .rows { margin-top: 6px; }
 .member code { font-size: 12px; color: var(--muted); }
 .member .age { font-size: 11px; color: var(--muted); text-align: right; }
 .member-list { min-width: 640px; }
+.split h2 + .notice, .split h3 + .notice { margin-top: 8px; }
 .epic-graph .node rect { fill: var(--surface); stroke: var(--border); }
 .epic-graph .node.blocked rect { stroke: var(--fill-critical); stroke-width: 2; stroke-dasharray: 6 3; }
 .epic-graph .node.done rect { stroke: var(--fill-ok); }
-.epic-graph .node.critical rect { stroke: var(--primary); stroke-width: 2; }
+/* `--accent-ink`, not `--primary`: over the card it reads in both themes and with any brand accent */
+.epic-graph .node.critical rect { stroke: var(--accent-ink); stroke-width: 2; }
 .epic-graph text { fill: var(--text); font: 12px var(--font); }
 .epic-graph .node-stage { fill: var(--muted); font-size: 11px; }
 .graph-cue { margin-bottom: 8px; }
 .epic-graph .node-label { font-weight: 700; }
 .epic-graph .wave-title { fill: var(--muted); font-weight: 700; }
 .epic-graph .edge { fill: none; stroke: var(--control); stroke-width: 1.5; }
-.epic-graph .edge.critical { stroke: var(--primary); stroke-width: 3; }
+.epic-graph .edge.critical { stroke: var(--accent-ink); stroke-width: 3; }
 .epic-graph .edge-head { fill: var(--control); }
 
 /* ---- Portfólio ---- */

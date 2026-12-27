@@ -1,0 +1,25 @@
+{
+  "version": "13.0.0",
+  "title": "Decide whether the specs keep their tracker cards",
+  "runner": "person",
+  "applies": {
+    "cq": [
+      "specs",
+      "card-choice"
+    ],
+    "yes": 1
+  },
+  "done": {
+    "cq": [
+      "specs",
+      "card-choice"
+    ],
+    "yes": 0
+  },
+  "do": [
+    "A card is the GitHub issue that quenching opened beside a spec and kept in step with its state. `cq specs card-choice` says how many specs have one.",
+    "From this version a card is written only where `specs.card.provider` declares it. Until then a new spec gets no card, and the cards that exist stop following their specs; nobody closes or deletes them.",
+    "To keep the cards, declare `\"specs\": {\"card\": {\"provider\": \"github\"}}` in `.agents/quenching.json`. To stop them, declare `\"none\"` in place of `\"github\"`.",
+    "Commit the file: the choice is the repository's, so a personal configuration does not settle it."
+  ]
+}

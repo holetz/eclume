@@ -58,7 +58,7 @@ def remote_ok(cwd: str, remote: str) -> bool:
 
 def boards_gate(cwd: str) -> dict:
     """`{}`, or the refusal that stops a publication before it happens: when this repository
-    keeps its specs or their cards on Azure Boards, the identity must read those Boards now.
+    keeps the cards of its specs on Azure Boards, the identity must read those Boards now.
 
     Git authenticates through its credential manager and `az` through its own login, so the
     two fail apart: checked after the push, a missing `az login` leaves the branch published
@@ -71,7 +71,7 @@ def boards_gate(cwd: str) -> dict:
     except Exception:   # an unreadable config is refused by the store verbs, not here
         return {}
     from quenching.specs.cards import card_settings
-    if cfg.get("backend") != "azure-boards" and card_settings(cfg, root)["provider"] != "azure-boards":
+    if card_settings(cfg)["provider"] != "azure-boards":
         return {}
     from quenching.specs.backends.azure import azure_boards_preflight
     return azure_boards_preflight(root)

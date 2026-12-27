@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 
 from quenching.specs.backends import azure as az_mod
 from quenching.specs.backends import github as gh_mod
 from quenching.specs.backends.base import BackendRefusal
-from quenching.specs.parse import board_state_of, declared_tags, derive_labels, reconcile_label_set
+from quenching.specs.parse import board_state_of, derive_labels, reconcile_label_set
 from quenching.specs.parse.epics import presentation_level
-from quenching.specs.parse.records import spec_item  # noqa: F401  (the card tests and callers read it here)
+from quenching.specs.parse.records import spec_item, spec_tags  # noqa: F401  (the card tests and callers read it here)
 from quenching.specs.parse.tasks import spec_progress
 from quenching.specs.parse.text import strip_comments
 
@@ -48,14 +47,6 @@ def card_refusal(spec_id, verb: str, cause: dict) -> BackendRefusal:
 
 
 # -- what a card says ----------------------------------------------------------------- #
-def spec_tags(info: dict) -> list[str]:
-    """The tags the spec declares. A scalar `tags: a, b` is split on commas, never into letters."""
-    tags = (info.get("frontmatter") or {}).get("tags") or []
-    if isinstance(tags, str):
-        tags = [t.strip() for t in tags.split(",") if t.strip()]
-    return declared_tags(list(tags))
-
-
 def summary_of(info: dict) -> str:
     """The `summary:` field, else the first paragraph of `## Problem`, cut to a card's size."""
     fm = info.get("frontmatter") or {}
@@ -248,7 +239,7 @@ class AzureCard(CardClient):
         self.states = states or {}
         self.columns = columns or {}
         self.types = types or {}
-        self._boards = None
+        self._board_fields: dict[str, str] = {}
 
     def _az(self, action: str, *argv: str):
         code, out, err = az_mod._az_run(self.cwd, "boards", *argv, "--org", self.org,
@@ -271,11 +262,11 @@ class AzureCard(CardClient):
         column = self.columns.get(state["board"], self.placement.get("boardColumn"))
         if not column:
             return None
-        if self._boards is None:
-            self._boards = az_mod.AzureBoardsBackend(
-                self.org, self.project, self.states, self.cwd, team=self.placement.get("team"),
-                types=self.types)
-        return self._boards._resolve_board_field(self._type_name(state)), column
+        name = self._type_name(state)
+        if name not in self._board_fields:
+            self._board_fields[name] = az_mod.azure_board_field(
+                self.cwd, self.org, self.project, self.placement.get("team"), name)
+        return self._board_fields[name], column
 
     def _fields(self, state: dict) -> list[str]:
         fields = []
@@ -366,14 +357,35 @@ class AzureCard(CardClient):
 
 
 # -- resolution --------------------------------------------------------------------------- #
-def card_settings(cfg: dict, root: str) -> dict:
-    """`{"provider", "at"}`: the declared card, else `github` for a GitHub remote, else none."""
-    card = cfg.get("card") if isinstance(cfg.get("card"), dict) else {}
+def card_settings(cfg: dict) -> dict:
+    """`{"provider", "at"}` of the declared card; `none`, no card, unless a provider is declared."""
+    card = cfg.get("card")
+    card = card if isinstance(card, dict) else {"provider": card}
     provider = card.get("provider")
-    if provider not in CARD_PROVIDERS:
-        from quenching.specs.config import detect_provider
-        provider = "github" if detect_provider(root)[0] == "github" else "none"
-    return {"provider": provider, "at": card.get("at") or "capture"}
+    return {"provider": provider if provider in CARD_PROVIDERS else "none", "at": card.get("at") or "capture"}
+
+
+def card_choice(root: str) -> dict:
+    """`{owed, provider, reason, count}`: whether a person still has to say if the specs of this
+    repository keep their cards. Only the repository's file and the store branch declare it: a
+    personal layer decides for one machine. Raises `BackendRefusal` when the store cannot be read."""
+    from quenching.common.config import load_config as load_envelope
+    from quenching.specs.backends import open_backend
+    from quenching.specs.config import repository_values
+    backend, err = open_backend(root)
+    if err:
+        raise BackendRefusal(err)
+    envelope = load_envelope(root)
+    held = getattr(backend, "read_config", dict)()
+    card = {**repository_values(envelope["document"] or {}), **held}.get("card")
+    provider = card.get("provider") if isinstance(card, dict) else card
+    if provider in CARD_PROVIDERS:
+        return {"owed": False, "provider": provider, "reason": "declared", "count": None}
+    if envelope["provider"] != "github":
+        return {"owed": False, "provider": None, "reason": "no-github", "count": None}
+    specs = backend.read_specs([row["id"] for row in backend.list_specs()])
+    count = sum(1 for info in specs.values() if info and (info.get("frontmatter") or {}).get("card"))
+    return {"owed": count > 0, "provider": None, "reason": "undeclared" if count else "no-card", "count": count}
 
 
 def resolve_card_client(root: str) -> CardClient | None:
@@ -381,7 +393,7 @@ def resolve_card_client(root: str) -> CardClient | None:
     from quenching.common.config import find_repo_root
     from quenching.specs.config import load_config
     cfg = load_config(root)
-    provider = card_settings(cfg, root)["provider"]
+    provider = card_settings(cfg)["provider"]
     cwd = find_repo_root(root)
     if provider == "github":
         repo, _, err = gh_mod.resolve_github_repo(cwd)
@@ -396,19 +408,3 @@ def resolve_card_client(root: str) -> CardClient | None:
                          states=cfg.get("azureStates"), columns=cfg.get("azureColumns"),
                          types=cfg.get("workItemTypes"))
     return None
-
-
-def client_for_backend(source, source_namespace: dict | None = None) -> CardClient:
-    """The client that thins the items a TRACKER backend currently holds as whole specs —
-    built from the open backend itself, so `migrate` talks to the tracker it just read."""
-    if source.name == "github":
-        return GitHubCard(source.repo, source.cwd)
-    if source.name == "azure-boards":
-        ns = source_namespace or {}
-        return AzureCard(source.org, source.project, source.cwd,
-                         placement=ns.get("azurePlacement") or {
-                             "areaPath": source.area_path, "iterationPath": source.iteration_path,
-                             "team": source.team, "boardColumn": source.board_column},
-                         states=source.states, columns=source.column_map, types=source.types)
-    raise BackendRefusal({"code": "sp-card-unsupported", "exit": 2,
-                          "message": f"backend '{source.name}' has no tracker items to thin"})

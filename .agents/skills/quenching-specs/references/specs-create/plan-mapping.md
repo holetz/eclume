@@ -5,8 +5,7 @@ never carries a plan to map.
 
 ## The mapping
 
-A plan is prose with loose headings, and they may be in any language
-(`## Context` / `## Contexto`) — **match on meaning, never on the literal string.**
+Headings may be in any language: **match on meaning, never on the literal string.**
 
 | Native plan part | Canonical section |
 | --- | --- |
@@ -25,12 +24,8 @@ A plan is prose with loose headings, and they may be in any language
 | a version bump, a changelog entry, a manifest re-stamp, a release step | **nothing** — the merge owns it, not a task |
 | updating docs the build has not produced yet, or the plan's own close-out steps (archive, merge, open the PR) | **nothing** — `/quenching-specs conclude` owns both |
 
-The last two rows drop parts the source plan really does carry. A native plan is written by
-somebody thinking about a whole delivery, so its "Etapas" routinely end in *bump the version* or
-*update the docs*; neither survives the conversion, because what the release *is* only becomes
-knowable once the last task lands, and two branches scheduling it collide on the same number.
-`/quenching-specs conclude` settles them against the base actually being merged into. Dropping them
-is not a loss of information — it is filing them with the command that can act on them.
+The last two rows drop parts the plan really carries: what the release *is* is knowable only once
+the last task lands, so `/quenching-specs conclude` settles them against the base being merged into.
 
 The axis is **declared versus revealed**, not docs versus code: a `/docs/standards/**.md` path the
 plan declares the spec will write still becomes a checkbox, and is still required to.

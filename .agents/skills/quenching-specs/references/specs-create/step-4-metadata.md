@@ -8,9 +8,8 @@ Resolve the tool per
 specs_read(verb="config")
 ```
 
-Read `subjects`, `workItemTypes` and `tagCatalog`. **All three absent or empty → skip only the
-metadata lookups** — most repositories declare none of them; still compute `complexity` below.
-Where only one or two are declared, resolve only those — this is per-key, never all-or-nothing.
+Read `subjects`, `workItemTypes` and `tagCatalog`, each on its own: resolve the declared ones, and
+compute `complexity` even where none is.
 
 **A declared `subjects`:** read each key's `name`/`description`, judge which one the input best
 fits — or fall back to `azurePlacement.defaultSubject` where nothing beats it — and carry the
@@ -26,16 +25,11 @@ more that fit the input. A tag outside the declared catalog is never chosen. Car
 whatever was resolved to step 5's `--tags`; the subject's own fixed tags need not be repeated —
 `specs_write(verb="create")` folds them in on its own.
 
-**Compute `complexity`** from the classification (step 1), never by interrogating: both the
-**sentence path and the plan-source path yield `medium`**, and `low` only where the input explicitly
-asks for an unattended pass. The level answers how much a human needs to be part of the process,
-never the size or difficulty of the input — the four levels and what each buys are
+**Compute `complexity`**, never by interrogating: **both paths yield `medium`**, and `low` only where
+the input explicitly asks for an unattended pass. It is how much a human needs to be part of the
+process, never the size of the input — the four levels are
 [spec-driven.md](.agents/quenching/references/specs-develop/spec-driven.md) §The scale, never
 transcribed here.
-
-**A capture presumes `medium`**: it puts a human on every question of the definition and then
-**recommends** whether the spec needs arguing with, judged against a composed spec rather than a
-sentence.
 
 Carry the level to step 5's `--complexity`, and the one-line reason ("a capture, so a human answers
 the definition and the close recommends whether it needs arguing with") to step 6.

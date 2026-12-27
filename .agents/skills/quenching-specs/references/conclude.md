@@ -140,7 +140,7 @@ acceptance line and the next-step block are all reported.
   it, and a defect an open spec already covers gets no second one.
 - **The sweep judges the automation.** The product's defects are the branch's, and
   the review owns them; a candidate that is really the change's own defect goes to
-  `## Discoveries`.
+  the registry (`finding-new`).
 - A stage whose signal is already set is re-run when the human asks.
 - A rule a task already wrote into `/docs/standards/` during execution stays as written: concluding
   syncs nothing.

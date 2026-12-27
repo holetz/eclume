@@ -1,0 +1,12 @@
+{
+  "version": "13.0.0",
+  "title": "Extract the findings of old specs into the registry",
+  "runner": "agent",
+  "applies": {"cq": ["specs", "findings-backlog"], "yes": 1},
+  "done": {"cq": ["specs", "findings-backlog"], "yes": 0},
+  "do": [
+    "Run `cq specs findings-backlog` and tell the person the lines pending, the runs and the estimated tokens, from `runs` when a run was recorded.",
+    "With no person in the conversation, run nothing: report the count and leave the action pending.",
+    "Follow `/quenching-specs findings import` until the backlog exits 0 or 8 runs are done, then report what is left."
+  ]
+}

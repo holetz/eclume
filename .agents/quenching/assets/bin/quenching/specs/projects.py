@@ -6,8 +6,8 @@ and never required: the link lives in the project alone, so a spec or a mileston
 project it belongs to. The specs it reaches are computed (`milestone_scope.ScopeIndex`), never
 stored.
 
-`specs.projects` is the list a store that holds no elements carries (what a migration to a tracker
-leaves in the configuration); on the git store the two are read as one, the element winning by id.
+`specs.projects` is the list a store that holds no elements carries; on the git store the two are read as
+one, the element winning by id.
 
 Every function here is pure: the verbs read and write."""
 from __future__ import annotations

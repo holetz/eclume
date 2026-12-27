@@ -74,11 +74,11 @@ The commit is a local fact; the task checkbox is a remote write that cannot trav
 
 One task is one commit for the code and docs it named, plus one remote task record carrying the commit's subject and sha; no per-task bookkeeping commit exists. A bad task can then be blocked or undone without touching what landed, and review and reversion stay at task granularity. The subject is the durable human-readable anchor and survives a rebase; the sha is the direct machine anchor.
 
-### Why discoveries are captured indiscriminately
+### Why findings are captured indiscriminately
 
 <!-- rationale -->
 
-Whether a finding is worth acting on is a later judgment, and asking the executor to make it mid-task is how a finding gets dropped for being inconvenient. Declared → write it. Emergent → record it in one line.
+Whether a finding is worth acting on is a later judgment, and asking the executor to make it mid-task is how a finding gets dropped for being inconvenient. Declared → write it. Emergent → register it.
 
 ### Why delegation is priced, not just permitted
 

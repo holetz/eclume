@@ -59,10 +59,7 @@ def tasks_document() -> dict:
     return {
         "version": "2.0.0",
         "tasks": [
-            {"label": TASK_LABELS[0], "type": "shell", "command": "bash scripts/verify_repo.sh",
-             "options": {"cwd": "${workspaceFolder}"},
-             "group": {"kind": "test", "isDefault": True},
-             "problemMatcher": [], "presentation": dict(_PRESENTATION)},
+            {**_cq_task(TASK_LABELS[0], "proof run ci"), "group": {"kind": "test", "isDefault": True}},
             _cq_task(TASK_LABELS[1], "deploy --target . --check"),
             _cq_task(TASK_LABELS[2], "specs status ${input:specId}"),
             _cq_task(TASK_LABELS[3], "git worktree slots"),

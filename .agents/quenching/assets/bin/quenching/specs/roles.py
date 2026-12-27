@@ -36,7 +36,10 @@ SETTER_ACTIONS = {"service": "prioritize", "due": "prioritize",
                   "team": "scope", "area": "scope", "owner": "scope",
                   "assignees": "assign", "effort": "assign", "type": "capture",
                   "okr-set": "prioritize", "project-set": "plan", "place": "plan",
-                  "okr-link": "assign", "step-set": "capture"}
+                  "okr-link": "assign", "step-set": "capture",
+                  "finding-new": "capture", "finding-set": "capture",
+                  "finding-return": "capture", "findings-mark": "capture",
+                  "repair-set": "capture"}
 PORTAL_ACTIONS = {"capture": "capture", "approve": "approve", "reorder": "prioritize",
                   "rank": "prioritize", "note": "capture",
                   "milestone-new": "prioritize", "milestone-date": "prioritize", "milestone-link": "plan",
@@ -49,7 +52,8 @@ PORTAL_ACTIONS = {"capture": "capture", "approve": "approve", "reorder": "priori
 # The `cq specs` verbs that carry `--as-role`/`--reason`: every verb `action_of` can guard.
 OVERRIDE_VERBS = ("new", "note", "record", *SETTER_ACTIONS)
 # What each action covers, as `roles` shows it.
-COVERS = {"capture": ["new", "note", "step-set", "type", "portal capture", "portal note", "portal child-new", "portal epic-new",
+COVERS = {"capture": ["new", "note", "step-set", "finding-new", "finding-set", "finding-return",
+                      "findings-mark", "repair-set", "type", "portal capture", "portal note", "portal child-new", "portal epic-new",
                       "portal message"],
           "prioritize": ["record priority", "record costOfDelay", "service", "due",
                          "milestone-set", "milestone-order", "okr-set",
@@ -134,8 +138,11 @@ def action_of(cmd: str | None, args) -> str | None:
     """The action one `cq specs` invocation takes, or None when it reads or is not guarded."""
     if cmd in ("new", "note"):
         return "capture"
-    if cmd in ("milestone-order", "place", "okr-link"):   # no `value`: they always write
+    if cmd in ("milestone-order", "place", "okr-link", "finding-new",
+               "finding-set", "findings-mark", "repair-set"):             # no `value`: they always write
         return SETTER_ACTIONS[cmd]
+    if cmd == "finding-return":
+        return SETTER_ACTIONS[cmd] if getattr(args, "write", False) else None
     if cmd == "record":
         writes = getattr(args, "set", None) or getattr(args, "supersede", None)
         return RECORD_ACTIONS.get(getattr(args, "name", None)) if writes else None
@@ -261,9 +268,7 @@ def refusal_of(verdict: dict) -> dict:
 
 def unread_policy(root: str, cfg: dict) -> dict | None:
     """The refusal of every guarded write at `root` while its policy is not read, or None."""
-    from quenching.specs.backends import undeclared_tracker
-    return (cfg.get("configUnread") or cfg.get("policyUnread") or undeclared_tracker(root, cfg)
-            or _unrecognised_actor(root, cfg))
+    return cfg.get("configUnread") or cfg.get("policyUnread") or _unrecognised_actor(root, cfg)
 
 
 def _unrecognised_actor(root: str, cfg: dict) -> dict | None:

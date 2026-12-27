@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from quenching.common.config import config_name, config_path
 from quenching.common.deploy import dumps_hash_manifest, read_manifest
 from quenching.common.frontmatter import key_name
+from quenching.common.home import REPOSITORY
 from quenching.common.opencode_guard import (GUARD_FILES, GUARD_PAYLOAD, GUARD_SOURCES,
                                              OPENCODE_PLUGIN)
 from quenching.common.workspace import TASKS_PATH, snippet as workspace_snippet, tasks_snippet
@@ -324,7 +325,7 @@ def _seed_config(target: Path, profiles: list[str]) -> str:
 
 
 def _uvx_shim(version: str) -> tuple[bytes, bytes]:
-    source = f"git+https://github.com/holetz/quenching@{version}#subdirectory=quenching"
+    source = f"git+https://github.com/{REPOSITORY}@{version}#subdirectory=quenching"
     sh = ("#!/usr/bin/env sh\n"
           f"exec uvx --from \"{source}\" cq \"$@\"\n")
     cmd = ("@echo off\r\n"
@@ -495,8 +496,32 @@ def mcp_argv(mcp: dict) -> list[str]:
     return [*mcp["command"], PAYLOAD + "/assets/bin/cq", *tail]
 
 
-def _declared_hooks(selected: list[dict]) -> list[dict]:
-    return [hook for module in selected for hook in module.get("owned", {}).get("hooks", [])]
+def _declared_hooks(selected: list[dict], scopes: dict) -> list[dict]:
+    """The hooks of the selected modules; one declared `"when": "testScopes"` is wired only where
+    the repository declares a test scope, so a target without one starts no process for it."""
+    hooks = []
+    for module in selected:
+        for hook in module.get("owned", {}).get("hooks", []):
+            if hook.get("when") != "testScopes":
+                hooks.append(hook)
+            elif scopes:
+                narrowed = hook["event"] == "PreToolUse" and _test_run_rules(scopes)
+                hooks.append({**hook, "if": narrowed} if narrowed else hook)
+    return hooks
+
+
+def _test_run_rules(scopes: dict) -> list[str]:
+    """The `if` rules of the shell handler: the last plain word of each scope, and `cq proof run`.
+    Empty (no `if`, every shell call) when a scope has no word a rule can name."""
+    found = ["*cq*proof*run*"]
+    for command in scopes.values():
+        words = [word for word in command.split()
+                 if re.fullmatch(r"[\w./:-]+", word) and not word.startswith("-")
+                 and re.search(r"[A-Za-z]", word)]
+        if not words:
+            return []
+        found.append(f"*{words[-1].rpartition('/')[2]}*")
+    return [f"{tool}({pattern})" for tool in ("Bash", "PowerShell") for pattern in dict.fromkeys(found)]
 
 
 def _python_file(target: Path) -> str | None:
@@ -621,7 +646,8 @@ def build_tree(source: Path, target: Path, modules: list[str], harnesses: list[s
             whole(rel, translate.reference_document)
     # The hooks the selected modules declare, installed in `.claude/settings.json` by `cli`; Claude
     # Code and the GitHub Copilot harness both read that file, so the bodies travel with `claude`.
-    hooks = _declared_hooks(selected) if "claude" in harnesses else []
+    hooks = (_declared_hooks(selected, deploy_rules.test_scopes(target))
+             if "claude" in harnesses else [])
     # `shared.dispatch`: the PreToolUse timeout the target declared, and its own bodies, which
     # join the dispatcher entry of their pair and stay where the repository keeps them.
     dispatch = dispatch or {}
@@ -635,6 +661,9 @@ def build_tree(source: Path, target: Path, modules: list[str], harnesses: list[s
         sweep.append(PAYLOAD + "/assets/hooks")
     for hook in hooks:
         _add_tree(tree, source, f"assets/hooks/{hook['name']}.py")
+        if hook["name"] == "test-required":
+            # It reads commands through the tokenizer of the git module's guard.
+            _add_tree(tree, source, "assets/hooks/guard-shell.py")
 
     # The payload's agents are the source a target-local deploy re-reads: never narrowed.
     for name, path in _agents(source).items():

@@ -1,7 +1,7 @@
 # Pull request status — provider facts and normalized snapshot
 
 This reference owns the read-only facts used by `/quenching-git pr-status`. The command resolves
-the provider from the specs backend and the `origin` host, then reports the provider's answer
+the provider from the configuration and the `origin` host, then reports the provider's answer
 without turning an unavailable field into a positive state.
 
 ## Snapshot fields

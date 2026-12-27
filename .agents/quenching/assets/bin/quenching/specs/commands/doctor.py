@@ -1,29 +1,25 @@
 """`config` and `doctor` — the repository's declared parameters and provider health.
 
 The two verbs that ask about the WORKSPACE rather than about a spec, which is why `config`
-never opens a backend and `doctor` opens one only where the configured backend holds a finding
-nothing else can ever catch: `azure-boards` for a card a human untagged, `github` for a listing
-that came back empty. Every such check is a `warn` at worst — `doctor`'s contract is to reach
-the end and report, never to refuse."""
+never opens a store and `doctor` is the only one that also asks the tracker whether it still holds
+specs. `doctor`'s contract is to reach the end and report, never to refuse."""
 from __future__ import annotations
 
 import json
-from quenching.common.config import config_name, repository_document
+from quenching.common.config import (STORE_KEY_IGNORED, config_name, repository_document,
+                                     store_declaration)
 from quenching.common.output import flag_value, say as print, shell_line
 from quenching.config.schema import unknown_leaves
 from quenching.common.doctor import configuration_warnings
 from quenching.common.io import duplicate_keys_message
 from quenching.specs.backends import open_backend
-from quenching.specs.backends.azure import open_azure_backend
 from quenching.specs.backends.base import BackendRefusal
 from quenching.specs.backends.git import store_duplicates
-from quenching.specs.backends.github import (GH_LISTING_SUSPECT_REMEDY, listing_is_suspect,
-                                             listing_suspect_message, open_github_backend)
+from quenching.specs.cards import card_choice
 from quenching.specs.commands.output import Emitter, front_fields
 from quenching.specs.commands.validate import _finding
-from quenching.specs.config import (RESERVED_TYPES, BACKENDS, CONFIG_FILE, CONFIG_KEYS,
+from quenching.specs.config import (RESERVED_TYPES, CONFIG_FILE, CONFIG_KEYS,
                                     LEGACY_CONFIG_FILE,
-                                    UNPROVED_BACKENDS, azure_workitemtype_retirement,
                                     load_config)
 from quenching.specs.parse import derive_info
 from quenching.specs.roles import unread_policy
@@ -58,6 +54,42 @@ def _element_command(verb: str, ident: str | None) -> str:
     if not ident:
         return f"cq specs {verb} <id>"
     return shell_line(["cq", "specs", verb, *(["--"] if ident.startswith("-") else []), ident])
+
+
+def _store_findings(root: str) -> list[dict]:
+    """Why the one store does not open, the specs a tracker still holds beside it, and the card nobody
+    decided about. Reaching the tracker is this diagnostic's alone: no other verb asks it once the
+    branch is there."""
+    backend, err = open_backend(root)
+    refusal = err or getattr(backend, "undecided", None)
+    if refusal:
+        if not refusal["code"].startswith("sp-store-tracker-"):
+            return []                   # said by the configuration findings
+        return [_finding(refusal["code"], "error", refusal["message"], path=CONFIG_FILE,
+                         backend=refusal["backend"], remedy=refusal["remedy"])]
+    from quenching.specs.legacy.probe import left_behind     # it loads both trackers
+    findings = []
+    provider, ids = left_behind(root)
+    if ids:
+        shown = ", ".join(map(str, ids[:20])) + (f" and {len(ids) - 20} more" if len(ids) > 20 else "")
+        move = shell_line(["cq", "specs", "migrate", "--to", "git", "--from", provider])
+        findings.append(_finding(
+            "sp-tracker-specs-left", "warn",
+            f"`{provider}` still holds {len(ids)} spec(s) that the store branch lacks: {shown}",
+            path=CONFIG_FILE, backend=provider, ids=ids,
+            remedy=f"preview the move with `{move}`, then run it with `--write`"))
+    try:
+        choice = card_choice(root)
+    except BackendRefusal:              # said by the checks that read the store
+        return findings
+    if choice["owed"]:
+        findings.append(_finding(
+            "sp-card-undeclared", "warn",
+            f"{choice['count']} spec(s) have a card and nothing declares `specs.card.provider`, so new "
+            "specs get no card and the existing ones no longer follow their spec",
+            path=CONFIG_FILE, count=choice["count"],
+            remedy="declare `specs.card.provider`: `github` keeps the cards, `none` stops them"))
+    return findings
 
 
 def _queue_findings(root: str) -> list[dict]:
@@ -186,14 +218,17 @@ def _integration_findings(root: str, cfg: dict) -> list[dict]:
     return findings
 
 
+def _element_store(root: str):
+    """The open store when it holds elements, or None."""
+    backend, err = open_backend(root)
+    return backend if not err and hasattr(backend, "read_elements") else None
+
+
 def _okr_findings(root: str, cfg: dict) -> list[dict]:
     """What is wrong with the objectives (`quenching.specs.okrs`): the configured list, and the
     store's elements where the store holds them."""
-    held, unreadable = [], []
-    if cfg["backend"] == "git":
-        backend, err = open_backend(root)
-        if not err:                   # what is left out is said by `read_notice`
-            held, unreadable = backend.read_elements("okr")
+    backend = _element_store(root)      # what is left out is said by `read_notice`
+    held, unreadable = backend.read_elements("okr") if backend else ([], [])
     return [_finding(issue["code"], "warn", issue["message"], id=issue["id"],
                      remedy=f"`{_element_command('okr-set', issue['id'])}` (git store), or edit "
                             "`specs.okrs` / the file under `specs/artifacts/_okrs/`")
@@ -202,11 +237,8 @@ def _okr_findings(root: str, cfg: dict) -> list[dict]:
 
 def _project_findings(root: str, cfg: dict) -> list[dict]:
     """The same for the projects (`quenching.specs.projects`)."""
-    held, unreadable = [], []
-    if cfg["backend"] == "git":
-        backend, err = open_backend(root)
-        if not err:
-            held, unreadable = backend.read_elements("project")
+    backend = _element_store(root)
+    held, unreadable = backend.read_elements("project") if backend else ([], [])
     return [_finding(issue["code"], "warn", issue["message"], id=issue["id"],
                      remedy=f"`{_element_command('project-set', issue['id'])}` (git store), or edit "
                             "`specs.projects` / the file under `specs/artifacts/_projects/`")
@@ -215,10 +247,8 @@ def _project_findings(root: str, cfg: dict) -> list[dict]:
 
 def _step_findings(root: str, cfg: dict) -> list[dict]:
     """The same for the human steps (`quenching.specs.steps`), and the links to nothing."""
-    if cfg["backend"] != "git":
-        return []
-    backend, err = open_backend(root)
-    if err:
+    backend = _element_store(root)
+    if backend is None:
         return []
     held, unreadable = backend.read_elements("step")
     if not held and not unreadable:
@@ -235,6 +265,29 @@ def _step_findings(root: str, cfg: dict) -> list[dict]:
                      remedy=f"`{_element_command('step-set', issue['id'])}` changes the links or "
                             "closes it, or edit the file under `specs/artifacts/_steps/`")
             for issue in found]
+
+
+def _finding_findings(root: str) -> list[dict]:
+    """The findings of the registry (`quenching.specs.findings`) nobody can read, and the ids held
+    open and closed at once. Of a closed one only the path is read."""
+    backend = _element_store(root)
+    if backend is None:
+        return []
+    held = backend.list_findings()
+    if not held["ids"]:
+        return []
+    from quenching.specs import findings
+    held = findings.sift(held)
+    return [_finding("sp-element-unreadable", "warn", f"the finding `{ident}` on the store branch "
+                     "is no JSON object or holds what no finding holds, so no list shows it", id=ident,
+                     remedy="edit or remove its file under `specs/artifacts/_findings/`")
+            for ident in held["unreadable"]] + [
+        _finding("sp-finding-both-folders", "warn", f"the finding `{ident}` is open and closed at "
+                 "once, and reads as closed", id=ident,
+                 remedy=f"`{_element_command('finding-set', ident)} --reopen \"<why>\"` leaves it "
+                        "open and one file; to keep it closed, remove the one under "
+                        "`specs/artifacts/_findings/`")
+        for ident in held["both"]]
 
 
 def cmd_config(args, root: str, out: Emitter) -> int:
@@ -384,51 +437,19 @@ def cmd_doctor(args, root: str, out: Emitter) -> int:
             f"{name} (or the store branch's quenching.json) declares `specs.iterations`, which "
             f"nothing reads since spec 2613 — iterations (sprints) left quenching; milestones "
             f"and `due` stay", "delete the `iterations` key", path=CONFIG_FILE, key="iterations"))
+    document = repository_document(root)[0] or {}
+    if "backend" in document and store_declaration(document) == "git":
+        findings.append(_finding("sp-store-key-ignored", "info", f"{name}: {STORE_KEY_IGNORED}",
+                                 path=CONFIG_FILE,
+                                 remedy="nothing to do; the key can go once every clone runs a "
+                                        "version without tracker stores"))
     if cfg["unknownBackend"]:
         findings.append(_finding("sp-config-unknown-backend", "warn",
                                  f"{name} declares backend `{cfg['unknownBackend']}`, "
                                  f"which is not supported and will be refused — no backend "
                                  f"is in effect",
                                  path=CONFIG_FILE, backend=cfg["unknownBackend"],
-                                 remedy=f"the implemented backend(s): {', '.join(BACKENDS)}"))
-    # The permanent half of the "warn or stay silent" answer, and the reason it is a finding
-    # and not a line on every call: a backend that was never run against a real target is a
-    # fact about the CONFIGURATION, unchanged between operations, so it belongs where a
-    # human goes to ask what is wrong with this workspace rather than in the output of every
-    # command. The write-time line in `announce_unproved` is the other half. A warning on
-    # every operation would be noise nobody reads twice; silence would let the untested
-    # guesses (AZ_SPEC_TYPE, the state mapping) surface only when they are
-    # already wrong in a real project. `doctor` is the middle the Open Decision asked for.
-    if cfg["backend"] in UNPROVED_BACKENDS:
-        findings.append(_finding("sp-backend-unproved", "warn",
-                                 f"{name} declares backend `{cfg['backend']}`, which "
-                                 f"ships without ever having been run against a real target "
-                                 f"— its writes are unproved",
-                                 path=CONFIG_FILE, backend=cfg["backend"],
-                                 remedy="verify AZ_SPEC_TYPE matches this "
-                                        "project's process template before relying on it, "
-                                        "or declare a proven backend: "
-                                        f"{', '.join(b for b in BACKENDS if b not in UNPROVED_BACKENDS)}"))
-    # The tracker backends keep working, and their removal is a future major. Said here, where
-    # a human asks what is wrong with the workspace, rather than on every command.
-    if cfg["backend"] in ("github", "azure-boards"):
-        # The backend is INFERRED from the remote whenever the config does not declare it — no
-        # file, or a file without the `backend` key: the shapes where a project lands on the
-        # deprecated store without ever choosing it.
-        inferred = not cfg.get("backendDeclared", False)
-        origin = " — inferred from the git remote, since no config declares it" if inferred else ""
-        remedy = ("run `cq specs migrate --to git` to preview the move, then `--write`, then "
-                  "set `backend: git` as it says")
-        if inferred:
-            remedy = ("run `cq specs migrate --to git` to preview the move, then `--write`; "
-                      f"either way, declare `backend: git` in {name} so the store is "
-                      "chosen, not inferred")
-        findings.append(_finding("sp-backend-deprecated", "warn",
-                                 f"backend `{cfg['backend']}`{origin} is deprecated: the spec "
-                                 "lives in the tracker item, which costs a request per edit; "
-                                 "the `git` store keeps it on branch `quenching` behind a "
-                                 "thin card",
-                                 path=CONFIG_FILE, backend=cfg["backend"], remedy=remedy))
+                                 remedy="remove the key: the only spec store is `git`"))
     # The config moved to `.claude/`, and a repo that upgrades without moving its file is the
     # one shape where every command keeps working while nothing it declared is read — the
     # silence the two findings above exist to prevent, reappearing one directory over. Named
@@ -458,107 +479,26 @@ def cmd_doctor(args, root: str, out: Emitter) -> int:
                 remedy="make the setup safe to run over a slot that already holds its "
                        "dependencies, then declare `shared.worktreeSlots.setupIdempotent: true`"))
 
-    # The provider checks below reach the network — every other finding above is local by
-    # construction. Justified because it is the only place that can ever catch it: a card a
-    # human untagged is invisible to every OTHER command, which all read through the
-    # tag-scoped listing. Runs only when `azure-boards` is actually configured, so a
-    # repository without that provider never pays for it.
-    if cfg["backend"] == "azure-boards":
-        retirement = azure_workitemtype_retirement(cfg, None)
-        if retirement:
-            findings.append(_finding(retirement["code"], retirement["severity"],
-                                     retirement["message"], path=CONFIG_FILE,
-                                     remedy="migrate the type into a `workItemTypes` entry"))
-        az, az_err = open_azure_backend(root)
-        if not az_err:
-            for row in az.marker_without_discovery_tag():
-                findings.append(_finding("sp-az-marker-untagged", "warn",
-                                         f"work item {row['id']} "
-                                         f"carries the quenching-spec marker but not the "
-                                         f"discovery tag '{az.discovery_tag}' — invisible to "
-                                         f"every command's tag-scoped listing",
-                                         path=str(row["id"]),
-                                         remedy=f"re-apply the '{az.discovery_tag}' tag on "
-                                                f"the board; until then this spec exists "
-                                                f"only there"))
-            # The three per-spec findings §2.13 adds — cost is the tag-scoped listing (the
-            # specs this repository actually has), not the whole area the sweep above pays.
-            for row in az.board_findings():
-                if row["kind"] == "column":
-                    findings.append(_finding("sp-az-column-drift", "warn",
-                                             f"work item {row['id']} "
-                                             f"is in column '{row['actual']}', not "
-                                             f"'{row['expected']}' — the next write brings "
-                                             f"it back",
-                                             path=str(row["id"]),
-                                             remedy="the board is the projection; move the "
-                                                    "spec through its stage/records instead "
-                                                    "of the card, or declare a different "
-                                                    "azureColumns mapping"))
-                elif row["kind"] == "tag":
-                    findings.append(_finding("sp-az-tag-uncatalogued", "warn",
-                                             f"work item {row['id']} "
-                                             f"carries tag '{row['tag']}', which is not in "
-                                             f"the declared `tagCatalog`",
-                                             path=str(row["id"]),
-                                             tag=row["tag"],
-                                             remedy="add the tag to `tagCatalog` in "
-                                                    f"{name}, or remove it from the "
-                                                    f"work item"))
-                elif row["kind"] == "dates":
-                    findings.append(_finding("sp-az-dates-missing", "warn",
-                                             f"work item {row['id']} "
-                                             f"is past the captured stage with no `start`/"
-                                             f"`target` — the team's own rule expects both "
-                                             f"from Entendimento Técnico on",
-                                             path=str(row["id"]),
-                                             remedy="record `start`/`target` on the spec"))
-    # The `github` counterpart of the network check above, and the same justification: a
-    # listing that comes back empty is invisible to every OTHER command, which all read
-    # through it and report the resulting nothing as the front's real state. This is where a
-    # human already goes to ask what is wrong with the workspace, so it is where the standing
-    # half of the answer belongs — the `stderr` line at the moment of the read is the other.
-    #
-    # NEITHER BRANCH REFUSES, which is the point: `doctor` has to reach the end. The exit-2
-    # the same evidence produces at the read choke point becomes a `warn` here, quoting the
-    # refusal's own message and remedy rather than composing a second wording for them.
-    if cfg["backend"] == "github":
-        gh, gh_err = open_github_backend(root)
-        if not gh_err:
-            try:
-                rows = gh.list_specs()
-            except BackendRefusal as refusal:
-                # Every way the listing can fail lands here, not only the empty one — a 503
-                # mid-diagnostic must not abort the diagnostic either. Only some refusals
-                # carry a `remedy` of their own; the rest get the one true thing that can be
-                # said, which is that nothing was read.
-                findings.append(_finding(
-                    refusal.err["code"], "warn", refusal.err["message"],
-                    remedy=refusal.err.get("remedy")
-                    or "the specs front could not be read, so nothing about it was measured"))
-            else:
-                if listing_is_suspect(len(rows), gh.open_issues):
-                    findings.append(_finding("sp-gh-listing-suspect", "warn",
-                                             listing_suspect_message(gh.repo, gh.open_issues),
-                                             openIssues=gh.open_issues,
-                                             remedy=GH_LISTING_SUSPECT_REMEDY))
+    findings.extend(_store_findings(root))
     findings.extend(_queue_findings(root))
     findings.extend(_service_findings(root, cfg))
     findings.extend(_integration_findings(root, cfg))
     findings.extend(_okr_findings(root, cfg))
     findings.extend(_project_findings(root, cfg))
     findings.extend(_step_findings(root, cfg))
+    findings.extend(_finding_findings(root))
     return _emit_doctor(args, root, findings)
 
 
 def _emit_doctor(args, root: str, findings: list[dict]) -> int:
     errors = [f for f in findings if f["severity"] == "error"]
+    warnings = [f for f in findings if f["severity"] == "warn"]
     if args.json:
         print(json.dumps({"ok": not errors, **front_fields(root), "findings": findings},
                          indent=2, ensure_ascii=False))
     else:
         print(f"specs doctor — {root} ({len(errors)} error(s), "
-              f"{len(findings) - len(errors)} warning(s))")
+              f"{len(warnings)} warning(s))")
         for f in findings:
             print(f"  [{f['severity']:<5}] {f['message']}  ({f['code']})")
             print(f"          remedy: {f['remedy']}")

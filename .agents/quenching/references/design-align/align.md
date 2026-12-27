@@ -20,6 +20,12 @@ Resolve `cq` per
 §Resolving the tool. Use the resolved path literally and branch on exit codes
 (0 ok · 1 findings · 2 refusal) and JSON, never prose.
 
+## Under the conductor
+
+With `/.design/` absent and neither the scope nor a portable artifact signaling adoption, the front
+is not applicable. Product truth and design standards land in the knowledge bundle. Source
+arbitration and visual taste stay human choices, never covered by the run's OK.
+
 ## Workflow
 
 ### 1. Probe without writing

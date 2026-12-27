@@ -30,7 +30,7 @@ import os
 import re
 import shlex
 import sys
-from contextvars import ContextVar
+from _contextvars import ContextVar  # `contextvars` is one module more on every call
 
 OK, FINDINGS, REFUSAL, USAGE = 0, 1, 2, 3
 

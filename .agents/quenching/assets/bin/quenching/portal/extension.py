@@ -19,12 +19,15 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from quenching.portal.panel import (ACTIONS, SECTIONS, Action, Event, InboxItem, Link, Metric, NotSetUp, Panel,
-                                    PortalContext, Summary)
+from quenching.portal.panel import (ACTIONS, SECTIONS, Action, Card, CardRow, Event, InboxItem, Link, Metric,
+                                    NotSetUp, Panel, PortalContext, Search, SearchItem, Summary)
+from quenching.portal.words import tr
 
 #: The version of the panel and kit contract, apart from quenching's: the first number moves when an extension would
 #: break, the second when something is added. `js/kit.js` repeats it.
-CONTRACT = "1.0"
+CONTRACT = "1.2"
+#: The first contract under which a panel is asked for a `search` and a `card`: before it, those names were its own.
+_ASKS = (1, 2)
 _NAME = re.compile(r"[a-z0-9-]+")
 _FILE = re.compile(r"[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*\.(?:js|css)")
 #: What ends the event loop or the task of a host when the code of a project raises it: a failure like any other here.
@@ -34,6 +37,8 @@ ENDS = (SystemExit, CancelledError)
 FAILURES = (Exception, *ENDS)
 #: How many items of one list of a panel are read: one that never ends would grow until the process does.
 MAX_ITEMS = 200
+#: How many rows one card of a panel holds.
+MAX_ROWS = 8
 _VERSION = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})")
 
 
@@ -74,8 +79,8 @@ class Extension:
     files: Mapping[str, Path] = field(default_factory=dict)
 
 
-def _agree(extension: Extension) -> None:
-    """Refuse an extension written for a contract this core does not offer."""
+def _agree(extension: Extension) -> tuple[int, int]:
+    """The version the extension was written for; refuse one this core does not offer."""
     offered = tuple(map(int, CONTRACT.split(".")))
     match = _VERSION.fullmatch(extension.contract) if isinstance(extension.contract, str) else None
     if match is None:
@@ -83,7 +88,7 @@ def _agree(extension: Extension) -> None:
                           f'declare `contract="{CONTRACT}"`')
     asked = int(match[1]), int(match[2])
     if asked[0] == offered[0] and asked[1] <= offered[1]:
-        return
+        return asked
     remedy = ("update quenching in this project (`cq deploy --target . --write`)" if asked > offered
               else f"update the extension to contract {CONTRACT}, or keep the quenching it was written for")
     raise HostRefused("sp-portal-contract", f"extension {extension.name} needs portal contract {extension.contract} "
@@ -137,11 +142,13 @@ def tell(what: str, exc: BaseException) -> None:
 class Guest(Panel):
     """A panel of an extension as the server mounts it: its declaration read once, its answers checked every time.
 
-    With no `panel` it is the placeholder of one that could not be mounted, always `unknown` with the `reason`."""
+    With no `panel` it is the placeholder of one that could not be mounted, always `unknown`; `rule` says why. It is kept
+    as it is and put in a sentence at each answer: the mount runs before any request says its language."""
 
     def __init__(self, extension: str, panel_id: str, panel: Panel | None = None, *, title: str = "",
-                 section: str = "settings", reason: str = "", sections: tuple[str, ...] = SECTIONS) -> None:
-        self.extension, self.panel, self.reason = extension, panel, reason
+                 section: str = "settings", rule: str = "", sections: tuple[str, ...] = SECTIONS,
+                 contract: tuple[int, int] = (0, 0)) -> None:
+        self.extension, self.panel, self.rule, self.contract = extension, panel, rule, contract
         self.id, self.title, self.section, self.order = panel_id, title or panel_id, section, 1000
         #: One write of this panel at a time; the portal's own lock is never held for an extension.
         self.writing = threading.RLock()
@@ -210,9 +217,24 @@ class Guest(Panel):
     def unknown(self, reason: str = "", **more: Any) -> dict[str, Any]:
         return Summary("unknown", source=self.source, reason=reason, **more).payload()
 
+    def offers(self, name: str) -> bool:
+        """Whether the panel declares its own `name` (`search`, `card`) under a contract that has it: one that does not
+        is never asked."""
+        if self.panel is None or self.contract < _ASKS:
+            return False
+        return name in getattr(self.panel, "__dict__", ()) or getattr(type(self.panel), name) is not getattr(Panel, name)
+
+    def lost(self, question: str, reason: str = "", text: str = "", partial: bool = False) -> Any:
+        """What `question` answers when the panel gave nothing: it failed, is late or holds too many threads."""
+        if question == "found":
+            return [], [{"panel": self.id, "what": self.title, "why": reason or text}]
+        if question == "carded":
+            return {"panel": self.id, "title": self.title, "rows": [], "unread": reason or text, "note": ""}
+        return self.unknown(reason, text=text, partial=partial), [], []
+
     def _summary(self, ctx: PortalContext) -> dict[str, Any]:
         if self.panel is None:
-            return self.unknown(self.reason)
+            return self.unknown(tr("não foi montado: {rule}", rule=self.rule))
         try:
             if why := self.panel.available(ctx):
                 return self.unknown(str(why), unset=isinstance(why, NotSetUp))
@@ -232,17 +254,59 @@ class Guest(Panel):
             return plain(found.payload())
         except FAILURES as exc:  # noqa: BLE001 — one panel's failure is its own state
             tell(f"panel {self.id}: summary", exc)
-            return self.unknown(f"o resumo falhou: {type(exc).__name__}")
+            return self.unknown(tr("o resumo falhou: {kind}", kind=type(exc).__name__))
 
-    def _items(self, found: Any, kind: type, *texts: str) -> tuple[list[dict[str, Any]], bool]:
-        """The first `MAX_ITEMS` of `found`, and whether it held more."""
+    def found(self, ctx: PortalContext) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """`(items, unread)` of the panel for the search, as plain JSON. What it did not give is named in `unread`."""
+        try:
+            if why := self.panel.available(ctx):
+                return ([], []) if isinstance(why, NotSetUp) else self.lost("found", str(why))
+            said = self.panel.search(ctx)
+            if not isinstance(said, Search) or isinstance(said.unread, str):
+                raise TypeError("not a Search")
+            items, cut = self._items(said.items, SearchItem, "id", "title", "href", "text", "kind")
+            kinds = list(islice(said.unread, MAX_ITEMS))
+            if not all(isinstance(kind, str) for kind in kinds):
+                raise TypeError("Search.unread must be text")
+            unread = [{"panel": self.id, "what": kind, "why": ""} for kind in kinds]
+            if cut:
+                unread += self.lost("found", tr("uma lista foi cortada em {n} itens", n=MAX_ITEMS))[1]
+            return items, plain(unread)
+        except FAILURES as exc:  # noqa: BLE001 — one panel's failure costs its own items
+            tell(f"panel {self.id}: search", exc)
+            return self.lost("found", tr("a busca falhou: {kind}", kind=type(exc).__name__))
+
+    def carded(self, ctx: PortalContext) -> dict[str, Any] | None:
+        """The panel's card as plain JSON, or None for none; one it did not give says why in `unread`."""
+        try:
+            if why := self.panel.available(ctx):
+                return None if isinstance(why, NotSetUp) else self.lost("carded", str(why))
+            card = self.panel.card(ctx)
+            if card is None:
+                return None
+            if not isinstance(card, Card):
+                raise TypeError("not a Card")
+            _texts(card, "title", "unread")
+            rows, cut = self._items(card.rows, CardRow, "text", "state", "href", "detail", most=MAX_ROWS)
+            note = tr("o cartão foi cortado em {n} linhas", n=MAX_ROWS) if cut else ""
+            return {"panel": self.id, "title": card.title or self.title, "rows": rows, "unread": card.unread,
+                    "note": note}
+        except FAILURES as exc:  # noqa: BLE001 — one panel's failure costs its own card
+            tell(f"panel {self.id}: card", exc)
+            return self.lost("carded", tr("o cartão falhou: {kind}", kind=type(exc).__name__))
+
+    def _items(self, found: Any, kind: type, *texts: str,
+               most: int = MAX_ITEMS) -> tuple[list[dict[str, Any]], bool]:
+        """The first `most` of `found`, and whether it held more."""
         items, found, end = [], iter(found), object()
-        for item in islice(found, MAX_ITEMS):
+        for item in islice(found, most):
             if not isinstance(item, kind) or getattr(item, "panel", self.id) != self.id:
                 raise TypeError(f"not {kind.__name__}s of this panel")
             _texts(item, *texts)
+            if kind is InboxItem and not isinstance(item.unread, bool):
+                raise TypeError("InboxItem.unread must be true or false")
             items.append(plain(item.payload()))
-        return items, len(items) == MAX_ITEMS and next(found, end) is not end
+        return items, len(items) == most and next(found, end) is not end
 
     def answers(self, ctx: PortalContext) -> tuple[dict[str, Any], list[dict], list[dict]]:
         """`(summary, inbox, today)` for the shell, as plain JSON. A list that fails leaves the summary `partial`:
@@ -256,14 +320,14 @@ class Guest(Panel):
         except FAILURES as exc:  # noqa: BLE001 — said by `partial`
             tell(f"panel {self.id}: inbox", exc)
             summary["partial"] = True
-        summary["partial"] = summary["partial"] or cut
+        summary["partial"] = summary["partial"] or cut or any(item["unread"] for item in inbox)
         try:
             today, more = self._items(self.panel.today(ctx), Event, "at", "title", "text", "href", "state")
             cut = cut or more
         except FAILURES as exc:  # noqa: BLE001 — the events of the day are lost, nothing waits on them
             tell(f"panel {self.id}: today", exc)
         if cut and not summary["reason"]:
-            summary["reason"] = f"uma lista foi cortada em {MAX_ITEMS} itens"
+            summary["reason"] = tr("uma lista foi cortada em {n} itens", n=MAX_ITEMS)
         return summary, inbox, today
 
 
@@ -287,9 +351,10 @@ def _peek(item: Any, name: str) -> str:
         return ""
 
 
-def _guest(extension: Extension, number: int, entry: Any, sections: tuple[str, ...], taken: set[str]) -> Guest:
+def _guest(extension: Extension, number: int, entry: Any, sections: tuple[str, ...], taken: set[str],
+           contract: tuple[int, int]) -> Guest:
     """One entry of `panels` mounted, or its placeholder."""
-    panel, reason = None, ""
+    panel, why = None, ""
     try:
         panel = entry if isinstance(entry, Panel) else entry()
         if not isinstance(panel, Panel):
@@ -298,11 +363,11 @@ def _guest(extension: Extension, number: int, entry: Any, sections: tuple[str, .
             raise _Breach("its id must be lower-case letters, digits and dashes")
         if panel.id in taken:
             raise _Breach("its id is already used, by the core or by another panel")
-        return Guest(extension.name, panel.id, panel, sections=sections)
+        return Guest(extension.name, panel.id, panel, sections=sections, contract=contract)
     except FAILURES as exc:  # noqa: BLE001 — a panel that does not mount is shown with its reason
         rule = str(exc) if isinstance(exc, _Breach) else ""
         _log(f"extension {extension.name}: panel {number} was not mounted: {rule or _named(exc)}")
-        reason = f"não foi montado: {rule or type(exc).__name__}"
+        why = rule or type(exc).__name__
     named = panel if panel is not None else entry
     own, title, section = (_peek(named, name) for name in ("id", "title", "section"))
     if not _NAME.fullmatch(own) or own in taken:
@@ -310,7 +375,7 @@ def _guest(extension: Extension, number: int, entry: Any, sections: tuple[str, .
         while own in taken:
             own += "-x"
     title = title or _peek(entry, "__name__")
-    return Guest(extension.name, own, reason=reason, title=title,
+    return Guest(extension.name, own, rule=why, title=title,
                  section=section if section in sections else "settings")
 
 
@@ -319,13 +384,14 @@ def mount(extensions: tuple[Extension, ...], reserved: set[str]) -> Mounted:
     names: set[str] = set()
     added: list[Section] = []
     files: dict[str, Path] = {}
+    asked: dict[str, tuple[int, int]] = {}
     for extension in extensions:
         if not isinstance(extension, Extension) or not isinstance(extension.name, str) \
                 or not _NAME.fullmatch(extension.name) or extension.name in names:
             raise HostRefused("sp-portal-extension", "an extension needs a name of its own, in lower-case letters, "
                                                      "digits and dashes")
         names.add(extension.name)
-        _agree(extension)
+        asked[extension.name] = _agree(extension)
         for section in extension.sections:
             if not isinstance(section, Section) or not isinstance(section.id, str) or not _NAME.fullmatch(section.id) \
                     or section.id in (*SECTIONS, *(s.id for s in added)) or not isinstance(section.title, str) \
@@ -344,7 +410,7 @@ def mount(extensions: tuple[Extension, ...], reserved: set[str]) -> Mounted:
     taken, panels = set(reserved), []
     for extension in extensions:
         for number, entry in enumerate(extension.panels, 1):
-            guest = _guest(extension, number, entry, sections, taken)
+            guest = _guest(extension, number, entry, sections, taken, asked[extension.name])
             taken.add(guest.id)
             files.update(guest.files)
             panels.append(guest)

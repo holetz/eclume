@@ -5,11 +5,9 @@ Moved verbatim out of the pre-refactor specs script. `BackendRefusal` travels wi
 other."""
 from __future__ import annotations
 
-import contextlib
 import os
 import re
-from collections.abc import Callable
-from contextvars import ContextVar
+from _contextvars import ContextVar  # not `contextvars`: the import budget of `cq`
 
 
 class SpecBackend:
@@ -46,9 +44,7 @@ class SpecBackend:
         caller that cannot undo its own earlier step asks this first."""
         if self.read_only or transport_read_only():
             return "the specs store is read-only"
-        judge = WRITE_JUDGES.get(getattr(self, "cwd", None))
-        refusal = judge() if judge else None
-        return refusal["message"] if refusal else None
+        return None
 
     def list_specs(self, phase: str | None = None, lean: bool = False) -> list[dict]:
         """Every spec descriptor, or a lean native index row, oldest first within each phase."""
@@ -124,6 +120,15 @@ class SpecBackend:
 
     def update_elements(self, kind: str, change, label: str) -> None:
         """Write any number of elements and the configuration, as `change` returns them."""
+        raise BackendRefusal(elements_unsupported(self.name))
+
+    # -- findings (`quenching.specs.findings`; only the git store holds them) -- #
+    def list_findings(self, closed: bool = False, ident: str | None = None) -> dict:
+        """The open findings and, with `closed`, the closed ones, or the one named."""
+        raise BackendRefusal(elements_unsupported(self.name))
+
+    def update_finding(self, ident: str, change, proof: int | None = None) -> None:
+        """Change one finding as `change` returns it, and move it between the two folders."""
         raise BackendRefusal(elements_unsupported(self.name))
 
     # -- the append-only logs of notes and read marks (only the git store) ----- #
@@ -206,30 +211,11 @@ def read_only_refusal(tool: str, argv: tuple[str, ...]) -> BackendRefusal:
     })
 
 
-#: Folder of a tracker opened by inference -> what judges a write there: a refusal, or None.
-WRITE_JUDGES: dict[str, Callable[[], dict | None]] = {}
-
-
-@contextlib.contextmanager
-def writes_admitted(cwd: str | None):
-    """Admit the writes to the tracker of `cwd` for the length of one command that a person ran to
-    change that tracker. The read-only guard still refuses them."""
-    judge = WRITE_JUDGES.pop(cwd, None) if cwd else None
-    try:
-        yield
-    finally:
-        if cwd and judge:
-            WRITE_JUDGES[cwd] = judge
-
-
-def refuse_write(tool: str, argv: tuple[str, ...], cwd: str) -> None:
-    """Raise the refusal of a transport call that is not a read, before any process starts: the
-    guard is on, or the tracker of `cwd` is one nobody declared beside a store branch."""
+def refuse_write(tool: str, argv: tuple[str, ...]) -> None:
+    """Raise the refusal of a transport call that is not a read while the guard is on, before any
+    process starts."""
     if transport_read_only():
         raise read_only_refusal(tool, argv)
-    judge = WRITE_JUDGES.get(cwd)
-    if judge and (refusal := judge()):
-        raise BackendRefusal(refusal)
 
 
 def _lock_reason() -> str:

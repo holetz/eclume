@@ -14,6 +14,8 @@ export interface Rules {
   readonly generated: Section
   /** O que o `guard-edits` recusa pelo conteúdo: caminhos, expressões e padrões de vazamento. */
   readonly edits: Section
+  /** `scopes`: os comandos de `proof.cost.scopes` que o deploy leu. */
+  readonly tests: Section
 }
 
 interface Entry {
@@ -89,6 +91,7 @@ export class RulesReader {
         git: section(document, "git"),
         generated: section(document, "generated"),
         edits: section(document, "edits"),
+        tests: section(document, "tests"),
       }
     } catch {
       return null

@@ -18,7 +18,8 @@ from urllib.parse import quote, unquote
 from quenching.common.config import origin_remote
 from quenching.common.output import FINDINGS, OK, emit, refuse
 from quenching.common.remote import azure_target
-from quenching.git.pull import POLL_S, _az, _foreign, _pr_key, _spec_vs_merge
+from quenching.git.pull import (POLL_S, _az, _branch_moved, _foreign, _pr_key, _spec_vs_merge,
+                                _stale_message, bind_to_head, emit_checks, unreviewed)
 from quenching.git.push import _specs_note
 from quenching.specs.commands.push import sync_store
 from quenching.specs.config import find_repo_root
@@ -44,9 +45,35 @@ def _read(argv: list[str], kind: type):
     return data, ""
 
 
-def _checks(number: int, org: str,
+def _built_commit(context: dict, org: str, project: str) -> tuple[str, str]:
+    """`(source sha, "")` of the commit an approved build policy is about, or `("", why it cannot
+    be said)`. The evaluation names it; the build is read only when it does not."""
+    named = context.get("lastMergeSourceCommitId")
+    if isinstance(named, str) and named:
+        return named, ""
+    build_id = context.get("buildId")
+    if not isinstance(build_id, int):
+        return "", ("an approved build policy names no `lastMergeSourceCommitId` and no build, so "
+                    "its commit cannot be read")
+    build, message = _read(["pipelines", "build", "show", f"--id={build_id}", f"--org={org}",
+                            f"--project={project}", "--output=json"], dict)
+    if build is None:
+        return "", f"build {build_id} unreadable: {message}"
+    trigger = build.get("triggerInfo")
+    sha = trigger.get("pr.sourceSha") if isinstance(trigger, dict) else None
+    if not isinstance(sha, str) or not sha:
+        return "", (f"build {build_id} names no pull request source commit, and its policy no "
+                    "`lastMergeSourceCommitId`")
+    return sha, ""
+
+
+def _checks(number: int, org: str, project: str, head: str | None,
             results: list | None = None) -> tuple[str, list[str], str]:
-    """The merge's verdict; `results`, when given, takes each counted policy's own result."""
+    """The merge's verdict; `results`, when given, takes each counted policy's own result.
+
+    An approved build policy counts only when it is about `head`: Azure keeps the approval
+    of the previous commit for a while after a push. `head` None skips that, for a caller that
+    could not read the head and reports no verdict."""
     policies, message = _read(["repos", "pr", "policy", "list", f"--id={number}",
                                f"--org={org}", "--output=json"], list)
     if policies is None:
@@ -77,6 +104,12 @@ def _checks(number: int, org: str,
             context = {}
         if not isinstance(context, dict):
             return "checks-unreadable", [], "malformed policy context"
+        if (head and build and status == "approved" and context.get("isExpired") is not True):
+            built, message = _built_commit(context, org, project)
+            if not built:
+                return "checks-unreadable", [name], message
+            if built.lower() != head.lower():
+                status = "queued"       # the approval is another commit's: this one's is owed
         if results is not None:
             result = {"approved": "pass", "rejected": "fail", "queued": "pending",
                       "running": "pending", "notApplicable": "skipped"}.get(status, "unknown")
@@ -119,8 +152,23 @@ CHECKS_STATE = {"green": "green", "failed": "red", "skipped-required": "skipped"
 def checks_azure(args, match: re.Match) -> int:
     """Read-only `pr checks` for an Azure web URL: the build and blocking policies, by `az`."""
     org = "https://" + (match["modern"] or match["legacy"])
+    number = int(match["number"])
+
+    def read_head() -> tuple[str, str, bool]:
+        pr, _ = _read(["repos", "pr", "show", f"--id={number}", f"--org={org}", "--output=json"],
+                      dict)
+        source = (pr or {}).get("lastMergeSourceCommit")
+        if not isinstance(source, dict):
+            return "", "", False
+        return (str(source.get("commitId") or ""),
+                str(pr.get("sourceRefName") or "").removeprefix("refs/heads/"),
+                pr.get("status") == "active" and not pr.get("forkSource"))
+
     results: list = []
-    state, names, message = _checks(int(match["number"]), org, results)
+    before = read_head()
+    state, names, message = _checks(number, org, unquote(match["project"]), before[0] or None,
+                                    results)
+    after = read_head()
     payload = {"ok": True, "url": args.url, "provider": "azure", "state": CHECKS_STATE[state],
                "checks": names, "results": results}
     if state == "no-checks":
@@ -128,9 +176,8 @@ def checks_azure(args, match: re.Match) -> int:
                                                    "target branch has no build validation")
     elif state == "checks-unreadable":
         payload.update(reason="unreadable", message=message)
-    emit(args.json, payload, f"checks {payload['state']}: {' '.join(names)}"
-         + (f" — {payload['message']}" if payload.get("message") else ""))
-    return OK
+    bind_to_head(payload, before, after, getattr(args, "expect_head", None))
+    return emit_checks(args, payload)
 
 
 def _repository(url: str, number: int, pr: dict) -> tuple[dict | None, str]:
@@ -208,6 +255,13 @@ def merge_azure(args, match: re.Match) -> int:
                       for key in ("sourceRefName", "targetRefName"))
         return _spec_vs_merge(spec, number, base, head, bool(data.get("forkSource")))
 
+    def uncovered(data: dict) -> dict | None:
+        """The refusal of a repair whose review does not cover the head `data` reports."""
+        head, base = (str(data[key]).removeprefix("refs/heads/")
+                      for key in ("sourceRefName", "targetRefName"))
+        return unreviewed(getattr(args, "spec", None),
+                          data["lastMergeSourceCommit"]["commitId"], base, head)
+
     def already_merged(data: dict) -> int:
         bad = other_spec(data)
         return refuse(bad, args.json) if bad else finish(alreadyMerged=True)
@@ -231,16 +285,43 @@ def merge_azure(args, match: re.Match) -> int:
     if not all(isinstance(pr.get(key), str) and pr[key].startswith("refs/heads/")
                for key in ("sourceRefName", "targetRefName")):
         return finish("merge-state", "source or target branch unreadable")
-    if bad := other_spec(pr):   # before the policies: another spec's PR spends no CI wait
+    deadline = time.monotonic() + args.wait
+
+    def moved(data: dict) -> str | None:
+        source_commit = data.get("lastMergeSourceCommit")
+        return _branch_moved(str(data.get("sourceRefName") or "").removeprefix("refs/heads/"),
+                             source_commit.get("commitId") if isinstance(source_commit, dict) else "",
+                             bool(data.get("forkSource")))
+
+    def stale(data: dict, tip: str) -> int:   # under every `shared.ci.enforce` value
+        at = data["lastMergeSourceCommit"]["commitId"]
+        return finish("pending", _stale_message(at, tip), headSha=at, branchSha=tip)
+
+    # A PR the host has not moved yet waits here: its policies are those of an earlier commit.
+    tip = moved(pr)
+    while tip and time.monotonic() + POLL_S <= deadline:
+        print(f"PR head behind its branch; re-reading in {POLL_S}s", file=sys.stderr, flush=True)
+        time.sleep(POLL_S)
+        read, message = _read(route + ["--http-method=GET"], dict)
+        source = (read or {}).get("lastMergeSourceCommit")
+        head = source.get("commitId") if isinstance(source, dict) else None
+        if (read is None or read.get("pullRequestId") != number or not isinstance(head, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{40}", head)
+                or read.get("sourceRefName") != pr["sourceRefName"]
+                or read.get("targetRefName") != pr["targetRefName"]):
+            return finish("merge-state", message or "the pull request changed while waiting")
+        pr, tip = read, moved(read)
+    if tip:
+        return stale(pr, tip)
+    if bad := other_spec(pr) or uncovered(pr):   # before the policies: another spec's PR spends no CI wait
         return refuse(bad, args.json)
     held = merge_refusal(os.getcwd(), pr["targetRefName"][len("refs/heads/"):],
                          pr["sourceRefName"][len("refs/heads/"):], head,
                          bool(pr.get("forkSource")))
     if held is not None:   # before the policies: a held PR spends no CI wait
         return finish(**held)
-    deadline = time.monotonic() + args.wait
     while True:
-        state, names, message = _checks(number, org)
+        state, names, message = _checks(number, org, unquote(match["project"]), head)
         if state != "pending" or time.monotonic() + POLL_S > deadline:
             break
         print(f"checks pending; re-reading in {POLL_S}s", file=sys.stderr, flush=True)
@@ -263,7 +344,9 @@ def merge_azure(args, match: re.Match) -> int:
             or now.get("targetRefName") != pr.get("targetRefName")
             or now.get("lastMergeSourceCommit") != source):
         return finish("merge-state", "head, target, draft or merge status changed or is unclean")
-    if bad := other_spec(now):   # again: the spec's records may have changed during the CI wait
+    if tip := moved(now):   # pushed during the CI wait
+        return stale(now, tip)
+    if bad := other_spec(now) or uncovered(now):   # again: the spec's records may have changed during the CI wait
         return refuse(bad, args.json)
     held = merge_refusal(os.getcwd(), now["targetRefName"][len("refs/heads/"):],
                          now["sourceRefName"][len("refs/heads/"):],

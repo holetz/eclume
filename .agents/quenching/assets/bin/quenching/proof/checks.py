@@ -2,7 +2,7 @@
 
 Each function consumes the frozen inventory model and returns findings without opening a second
 interpretation of the target. The checks deliberately grade declarations and structure only; the
-suite itself remains outside this pillar's execution boundary.
+suite itself runs only through `cq proof run`, never from a check.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import os
 import re
 import unicodedata
 
+from quenching.config import ci as ci_config
 from quenching.ops.config import load_ops_config
 from quenching.common.front import register_checks
 from quenching.ops.inventory import build_inventory as build_ops_inventory
@@ -29,6 +30,8 @@ def check_unlayered(inventory: ProofInventory) -> list[Finding]:
 
 
 def check_unmarked(inventory: ProofInventory) -> list[Finding]:
+    if inventory.runner != "pytest":
+        return []
     findings: list[Finding] = []
     registered = set(inventory.gate.markers)
     if inventory.test_modules and not inventory.gate.strict_markers:
@@ -95,6 +98,8 @@ def check_stop_first(inventory: ProofInventory) -> list[Finding]:
 
 
 def check_empty_layer(inventory: ProofInventory) -> list[Finding]:
+    if inventory.runner == "other":
+        return []
     present = {item.layer for item in inventory.test_modules if item.layer}
     return [_error("pf-empty-layer", "required layer has no collected test module",
                    path=item.path, layer=item.name)
@@ -102,10 +107,11 @@ def check_empty_layer(inventory: ProofInventory) -> list[Finding]:
 
 
 def check_no_ci(inventory: ProofInventory) -> list[Finding]:
-    if any(item.runs_gate for item in inventory.ci):
+    """An error only with no CI definition at all. With definitions and no recognised command the
+    front cannot tell, and `conditional_status` says so."""
+    if inventory.ci:
         return []
-    return [_error("pf-no-ci", "no CI definition invokes the proof gate",
-                   path=inventory.ci[0].path if inventory.ci else None)]
+    return [_error("pf-no-ci", "no CI definition invokes the proof gate")]
 
 
 def _ops_root_module(repo_root: str, operations_root: str) -> str | None:
@@ -117,15 +123,19 @@ def _ops_root_module(repo_root: str, operations_root: str) -> str | None:
 
 
 def check_order_unproven(inventory: ProofInventory) -> list[Finding]:
-    if any(item.randomizes_order for item in inventory.ci if item.runs_gate):
+    if inventory.order_proof or any(
+            item.randomizes_order for item in inventory.ci if item.runs_gate):
         return []
     return [_error("pf-order-unproven",
-                   "no proof-gate invocation declares randomized test order",
+                   "no proof-gate invocation declares randomized test order; where no flag can be "
+                   "read, declare how order is proven in `proof.orderProof`",
                    path=inventory.ci[0].path if inventory.ci else None)]
 
 
 def check_untested_entrypoint(inventory: ProofInventory) -> list[Finding]:
     """Compare test imports with the ops inventory, or stay silent when ops is not configured."""
+    if inventory.runner == "other":
+        return []
     operations, err = build_ops_inventory(inventory.repo_root)
     if err:
         if err.get("code") == "op-config-missing":
@@ -170,16 +180,27 @@ def _cost_missing(inventory: ProofInventory) -> list[str]:
     return missing
 
 
+# What a CI file writes before the command on its line.
+_CI_KEY = re.compile(r"^(?:-\s+)?(?:(?:run|script|bash|command):\s*)?")
+
+
 def check_cost_undeclared(inventory: ProofInventory) -> list[Finding]:
-    """Ask a target that declared layers what a run costs, like the generated README check."""
-    if not inventory.layers:
-        return []
+    """Ask a target that declared layers what a run costs, like the generated README check; and any
+    target whose merge may rest on the local gate which command that gate is."""
     missing = _cost_missing(inventory)
+    if not inventory.layers:
+        missing = [key for key in missing if key == "scopes.ci"
+                   and ci_config.read(inventory.repo_root)[0] != ci_config.DEFAULTS["enforce"]]
     if not missing:
         return []
-    return [_error("pf-cost-undeclared",
-                   f"the cost contract is undeclared; missing: {', '.join(missing)}",
-                   path=inventory.config_path)]
+    message = f"the cost contract is undeclared; missing: {', '.join(missing)}"
+    if not inventory.layers:
+        message += "; `shared.ci.enforce` lets a merge rest on the record of `cq proof run ci`, which has no command"
+    if "scopes.ci" in missing:
+        runs = next((item.command for item in inventory.ci if item.runs_gate), "")
+        if command := _CI_KEY.sub("", runs.split(" | ")[0]):
+            message += f"; the CI runs `{command}`, a candidate for `scopes.ci`"
+    return [_error("pf-cost-undeclared", message, path=inventory.config_path)]
 
 
 def check_temp_shared(inventory: ProofInventory) -> list[Finding]:
@@ -244,11 +265,26 @@ def check_readme_stale(inventory: ProofInventory) -> list[Finding]:
 
 
 def conditional_status(inventory: ProofInventory) -> dict[str, str]:
-    """State why the cross-front entry-point check did not run when ops is absent."""
+    """State, once per code, what did not run or could not be told, and why."""
+    result: dict[str, str] = {}
     _, err = load_ops_config(inventory.repo_root)
     if err.get("code") == "op-config-missing":
-        return {"pf-untested-entrypoint": "not-applicable — ops is not configured"}
-    return {}
+        result["pf-untested-entrypoint"] = "not-applicable — ops is not configured"
+    if inventory.runner == "unittest":
+        result["pf-unmarked"] = "not-applicable — the tests are unittest, with no pytest markers"
+    if inventory.runner == "other":
+        reason = ("not-applicable — no Python test under the proof root, and the root holds "
+                  "another language's manifest")
+        for code in ("pf-empty-layer", "pf-unmarked", "pf-untested-entrypoint"):
+            result[code] = reason
+    if inventory.ci and not any(item.runs_gate for item in inventory.ci):
+        known = "known test runner" if inventory.runner == "other" else "Python test runner"
+        result["pf-no-ci"] = (
+            f"undetermined — could not tell: no line of the {len(inventory.ci)} CI definition(s) "
+            f"runs the declared `ci` scope or a {known}")
+        if any(item.other_language for item in inventory.ci):
+            result["pf-no-ci"] += "; another runner was seen and does not count"
+    return result
 
 
 CHECK_REGISTRY = register_checks(

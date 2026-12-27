@@ -143,13 +143,13 @@ def filled_bodies(sections: dict) -> dict[str, str]:
 
 def approval_version(spec_id: object, title: object, bodies: dict[str, str], root: str) -> dict:
     """What an approval covers: the spec, the title and the version of each filled section.
-    `## Discoveries` collects notes, not what a person approves. `bodies` are the STORED ones
+    `## Execution` and `## Discoveries` record the build, not what a person approves. `bodies` are the STORED ones
     (`filled_bodies`, or what `section` answers), never a text trimmed to be shown: the reader
     and the write both come here, so one text has one version."""
     filled = {h: {"body": body} for h, body in bodies.items()}
     return {"spec": str(spec_id), "title": str(title or ""),
             "sections": {h: section_version(filled, h, root)
-                         for h in canonical_headings() if h in filled and h != "Discoveries"}}
+                         for h in canonical_headings() if h in filled and h not in ("Execution", "Discoveries")}}
 
 
 def approval_changes(read: dict, now: dict) -> list[str]:

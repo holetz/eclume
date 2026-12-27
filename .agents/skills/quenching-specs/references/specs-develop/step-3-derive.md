@@ -11,7 +11,7 @@ always in this order:
 
 | Stage | Runs when |
 | --- | --- |
-| discoveries | `## Discoveries` holds a line nobody resolved |
+| findings | `specs_read(verb="findings", spec=<id>)` answers one in `waiting`, or an old `## Discoveries` line is unresolved |
 | compose | the spec is not yet `ready` |
 | refine | a refine signal fired (questions.md §Refine), the input asked for it, or the spec was already `ready` when this command was invoked; `autonomous` skips it |
 | approval | always |

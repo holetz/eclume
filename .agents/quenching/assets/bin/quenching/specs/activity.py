@@ -14,6 +14,10 @@ An event is `{id, at, kind, spec, actor, via, fields, team?, area?, override?}`.
 `fields` names the frontmatter keys or headings that changed, never their values or bodies;
 `actor` is a directory person id or null. No event carries an e-mail or a section body.
 
+One line of each write to a spec also carries `wrote` (`trace`), which the store compares and no reader
+is given: the branch keeps no history, so the feed is what tells that a write landed, or that
+another clone changed a spec and put it back. A write with no event of its own gets a `TRACE_KIND` line.
+
 Stdlib only: the backend imports this module on every write."""
 from __future__ import annotations
 
@@ -27,9 +31,10 @@ VERBS = ("create", "section", "record", "field", "link", "archive", "restore", "
 # Frontmatter keys stamped as records (the schema's `records`, plus the verification policy).
 RECORD_KEYS = frozenset({"priority", "refined", "approved", "branch", "pr", "reviewed", "merge",
                          "buildCost", "run", "swept", "released", "outcome", "verification",
-                         "costOfDelay", "testCost", "integrationDecision", "okr",
+                         "costOfDelay", "testCost", "integrationDecision", "okr", "repair",
                          "agentTime", "agentEffort", "humanEffort"})
 LINK_KEYS = frozenset({"epic", "dependsOn"})
+TRACE_KIND = "artifact"         # a line kept for `wrote` alone: never listed, and no `VERBS`
 DEFAULT_SINCE = "7d"
 _RELATIVE = re.compile(r"^(\d+)([dw])$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -118,6 +123,17 @@ def diff_events(before: str | None, after: str | None, before_phase: str | None,
     return out
 
 
+def path_key(path: str) -> str:
+    """A store path as `wrote` names it: the feed is never pruned, and a name may have to go."""
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
+
+
+def trace(event_id: str, at: str, spec: int) -> dict:
+    """The line of a write `diff_events` has no words for: an artifact, or a change of the
+    document that no key or heading shows."""
+    return {"id": event_id, "at": at, "kind": TRACE_KIND, "spec": spec}
+
+
 def make_event(*, event_id: str, at: str, kind: str, spec: int, actor: dict,
                fields: list[str], scope: dict, override: dict | None = None) -> dict:
     """One event row: `actor` is the `match_actor` result, of which only the id and `via` stay.
@@ -175,12 +191,17 @@ def union_lines(base: str, local: str, remote: str) -> str:
     return _joined(remote, extra)
 
 
-def keep_lines(base: str, local: str, specs: set) -> str:
-    """`base` plus the lines `local` added over it whose spec is in `specs`."""
+def keep_lines(base: str, local: str, specs: set, traced: set = frozenset()) -> str:
+    """`base` plus the lines `local` added over it whose spec is in `specs`, or in `traced` for a
+    `TRACE_KIND` line."""
     known = {e["id"] for e in parse_lines(base)[0]}
     extra = [line for line, row in _rows(local)
-             if row is not None and row["id"] not in known and row.get("spec") in specs]
+             if row is not None and row["id"] not in known and keeps(row, specs, traced)]
     return _joined(base, extra)
+
+
+def keeps(row: dict, specs: set, traced: set) -> bool:
+    return row.get("spec") in (traced if row.get("kind") == TRACE_KIND else specs)
 
 
 def _joined(head: str, lines: list[str]) -> str:

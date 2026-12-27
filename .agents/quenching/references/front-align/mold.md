@@ -30,6 +30,9 @@ Applicability is named before inventory. No signal means not applicable, an expl
 skipped, and a present front with no findings is conformant. A refusal is reported as a refusal,
 and the front's root, router, layer and namespace come from the target's own declaration.
 
+One exception: `flows` is a conducted pillar check. It has no `cq` route, `doctor` or `bands.md`; the
+table of `flows-align/align.md` names each check's read, remedy and who says yes.
+
 ## Disposition bands
 
 Each front's `bands.md` maps every finding exactly once. The bands identify who may decide closure,
@@ -57,6 +60,8 @@ The mold does not erase domain meaning:
   `tc-*` findings while build policy remains target-owned;
 - delivery keeps its provider-equivalent workflow inventory, reachability and `delivery-*`
   findings while provider, environment, publication and permission policy remains target-owned;
+- flows reads the live answers of `git`, `config` and `specs`, owns no tree, and keeps `flow-*`
+  findings; branch rules, workflows and credentials remain target-owned;
 - security remains a read-only pillar over workflow permissions, secret-ignore coverage, advisory
   configuration and access ownership, with no converging tree and no exposed values.
 

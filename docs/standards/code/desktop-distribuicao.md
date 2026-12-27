@@ -139,6 +139,11 @@ the order lives in `deploy/context-lib.sh` and [monorepo.md](monorepo.md)), and 
   cross-compilation (`windows` pillar). The proof of **execution** on a real Windows stays manual:
   `desktop-platforms.yml` (by hand) runs the workspace `cargo check` and the tests of
   `eclume-mirror` and `eclume-sync` on `windows-2025`.
+- Every job of the two workflows has `timeout-minutes`, or a stuck one would hold its runner for GitHub's
+  360: `plan` 10, `build` 90, `release` 20 and `check` 60. They were set on 2026-12-27 with no run of either
+  workflow to measure. The nearest numbers were 8m15s for the Linux build of a release on the host and
+  14m35s for the longest `android` job of CI; nothing had measured a Windows build, hence the wide margin.
+  After a real run, a limit is at least twice the longest successful one.
 
 ## Server embedded in the installer
 

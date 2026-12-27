@@ -42,7 +42,7 @@ Report one compact table:
 | Applicability | target root, applicable/not-applicable state, signal, provider and artifacts |
 | Workflow | path, provider, kind, parse state, triggers, jobs, stages and job provenance |
 | Structural | `delivery-trigger-unreachable`, `delivery-stage-unreachable`, `delivery-checkout-missing`, `delivery-setup-missing`, `delivery-runtime-drift`, `delivery-release-unreachable` |
-| Judgement | `delivery-provider-policy`, `delivery-environment-policy`, `delivery-publish-scope`, `delivery-permission-policy` |
+| Judgement | `delivery-provider-policy`, `delivery-environment-policy`, `delivery-publish-scope`, `delivery-permission-policy`, `delivery-run-not-cancelled`, `delivery-no-time-limit`, `delivery-sum-job-skippable` |
 | Counts | errors, warnings and overall `ok` state |
 | Catalog controls | the `controls` block — each catalog control id, its requirement ids with `present`, `missing`, `not-measured`, `refused` or `retired`, and the evidence paths. `present` is candidate evidence, never conformance; the block never changes `ok` or the exit code |
 

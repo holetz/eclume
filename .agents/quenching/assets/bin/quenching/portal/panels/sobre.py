@@ -7,16 +7,17 @@ import platform
 
 from quenching.common.version import VERSION
 from quenching.portal.panel import Panel, PortalContext, Summary
+from quenching.portal.words import noted
 
 
 class Sobre(Panel):
     id = "sobre"
-    title = "Sobre"
+    title = noted("Sobre")
     section = "settings"
     icon = "help"
     order = 900
     screen = True
-    source = "o store de specs deste projeto"
+    source = noted("o store de specs deste projeto")
     cli = "cq specs config"
 
     def summary(self, ctx: PortalContext) -> Summary:

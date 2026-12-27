@@ -4,9 +4,8 @@ The format of the spec document: identity, frontmatter, canonical sections, gate
 the executor contract and the boundary with the OKF bundle.
 
 A spec is a document on the `quenching` branch (the git store), with an optional tracker card as its
-human-facing projection. The `github` and `azure-boards` backends, which keep the document in the
-tracker item, are deprecated but work. Every command reads and writes it through
-`.agents/quenching/bin/cq specs`, whatever the backend.
+human-facing projection. Every command reads and writes it through
+`.agents/quenching/bin/cq specs`.
 
 ## Contents
 
@@ -76,7 +75,7 @@ Frontmatter records human judgments. The filesystem, git and section presence re
 | `approved` | once approved | `develop`, or `execute` inline | `{date, by}`: that this spec may be built, and on whose authority. `by: human` is a person's word the client confirmed; `human-in-context` a person's go read in the conversation; `orchestrator-forced` a declared-autonomy run's; `session` the simple path's; `low-gear` historical. Absent reads as `human` |
 | `branch` | once building | `execute` | `{base, work}`; equal values mean it was built in place |
 | `pr` | once opened | `conclude` | `{number, url, date}` of an open PR, restamped if it is recreated |
-| `reviewed` | once reviewed | `conclude` | `{date}`: the whole branch diff was read |
+| `reviewed` | once reviewed | `conclude` | `{date, by, commit, fixed, open, repair, spec, question, dismissed}`: who read the whole branch diff, at which head, and how many findings came of it. `date` alone is the old form, and that of a store that keeps no findings; any other field requires all (`sp-reviewed-partial`) |
 | `merge` | once merged | `/quenching-git merge` | `{strategy, subject, pr}`, stamped after the merge is confirmed. `rebase` and `fast-forward` create no merge commit, so `subject` is an explicit none; `pr` is refused under `fast-forward` (`sp-merge-pr-no-route`) |
 | `outcome` | at archive | `conclude` | `done` · `abandoned`, stamped by `promote --to archive` |
 
@@ -107,13 +106,14 @@ flags any other. The language of the body is declared in `docs/standards/agents/
 | 9 | `## Risks` | definition | decision |
 | 10 | `## Handoff` | execution | build |
 | 11 | `## Tasks` | execution | build |
-| 12 | `## Discoveries` | execution | — |
-| 13 | `## Outcome` | archive | close |
+| 12 | `## Execution` | execution | — |
+| 13 | `## Discoveries` (`blocked:` lines) | execution | — |
+| 14 | `## Outcome` | archive | close |
 
 The moment says who loads a section: `build` is what `/quenching-specs execute` reads
 (`specs_read(verb="section", spec=<id>, moment="build")`), `decision` is what the human weighs before
-building, and `close` belongs to `/quenching-specs conclude`. `## Discoveries` is resolved later, by
-`/quenching-specs develop`.
+building, and `close` belongs to `/quenching-specs conclude`. `## Execution` and the `blocked:` section are
+the record of the build (`artifacts.md`).
 
 ## The gates and the stage-scoped explicit-none rule
 
@@ -202,8 +202,8 @@ The executor returns a structured result: status, diff summary, `verify:` output
 handoff deltas. The orchestrator applies it, runs `verify:` itself and commits: **whoever commits,
 verifies.**
 
-Every discovery is recorded in `## Discoveries`, and `/quenching-specs develop` resolves it in place as
-`promoted: <new-slug>`, `folded: <section>` or `dismissed: <reason>`. `## Handoff` is rewritten on the
+Every finding is registered (`finding-new`), and `/quenching-specs develop` answers the ones of the spec
+that wait for a person. `## Handoff` is rewritten on the
 four events of [artifacts.md](.agents/quenching/references/specs-develop/artifacts.md) §`## Handoff`.
 
 ## Boundary: `specs/` vs the OKF `/docs/` bundle

@@ -196,7 +196,7 @@ def read_members(backend, keys, root: str | None = None) -> tuple[dict, set[str]
     no_fetch = fetching_off()
     for repo, wanted in foreign.items():
         target = sibling_url(url, repo)
-        # A tracker backend resolves nothing: its foreign members are unreadable by contract.
+        # Only a store kept on a branch resolves them: elsewhere they are unreadable by contract.
         if getattr(backend, "name", "git") not in _STORE_BACKENDS:
             target = None
         store = _foreign(find_repo_root(root or os.getcwd()), target) if target else None

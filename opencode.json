@@ -18,7 +18,11 @@
       ".agents/quenching/bin/cq *": "allow",
       "./.agents/quenching/bin/cq *": "allow",
       "python3 .agents/quenching/bin/cq *": "allow",
-      "python .agents/quenching/bin/cq *": "allow"
+      "python .agents/quenching/bin/cq *": "allow",
+      ".agents/quenching/bin/cq *specs *finding-return*--write*": "ask",
+      "./.agents/quenching/bin/cq *specs *finding-return*--write*": "ask",
+      "python3 .agents/quenching/bin/cq *specs *finding-return*--write*": "ask",
+      "python .agents/quenching/bin/cq *specs *finding-return*--write*": "ask"
     }
   }
 }

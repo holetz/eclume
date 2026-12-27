@@ -523,6 +523,34 @@ def ci_enforcement(root: Path) -> QuestionResult:
                           details)
 
 
+_LEAK_QUESTION = "Do this clone's git hooks look for leaked secrets, and refuse them?"
+
+
+def leak_check(root: Path) -> QuestionResult:
+    """Report the leak check of the git hooks: `missing` when the hooks git runs here do not call
+    it, `relaxed` when they only warn, `present` when `shared.git.leakCheck: block` makes them
+    refuse. The hooks are read, never run."""
+    from quenching.common.governance import LEAK_KEY, leak_hooks
+
+    found = leak_hooks(str(root))
+    evidence: list[dict[str, object]] = [{"path": ".agents/quenching.json", "key": LEAK_KEY}]
+    if found["hooksPath"]:
+        evidence.append({"path": found["hooksPath"], "key": "core.hooksPath"})
+    details: dict[str, object] = {"leakCheck": found["mode"]}
+    if found["warnings"]:
+        details["warnings"] = found["warnings"]
+    if found["active"]:
+        state = "present" if found["mode"] == "block" else "relaxed"
+    elif found["active"] is None or not found["deployed"]:
+        state = "not-measured"
+        details["reason"] = ("git could not say which hooks it runs" if found["active"] is None
+                             else "the git hooks are not deployed here")
+    else:
+        state = "missing"
+        details["remedy"] = found["command"]
+    return QuestionResult("leak-check", _LEAK_QUESTION, state, tuple(evidence), details)
+
+
 def build_report(root: str) -> SecurityReport:
     """Build all security answers from static files under ``root``."""
     repository = Path(root).resolve()
@@ -533,5 +561,6 @@ def build_report(root: str) -> SecurityReport:
         access_ownership(repository),
         agent_grants(repository),
         ci_enforcement(repository),
+        leak_check(repository),
     )
     return SecurityReport(str(repository), questions)

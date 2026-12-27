@@ -11,23 +11,24 @@ from typing import Mapping
 from quenching.portal.panel import Action, Panel, PortalContext, Summary
 from quenching.portal.panels import refused
 from quenching.portal.settings_data import STDIO_LOCK, settings_payload, write_payload
+from quenching.portal.words import noted, tr
 
 
 class Configuracao(Panel):
     id = "configuracao"
-    title = "Configuração"
+    title = noted("Configuração")
     section = "settings"
     order = 10
     icon = "settings"
     screen = True
-    source = "as camadas do `cq config` (projeto, local, usuário e padrão)"
+    source = noted("as camadas do `cq config` (projeto, local, usuário e padrão)")
     cli = "cq config schema --values"
 
     def summary(self, ctx: PortalContext) -> Summary:
         status, body = settings_payload(ctx.root, {})
         if status != 200:
-            return Summary("unknown", source=self.source, reason=body.get("message", "o esquema não abriu"))
-        return Summary("ok", text=f"{len(body['keys'])} chaves", source=self.source)
+            return Summary("unknown", source=self.source, reason=body.get("message", tr("o esquema não abriu")))
+        return Summary("ok", text=tr("{n} chaves", n=len(body["keys"])), source=self.source)
 
     def reads(self):
         return {"schema": self.schema}
@@ -47,11 +48,11 @@ class Configuracao(Panel):
     def set(ctx: PortalContext, data: Mapping) -> dict:
         status, body = write_payload(ctx.root, dict(data), STDIO_LOCK)
         if body.get("code") == "sp-settings-version-missing":
-            body["message"] = "esta tela não informa o valor que mostrou, e nada foi gravado: recarregue a página"
+            body["message"] = tr("esta tela não informa o valor que mostrou, e nada foi gravado: recarregue a página")
         if body.get("code") == "cq-config-changed":
             now = json.dumps(body.get("previous"), ensure_ascii=False)
-            body["message"] = (f"o valor mudou depois da prévia (agora: {now}), e nada foi gravado. "
-                               "Veja a prévia de novo.")
+            body["message"] = tr("o valor mudou depois da prévia (agora: {now}), e nada foi gravado. Veja a prévia de novo.",
+                                 now=now)
             body.pop("remedy", None)
         if status != 200:
             raise refused(status, body)

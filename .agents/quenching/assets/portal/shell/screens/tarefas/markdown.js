@@ -2,7 +2,7 @@
 // static/screens/tasks/markdown.js). Não há sink de HTML: todo pedaço de texto vira um nó de texto, então HTML cru num
 // corpo aparece como texto e nunca é interpretado. Links mantêm só http(s), "#" e alvos relativos; qualquer outro
 // ("javascript:", "data:") aparece como texto puro.
-import { html } from "/static/js/kit.js";
+import { html, tr } from "/static/js/kit.js";
 
 // Controles C0, DEL e espaço caem como o parser de URL do navegador os derruba, então "\u0001javascript:" e
 // "java\tscript:" são julgados como o "javascript:" que resolvem; barras invertidas contam como barras.
@@ -56,7 +56,7 @@ function listItem(text) {
   const task = TASK.exec(text);
   if (!task) return html`<li>${inline(text)}</li>`;
   const done = task[1] === "x" || task[1] === "X";
-  const word = done ? "feita" : task[1] === "!" ? "bloqueada" : task[1] === "~" ? "fora do escopo" : "aberta";
+  const word = done ? tr("feita") : task[1] === "!" ? tr("bloqueada") : task[1] === "~" ? tr("fora do escopo") : tr("aberta");
   return html`<li class="md-task"><input type="checkbox" checked=${done} disabled aria-label=${word} />
     ${" "}${inline(task[2])}</li>`;
 }

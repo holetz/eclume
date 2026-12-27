@@ -7,7 +7,7 @@ import shlex
 
 from quenching.common.config import CONFIG_FILE
 from quenching.common.front import register_checks
-from quenching.delivery.model import DeliveryInventory, Finding, Workflow
+from quenching.delivery.model import DeliveryInventory, Finding, Job, Workflow
 
 
 _BANDS = {
@@ -21,6 +21,9 @@ _BANDS = {
     "delivery-environment-policy": "Judgement",
     "delivery-publish-scope": "Judgement",
     "delivery-permission-policy": "Judgement",
+    "delivery-run-not-cancelled": "Judgement",
+    "delivery-no-time-limit": "Judgement",
+    "delivery-sum-job-skippable": "Judgement",
 }
 
 
@@ -347,6 +350,71 @@ def _workflow_findings(workflow: Workflow) -> list[Finding]:
     return findings
 
 
+# A command line that only reports. It says which jobs sum others, and excuses no other finding.
+_ONLY_REPORTS = re.compile(r"(?!.*\$[({])(?:echo|exit|true|false)(?:\s[^&|;\\<>`]*)?")
+
+
+def _sums_results(job: Job) -> bool:
+    """A job that only reports on the jobs it needs: its steps read their results, or do nothing."""
+    if job.release or job.environment or job.outputs or not job.runner:
+        return False
+    return job.reads_results or bool(job.commands) and not job.actions and all(
+        map(_ONLY_REPORTS.fullmatch, job.commands))
+
+
+def check_ci_waste(inventory: DeliveryInventory) -> list[Finding]:
+    """What a readable file says about runs nobody needs and red results nobody sees."""
+    findings: list[Finding] = []
+    for workflow in inventory.workflows:
+        jobs = [job for job in workflow.job_details if job.active]
+        if workflow.kind == "github-actions":
+            running = [job.name for job in jobs if job.runner and not job.cancels_older]
+            if workflow.reruns_on_push and not workflow.cancels_older and running:
+                # A second `concurrency:` key at the same level is not valid YAML.
+                declared = workflow.has_concurrency or any(
+                    job.has_concurrency for job in jobs if job.name in running)
+                change = ("; change the `concurrency:` block already there, do not add a second one"
+                          if declared else "")
+                findings.append(_finding(
+                    "delivery-run-not-cancelled",
+                    "a new commit on a pull request leaves the run of the old one going: no "
+                    f"`cancel-in-progress` covers {', '.join(running)}{change}",
+                    workflow.path,
+                ))
+            if unlimited := [job.name for job in jobs if job.runner and job.time_limit is None]:
+                findings.append(_finding(
+                    "delivery-no-time-limit",
+                    f"no `timeout-minutes` on {', '.join(unlimited)}: a stuck job runs for 360 minutes",
+                    workflow.path,
+                ))
+            for job in jobs:
+                condition = (job.condition or "").replace(" ", "")
+                # `failure()` and `cancelled()` jobs run on purpose only then; they sum nothing.
+                if not job.needs or not _sums_results(job) or re.search(
+                        r"always\(\)|failure\(\)|cancelled\(\)", condition):
+                    continue
+                findings.append(_finding(
+                    "delivery-sum-job-skippable",
+                    f"job `{job.name}` sums {', '.join(job.needs)} without `if: always()`: when one "
+                    "fails it is skipped, and a required check reads a skipped job as passed",
+                    workflow.path,
+                ))
+        elif workflow.kind == "azure-pipelines":
+            if workflow.keeps_older:
+                findings.append(_finding(
+                    "delivery-run-not-cancelled",
+                    "`pr.autoCancel: false` leaves the run of an old commit going beside the new one",
+                    workflow.path,
+                ))
+            if unlimited := [job.name for job in jobs if job.time_limit == "0"]:
+                findings.append(_finding(
+                    "delivery-no-time-limit",
+                    f"`timeoutInMinutes: 0` on {', '.join(unlimited)} takes the longest the agent allows",
+                    workflow.path,
+                ))
+    return findings
+
+
 def check_provider_policy(inventory: DeliveryInventory) -> list[Finding]:
     providers = {workflow.provider for workflow in inventory.workflows}
     if not providers:
@@ -423,4 +491,5 @@ CHECK_REGISTRY = register_checks(
     ("provider-policy", check_provider_policy),
     ("workflows", check_workflows),
     ("judgement-policy", check_judgement_policy),
+    ("ci-waste", check_ci_waste),
 )

@@ -243,10 +243,13 @@ QUERIES = {
 }
 
 
-def opencode_requests(path: Path, directory: Path | None, anomalies: list, attributed: bool = True) -> tuple:
-    """Requests in scope and the skill listing each session in scope was given."""
+def opencode_requests(path: Path, directory: Path | None, anomalies: list, attributed: bool = True,
+                      only: set | None = None, progress=None) -> tuple:
+    """Requests in scope and the skill listing each session in scope was given. `only` reads the
+    requests of those sessions alone; `progress` returning true interrupts the read."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
+        db.set_progress_handler(progress, 10_000)
         tables = _tables(db)
         sessions = _sessions(db, tables)
         kept = [t for t in QUERIES if t in tables]
@@ -255,11 +258,20 @@ def opencode_requests(path: Path, directory: Path | None, anomalies: list, attri
                               "message": "no OpenCode session tables this reader knows"})
             return [], []
         reqs = []
-        from quenching.session.spec_sessions import opencode_specs
-        specs = opencode_specs(db, tables, {sid: row[0] for sid, row in sessions.items()}) if attributed else {}
+        from quenching.session.spec_sessions import opencode_specs, scoped, session_trees
+        if directory is not None:
+            here = {sid for sid in sessions if _inside(sid, sessions, directory)}
+            only = here if only is None else here & only
+        specs: dict = {}
+        if attributed:
+            parents = {sid: row[0] for sid, row in sessions.items()}
+            specs = opencode_specs(db, tables, parents,
+                                   only=None if only is None else session_trees(parents, only))
+        where, params = scoped("session_id", only)
         for table in kept:
-            for sid, created, model, inp, read, write, output, reasoning in db.execute(QUERIES[table]):
-                if sid not in sessions or not _inside(sid, sessions, directory):
+            query = QUERIES[table].replace(" WHERE ", f" WHERE {where} AND ", 1)
+            for sid, created, model, inp, read, write, output, reasoning in db.execute(query, params):
+                if sid not in sessions:
                     continue
                 parent, agent, _ = sessions[sid]
                 when = datetime.fromtimestamp(created / 1000, timezone.utc) if created else None
@@ -615,9 +627,11 @@ def cmd_inflow(args, directory: Path | None, since: datetime | None) -> int:
                 db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
                 try:
                     sessions = _sessions(db, _tables(db))
-                    keep = lambda sid: sid in sessions and _inside(sid, sessions, directory)  # noqa: E731
+                    here = None if directory is None else {sid for sid in sessions
+                                                         if _inside(sid, sessions, directory)}
                     since_ms = int(since.timestamp() * 1000) if since else None
-                    for sid, (calls, steps) in inflow.opencode_calls(db, keep, since_ms, anomalies).items():
+                    found = inflow.opencode_calls(db, sessions, since_ms, anomalies, here)
+                    for sid, (calls, steps) in found.items():
                         parent, agent, _ = sessions[sid]
                         tally.add("opencode", calls, steps, bare(agent or "unknown") if parent else "main")
                 finally:

@@ -118,10 +118,12 @@ class CIInvocation:
     command: str
     runs_gate: bool
     randomizes_order: bool
+    other_language: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {"path": self.path, "provider": self.provider, "command": self.command,
-                "runsGate": self.runs_gate, "randomizesOrder": self.randomizes_order}
+                "runsGate": self.runs_gate, "randomizesOrder": self.randomizes_order,
+                "otherLanguage": self.other_language}
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,8 @@ class ProofInventory:
     measured_roots: tuple[str, ...] = ()
     exclusions: tuple[str, ...] = ()
     source_surfaces: tuple[str, ...] = ()
+    runner: str = "pytest"
+    order_proof: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "layers", tuple(sorted(self.layers, key=lambda item: item.name)))
@@ -184,4 +188,6 @@ class ProofInventory:
             "measuredRoots": list(self.measured_roots),
             "exclusions": list(self.exclusions),
             "sourceSurfaces": list(self.source_surfaces),
+            "runner": self.runner,
+            "orderProof": self.order_proof,
         }

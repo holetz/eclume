@@ -14,19 +14,19 @@ commit, reviewed in the same diff, and stamped `authority` honestly — `current
 actually proved the rule, `background` when it is agreed but not yet proven.
 
 Everything else the work reveals — a gotcha, a second-order consequence, a rule nobody had thought
-of — costs **one line and no authoring**:
+of — costs **one finding in the registry and no authoring**:
 
 ```text
-specs_write(verb="discover", spec=<id>, text=<what was found, one line>)
+specs_write(verb="finding_new", title=<one line>, severity=<high|medium|low>, effect=<what goes wrong>, recommendation=<one line>, stage="build", spec=<id>)
 ```
 
 The exception is a **pre-existing error** diagnosed and proved on the base
 (`/docs/standards/workflows/task-execution.md` §Pre-existing errors): a declared `[fix-preexistente]`
-task, whose own `files:` the executor honours as any other, or a spec captured with `specs_write(verb="create")` and the
-line `promoted: <id>`.
+task, whose own `files:` the executor honours as any other, or a spec captured with `specs_write(verb="create")`
+that the finding is then given to (`finding-set --spec`).
 
-It is captured **indiscriminately**. The lines are resolved by `/quenching-specs develop`'s
-discoveries stage, and the doc an emergent finding deserves is written by
+It is captured **indiscriminately** (`finding-new`). `/quenching-specs develop`'s
+findings stage answers the ones of the spec, and the doc an emergent finding deserves is written by
 `/quenching-specs conclude` at distillation.
 
 A task that writes into `/docs/` is not delegated — §Delegating an executor.
@@ -41,6 +41,9 @@ or per section of tasks, never per task (§The cost of delegating, and when it i
 - the task declares `files:` — the sub-agent gets a bounded scope, not the whole repo;
 - the task writes nothing under `/docs/`.
 
+A brief that sends the executor to a real target carries the rule **What may leave a real target** of
+[step 4](.agents/skills/quenching-specs/references/specs-execute/step-4-read-what-tasks-satisfy.md).
+
 Pin it to the session model, with one exception: **the `haiku` rung is a model downgrade decided
 per task, inside the one sub-agent that owns the file or the section — not a spawn per task.** When
 `specs_read(verb="estimate", spec=<id>, task=<tid>)` reports `smallTierEligible: true` — an
@@ -54,7 +57,7 @@ they authorize a deletion and have no oracle.
 
 **The orchestrator keeps, without exception:** spec selection, the isolation, every
 confirmation, every `specs_write(verb="task", action="check")` flip, every `specs_write(verb="task", action="block")` marker, every
-`docs/standards/` write, every `specs_write(verb="discover")` line, the commit, and the decision to pause. The
+`docs/standards/` write, every `specs_write(verb="discover")` line and `finding_new`, the commit, and the decision to pause. The
 sub-agent writes code inside its declared files and reports back — it never talks to the human and
 never touches the spec's bookkeeping.
 

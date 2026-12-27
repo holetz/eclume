@@ -63,6 +63,16 @@ OPENCODE_BASH = (
     "python .agents/quenching/bin/cq *",
 )
 
+# `specs finding-return --write` publishes outside the repository, so the allows above do not cover
+# it: the project files ask, and a generated OpenCode agent that allows every command denies. One
+# pattern for each spelling the allows cover; `cq` takes no abbreviated option. The `*` before the
+# verb covers an option between `specs` and it; the cost is that a command which only quotes the
+# send in an argument is caught too.
+CQ_PREFIXES = tuple(rule.removeprefix("Bash(").removesuffix(":*)") for rule in CLAUDE_BASH)
+RETURN_VERB = "finding-return"
+RETURN_PATTERNS = tuple(f"{prefix} *specs *{RETURN_VERB}*--write*" for prefix in CQ_PREFIXES)
+CLAUDE_ASK = tuple(f"Bash({pattern})" for pattern in RETURN_PATTERNS)
+
 _TIMEOUT = 15
 
 

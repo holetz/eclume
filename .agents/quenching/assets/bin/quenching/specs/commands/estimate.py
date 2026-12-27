@@ -96,9 +96,16 @@ def _is_generated_mirror(root: Path, entry: str) -> bool:
     return False
 
 
-def _is_declared_write_only(label: str, write_only: list[str]) -> bool:
-    """A repository-declared path: the relative label equal to, or `fnmatch`-ing, one entry."""
-    return any(label == pattern or fnmatch.fnmatch(label, pattern) for pattern in write_only)
+def _write_only_mark(root: Path, entry: str, label: str,
+                     write_only: list[str]) -> tuple[str, str] | None:
+    """The mark of a `files:` entry no task reads, and why: a repository declaration (the label
+    equal to, or `fnmatch`-ing, one entry) wins over the generated mirror."""
+    for pattern in write_only:
+        if label == pattern or fnmatch.fnmatch(label, pattern):
+            return "declared by repo", f"specs.estimate.writeOnly: {pattern}"
+    if _is_generated_mirror(root, entry):
+        return "generated mirror", "generated mirror"
+    return None
 
 
 def _valid_paths(value) -> bool:
@@ -133,10 +140,9 @@ def estimate_build(info: dict, root: str | Path, budget: int = WORKER_BUDGET_TOK
             for entry in task["files"]:
                 row = _file_size(root, entry)
                 if row["path"] not in standard_paths:
-                    if _is_declared_write_only(row["path"], write_only or []):
-                        row["writeOnly"] = "declared by repo"
-                    elif _is_generated_mirror(root, entry):
-                        row["writeOnly"] = "generated mirror"
+                    mark = _write_only_mark(root, entry, row["path"], write_only or [])
+                    if mark:
+                        row["writeOnly"] = mark[0]
                 files[row["path"]] = row
         unresolved = [{"path": row["path"], "reason": row["reason"]}
                       for row in files.values() if row["bytes"] is None and not row.get("writeOnly")]
@@ -191,21 +197,29 @@ def _is_oracle(path: str, tokens: list[str]) -> bool:
 
 
 def estimate_task(info: dict, task_id: str, root: str | Path,
-                  fixed: int = EXECUTOR_FIXED_TOKENS) -> dict | None:
+                  fixed: int = EXECUTOR_FIXED_TOKENS,
+                  write_only: list[str] | None = None) -> dict | None:
     """Project one task's executor context and judge the small-tier conditions (ADR 0014)."""
     root = Path(root).resolve()
     task = next((t for t in info["tasks"] if t["id"] == task_id), None)
     if task is None:
         return None
-    entries = list(task["files"]) + ([task["pattern"]] if task.get("pattern") else [])
     files: dict[str, dict] = {}
-    for entry in entries:
+    left_out: dict[str, str] = {}
+    for entry in task["files"]:
         row = _file_size(root, entry)
+        mark = _write_only_mark(root, entry, row["path"], write_only or [])
+        if mark:
+            row["writeOnly"], left_out[row["path"]] = mark
         files[row["path"]] = row
+    if task.get("pattern"):
+        row = _file_size(root, task["pattern"])
+        files[row["path"]] = row  # a declared reading: counted whatever `files:` says of it
+        left_out.pop(row["path"], None)
     new = {_file_size(root, e)["path"] for e in task["files"] if e.rstrip().endswith("(new)")}
     unresolved = [{"path": r["path"], "reason": r["reason"]} for r in files.values()
-                  if r["bytes"] is None and r["path"] not in new]
-    byte_count = sum(r["bytes"] or 0 for r in files.values())
+                  if r["bytes"] is None and r["path"] not in new and not r.get("writeOnly")]
+    byte_count = sum(r["bytes"] or 0 for r in files.values() if not r.get("writeOnly"))
     read_tokens = (byte_count + BYTES_PER_TOKEN - 1) // BYTES_PER_TOKEN
     projected = math.ceil(round(read_tokens * SMALL_TIER_TOKENIZER_FACTOR, 6)) + fixed
     verify = task.get("verify") or ""
@@ -234,11 +248,13 @@ def estimate_task(info: dict, task_id: str, root: str | Path,
             "verify": verify or None, "oracleProtected": protected,
             "oracleInFiles": oracle_in_files, "unresolved": unresolved,
             "smallTierEligible": not reasons, "reasons": reasons,
-            "method": "ceil(UTF-8 bytes / 4) x 1.3 over files: + pattern:, plus executorFixedTokens"}
+            "method": "ceil(UTF-8 bytes / 4) x 1.3 over files: + pattern:, plus executorFixedTokens",
+            **({"leftOut": [{"path": path, "reason": why} for path, why in sorted(left_out.items())]}
+               if left_out else {})}
 
 
-def _cmd_estimate_task(args, root: str, out: Emitter, info: dict) -> int:
-    row = estimate_task(info, args.task, root)
+def _cmd_estimate_task(args, root: str, out: Emitter, info: dict, write_only: list[str]) -> int:
+    row = estimate_task(info, args.task, root, write_only=write_only)
     if row is None:
         return out.emit_err(args.json, {"code": "sp-unknown-task", "exit": 2,
                                        "message": f"spec {info['id']} has no task {args.task}"})
@@ -247,6 +263,7 @@ def _cmd_estimate_task(args, root: str, out: Emitter, info: dict) -> int:
     human = (f"{info['id']} task {args.task} — projected {row['projectedTokens']} tokens "
              f"(ceiling {row['ceilingTokens']}); oracle protected: {row['oracleProtected']}\n"
              f"  small tier: {verdict}")
+    human += "".join(f"\n  left out: {f['path']} — {f['reason']}" for f in row.get("leftOut", []))
     out.emit(args.json, payload, human)
     return 0
 
@@ -272,7 +289,7 @@ def cmd_estimate(args, root: str, out: Emitter) -> int:
     if err:
         return out.emit_err(args.json, err)
     if getattr(args, "task", None):
-        return _cmd_estimate_task(args, root, out, info)
+        return _cmd_estimate_task(args, root, out, info, write_only)
     payload = {"ok": True, "id": info["id"], **estimate_build(info, root, args.worker_budget,
                                                                write_only=write_only)}
     human = (f"{info['id']} — estimated declared reading (UTF-8 bytes / 4)\n"

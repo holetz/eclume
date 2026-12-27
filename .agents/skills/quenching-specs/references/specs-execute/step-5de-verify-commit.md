@@ -29,6 +29,21 @@ e. **Then verify, commit and tick the spec task as ONE chained call.**
      && .agents/quenching/bin/cq git commit --path <file> --subject "<subject>" --spec <id> --task <t> --renew   # cli: flag (--renew), chained to the verify
    ```
 
+   **A `verify:` that runs a test command** (pytest, unittest, jest, vitest, `node --test`,
+   `go test`, `cargo test`, `dotnet test`, Maven, PHPUnit) goes through `cq specs verify-ran`, so a
+   run that executed no test is not committed; a grep, a lint or a build keeps the chain above:
+
+   ```bash
+   cd <worktree> && set -o pipefail && (
+   ( <the task's verify:>
+   ); echo "cq-verify-exit:$?"
+   ) 2>&1 | .agents/quenching/bin/cq specs verify-ran \
+     && .agents/quenching/bin/cq git commit --path <file> --subject "<subject>" --spec <id> --task <t> --renew   # cli: flag (--renew), chained to the verify
+   ```
+
+   Its refusal is handled as [execution.md](.agents/quenching/references/specs-execute/execution.md)
+   §The validation loop says.
+
    With no shell: `git_write(verb="commit", paths=[…], subject="<subject>", spec=<id>, task=<t>, root="<worktree>")`, then `specs_external(verb="claim_renew", claim_id=<id>)`.
 
    **The `verify:` runs with no pipe, or under `set -o pipefail`:** the exit that gates the chain is

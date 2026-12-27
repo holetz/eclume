@@ -328,12 +328,16 @@ function closing(command: string, index: number, delimiter: string, paren: boole
  * fora de aspas, como o bash lê, nunca numa quebra dentro de uma aspa aberta na linha do `<<`. Com
  * `paren`, a linha que é o delimitador seguido de `)` também fecha o corpo, como o bash 5.2 lê `EOF)`
  * num `$(...)`. `delimiter` é a leitura do delimitador que `opener` usa: a palavra do bash por padrão.
+ * `spans` recebe `[abertura, início, fim]` de cada corpo fechado de delimitador entre aspas: o índice do `<<` e o
+ * corpo sem a linha do delimitador.
  */
-export function stripNoise(command: string, split = false, tails?: string[], ansi = false, mode: Mode = {}): string {
+export function stripNoise(command: string, split = false, tails?: string[], ansi = false, mode: Mode = {},
+  spans?: Array<[number, number, number]>): string {
   command = command.replaceAll("\r", split ? CR_MARK : "")
   const out: string[] = []
   let quote: string | null = null
   let pending: string[] = []
+  let openers: Array<number | null> = [] // por heredoc pendente, o índice do `<<` quando o delimitador está entre aspas
   let substitution = false
   let index = 0
   while (index < command.length) {
@@ -376,6 +380,7 @@ export function stripNoise(command: string, split = false, tails?: string[], ans
       const found = opener(command, index, mode.delimiter)
       if (found) {
         pending.push(found[1])
+        openers.push(/['"\\]/.test(command.slice(index, found[0])) ? index : null)
         out.push(command.slice(index, found[0]))
         index = found[0]
         continue
@@ -384,7 +389,7 @@ export function stripNoise(command: string, split = false, tails?: string[], ans
     out.push(char)
     index += 1
     if (char === "\n" && pending.length && !(mode.deferred && quote && !(quote === '"' && substitution))) {
-      for (const delimiter of pending) {
+      for (const [at, delimiter] of pending.entries()) {
         const start = index
         let closed: boolean
         ;[closed, index] = closing(command, index, delimiter, mode.paren === true)
@@ -393,8 +398,11 @@ export function stripNoise(command: string, split = false, tails?: string[], ans
           break
         }
         if (!closed && tails && start < command.length) tails.push(command.slice(start))
+        const opened = openers[at]
+        if (closed && opened !== null) spans?.push([opened, start, Math.max(start, command.slice(0, index - 1).lastIndexOf("\n") + 1)])
       }
       pending = []
+      openers = []
     }
   }
   return out.join("")

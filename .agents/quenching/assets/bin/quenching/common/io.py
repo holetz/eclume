@@ -9,13 +9,11 @@ about.
 Moved verbatim out of the pre-refactor specs script."""
 from __future__ import annotations
 
-import difflib
 import json
 import os
 import pathlib
 import re
 import stat
-import tempfile
 
 from quenching.common.output import printable
 
@@ -55,6 +53,7 @@ def keep_eol(path: str | pathlib.Path, text: str) -> str:
         return text
     if not re.search(r"(?<!\r)\n", raw):
         return text.replace("\n", "\r\n")
+    import difflib   # this and `tempfile` below: a call that writes nothing loads neither
     from quenching.deploy.keep import eol_of   # local: the deploy package imports this module
     old, new = raw.split("\n"), text.split("\n")
     ends = [eol_of(raw)] * (len(new) - 1) + [""]
@@ -81,6 +80,7 @@ def write_text(path: str, text: str) -> None:
 
     A file that exists keeps its mode bits. A new one keeps `mkstemp`'s 0600, which the caches,
     handoffs and dumps of private content rely on."""
+    import tempfile
     p = pathlib.Path(path)
     try:
         # Windows has only a read-only bit, and a read-only temp file could not be cleaned up

@@ -13,6 +13,7 @@ from quenching.specs.commands.output import Emitter, read_one
 from quenching.specs.commands.read import _next_phase
 from quenching.specs.completeness import derive
 from quenching.specs.parse import PHASES
+from quenching.specs.parse import execution
 from quenching.specs.parse.derive import derive_info
 from quenching.specs.parse.edit import upsert_section
 from quenching.specs.commands.epic import open_rows, pr_states
@@ -334,7 +335,7 @@ DELIVERY_RECORDS = ("outcome", "branch", "pr", "merge")
 
 def _retire_delivery(info: dict, root: str, remote: str) -> tuple[str, list[str], str]:
     """`(text, names, unproven)` of a spec leaving the archive: the records of its last delivery go
-    from the frontmatter to one `## Discoveries` line, so they never prove the redone work (spec
+    from the frontmatter to one `## Execution` line, so they never prove the redone work (spec
     2543).
 
     Without a proven merge (`unproven` says why), whatever the `outcome`, only `outcome` goes: the
@@ -357,10 +358,8 @@ def _retire_delivery(info: dict, root: str, remote: str) -> tuple[str, list[str]
         shown.append(f"{name}: " + " ".join(str(value).split()))
         text = drop_frontmatter_record(text, name)
     edited = derive_info(info, text)
-    section = edited["sections"].get("Discoveries")
-    prior = f"{section['body'].rstrip()}\n" if section and section["filled"] else "\n"
-    text, _ = upsert_section(edited, "Discoveries", f"## Discoveries\n{prior}- reopened from the "
-                             f"archive; records of the previous delivery: {'; '.join(shown)}\n")
+    text = execution.append(edited, "Execution", "reopened from the archive; records of the "
+                            f"previous delivery: {'; '.join(shown)}")
     return text, names, unproven
 
 
@@ -622,7 +621,7 @@ def cmd_promote(args, root: str, out: Emitter, backend=None) -> int:
                   **({"retired": retired} if retired else {})},
                  f"dry-run: would promote {info['id']}: {info['folder']} → {dest}" +
                  (f"  (outcome: {outcome})" if outcome else "") +
-                 (f"  (to ## Discoveries: {', '.join(retired)})" if retired else ""))
+                 (f"  (to ## Execution: {', '.join(retired)})" if retired else ""))
         return 0
     # NO OCCUPIED-DESTINATION CHECK HERE ANY MORE. This verb used to join the DECLARED root
     # with `dest` and call `os.path.exists` on it — a question only a filesystem can answer,
@@ -648,9 +647,12 @@ def cmd_promote(args, root: str, out: Emitter, backend=None) -> int:
         if outcome:
             # The first step is already on the spec; saying so keeps the retry honest.
             refusal.err["outcomeWritten"] = True
+            moved = "whether the spec moved is not known; re-run promote if it did not" \
+                if refusal.err.get("code") == "sp-git-push-unanswered" \
+                else "the spec did not move; re-run promote"
             refusal.err["message"] = (f"{refusal.err.get('message', 'the move failed')} — the "
                                       f"outcome '{outcome}' was ALREADY written to "
-                                      f"'{info['id']}' and the spec did not move; re-run promote")
+                                      f"'{info['id']}' and {moved}")
         raise
     from quenching.specs.commands.push import card_failures, card_warnings  # deferred: writes only
     failures = card_failures(backend)
@@ -661,7 +663,7 @@ def cmd_promote(args, root: str, out: Emitter, backend=None) -> int:
               **({"cardFailures": failures} if failures else {})},
              f"promoted {info['id']}: {info['folder']} → {dest}" +
              (f"  (outcome: {outcome})" if outcome else "") +
-             (f"\n  moved to ## Discoveries: {', '.join(retired)}" if retired else "") +
+             (f"\n  moved to ## Execution: {', '.join(retired)}" if retired else "") +
              (f"\n  {step}" if step else "") +
              ("".join(f"\n  warning: ## {h} is empty" for h in gates["warn"])) +
              card_warnings(failures))

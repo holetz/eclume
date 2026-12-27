@@ -23,7 +23,12 @@ from quenching.common.output import stdin, stdout
 from quenching.common.io import write_text
 from quenching.specs.backends import open_backend
 from quenching.specs.commands.output import Emitter, display_locator
-from quenching.specs.okrs import ARTIFACT
+
+# The artifacts one verb alone writes, since a generic write would skip its rules, and that verb:
+# what `okrs.ARTIFACT` and `repair.ARTIFACT` hold, restated so this module imports neither.
+RESERVED = {"okr.json": ("the spec's contributions to key results", "cq specs okr-link", "okr_link"),
+            "repair.json": ("the cases and the reviews of a repair", "cq specs repair-set",
+                            "repair_set")}
 
 STDIN = "-"
 
@@ -100,13 +105,12 @@ def cmd_artifact(args, root: str, out: Emitter) -> int:
     if backend is None:
         return code
     spec = _spec(args)
-    # `okr-link` alone writes it: a generic write would skip its evidence, its texts and its role.
-    if verb in ("write", "rm") and args.name == ARTIFACT:
+    if verb in ("write", "rm") and args.name in RESERVED:
+        what, writer, tool = RESERVED[args.name]
         return out.emit_err(args.json, {
-            "ok": False, "code": "sp-artifact-reserved", "exit": 2, "name": ARTIFACT,
-            "message": f"`{ARTIFACT}` holds the spec's contributions to key results and is "
-                       "written only by `cq specs okr-link` (MCP `okr_link`), which also retires "
-                       "one with `--remove`; nothing was written"})
+            "ok": False, "code": "sp-artifact-reserved", "exit": 2, "name": args.name,
+            "message": f"`{args.name}` holds {what} and is written only by `{writer}` "
+                       f"(MCP `{tool}`); nothing was written"})
     if verb == "list":
         listed = _listed(root, backend, spec)
         human = (f"no standalone artifact" if spec is None else f"no artifact for spec {spec}") \

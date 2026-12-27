@@ -28,8 +28,8 @@ from quenching.common import brand as portal_brand
 from quenching.common import workspace as workspace_settings
 from quenching.common.cache import cache_root
 from quenching.common.git import COMMAND_TIMEOUT_S, _git, real_git_path
-from quenching.common.config import (active_provider, config_name, config_path,
-                                     find_repo_root, layer_warnings, load_config,
+from quenching.common.config import (active_provider, config_name, config_path, declared_host,
+                                     find_repo_root, keeps_git_store, layer_warnings, load_config,
                                      prepare_minimal_config, repository_document,
                                      write_minimal_config, something_at)
 from quenching.common.gitcache import untracked_cache_line, untracked_cache_report
@@ -41,7 +41,7 @@ PYTHON_FLOOR = (3, 11)
 LOCAL_PROFILES = (
     "knowledge", "design", "components", "ops", "proof", "toolchain", "delivery", "opensource",
 )
-BACKEND_TO_TOOL = {"github": "gh", "azure-boards": "az"}
+HOST_TO_TOOL = {"github": "gh", "azure-boards": "az"}
 TOOL_ORDER = ("gh", "az")
 
 
@@ -72,31 +72,33 @@ def _profile(config: dict) -> dict:
     }
 
 
-def _backend(config: dict) -> tuple[str | None, str]:
+def _host(config: dict) -> str | None:
+    """The code host whose command line the repository uses, or None."""
     data = config.get("data")
-    declared = data.get("backend") if isinstance(data, dict) else None
-    provider = config.get("provider")
-    if provider in BACKEND_TO_TOOL:
-        return provider, "repository remote"
-    if declared in BACKEND_TO_TOOL:
-        return declared, "declared backend"
-    return None, "not configured"
+    found = config.get("provider") or declared_host(data if isinstance(data, dict) else None)
+    return found if found in HOST_TO_TOOL else None
+
+
+def _backend(config: dict) -> str | None:
+    """The spec store: `git`, or the name a file still gives another one."""
+    data = config.get("data") if isinstance(config.get("data"), dict) else {}
+    return "git" if keeps_git_store(data) else data["backend"].strip()
 
 
 def required_tools(root: str, config: dict | None = None) -> tuple[str | None, dict, list[dict]]:
-    """Resolve the external tools that the selected backend/profile can actually use."""
+    """Resolve the external tools that the code host and the profile can actually use."""
     config = config or load_config(root)
-    backend, _backend_source = _backend(config)
+    host = _host(config)
     profile = _profile(config)
     reasons: dict[str, str] = {}
-    if backend in BACKEND_TO_TOOL:
-        reasons[BACKEND_TO_TOOL[backend]] = f"backend `{backend}`"
+    if host:
+        reasons[HOST_TO_TOOL[host]] = f"code host `{host}`"
 
     tools = []
     for name in TOOL_ORDER:
         if name in reasons:
             tools.append({"name": name, "reason": reasons[name]})
-    return backend, profile, tools
+    return _backend(config), profile, tools
 
 
 def inspect_environment(root: str, *, which: Callable[[str], str | None] | None = None,
@@ -653,6 +655,12 @@ def run(as_json: bool, root: str, *, setup: bool = False, write: bool = False,
     if brand.declared:
         report = {**report, "portalBrand": {"ok": not brand.problems, "problems": brand.problems}}
         human += f"\n  {portal_brand.line(brand)}"
+    from quenching.common import language as portal_language    # every `cq` call loads this module
+    language = portal_language.read(find_repo_root(resolved_root))
+    if language.declared:
+        report = {**report, "portalLanguage": {"ok": not language.problem, "language": language.code,
+                                               "problem": language.problem}}
+        human += f"\n  {portal_language.line(language)}"
     git_cache = untracked_cache_report(resolved_root)
     if git_cache is not None:
         report = {**report, "gitCache": git_cache}

@@ -18,6 +18,11 @@ per [tool-resolution.md](.agents/quenching/references/align/tool-resolution.md)
 §Resolving the tool, pass the same root to every call, and branch on the JSON and exit code:
 `0` is a clean answer, `1` carries findings, and `2` is a refusal.
 
+## Under the conductor
+
+It runs after `proof`, on the run's OK, over the declared manifests, locks, language pins and tool
+configuration. It chooses no build policy; its runtime evidence feeds `delivery`.
+
 ## Workflow
 
 ### 1. Probe applicability before interpreting artifacts

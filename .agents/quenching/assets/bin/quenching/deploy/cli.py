@@ -22,7 +22,7 @@ from quenching.common.links import (_git_folders, _in_git_dir, _is_link, _linked
 from quenching.common.deploy import (COMPILED, DEPLOYING, MANIFEST, drop_bytecode, dumps_hash_manifest,
                                      is_bytecode, read_manifest)
 from quenching.common.modules import hook_rules_refusal
-from quenching.common.opencode_guard import deploy_warning, guard_report
+from quenching.common.opencode_guard import deploy_warning, guard_report, hooks_call
 from quenching.common import workspace as workspace_settings
 from quenching.common.config import config_name_for, repository_document
 from quenching.common.io import duplicate_keys_message
@@ -226,23 +226,7 @@ def _hooks_delegate_identity(target: Path, hooks_path: str) -> bool:
     """True when the clone's own hooks directory has an executable `pre-commit` and `pre-push`
     whose code (comments ignored) calls `cq git identity` or runs the shipped hook of the same
     name (a textual check; the hooks are never run)."""
-    directory = Path(hooks_path)
-    if not directory.is_absolute():
-        directory = target / directory
-    for name in ("pre-commit", "pre-push"):
-        hook = directory / name
-        try:
-            text = hook.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        if os.name != "nt" and not os.access(hook, os.X_OK):
-            return False
-        code = (re.sub(r"\s#.*", "", line).strip() for line in text.splitlines())
-        if not any(line and not line.startswith("#")
-                   and ("git identity" in line or f"assets/githooks/{name}" in line)
-                   for line in code):
-            return False
-    return True
+    return hooks_call(str(target), hooks_path, "git identity", "assets/githooks/{name}")
 
 
 def _identity_hooks_warnings(target: Path) -> list[str]:
@@ -473,7 +457,8 @@ def _opencode_wanted(target: Path, current: str | None, env: dict,
     deny: list[str] = []
     if recorded is not None:
         return {"subagentDepth": recorded.get("subagentDepth"), "externalDirectory": [],
-                "bash": list(access.OPENCODE_BASH), "denyTools": deny}, []
+                "bash": list(access.OPENCODE_BASH), "ask": list(access.RETURN_PATTERNS),
+                "denyTools": deny}, []
     warnings: list[str] = []
     depth: int | None = mcpfiles.SUBAGENT_DEPTH
     try:
@@ -502,7 +487,8 @@ def _opencode_wanted(target: Path, current: str | None, env: dict,
                         "written without checking which global keys it hides"
                         for path in unreadable if depth is not None)
     return {"subagentDepth": depth, "externalDirectory": [],
-            "bash": list(access.OPENCODE_BASH), "denyTools": deny}, warnings
+            "bash": list(access.OPENCODE_BASH), "ask": list(access.RETURN_PATTERNS),
+            "denyTools": deny}, warnings
 
 
 def _mcp_merge(target: Path, wanted: dict[str, list[str]], previous: dict | None,
@@ -977,19 +963,26 @@ def _settings_merge(target: Path, built: dict, previous: dict | None,
     keys = keys if isinstance(keys, list) else []
     rules = recorded.get("permissions") if recorded else []
     rules = rules if isinstance(rules, list) else []
-    wanted_rules = list(access.CLAUDE_BASH) if _primary_checkout(target) else []
+    in_git = bool(_primary_checkout(target))
+    wanted_rules = list(access.CLAUDE_BASH) if in_git else []
+    asked = recorded.get("ask") if recorded else []
+    asked = asked if isinstance(asked, list) else []
     merged = claude_settings.merge(current, wanted["hooks"] if wanted else [],
                                    wanted["attribution"] if wanted else None, keys,
                                    mcpjson=bool(wanted and wanted.get("mcpjson")),
                                    mcpjson_recorded=bool(recorded and recorded.get("mcpjson")),
                                    permissions=wanted_rules if wanted is not None else None,
-                                   permissions_recorded=rules)
+                                   permissions_recorded=rules,
+                                   ask=list(access.CLAUDE_ASK) if in_git and wanted is not None
+                                   else None,
+                                   ask_recorded=asked)
     if current is not None and merged.text is not None:
         merged.text = keep_json(current, merged.text)
     if wanted is not None:
         built["manifest"]["claudeSettings"]["attribution"] = sorted(merged.attribution)
         built["manifest"]["claudeSettings"]["mcpjson"] = merged.mcpjson
         built["manifest"]["claudeSettings"]["permissions"] = sorted(merged.permissions)
+        built["manifest"]["claudeSettings"]["ask"] = sorted(merged.ask)
     delete = (wanted is None and current is not None and recorded is not None
               and json.loads(merged.text if merged.text is not None else current) == {})
     return {"text": merged.text, "delete": delete, "warnings": merged.warnings,

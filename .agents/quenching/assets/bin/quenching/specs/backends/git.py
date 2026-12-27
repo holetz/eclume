@@ -6,6 +6,7 @@ The branch (`quenching` by default) holds one canonical document per spec and no
     specs/archive/<id>.md  an archived spec (`archive`)
     specs/.next-id         the next ID to allocate when no tracker owns identity
     quenching.json         the specs-axis configuration, under the `specs` namespace
+    .migration.json        where the specs were moved from, with a hash per id (`migrate --to git`)
 
 Nothing is ever checked out. Reads are `git ls-tree` plus one `git cat-file --batch` over the
 remote-tracking ref, with the clone's unsent writes laid over it. A write builds ONE local pending
@@ -68,6 +69,10 @@ ARTIFACTS_DIR = "specs/artifacts"
 LOG_DIRS = {kind: f"{ARTIFACTS_DIR}/_{kind}" for kind in ("notes", "reads")}
 COUNTER_PATH = "specs/.next-id"
 CONFIG_PATH = "quenching.json"
+RECORD_PATH = ".migration.json"
+# In a pending commit only, never on the branch: what the last push of it sent, `+/<path>` with the
+# blob or `-/<path>` for a removal, kept until a sync learns whether that push landed.
+SENT_DIR = "specs/.sent"
 LOCATOR_PREFIX = "quenching:"
 COMMIT_PREFIX = "[skip ci] specs:"
 FETCH_TTL_S = 30
@@ -105,11 +110,20 @@ _DISPUTED_REASONS = ("cannot lock ref", "failed to update ref", "incorrect old v
                      "reference already exists")
 # The porcelain status line of the ref, never what a hook prints (those lines start with `remote:`).
 _REMOTE_REJECTED = re.compile(r"^!\t[^\t]*\t\[remote rejected\] \((.*)\)\s*$", re.M)
+#: What `surrogateescape` leaves of a byte that is not UTF-8.
+_UNDECODED = re.compile("[\udc80-\udcff]")
 
 
 def _ref_disputed(said: str) -> bool:
     reasons = _REMOTE_REJECTED.findall(said)
     return bool(reasons) and all(r.startswith(_DISPUTED_REASONS) for r in reasons)
+
+
+def _no_answer(said: str) -> bool:
+    """Whether a failed push may have landed: the remote said no word on the ref, or it did only to
+    the second try, which the first may have made stale."""
+    return "[remote rejected]" not in said and (
+        _RETRIED_LINE in said or not any(marker in said for marker in _REJECTED_MARKERS))
 
 
 def _refusal(code: str, message: str, **extra) -> BackendRefusal:
@@ -257,6 +271,22 @@ def _path_owner(path: str) -> int | None:
     rest = path[len(ARTIFACTS_DIR) + 1:] if path.startswith(ARTIFACTS_DIR + "/") else ""
     owner = rest.split("/", 1)[0]
     return int(owner) if owner.isdigit() else None
+
+
+def _marks(tree: dict) -> dict[str, str]:
+    """The `SENT_DIR` entries of a pending commit's tree."""
+    return {path: blob for path, blob in tree.items() if path.startswith(SENT_DIR + "/")}
+
+
+def _sent_blobs(marks: dict) -> dict[str, str | None]:
+    """`{path: blob, or None for a removal}` of what `_marks` says was sent."""
+    start = len(SENT_DIR) + 1
+    return {path[start + 2:]: blob if path[start] == "+" else None for path, blob in marks.items()}
+
+
+def _is_loose(path: str) -> bool:
+    """An artifact of no spec: no log and no element."""
+    return _is_named(path) and _path_owner(path) is None and not elements.is_element_path(path)
 
 
 def _owned_paths(spec_id: int, *sources) -> set[str]:
@@ -553,7 +583,7 @@ class GitBackend(SpecBackend):
 
     def write_blocker(self) -> str | None:
         """Also a pending ref this user cannot write: the local write is a ref update."""
-        why = super().write_blocker()
+        why = super().write_blocker() or (self.undecided or {}).get("message")
         if why:
             return why
         code, out, _ = self._git("rev-parse", "--git-path", self.pending_ref)
@@ -599,9 +629,7 @@ class GitBackend(SpecBackend):
         while code not in (0, GIT_NO_ANSWER):
             # Only the exit code of `ls-remote --exit-code` is read, never git's sentence, which it
             # translates: 2 is a remote that answered without the branch.
-            probe = self._git("ls-remote", "--exit-code", "--heads", source,
-                              f"refs/heads/{self.branch}",
-                              **({"timeout": timeout} if timeout else {}))[0]
+            probe = self._ask_branch(source, timeout)[0]
             absent, answered = probe == 2, probe == 0
             if probe != 0:
                 break
@@ -666,6 +694,28 @@ class GitBackend(SpecBackend):
             self._seen_pending, self.pending_unread = (found.get(self.pending_ref),), None
         return found.get(self.tracking_ref)
 
+    def _ask_branch(self, source: str, timeout: int | None = None) -> tuple[int, bytes, str]:
+        """The one question to the remote about the store branch by name, fetching nothing."""
+        return self._git("ls-remote", "--exit-code", "--heads", source, f"refs/heads/{self.branch}",
+                         **({"timeout": timeout} if timeout else {}))
+
+    def tracked_tip(self) -> str | None:
+        """The commit of the branch this clone holds, as the last fetch or push left it."""
+        return self._local_tip()
+
+    def remote_tip(self) -> str | None:
+        """The commit the remote says the branch is at now, or None when it has no such branch.
+        Asked by name and never fetched, so it is not this clone's own copy answering."""
+        ref = f"refs/heads/{self.branch}"
+        code, out, err = self._ask_branch(self._fetch_source())
+        if code == 2:
+            return None
+        if code != 0:
+            raise _refusal("sp-git-fetch-failed", f"'{self.remote}' did not say where branch "
+                           f"'{self.branch}' is: {err.strip() or code}", remote=self.remote)
+        return next((line.split("\t")[0] for line in out.decode().splitlines()
+                     if line.endswith("\t" + ref)), None)
+
     def has_local_ref(self) -> bool:
         return self._local_tip() is not None or self._pending_for_read() is not None
 
@@ -684,6 +734,8 @@ class GitBackend(SpecBackend):
         return (out.decode().strip() or None) if code == 0 else None
 
     never_reached = False                # a repository started here whose remote never answered
+    #: Why nobody knows that this store is the right one (`open_backend`): every write refuses with it.
+    undecided: dict | None = None
     pending_unread: str | None = None    # why the last read could not tell what is pending
     tip_unread: str | None = None        # the same for the tracking tip
     _config_warned = False
@@ -981,7 +1033,8 @@ class GitBackend(SpecBackend):
             if self.element_refusal:            # the person may have brought the object back
                 self._tip_memo = None
                 for kind in elements.KINDS:
-                    self.read_elements(kind)
+                    if kind in self.element_refusals:
+                        self.read_elements(kind)
         except BackendRefusal as refused:
             self.read_refusal = refused.err
 
@@ -1047,13 +1100,13 @@ class GitBackend(SpecBackend):
 
     # -- the read model -------------------------------------------------------- #
     def _snapshot(self, tip: str | None) -> "_Tree":
-        """Everything under `specs/`, and `quenching.json`, at `tip`: one `ls-tree`, texts loaded
-        on demand."""
+        """Everything under `specs/`, `quenching.json` and the migration record, at `tip`: one
+        `ls-tree`, texts loaded on demand."""
         if tip is None:
             return _Tree(self, {})
         if tip not in self._snapshots:
             code, listing, err = self._git("ls-tree", "-r", "-z", "--full-tree", tip, "--",
-                                           SPECS_DIR, CONFIG_PATH)
+                                           SPECS_DIR, CONFIG_PATH, RECORD_PATH)
             if code != 0:
                 what = f"git failed while listing the store tree: {err.strip() or code}"
                 if code == GIT_NO_ANSWER:
@@ -1081,23 +1134,94 @@ class GitBackend(SpecBackend):
             held = self._replayed = ((pending, tip), self._replay(pending, tip)["view"])
         return _Tree(self, held[1])
 
-    def _replay(self, pending: str, tip: str | None, drop: tuple = ()) -> dict:
+    def _feed_news(self, before: dict, known: tuple, tree: dict) -> tuple[list, list]:
+        """The feed lines `tree` holds and `before` does not, as `(path, spec, wrote)` in file order:
+        those that a tree of `known` holds too, and the others. One `cat-file`, none when no file differs.
+        A damaged line is passed over: it must not stop a push."""
+        paths = [p for p in sorted(tree) if activity.is_event_path(p) and tree[p] != before.get(p)]
+        texts = self._log_texts([held[p] for p in paths for held in (before, *known, tree) if p in held])
+
+        def lines(held: dict, path: str) -> list[str]:
+            return texts[held[path]].split("\n") if path in held else []
+        shared, others = [], []
+        for path in paths:
+            old = set(lines(before, path))
+            ours = {line for held in known for line in lines(held, path)}
+            for line in lines(tree, path):
+                if line and line not in old and (spec := _line_spec(line)) is not None:
+                    (shared if line in ours else others).append(
+                        (path, spec, json.loads(line).get("wrote")))
+        return shared, others
+
+    def _landed(self, before: dict, local: dict, remote: dict) -> tuple[dict, set[int]]:
+        """`(base, changed)` of the specs an unsent write touches, by what the feed of the remote
+        says: `base` is `before` with each path moved on to what the last of this clone's writes
+        that landed left in it, and `changed` the specs another write changed since `before`,
+        whatever their text is now. The branch keeps no history, so no commit answers this."""
+        # What was sent with no answer counts too: put back since, it left no change in `local`, and
+        # a write made during that push may have left its feed lines out.
+        sent = _sent_blobs(_marks(local))
+        mine = {_path_owner(p) for p in set(before) | set(local) | set(sent)
+                if p in sent or before.get(p) != local.get(p)} - {None}
+        if not mine:
+            return before, set()
+        landed, others = self._feed_news(
+            before, (local, {p: blob for p, blob in sent.items() if blob}), remote)
+        base = dict(before)
+        for _, spec, wrote in landed:
+            if spec not in mine or not isinstance(wrote, dict):
+                continue                        # a line of an older `cq` settles nothing
+            for path in _owned_paths(spec, before, local, remote):
+                blob = wrote.get(activity.path_key(path), base.get(path))
+                if blob is None:
+                    base.pop(path, None)
+                else:
+                    base[path] = blob
+        return base, {spec for _, spec, _ in others} & mine
+
+    def _holds(self, sent: dict, before: dict, remote: dict) -> bool:
+        """Whether the push that sent `sent` landed: the remote holds all of it, or, under a later
+        push, every feed line it added."""
+        if all(remote.get(path) == blob for path, blob in sent.items()):
+            return True
+        there, missing = self._feed_news(before, (remote,),
+                                         {p: b for p, b in sent.items() if b is not None})
+        return bool(there) and not missing
+
+    def _replay(self, pending: str, tip: str | None, drop: tuple = (), ask: bool = False) -> dict:
         """The pending commit replayed onto `tip`, judged per spec ID.
 
         Returns `view` (the `specs/` listing a read sees), `changes` (path -> `_Blob` or None,
         relative to `tip`), `conflicts` (specs changed on both sides to different results; the
         view keeps the local document) and `remote` (spec IDs the remote changed since the
         pending base). `specs/.next-id` takes the larger value; `drop` discards those specs'
-        local writes, their unsent notes included."""
+        local writes, their unsent notes included.
+
+        `ask` judges by the feed too (`_landed`): what already landed is not sent again, and a
+        spec another clone changed and put back is changed. It may read blobs, so a write and a
+        push ask and a read does not."""
         base = self._parent(pending)
-        before = self._snapshot(base).blobs
+        based = before = self._snapshot(base).blobs
         local = self._snapshot(pending).blobs
         remote = self._snapshot(tip).blobs
         view = dict(remote)
         changes: dict[str, str | None] = {}
         conflicts: list[dict] = []
+        changed: set[int] = set()
+        marks = _marks(local)
+        sent = _sent_blobs(marks)
+        if ask:
+            before, changed = self._landed(based, local, remote)
+            if marks and self._holds(sent, based, remote):
+                marks = {}
+        # Known without asking: a path the remote holds as the last push sent it. A text put back
+        # since then is a change over it, also when it is the text the pending commit started from.
+        there = {p: blob for p, blob in sent.items() if remote.get(p) == blob != before.get(p) and (
+            _is_loose(p) or not ask and (_path_owner(p) is not None or activity.is_event_path(p)))}
+        if there:
+            before = {p: b for p, b in {**before, **there}.items() if b is not None}
         remote_ids = {_path_owner(p) for p in set(before) | set(remote)
-                      if before.get(p) != remote.get(p)} - {None}
+                      if before.get(p) != remote.get(p)} - {None} | changed
         touched = {p for p in set(before) | set(local) if before.get(p) != local.get(p)}
         for spec_id in sorted({_path_owner(p) for p in touched} - {None} - set(drop)):
             paths = _owned_paths(spec_id, before, local, remote)
@@ -1112,6 +1236,9 @@ class GitBackend(SpecBackend):
             for path in sorted(paths):
                 if local.get(path) != remote.get(path):
                     changes[path] = _Blob(local[path]) if path in local else None
+        # Only the creation of a finding is ever unsent, so one the remote holds, open or closed,
+        # is this creation or what another clone made of it, and it stands.
+        touched = {p for p in touched if not elements.finding_held(p, remote)}
         # A standalone artifact belongs to no spec and cannot conflict; it still has to reach
         # the view, or a write of one is invisible until the next sync and then lost.
         for path in sorted(touched):
@@ -1156,7 +1283,8 @@ class GitBackend(SpecBackend):
             else:
                 view[path] = str(blob)
         return {"view": view, "changes": changes, "conflicts": conflicts, "remote": remote_ids,
-                "elements": element_conflicts}
+                "elements": element_conflicts, "settled": before != based, "base": before,
+                "marks": marks}
 
     def _log_texts(self, blobs: list[str]) -> dict[str, str]:
         """`blob -> text` of log files. A hand edit may leave bytes that are not UTF-8: they
@@ -1536,14 +1664,16 @@ class GitBackend(SpecBackend):
         return self._taken(self._view(), items)
 
     def import_specs(self, items: list[tuple[int, str, str]],
-                     config: dict | None = None) -> list[str]:
+                     config: dict | None = None, record: dict | None = None) -> list[str]:
         """Write N documents under THEIR OWN IDs in ONE commit — the migration batch.
 
         `items` is `[(id, phase, text)]`. A document already on the branch with the same text
         and phase is left alone, so a re-run is a no-op; one that differs refuses the whole
         batch, because a migration must never overwrite what the branch already holds.
         `config`, when given, is the `specs` namespace written to the branch's
-        `quenching.json` in the SAME commit; the file's other keys stay. Returns the paths written."""
+        `quenching.json` in the SAME commit; the file's other keys stay. `record`, when given, is
+        what `migration_record` answers from then on, joined to the hashes already there; one that
+        adds nothing leaves the date it has. Returns the paths written."""
         items = [(spec_id, phase, guard_store_write(text, self.repo_root, None, BackendRefusal))
                  for spec_id, phase, text in items]
 
@@ -1570,10 +1700,17 @@ class GitBackend(SpecBackend):
                     counter = 0
                 top = max([int(i) for i, _, _ in items] + list(index) + [0])
                 changes[COUNTER_PATH] = f"{max(counter, top + 1)}\n"
+            if record is not None:
+                held = self._record(snapshot) or {}
+                hashes = {**held.get("specs", {}), **record["specs"]}
+                if any(held.get(k) != v for k, v in {**record, "specs": hashes}.items()
+                       if k != "date"):
+                    changes[RECORD_PATH] = json.dumps({**record, "specs": hashes}, indent=2,
+                                                      ensure_ascii=False) + "\n"
             return changes, None
 
         written = self._store(apply, f"import {len(items)} specs")
-        return sorted(path for path in written if path not in (COUNTER_PATH, CONFIG_PATH))
+        return sorted(path for path in written if _spec_id(path) is not None)
 
     def move_spec(self, info: dict, dest_phase: str) -> str:
         spec_id = int(info["id"])
@@ -1593,15 +1730,22 @@ class GitBackend(SpecBackend):
         self._store(apply, f"{verb} {spec_id}")
         return LOCATOR_PREFIX + dest
 
-    def store_files(self) -> dict[str, str]:
-        """`{path: text}` of everything the store holds beside the spec documents, the id
-        counter and the configuration: what a migration to a tracker has to account for. Bytes
-        that are not UTF-8 come as surrogates."""
-        snapshot = self._view()
-        paths = sorted(p for p in snapshot if _spec_id(p) is None
-                       and p not in (COUNTER_PATH, CONFIG_PATH))
-        texts = self._log_texts([snapshot.blobs[p] for p in paths])
-        return {path: texts[snapshot.blobs[path]] for path in paths}
+    def migration_record(self) -> dict | None:
+        """What `migrate --to git` left on the branch about the specs it moved: `{provider,
+        source, date, specs: {id: hash}}`. None: no migration was made here. A record that cannot
+        be read still says that one was, with no hash to compare."""
+        return self._record(self._view())
+
+    @staticmethod
+    def _record(snapshot: "_Tree") -> dict | None:
+        if RECORD_PATH not in snapshot:
+            return None
+        try:
+            held = json.loads(snapshot[RECORD_PATH][1])
+        except (ValueError, RecursionError):
+            held = {}
+        held = held if isinstance(held, dict) else {}
+        return {**held, "specs": held["specs"] if isinstance(held.get("specs"), dict) else {}}
 
     # -- the artifact capability ----------------------------------------------- #
     @staticmethod
@@ -1741,6 +1885,195 @@ class GitBackend(SpecBackend):
         else:
             self._store(apply, f"element {kind} {ident}", sync=False)
 
+    # -- findings (`quenching.specs.findings`) ---------------------------------- #
+    def _readable(self, blobs: list[str]) -> dict[str, str | None]:
+        """`blob -> text` in one batch; None for one that is not in this clone or is no UTF-8,
+        which costs a second pass and leaves the others."""
+        try:
+            return self._texts(blobs)
+        except UnicodeDecodeError:
+            pass
+        except BackendRefusal as refused:
+            if refused.err.get("code") != "sp-git-object-missing":
+                raise
+        out: dict[str, str | None] = {}
+        for blob in blobs:
+            try:
+                out[blob] = self._texts([blob])[blob]
+            except UnicodeDecodeError:
+                out[blob] = None
+            except BackendRefusal as refused:
+                if refused.err.get("code") != "sp-git-object-missing":
+                    raise
+                out[blob] = None
+        return out
+
+    def list_findings(self, closed: bool = False, ident: str | None = None) -> dict:
+        """The open findings and, with `closed`, the closed ones, or the one named, in one batch:
+        `{open, closed, unreadable, ids, both, phases}`. `ids` names every finding and `both` those
+        with a file in each folder, off the paths alone; `phases` is the folder of each spec in the
+        same view."""
+        snapshot = self._view()
+        places = {kind: {i: path for path in snapshot if (i := elements.ident_of(kind, path))}
+                  for kind in ("finding", "finding-closed")}
+        both = sorted(places["finding"].keys() & places["finding-closed"].keys())
+        ids = sorted(places["finding"].keys() | places["finding-closed"].keys())
+        for one in both:
+            del places["finding"][one]
+        if not closed and ident is None:
+            places["finding-closed"] = {}
+        wanted = [(kind, i, snapshot.blobs[path]) for kind, held in places.items()
+                  for i, path in sorted(held.items()) if ident in (None, i)]
+        texts = self._readable([blob for _, _, blob in wanted])
+        rows = [(kind, i, elements.parse(texts[blob], i)) for kind, i, blob in wanted]
+        return {"open": [r for kind, _, r in rows if r is not None and kind == "finding"],
+                "closed": [r for kind, _, r in rows if r is not None and kind != "finding"],
+                "unreadable": [i for _, i, r in rows if r is None], "ids": ids, "both": both,
+                "phases": {i: phase for i, (phase, _) in self._read_index(snapshot).items()}}
+
+    def update_finding(self, ident: str, change, proof: int | None = None) -> None:
+        """Change one finding, and move it between the two folders, in ONE commit sent at once.
+
+        `change(finding, closed, phases, delivered)` gets the finding (None when there is none)
+        and whether it is closed, the folder of each spec, and the frontmatter of the spec `proof`
+        names when it is archived (None when it is not, or nobody can read it), all from the view
+        the write lands on. It returns `(finding, closed)`, or None to write nothing, and runs
+        again on a lost push, over the newer view. A write leaves one file. An answer that writes
+        nothing has no push to prove its view, so one judged on a cached view is judged again
+        after a fetch."""
+        written: list[bool] = []
+
+        def apply(snapshot):
+            paths = elements.finding_paths(ident)
+            path = next((p for p in reversed(paths) if p in snapshot), None) \
+                if elements.valid_id(ident) else None
+            index = self._index(snapshot)
+            phase, document = index.get(proof, (None, None))
+            read = [snapshot.blobs[p] for p in (path, document if phase == "archive" else None) if p]
+            texts = self._readable(read)
+            previous = texts[snapshot.blobs[path]] if path else None
+            current = elements.parse(previous, ident)
+            if path and current is None:
+                raise _refusal("sp-element-unreadable", f"{path} on branch '{self.branch}' is not "
+                               "in this clone or is no JSON object; nothing was written")
+            delivered = self._derive(snapshot, proof, phase, document)["frontmatter"] \
+                if phase == "archive" and texts[snapshot.blobs[document]] is not None else None
+            wrote = change(current, path == paths[1], {i: held[0] for i, held in index.items()},
+                           delivered)
+            if wrote is None:
+                return {}, None
+            finding, closed = wrote
+            written.append(True)
+            changes: dict[str, str | None] = {p: None for p in paths if p in snapshot}
+            changes.pop(paths[closed], None)
+            self._element_change(changes, paths[closed], ident, previous,
+                                 current if path == paths[closed] else None, finding)
+            return changes, None
+
+        self._judged_again(apply, f"element finding {ident}", "a change of a finding", written,
+                           ("sp-finding-", "sp-unknown-"))
+
+    def _judged_again(self, apply, message: str, what: str, written: list[bool],
+                      codes: tuple[str, ...]) -> None:
+        """`_send_at_once`, and once more after a fetch when a cached view was judged and nothing
+        was written, by a refusal of `codes` or by an answer that needs no write."""
+        def send() -> BackendRefusal | None:
+            try:
+                self._send_at_once(apply, message, what)
+            except BackendRefusal as exc:
+                if not str(exc.err.get("code")).startswith(codes):
+                    raise
+                return exc
+            return None
+
+        fetched = self._fetched_at
+        refused = send()
+        if (refused or not written) and self._fetched_at == fetched:
+            try:
+                self._fetch()
+            except BackendRefusal as exc:
+                raise refused or exc
+            self._tip_memo = None
+            refused = send()
+        if refused:
+            raise refused
+
+    def add_findings(self, items: dict[str, dict], ours) -> dict[str, dict | None]:
+        """Create the open findings `{id: finding}` in ONE commit sent at once, and answer what the
+        branch already holds under some of these ids, open or closed: `{id: finding}`, None for one
+        nobody can read. That one stands as it is.
+
+        Looking for the ids is part of the write, on the view it lands on, so of two writers of one
+        id the first stands. When `ours(finding)` is false for one that is there, nothing is
+        written. No other finding is read, and a branch that is not there, or is empty, is never
+        created (`sp-finding-return-no-store`)."""
+        held: dict[str, dict | None] = {}
+
+        def apply(snapshot):
+            if not snapshot.blobs:
+                raise _refusal("sp-finding-return-no-store", f"branch '{self.branch}' is not there "
+                               "or holds no store; nothing was written")
+            places = {ident: next((p for p in reversed(elements.finding_paths(ident))
+                                   if p in snapshot), None) for ident in items}
+            texts = self._readable([snapshot.blobs[p] for p in places.values() if p])
+            held.clear()
+            held.update({ident: elements.parse(texts[snapshot.blobs[p]], ident)
+                         for ident, p in places.items() if p})
+            changes: dict[str, str | None] = {}
+            if all(ours(f) for f in held.values() if f is not None):
+                for ident in items.keys() - held.keys():
+                    self._element_change(changes, elements.element_path("finding", ident), ident,
+                                         None, None, items[ident])
+            return changes, None
+
+        self._send_at_once(apply, lambda: "return " + " ".join(sorted(items.keys() - held.keys())),
+                           "a returned finding")
+        return held
+
+    def open_repair(self, spec_id: int, change) -> None:
+        """One spec's document and the findings its repair takes, in ONE commit sent at once.
+
+        `change(document, findings, phases, look)` gets the document, `{id: (finding, closed)}` with
+        None for one nobody can read, the folder of each spec and `look(spec)`, the `(folder,
+        frontmatter)` of another one or None. It returns `(document, {id: finding})`, or None to
+        write nothing, and runs again on a lost push, over the newer view."""
+        written: list[bool] = []
+
+        def apply(snapshot):
+            index = self._index(snapshot)
+            if spec_id not in index:
+                raise _refusal("sp-unknown-id", f"no spec with id '{spec_id}' on branch "
+                               f"'{self.branch}'", id=spec_id)
+            places = {i: (path, closed) for closed, kind in enumerate(("finding", "finding-closed"))
+                      for path in snapshot if (i := elements.ident_of(kind, path))}
+            texts = self._readable([snapshot.blobs[path] for path, _ in places.values()])
+            held = {i: (elements.parse(texts[snapshot.blobs[path]], i), bool(closed))
+                    for i, (path, closed) in places.items()}
+
+            def look(other: int):
+                return (index[other][0], self._derive(snapshot, other, *index[other])[
+                    "frontmatter"]) if other in index else None
+
+            doc_path = index[spec_id][1]
+            document = snapshot[doc_path][1]
+            wrote = change(document, held, {i: phase for i, (phase, _) in index.items()}, look)
+            if wrote is None:
+                return {}, None
+            text, moved = wrote
+            written.append(True)
+            changes: dict[str, str | None] = {}
+            if text != document:
+                changes[doc_path] = guard_store_write(text, self.repo_root, document,
+                                                      BackendRefusal)
+            for ident, finding in moved.items():
+                path = places[ident][0]
+                self._element_change(changes, path, ident, texts[snapshot.blobs[path]],
+                                     held[ident][0], finding)
+            return changes, None
+
+        self._judged_again(apply, f"repair {spec_id}", "a repair", written,
+                           ("sp-repair-", "sp-finding-", "sp-unknown-"))
+
     # -- one artifact across the specs ------------------------------------------ #
     def _spec_artifacts(self, snapshot, name: str) -> dict[int, str]:
         """`{spec id: text}` of the artifact `name` of every spec that has one."""
@@ -1764,15 +2097,18 @@ class GitBackend(SpecBackend):
         self._element_read(name, None)
         return rows
 
-    def update_spec_artifact(self, spec_id: int, name: str, change) -> None:
+    def update_spec_artifact(self, spec_id: int, name: str, change, what: str = "a contribution",
+                             judged: str | None = None) -> None:
         """One spec's document and one of its artifacts, in ONE commit sent at once.
 
         `change(document, artifact, held, specs)` gets the document, the artifact's text (None
         when there is none), the objectives the store holds as elements and the `specs`
         namespace of the branch, and returns `(document, artifact)`, or None to write nothing.
         It runs again on a lost push, over the newer view, so two writers of one artifact keep
-        both rows."""
+        both rows. With `judged`, a refusal whose code starts with it, or an answer that writes
+        nothing, is judged again after a fetch when the view was a cached one."""
         path = self._artifact_path(spec_id, name)
+        written: list[bool] = []
 
         def apply(snapshot):
             index = self._index(snapshot)
@@ -1790,6 +2126,7 @@ class GitBackend(SpecBackend):
             if wrote is None:
                 return {}, None
             text, artifact = wrote
+            written.append(True)
             changes: dict[str, str | None] = {}
             if text != document:
                 changes[doc_path] = guard_store_write(text, self.repo_root, document,
@@ -1800,7 +2137,11 @@ class GitBackend(SpecBackend):
                                                   BackendRefusal)
             return changes, None
 
-        self._send_at_once(apply, f"artifact {int(spec_id)} {name}", "a contribution")
+        message = f"artifact {int(spec_id)} {name}"
+        if judged:
+            self._judged_again(apply, message, what, written, (judged,))
+        else:
+            self._send_at_once(apply, message, what)
 
     def update_elements(self, kind: str, change, label: str) -> None:
         """Write any number of elements, and the `specs` configuration with them, in ONE commit
@@ -1892,6 +2233,13 @@ class GitBackend(SpecBackend):
         if element is None and previous is not None:
             changes[path] = None
         elif element is not None and element != current:
+            # Each text is judged as it was given: inside the JSON a line break is `\n`, whose
+            # letter hides the start of a token from the gate. What was held already stays.
+            held: set[str] = set()
+            elements.map_texts(current, held.add)
+            element = elements.map_texts(element, lambda said: said if said in held else
+                                         guard_store_write(said, self.repo_root, None,
+                                                           BackendRefusal))
             text = guard_store_write(elements.render(element), self.repo_root, previous,
                                      BackendRefusal)
             check_artifact(ident + ".json", text)
@@ -1982,17 +2330,6 @@ class GitBackend(SpecBackend):
         blob = self._snapshot(tip).blobs.get(CONFIG_PATH)
         return self._texts([blob])[blob] if blob else None
 
-    def config_document(self) -> dict | None:
-        """The whole `quenching.json` of the store, {} when absent, None when it is no JSON
-        object with an object `specs`."""
-        text = self._config_text()
-        try:
-            value = json.loads(text) if text and text.strip() else {}
-        except ValueError:
-            return None
-        ok = isinstance(value, dict) and isinstance(value.get("specs", {}), dict)
-        return value if ok else None
-
     def write_config(self, specs_namespace: dict) -> None:
         """Replace the branch's `quenching.json` with `{"specs": specs_namespace}`."""
         text = json.dumps({"specs": specs_namespace}, indent=2, ensure_ascii=False) + "\n"
@@ -2029,6 +2366,8 @@ class GitBackend(SpecBackend):
         sends the store to the remote. Every `apply` records the activity events of what it
         changes in the same commit (`_recording`)."""
         require_store_writes()
+        if self.undecided:
+            raise BackendRefusal(self.undecided)
         if apply is not None:
             apply = self._recording(apply)
         heads = getattr(self, "_tip_memo", None)
@@ -2075,16 +2414,27 @@ class GitBackend(SpecBackend):
             if not events:
                 return changes, extra
             path = activity.event_path(at, self._writer())
+            sample = snapshot.blobs.get(path)
             held = changes.get(path)
             if held is None:
-                held = snapshot[path][1] if path in snapshot else ""
+                held = _Blob(sample) if sample else ""
+            if isinstance(held, _Blob):
+                held = self._log_texts([held])[held]
             if held and not held.endswith("\n"):
                 held += "\n"
-            return {**changes, path: held + activity.render_lines(events)}, extra
+            return {**changes, path: self._put_log(held + activity.render_lines(events), sample)}, extra
         return recorded
 
     def _events_for(self, snapshot: "_Tree", changes: dict, at: str, prefix: str) -> list[dict]:
-        ids = sorted({sid for p in changes if (sid := _spec_id(p)) is not None})
+        sample = next(iter(snapshot.blobs.values()), None)
+        wrote: dict[int, dict] = {}     # spec -> what this write leaves in each path it changes
+        for path, value in changes.items():
+            if (owner := _path_owner(path)) is None:
+                continue
+            blob = None if value is None else self._blob_id(value, sample)
+            if blob != snapshot.blobs.get(path):
+                wrote.setdefault(owner, {})[activity.path_key(path)] = blob
+        ids = sorted({sid for p in changes if (sid := _spec_id(p)) is not None} | set(wrote))
         if not ids:
             return []
         index = self._index(snapshot)
@@ -2105,12 +2455,18 @@ class GitBackend(SpecBackend):
                     after_phase = phase
                     after = self._texts([value])[value] if isinstance(value, _Blob) else value
                     break
+            first = len(events)
             for kind, fields, scope in activity.diff_events(before, after, before_phase,
                                                              after_phase):
                 events.append(activity.make_event(
                     event_id=f"{prefix}-{self._writer()}-{len(events):02d}", at=at, kind=kind,
                     spec=spec_id, actor=self._event_actor(), fields=fields, scope=scope,
                     override=override))
+            if spec_id in wrote:
+                if len(events) == first:
+                    events.append(activity.trace(f"{prefix}-{self._writer()}-{first:02d}", at,
+                                                 spec_id))
+                events[first]["wrote"] = wrote[spec_id]
         return events
 
     def _writer(self) -> str:
@@ -2158,17 +2514,14 @@ class GitBackend(SpecBackend):
         remote's own file."""
         if theirs == base:
             return _Blob(mine)
-        texts = self._texts([b for b in (base, mine, theirs) if b])
+        texts = self._log_texts([b for b in (base, mine, theirs) if b])
         merged = activity.union_lines(texts.get(base, "") if base else "", texts[mine],
                                       texts.get(theirs, "") if theirs else "")
         if merged == (texts.get(theirs, "") if theirs else ""):
             return None
         if merged == texts[mine]:
             return _Blob(mine)
-        self._algo(mine)
-        blob = self._put("blob", merged.encode("utf-8"))
-        self._blob_text[blob] = merged
-        return _Blob(blob)
+        return self._put_log(merged, mine)
 
     def _merged_log(self, mine: str, theirs: str | None, drop: tuple = (),
                     sent: str | None = None) -> "_Blob | None":
@@ -2276,32 +2629,34 @@ class GitBackend(SpecBackend):
         return hashlib.new(self._algo(sample), f"blob {len(data)}".encode() + b"\0" + data
                            ).hexdigest()
 
-    def _prune_events(self, changes: dict, base: dict[str, str], drop: tuple = ()) -> dict:
+    def _prune_events(self, changes: dict, base: dict[str, str], drop: tuple = (),
+                      keep: set = frozenset()) -> dict:
         """`changes` against `base` (path -> blob) with the event lines this commit adds kept
-        only for the specs whose document it really changes: a write put back to its base text,
-        or a spec `drop` discards, leaves no event behind, so the store's "nothing to send"
-        still holds."""
+        only for the specs whose document it really changes (any path, for a trace line): a write
+        put back to its base text, or a spec `drop` discards, leaves no event behind, so the
+        store's "nothing to send" still holds. The lines of the specs in `keep` all stay."""
         paths = [p for p in changes if activity.is_event_path(p) and changes[p] is not None]
         if not paths:
             return changes
         sample = next(iter(base.values()), None)
-        net = {sid for p, v in changes.items() if (sid := _spec_id(p)) is not None
-               and (None if v is None else self._blob_id(v, sample)) != base.get(p)}
-        net -= {int(d) for d in drop}
+        moved = [p for p, v in changes.items() if _path_owner(p) is not None
+                 and (None if v is None else self._blob_id(v, sample)) != base.get(p)]
+        gone = {int(d) for d in drop} | {None}
+        net, traced = (({owner(p) for p in moved} | keep) - gone for owner in (_spec_id, _path_owner))
         out = dict(changes)
         for path in paths:
             value = out[path]
-            text = self._texts([value])[value] if isinstance(value, _Blob) else value
+            text = self._log_texts([value])[value] if isinstance(value, _Blob) else value
             rows = activity.parse_lines(text)[0]
-            if all(row.get("spec") in net for row in rows):
+            if all(activity.keeps(row, net, traced) for row in rows):
                 continue
             held = base.get(path)
-            base_text = self._texts([held])[held] if held else ""
-            kept = activity.keep_lines(base_text, text, net)
+            base_text = self._log_texts([held])[held] if held else ""
+            kept = activity.keep_lines(base_text, text, net, traced)
             if kept == base_text:
                 out.pop(path)
             elif kept != text:
-                out[path] = kept
+                out[path] = self._put_log(kept, held)
         return out
 
     def events_key(self) -> tuple[str, ...] | None:
@@ -2319,12 +2674,20 @@ class GitBackend(SpecBackend):
         paths = sorted(p for p in snapshot
                        if (day := activity.path_day(p)) is not None
                        and (since is None or day >= since) and (until is None or day <= until))
-        texts = self._texts([snapshot.blobs[p] for p in paths])
+        blobs = [snapshot.blobs[p] for p in paths]
+        try:
+            texts = self._texts(blobs)
+        except UnicodeDecodeError:          # a hand edit or a damaged copy: read around its lines
+            texts = self._log_texts(blobs)
         events: list[dict] = []
         skipped = 0
         for path in paths:
-            rows, bad = activity.parse_lines(texts[snapshot.blobs[path]])
-            events.extend(rows)
+            lines = texts[snapshot.blobs[path]].splitlines()
+            whole = [line for line in lines if not _UNDECODED.search(line)]
+            rows, bad = activity.parse_lines("\n".join(whole))
+            skipped += len(lines) - len(whole)
+            events.extend({k: v for k, v in row.items() if k != "wrote"} for row in rows
+                          if row["kind"] != activity.TRACE_KIND)
             skipped += bad
         events.sort(key=lambda e: (e["at"], e["id"]))
         return events, skipped
@@ -2359,9 +2722,17 @@ class GitBackend(SpecBackend):
                 tip = self._local_tip()
                 # The same `for-each-ref` read the pending ref; the compare-and-swap still guards it.
                 pending = self._seen_pending[0] if self._seen_pending else self._pending()
-            replay = self._replay(pending, tip) if pending else \
-                {"view": self._snapshot(tip).blobs, "changes": {}, "conflicts": [], "remote": set()}
-            changes, _ = apply(_Tree(self, replay["view"]))
+            replay = self._replay(pending, tip, ask=True) if pending else \
+                {"view": self._snapshot(tip).blobs, "changes": {}, "conflicts": [], "remote": set(),
+                 "marks": {}}
+            # Over a conflict nothing is rebased, so the write starts from what the reads show.
+            view = self._replay(pending, tip)["view"] if replay["conflicts"] else replay["view"]
+            try:
+                changes, _ = apply(_Tree(self, view))
+            except BackendRefusal:
+                if replay.get("settled") and not replay["conflicts"]:
+                    self._rewrite(pending, tip, [tip], self._unsent(replay, {}, tip))
+                raise
             if not changes:
                 return {}
             if replay["conflicts"]:
@@ -2372,8 +2743,7 @@ class GitBackend(SpecBackend):
                 base, parent = pending, self._parent(pending)
             else:
                 base, parent = tip, tip
-                changes = self._prune_events({**replay["changes"], **changes},
-                                             self._snapshot(tip).blobs)
+                changes = self._unsent(replay, changes, tip)
                 if not changes and pending is None:
                     return {}
             subject = message() if callable(message) else message
@@ -2405,6 +2775,54 @@ class GitBackend(SpecBackend):
                        "writes lost the compare-and-swap; nothing was written",
                        attempts=MAX_ATTEMPTS, **held)
 
+    def _unsent(self, replay: dict, changes: dict, tip: str | None) -> dict:
+        """What a pending commit on `tip` holds: the replay, `changes` over it, and what the last
+        push sent while nothing says that it landed. The feed lines of those specs stay too, also of
+        one put back to the text of `tip`."""
+        marks = replay["marks"]
+        kept = {_path_owner(p) for p in _sent_blobs(marks)} - {None}
+        return {**self._prune_events({**replay["changes"], **changes}, self._snapshot(tip).blobs,
+                                     keep=kept), **{p: _Blob(b) for p, b in marks.items()}}
+
+    def _rewrite(self, pending: str, base: str | None, parents: list[str], changes: dict) -> str | None:
+        """The same unsent writes, message and date in another commit: `base`'s tree plus `changes`.
+        None when another writer moved the pending ref first."""
+        said = self._show("reading the pending message", "%B", pending).decode("utf-8", "replace").strip()
+        since = self._show("reading the pending date", "%aI", pending).decode().strip()
+        commit, _ = self._commit(base, changes, said, parents, author_date=since)
+        code = self._git("update-ref", "-m", "quenching: pending write", self.pending_ref, commit,
+                         pending)[0]
+        return commit if code == 0 else None
+
+    def _mark_sent(self, pending: str, tip: str | None, replay: dict, drop: tuple) -> str:
+        """Write into the pending commit what this push sends of it, before the network: a process
+        killed there leaves the same doubt as a lost answer. Returns the pending commit sent, on
+        `tip` like the push itself. A write that moved the ref meanwhile gets the marks on top and
+        `_close` carries it (`_late`); so does a commit that still holds the writes `drop` leaves
+        out, with what an earlier push sent of them."""
+        changes = replay["changes"]
+        held = self._snapshot(pending).blobs
+        blank = next(iter({**self._snapshot(tip).blobs, **held}.values()))  # a removal has no blob
+        marks = {f"{SENT_DIR}/{'-' if blob is None else '+'}/{path}": blank if blob is None
+                 else str(blob) for path, blob in changes.items()}
+        now = pending
+        for _ in range(MAX_ATTEMPTS):
+            if now == pending and tip and not drop:
+                commit = self._rewrite(now, tip, [tip], self._unsent({**replay, "marks": marks}, {}, tip))
+            else:
+                old = _marks(self._snapshot(now).blobs)
+                kept = {path for path in old if _path_owner(path[len(SENT_DIR) + 3:]) in drop}
+                parent = self._parent(now)
+                commit = self._rewrite(now, now, [parent] if parent else [], {
+                    **{path: None for path in old.keys() - kept},
+                    **{path: _Blob(blob) for path, blob in marks.items()}})
+            if commit:
+                return commit if now == pending else pending
+            now = self._pending()
+            if now is None:
+                break
+        return pending
+
     def _tree(self, commit: str) -> str:
         """A commit's tree, memoized: a commit never changes, so it is asked once."""
         if commit not in self._trees:
@@ -2417,11 +2835,12 @@ class GitBackend(SpecBackend):
         parent = self._parent(commit)
         return parent is not None and self._tree(commit) == self._tree(parent)
 
-    def _sync_replay(self, tip: str | None, fetched: bool,
-                     drop: tuple = ()) -> tuple[str | None, str | None, dict]:
-        """`(tip, pending, replay)` for a sync. A conflict seen on a tip this sync did not fetch
-        (a cached tracking ref may be stale) is judged again on a fresh fetch, once, before the
-        caller refuses on it."""
+    def _sync_replay(self, tip: str | None, fetched: bool, drop: tuple = (),
+                     ask: bool = True) -> tuple[str | None, str | None, dict]:
+        """`(tip, pending, replay)` for a sync; `ask` as in `_replay`. A conflict seen on a tip this
+        sync did not fetch (a cached tracking ref may be stale) is judged again on a fresh fetch,
+        once, before the caller refuses on it. A pending commit whose last push got no answer is
+        judged on a fresh fetch from the start: a cached tip would say that nothing landed."""
         for n in range(2):
             memo = getattr(self, "_tip_memo", None)
             if n == 0 and memo is not None and memo[1] == tip \
@@ -2429,17 +2848,20 @@ class GitBackend(SpecBackend):
                 pending = memo[2]           # read with the tip, by the same `for-each-ref`
             else:
                 pending = self._pending()
-            replay = self._replay(pending, tip, drop) if pending else \
+            if ask and pending and not fetched and _marks(self._snapshot(pending).blobs):
+                tip, fetched = self._fetch(), True
+            replay = self._replay(pending, tip, drop, ask) if pending else \
                 {"view": self._snapshot(tip).blobs, "changes": {}, "conflicts": []}
             if not replay["conflicts"] or fetched:
                 break
             tip, fetched = self._fetch(), True
         return tip, pending, replay
 
-    def _dropped_writes(self, pending: str | None, tip: str | None, drop: tuple) -> list[dict]:
+    def _dropped_writes(self, pending: str | None, tip: str | None, drop: tuple,
+                        base: dict) -> list[dict]:
         if not (pending and drop):
             return []
-        trees = [self._snapshot(c).blobs for c in (self._parent(pending), pending, tip)]
+        trees = [base, *(self._snapshot(c).blobs for c in (pending, tip))]
         return [{"spec": spec, **entry} for spec in drop for entry in self._all_discards(spec, *trees)]
 
     def _sync_tip(self) -> tuple[str | None, bool]:
@@ -2470,7 +2892,8 @@ class GitBackend(SpecBackend):
 
         Every attempt re-reads the pending ref; a stale lease fetches and retries up to
         `MAX_ATTEMPTS`; a remote that refuses the rewrite receives the same tree as a
-        fast-forward child of T (`history: appended`), unless that tree is T's own. A sync that
+        fast-forward child of T (`history: appended`), unless that tree is T's own. A push with no
+        answer asks the remote (`_ask_landed`): one that landed is a success. A sync that
         would leave the remote tree as it is pushes nothing, except a collapse `collapse` asks
         for. A spec changed on both sides refuses with both blobs and keeps the pending ref.
         Returns `path -> blob` for every text `apply` wrote; `self.last_sync` describes the
@@ -2508,14 +2931,14 @@ class GitBackend(SpecBackend):
                                    attempts=attempt)
             tip, pending, replay = self._sync_replay(tip, fetched, drop) if not alone else \
                 (tip, None, {"view": self._snapshot(tip).blobs, "changes": {}, "conflicts": []})
-            self._discarded = self._dropped_writes(pending, tip, drop)
+            self._discarded = self._dropped_writes(pending, tip, drop, replay.get("base", {}))
             if replay["conflicts"]:
                 raise conflict_refusal(replay["conflicts"])
             changes = apply(_Tree(self, replay["view"]))[0] if apply else {}
             changes = self._prune_events({**replay["changes"], **changes},
                                          self._snapshot(tip).blobs, drop)
             if pending:
-                self._guard_denylist(pending, tip, changes)
+                self._guard_denylist(pending, tip, changes, replay["base"])
                 self._guard_milestones(tip, changes, replay["changes"])
             collapsible = bool(collapse and tip and self._parent(tip))
             if not changes and not collapsible:
@@ -2533,6 +2956,8 @@ class GitBackend(SpecBackend):
             if same and not collapsible:
                 self._close(pending, tip, tip)
                 return blobs
+            if pending and replay["changes"]:
+                pending = self._mark_sent(pending, tip, replay, drop)
             lease = f"--force-with-lease=refs/heads/{self.branch}:{tip or ''}"
             code, said = self._push(lease, commit, **limit)
             history = "collapsed"
@@ -2548,10 +2973,14 @@ class GitBackend(SpecBackend):
                                       *(["-p", tip] if tip else []), "-m", text).decode().strip()
                 code, said = self._push(None, commit, **limit)
                 history = "appended"
-            if code == 0:
+            # An answer that never came says nothing of the push, so the remote is asked. The
+            # capture (`alone`) has its own way out, another number.
+            unsure = code != 0 and not alone and _no_answer(said)
+            landed, now = self._ask_landed(tip, commit) if unsure else (code == 0, commit)
+            if landed:
                 self._lift_refusal(pushed=True)
                 self._absent_at = None
-                self._close(pending, commit, tip)
+                self._close(pending, now, tip)
                 self.last_sync = {"commit": commit, "previous": tip, "history": history,
                                   "attempts": attempt + 1}
                 self._report_element_conflicts(replay.get("elements") or [])
@@ -2562,6 +2991,16 @@ class GitBackend(SpecBackend):
             disputed = said.strip() if _ref_disputed(said) else ""
             refused = "[remote rejected]" in said or \
                 not any(marker in said for marker in _REJECTED_MARKERS)
+            if refused and landed is None:
+                kept = "; what was unsent is kept, and the next `cq specs push` sends only what " \
+                       "did not land" if pending else ""
+                kept += "; the dropped writes are still here too, drop them again" if drop else ""
+                again = "; this change is sent at once and nothing was saved of it in this clone, " \
+                        "so read the store before you run the command again" if apply else ""
+                raise _refusal("sp-git-push-unanswered",
+                               f"pushing branch '{self.branch}' to '{self.remote}' got no answer: "
+                               f"{said.strip() or code}; whether it was written is not known"
+                               f"{kept}{again}", remote=self.remote)
             # A lock that stays ends the last attempt with git's own message.
             if (refused and not disputed) or (disputed and attempt == attempts - 1):
                 code_name = "sp-git-push-transport-retried" if _RETRIED_LINE in said \
@@ -2575,7 +3014,24 @@ class GitBackend(SpecBackend):
                        f"branch '{self.branch}' kept moving — {attempts} attempts were "
                        "rejected; nothing was written", attempts=attempts)
 
-    def _guard_denylist(self, pending: str, tip: str | None, changes: dict) -> None:
+    def _ask_landed(self, tip: str | None, commit: str) -> tuple[bool | None, str | None]:
+        """`(landed, the tip now)` of a push of `commit` over `tip` that got no answer, by one
+        fetch: whether the remote is at it, or holds all it changed or every feed line it added
+        under a later push. None when the remote does not say."""
+        try:
+            now = self._fetch(timeout=FRESH_FETCH_S)
+        except BackendRefusal:
+            return None, None
+        if now == commit or now == tip or now is None:
+            return now == commit, now
+        was, sent, held = self._full(tip) if tip else {}, self._full(commit), self._full(now)
+        if all(sent.get(p) == held.get(p) for p in set(was) | set(sent) if was.get(p) != sent.get(p)):
+            return True, now
+        there, missing = self._feed_news(self._snapshot(tip).blobs, (self._snapshot(now).blobs,),
+                                         self._snapshot(commit).blobs)
+        return (True if there and not missing else None), now
+
+    def _guard_denylist(self, pending: str, tip: str | None, changes: dict, base: dict) -> None:
         """Judge the pending names and texts about to be sent by the denylist this repository declares: one
         may have been written without it (another worker's environment, a list declared later).
         A name the remote already holds, or a line it holds in the same spec or file, is not
@@ -2617,7 +3073,7 @@ class GitBackend(SpecBackend):
             elif not elements.is_element_path(path):
                 loose["loose_artifact"] |= _is_named(path)
         if findings:
-            gone = self._dropped_writes(pending, tip, tuple(sorted(specs)))
+            gone = self._dropped_writes(pending, tip, tuple(sorted(specs)), base)
             raise BackendRefusal({**pending_refusal(
                 findings, sorted(specs), **loose, ref=self.pending_ref,
                 listed=discard_lines((e["spec"], e) for e in gone)), "discards": gone})
@@ -2633,7 +3089,7 @@ class GitBackend(SpecBackend):
         """The refusal the next push would answer with for a removed milestone, sending nothing."""
         if self.read_only or self._pending() is None:
             return None
-        tip, _, replay = self._sync_replay(*self._sync_tip())
+        tip, _, replay = self._sync_replay(*self._sync_tip(), ask=False)
         refusal = self._gone_milestones(tip, replay["changes"], replay["changes"])
         return refusal.err if refusal else None
 
@@ -2802,7 +3258,8 @@ class GitBackend(SpecBackend):
         keeps `current` on its old base, so such a difference is always the late write's.
         Anything else in `sent → current` is the remote's drift between the bases, which the
         pushed commit already holds newer. Returns `(changes onto pushed, held)`: `held` is the
-        base document of each late spec the pushed commit changed under it."""
+        base document of each late spec the pushed commit changed under it, and the feed files that
+        say another clone did."""
         sent_base, sent_tree = (self._snapshot(self._parent(sent)).blobs,
                                 self._snapshot(sent).blobs)
         base, local = self._snapshot(self._parent(current)).blobs, self._snapshot(current).blobs
@@ -2815,6 +3272,11 @@ class GitBackend(SpecBackend):
                     and (base.get(p) != local.get(p) or p in sent_changed)} - {None}
         changes: dict[str, str | None] = {}
         held: dict[str, str | None] = {}
+        # What another clone wrote in a late spec, in case its text came back to what was read.
+        own = f"/{self._writer()}.jsonl"
+        foreign = [(path, spec) for path, spec, _ in
+                   self._feed_news(base, (local,), pushed_tree)[1]
+                   if spec in late_ids and not path.endswith(own)] if late_ids else []
         for spec_id in sorted(late_ids):
             paths = _owned_paths(spec_id, base, local, sent_tree, pushed_tree)
             mine = {p: _Blob(local[p]) if p in local else None
@@ -2824,7 +3286,8 @@ class GitBackend(SpecBackend):
             # What the late write read: the sent document when the sync carried this spec,
             # otherwise its own base.
             read = sent_tree if spec_id in sent_ids else base
-            if any(read.get(p) != pushed_tree.get(p) for p in paths):
+            if any(read.get(p) != pushed_tree.get(p) for p in paths) \
+                    or any(spec == spec_id for _, spec in foreign):
                 held.update({p: _Blob(read[p]) if p in read else None for p in paths})
             changes.update(mine)
         # Standalone artifacts carry no document to conflict with, so they are rescued on
@@ -2851,6 +3314,9 @@ class GitBackend(SpecBackend):
                                                      pushed_tree.get(path))
                     if merged is not None:
                         changes[path] = merged
+        for path in {path for path, spec in foreign if changes.keys() & _owned_paths(spec, changes)}:
+            # Left out of the new pending commit and of its parent, so the next push still sees it.
+            held[path] = changes[path] = _Blob(local[path]) if path in local else None
         return changes, held
 
     def _sync_cards(self, before: str | None, after: str) -> list[dict]:
@@ -2965,6 +3431,7 @@ class GitBackend(SpecBackend):
         base = self._parent(pending)
         before, local = self._snapshot(base).blobs, self._snapshot(pending).blobs
         touched = {p for p in set(before) | set(local) if before.get(p) != local.get(p)}
+        touched |= set(_sent_blobs(_marks(local)))      # sent with no answer, maybe put back since
         specs = sorted({_path_owner(p) for p in touched} - {None})
         standalone = sorted(p[len(ARTIFACTS_DIR) + 1:] for p in touched
                             if p.startswith(ARTIFACTS_DIR + "/") and _path_owner(p) is None)
@@ -3119,7 +3586,8 @@ class GitBackend(SpecBackend):
         # The new tree is the base's plus `changes`: its `specs/` listing and the texts hashed
         # here are known, so the next read of this commit spawns no `ls-tree` nor `cat-file`.
         self._snapshots[commit] = {path: entry[1] for path, entry in listing.items()
-                                   if (path.startswith(SPECS_DIR + "/") or path == CONFIG_PATH)
+                                   if (path.startswith(SPECS_DIR + "/")
+                                       or path in (CONFIG_PATH, RECORD_PATH))
                                    and entry[0] != "160000"}
         for path, sha in blobs.items():
             self._blob_text[sha] = changes[path]

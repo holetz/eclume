@@ -40,8 +40,10 @@ setting, or a wrapper that discards failures after the first one.
 The suite runs with randomized or otherwise declared test ordering and records the result. The
 order check is repeatable and its seed or equivalent is observable in CI output.
 
-`pf-order-unproven` is raised when no order experiment is declared, when the runner's order is
-fixed without an independence check, or when the check cannot report its seed/equivalent.
+`pf-order-unproven` is raised when no CI definition that runs the gate carries a randomizing flag
+and `proof.orderProof` declares nothing. Where the flag cannot be read (a runner without one, or one
+set inside the runner's own configuration), the owner declares in that key, in a sentence, how order
+is proven and where its seed or equivalent is observable. The verifier takes the sentence as given.
 
 ### 5. Carry the gate into CI and the active interface
 
@@ -49,10 +51,14 @@ CI invokes the same proof command and preserves the measured roots, layers, floo
 settings. When the repository declares an operations front, every active entry point that is part
 of the presented interface has a test or a recorded not-applicable reason.
 
-`pf-no-ci` is raised when the proof gate has no CI invocation or when CI invokes a materially
-different contract. `pf-untested-entrypoint` is conditional: it is raised only when an operations
-front is declared and an active entry point has neither a test nor an explicit not-applicable
-record. Without an operations front, the code does not apply.
+The gate invocation is a CI line that runs the declared `cost.scopes.ci` command or a known test
+runner of the project's language: in a `pytest` or `unittest` project another language's runner or
+order flag is noted and never counts. `pf-no-ci` is raised when the repository holds no CI
+definition. With definitions and no recognised line, the doctor's `conditional` says `undetermined`:
+declaring `cost.scopes.ci` with the command CI runs settles it. `pf-untested-entrypoint` is
+conditional: it is raised only when an operations front is declared and an active entry point has
+neither a test nor an explicit not-applicable record. Without an operations front, the code does not
+apply.
 
 ### 6. The gate is cheap without being narrower
 
@@ -67,12 +73,23 @@ count (`auto` or a positive integer) and the `task`, `close` and `ci` commands. 
 declaration is a `pf-config-invalid` refusal.
 
 `pf-cost-undeclared` is raised when a target that declares layers leaves the contract whole or in
-part undeclared; the message names the missing keys. `pf-temp-shared` is raised when the declared
+part undeclared, and, with no layer declared, when `shared.ci.enforce` lets a merge rest on the
+local gate and `scopes.ci` is missing; the message names the missing keys and, for `scopes.ci`, the
+command the CI already runs. `pf-temp-shared` is raised when the declared
 temp root is `system`, `pf-scope-wide` when the close scope is the CI scope, and `pf-task-wide` when
 the task scope is the close scope or has no slot for the target: `<word>` or `{word}`, one name with no
 space or comma inside and no `$` before it, as in `npm test -- <path>`. A fixed command can only be the
 whole suite or a selection by diff. All four are judgement: moving a temp root, choosing a scope,
 narrowing a task and bounding workers are changes to the target's own runner.
+
+`cq proof run <task|close|ci>` runs a declared scope with no shell and, for `close` and `ci`, leaves
+the record a merge with no CI needs. `cost.rerun`, optional, is the command it names after a red run
+to repeat only what failed. The align offers both and runs neither.
+
+## Projects that do not use pytest
+
+`runner` in the inventory is `pytest`, `unittest` or `other` (another language). A check that does
+not apply to the runner is named once under `conditional` as `not-applicable` and raises no finding.
 
 ## The closing check
 
@@ -103,6 +120,9 @@ pipeline.
 | no PR check runs it, or the branch has none | say so, and the consequence: the local gate is the only proof before the merge |
 | `AGENTS.md` says the local gate closes the specs | the owner declined; suggest nothing |
 | the evidence does not settle it | `undetermined`, with what is missing |
+
+Report every `undetermined` entry of the doctor's `conditional` beside this answer, so a clean probe
+does not read as a gate that was seen.
 
 The align edits neither `AGENTS.md` nor the CI: the owner decides.
 
@@ -136,6 +156,23 @@ on the default branch only.
 
 The align reports and changes nothing: no CI file, no schedule state and no grant.
 
+### When the batch turns red
+
+Where a full run reaches the branch, ask the owner once: **when it ends red, who finds out, and
+where?** A red run nobody reads finds nothing. A notification step in the CI file does not answer
+it, so never guess it from there; an answer `AGENTS.md` already records is not asked again. With no
+answer, report it as not known. One queue somebody reads is enough: an issue or work item that the
+failing run opens and the next green run closes. The CI change is the owner's.
+
+## The shipped standard
+
+A third question, with findings or without and with no `pf-*` code: when the target has a
+`docs/standards/ci-cd/test-cost.md`, does it lack a section of the shipped one
+(`.agents/quenching/assets/knowledge/standards/ci-cd/test-cost.md`)? Compare the headings by subject,
+not by exact words: a translated or renamed section is there. Name the missing ones and ask once; on
+a yes, add those sections in the copy's language, leaving what the owner wrote as it is. No copy, or
+no shipped file in this install, is nothing to report.
+
 ## Finding codes
 
 The gate contract defines these codes:
@@ -146,9 +183,9 @@ The gate contract defines these codes:
 | `pf-no-floor` | A measured source root has no coverage floor or ratchet record. | `error` | structural |
 | `pf-stop-first` | The authoritative gate stops after the first failure. | `error` | structural |
 | `pf-order-unproven` | Test order independence has not been exercised with observable evidence. | `error` | structural* |
-| `pf-no-ci` | CI does not invoke the same proof contract. | `error` | judgement |
+| `pf-no-ci` | The repository holds no CI definition. | `error` | judgement |
 | `pf-untested-entrypoint` | An active operations entry point lacks test or not-applicable evidence. | `error` | judgement |
-| `pf-cost-undeclared` | A target that declares layers leaves the cost contract whole or in part undeclared. | `error` | judgement |
+| `pf-cost-undeclared` | A target that declares layers leaves the cost contract whole or in part undeclared, or a merge may rest on a local gate with no declared `scopes.ci`. | `error` | judgement |
 | `pf-temp-shared` | The declared temp root is the machine's directory, so each run writes the disk. | `error` | judgement |
 | `pf-scope-wide` | The close scope equals the CI scope, so every local run pays the whole suite. | `error` | judgement |
 | `pf-task-wide` | The task scope equals the close scope or has no slot for the target, so every task pays more than what it touched. | `error` | judgement |

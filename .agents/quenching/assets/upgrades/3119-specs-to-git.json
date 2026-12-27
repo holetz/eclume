@@ -1,0 +1,26 @@
+{
+  "version": "13.0.0",
+  "title": "Move the specs from the tracker to the git store",
+  "runner": "command",
+  "applies": {
+    "cq": [
+      "specs",
+      "tracker-store"
+    ],
+    "yes": 1
+  },
+  "done": {
+    "cq": [
+      "specs",
+      "tracker-store"
+    ],
+    "yes": 0
+  },
+  "run": [
+    "specs",
+    "migrate",
+    "--to",
+    "git",
+    "--write"
+  ]
+}

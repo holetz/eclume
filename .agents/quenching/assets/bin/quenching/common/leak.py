@@ -30,8 +30,8 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, namedtuple
+from collections.abc import Iterator
 from pathlib import Path
 
 from quenching.common.config import DENYLIST_KEY, config_name, denylist_declaration
@@ -136,14 +136,10 @@ class DenylistMissing(DenylistRefused):
         self.path = path
 
 
-@dataclass(frozen=True)
-class Finding:
+class Finding(namedtuple("Finding", "where line label excerpt")):
     """One pattern match, located well enough to fix it."""
 
-    where: str
-    line: int
-    label: str
-    excerpt: str
+    __slots__ = ()   # `namedtuple`, not a dataclass: `dataclasses` loads `inspect`, on every git hook
 
     def render(self) -> str:
         return f"{self.where}:{self.line}: [{self.label}] {self.excerpt}"
@@ -305,6 +301,10 @@ def patterns(root: str | None = None, *, generic_only: bool = False,
 
 def scan_text(where: str, text: str, pats: dict[str, re.Pattern[str]]) -> list[Finding]:
     """Every pattern match in `text`, one finding per line and label."""
+    # A generic pattern that is nowhere in the text is in none of its lines. The other sets are
+    # tried line by line: a term of the private list may be anchored to one.
+    pats = {label: pattern for label, pattern in pats.items()
+            if GENERIC_PATTERNS.get(label) is not pattern or pattern.search(text)}
     findings: list[Finding] = []
     for number, line in enumerate(text.splitlines(), start=1):
         matched = [label for label, pattern in pats.items() if pattern.search(line)]
@@ -575,20 +575,33 @@ def scan_staged(root: str, pats: dict[str, re.Pattern[str]]) -> list[Finding]:
     email = subprocess.run(["git", "config", "user.email"], cwd=root, capture_output=True,
                            text=True, encoding="utf-8", errors="replace").stdout
     findings = scan_text("git config user.email", email, pats)
-    staged = _git(root, "diff", "--cached", "--raw", "--no-renames", "--diff-filter=ACMRT",
-                  "-z").split("\0")
-    for meta, path in zip(staged[::2], staged[1::2]):
-        if meta.split()[1] == "160000":  # a gitlink names a commit: no content to read
-            continue
-        shown = subprocess.run(["git", "show", f":{path}"], cwd=root, capture_output=True)
-        if shown.returncode:
-            raise subprocess.CalledProcessError(
-                shown.returncode, shown.args,
-                stderr=shown.stderr.decode("utf-8", errors="replace"))
-        blob = shown.stdout
+    staged = _git(root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames",
+                  "--diff-filter=ACMRT", "-z").split("\0")
+    # A gitlink names a commit: no content to read.
+    blobs = [(meta.split()[3], path) for meta, path in zip(staged[::2], staged[1::2])
+             if meta.split()[1] != "160000"]
+    for path, blob in _blobs(root, blobs):
         if not _is_binary(blob):
             findings.extend(scan_text(path, blob.decode("utf-8", errors="replace"), pats))
     return findings
+
+
+def _blobs(root: str, wanted: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
+    """`(path, content)` of each `(sha, path)`, one at a time from a single git process."""
+    if not wanted:
+        return
+    argv = ["git", "cat-file", "--batch"]
+    with subprocess.Popen(argv, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as reader:
+        for sha, path in wanted:
+            reader.stdin.write(f"{sha}\n".encode())
+            reader.stdin.flush()
+            header = reader.stdout.readline().split()
+            if len(header) != 3:        # `<sha> missing`, or git ended
+                raise subprocess.CalledProcessError(
+                    128, argv, stderr=f"fatal: cannot read the staged content of {path}")
+            yield path, reader.stdout.read(int(header[2]))
+            reader.stdout.read(1)       # the newline that ends each object
 
 
 def _known_commit(root: str, sha: str) -> bool:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 
 from quenching.common.output import say as print
 from quenching.common.config import GitFlowRefusal
@@ -242,8 +243,7 @@ def cmd_field(args, root: str, out: Emitter) -> int:
     but never HOW. `args.field` is set by the subparser that dispatched here.
 
     **Not all of them are `FIELD_KEYS`.** That tuple is the four with a faithful native
-    counterpart, and it drives `carry_forward_fields` and the azure backend's
-    `strip_frontmatter_keys` — the keys STORED natively and therefore stripped from the
+    counterpart in a tracker, read back by the migration of an old store.
     None of them is a `record`: these are state, not a judgment with a `writtenBy`/`writeOnce`
     rule of its own — `cmd_verification` argues the same distinction for the one scalar that
     came before them."""
@@ -351,6 +351,24 @@ def _unapprovable(args, info: dict, expect: str, root: str) -> dict | None:
     return None
 
 
+def _reviewed_refusal(given: dict, fields: list[str]) -> dict | None:
+    """Why a `reviewed` stamp is refused: the date alone, or every field with its own shape."""
+    if set(given) == {"date"}:
+        return None
+    missing = [f for f in fields if not given.get(f)]
+    if missing:
+        return {"code": "sp-reviewed-partial", "missing": missing,
+                "message": "`reviewed` takes `date` alone or every field, since each stamp "
+                           f"replaces the last — missing: {', '.join(missing)}"}
+    for name in fields[2:]:
+        shape, what = (r"[0-9a-fA-F]{7,40}", "7 to 40 hex digits") if name == "commit" \
+            else (r"[0-9]{1,6}", "a whole number")
+        if not re.fullmatch(shape, given[name]):
+            return {"code": "sp-invalid-record-value", "field": name, "given": given[name],
+                    "message": f"`reviewed.{name}` is {what} — got '{given[name]}'"}
+    return None
+
+
 def cmd_record(args, root: str, out: Emitter) -> int:
     """Read or merge ONE frontmatter record, through the backend.
 
@@ -449,7 +467,8 @@ def cmd_record(args, root: str, out: Emitter) -> int:
                  f"refused: `{args.name}:` is already set to {current}")
         return 2
 
-    merged = dict(current) if isinstance(current, dict) else {}
+    # A review is one event: its stamp replaces the last one whole.
+    merged = dict(current) if isinstance(current, dict) and args.name != "reviewed" else {}
     for pair in args.set:
         k, sep, v = pair.partition("=")
         k, v = k.strip(), v.strip()
@@ -490,6 +509,10 @@ def cmd_record(args, root: str, out: Emitter) -> int:
                 out.emit(args.json, {"ok": False, "record": args.name, **refusal},
                          f"refused: {refusal['message']}")
                 return 2
+    if args.name == "reviewed" and (refusal := _reviewed_refusal(merged, fields)):
+        out.emit(args.json, {"ok": False, "record": args.name, **refusal},
+                 f"refused: {refusal['message']}")
+        return 2
     if (args.name == "merge" and merged.get("pr")
             and merged.get("strategy") in MERGE_NO_PR_STRATEGIES):
         out.emit(args.json,

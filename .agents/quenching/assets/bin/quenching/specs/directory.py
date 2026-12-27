@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from contextvars import ContextVar
+from _contextvars import ContextVar  # not `contextvars`: the import budget of `cq`
 
 ROLES = ("po", "agilist", "dev", "reviewer")
 ACTOR_ENV = "QUENCHING_ACTOR"

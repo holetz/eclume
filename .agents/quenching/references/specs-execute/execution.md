@@ -117,12 +117,27 @@ For each task the policy says to verify:
    command's own exit**: a pipe returns the last stage's exit (`… | tail` exits 0 over a red suite).
    When a pipe is unavoidable, run under `set -o pipefail` and read the exit before shortening
    anything; `tail` and `head` read the output after the run that decides the tick.
-2. **Passes** → the task is done; go to the diff self-review.
+2. **Passes** → the task is done; go to the diff self-review. For a test command, passing also
+   takes **at least one test executed**: run it in the `cq specs verify-ran` form of
+   [step-5de-verify-commit.md](.agents/skills/quenching-specs/references/specs-execute/step-5de-verify-commit.md),
+   under `set -o pipefail`, the command's exit echoed as `cq-verify-exit:$?`.
+   It keeps a red command's
+   exit and exits 1 when the runner reports none collected or all skipped. That refusal leaves the
+   task unchecked: make a test run (dependency, environment variable, selection), and where none can
+   run here it is a required proof that cannot run
+   (`/docs/standards/workflows/task-execution.md`).
 3. **Fails** → classify it first. Reproduce the failure in the base worktree (`.quenching/red`): it
    reproduces there → it is **pre-existing**, not this task's, and
    `/docs/standards/workflows/task-execution.md` §Pre-existing errors applies: a declared
    `[fix-preexistente]` task when the four criteria hold, else a spec captured with `specs_write(verb="create")`; the `verify:` keeps its scope. It does not reproduce → it is this task's own: read the failure, change
    the code, and run it again.
+
+**Ask the machine before a test run.** Chain the guard in front of the command:
+`.agents/quenching/bin/cq config machine --wait && <verify>`. <!-- cli: the exit code is the answer -->
+Not held, it prints nothing. Give the shell call a timeout longer than the 300 s wait plus the
+command. Exit 75 with a `machine-hold:` line is the guard's answer, never the test's: run it once
+more; on a second 75 the task is not done (left unchecked, not blocked) and the run returns that
+line as its reason. Never report it as a red test, and change no code over it.
 
 Two rules bound the loop:
 
@@ -209,7 +224,8 @@ cd <worktree> && <the task's verify:> \
 ```
 
 With no shell, `git_write(verb="commit", paths=[…], subject=…, spec=…, task=…, root="<worktree>")` and then `claim_renew`.
-A broken link short-circuits every link after it. When the
+A `verify:` that runs a test command goes through `cq specs verify-ran` before `&&` (§The validation
+loop). A broken link short-circuits every link after it. When the
 spec's declared policy says this task is not a gate, the chain starts at the commit.
 
 Name the task's declared `files:` with one `--path` each, never a directory wider than them: the call refuses when the index already holds anything else. A body the task requires (provenance, co-authors, an ADR reference) goes in a file passed as `body_file=<path>`; the verb keeps the subject check and a commit outside it is never the route.
@@ -247,7 +263,7 @@ once in the report.
 **A task with no `files:`** (absent, `files: []` or `(operational)`) produces no diff, so there is no commit to anchor to. Its chain ends at the spec tick:
 
 ```text
-<the task's verify:>, then, on exit 0: specs_write(verb="task", spec=<spec-id>, action="check", task=<task-id>)
+<the task's verify:> (a test command through `cq specs verify-ran`), then, on exit 0: specs_write(verb="task", spec=<spec-id>, action="check", task=<task-id>)
 ```
 
 The box ticks with no `subject` and no commit. The spec-verifier excuses the missing sha only for `(operational)`: an absent line or `files: []` ticks the same way but owes a sha there, so a task that really writes nothing declares `(operational)`.

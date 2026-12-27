@@ -6,11 +6,13 @@ it; lowering or dropping one of this machine's takes `--replace`. A record with 
 not name its sessions: `--replace` rewrites it only when this machine reproduces its numbers, and
 `--overwrite ID` rewrites it anyway. Every record left as it was is listed with the reason. A spec
 with no session here, or whose store cannot be read, gets no record and the reason, never a zero.
-`--all` covers the concluded (archived) specs in one local write."""
+`--all` covers the concluded (archived) specs in one local write. Reading the sessions has a time
+limit (`--time-limit`): reached, nothing is measured or written, never a partial number."""
 from __future__ import annotations
 
 import hashlib
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,28 +37,53 @@ KEPT = {"no-detail": "no per-session detail (--replace rewrites it when reproduc
         "no-session-here": "no measurable session on this machine",
         "session-read-shorter": "a session reads shorter or empty here (--replace lowers it)",
         "unreadable-source": "a session store could not be read",
+        "time-limit": "the time limit was reached before the sessions were read",
         "unchanged": "unchanged"}
 IGNORED = {"no-record": "there is no stored record to overwrite",
            "has-detail": "the record has per-session detail, which --replace lowers",
            "unreadable-spec": "the spec could not be read"}
 
 
-def _opencode(path: Path, root: Path, seen: dict) -> list:
+class _OutOfTime(Exception):
+    """The reading of the sessions passed its time limit."""
+
+
+class _Deadline:
+    """`seconds` from now; 0 is no limit."""
+
+    def __init__(self, seconds: float):
+        self.at = time.monotonic() + seconds if seconds else None
+
+    def passed(self) -> bool:
+        return self.at is not None and time.monotonic() > self.at
+
+    def check(self) -> None:
+        if self.passed():
+            raise _OutOfTime
+
+
+def _opencode(path: Path, root: Path, seen: dict, deadline: _Deadline) -> list:
     """`(spec, session, intervals, unseen, before)` of every attributed OpenCode session of this
     repository. The store says nothing about approvals, so any call of work leaves `unseen` true.
     `before` is what a record with no `bySession` counted: aborted calls left in their messages.
-    `seen` takes every session of the repository, attributed or not, and the rows passed over."""
+    `seen` takes every session of the repository, attributed or not, the trees that were read and the
+    rows passed over."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
+        # Interrupts a long query: it fails as a `sqlite3.OperationalError`.
+        db.set_progress_handler(deadline.passed, 10_000)
+        deadline.check()
         tables = cache._tables(db)
         if "session_message" not in tables:
             raise sqlite3.DatabaseError("no session_message table this reader knows")
         parents = {sid: row[0] for sid, row in cache._sessions(db, tables).items()}
-        specs = spec_sessions.opencode_specs(db, tables, parents, root)
-        found = []
         here = spec_sessions.opencode_repository(db, tables, root)
+        trees = seen["trees"] = spec_sessions.session_trees(parents, here)
+        specs = spec_sessions.opencode_specs(db, tables, parents, root, trees)
+        found = []
         seen["skipped"] = malformed_rows(db, tables, here)
         for sid in here:
+            deadline.check()
             seen["sessions"][session_key("opencode", sid)] = [("opencode", sid)]
             if specs.get(sid):
                 messages, tools = opencode_timeline(db, tables, sid)
@@ -101,11 +128,12 @@ def _ran_in(where: str | None, root: Path, known: dict) -> bool:
     return known[where]
 
 
-def _claude(root: Path, seen: dict) -> list:
+def _claude(root: Path, seen: dict, deadline: _Deadline) -> list:
     """`(spec, path, role, agent, intervals, unseen)` of every attributed Claude Code transcript."""
     files, _, _ = cache.claude_files(None)
     found, known = [], {}
     for role, agent, path in files:
+        deadline.check()
         main = path if role == "main" else session_folder(path).with_suffix(".jsonl")
         if not _ran_in(started_in(main if main.is_file() else path), root, known):
             continue
@@ -119,32 +147,48 @@ def _claude(root: Path, seen: dict) -> list:
     return found
 
 
-def measure(root: Path, database: Path, seen: dict | None = None) -> tuple[dict, dict]:
+def measure(root: Path, database: Path, seen: dict | None = None, limit: float = 0) -> tuple[dict, dict]:
     """`(spec -> [(harness, session, intervals, unseen, before)], source -> why unreadable)`.
-    `seen` is filled for `clock_of`, and with the count of rows passed over.
+    `seen` is filled for `clock_of`, and with the count of rows passed over. Past `limit` seconds
+    nothing is measured, and the source is `time-limit`.
 
     A session is named by what every machine holding a copy of it agrees on, never by a path."""
-    unavailable: dict = {}
-    opencode, claude = [], []
     seen = {} if seen is None else seen
     seen.update(sessions={}, skipped=0, database=database)
+    deadline = _Deadline(limit)
+    try:
+        return _measure(root, database, seen, deadline)
+    except _OutOfTime:
+        return {}, {"time-limit": f"reached {limit:g} s: agent time was not measured, and nothing is "
+                                  "written; run agent-time again with a larger --time-limit (0: none)"}
+
+
+def _measure(root: Path, database: Path, seen: dict, deadline: _Deadline) -> tuple[dict, dict]:
+    unavailable: dict = {}
+    opencode, claude = [], []
     try:
         if database.is_file():
-            opencode = _opencode(database, root, seen)
+            opencode = _opencode(database, root, seen, deadline)
     except (sqlite3.Error, OSError) as exc:
+        if deadline.passed():
+            raise _OutOfTime from exc
         unavailable["opencode"] = str(exc)
     try:
-        claude = _claude(root, seen)
+        claude = _claude(root, seen, deadline)
         if opencode and claude:
             # One harness running through the other writes both stores: count the session once.
             anomalies: list = []
-            requests = cache.opencode_requests(database, None, anomalies, attributed=False)[0]
+            requests = cache.opencode_requests(database, None, anomalies, attributed=False,
+                                               only=seen.get("trees"), progress=deadline.passed)[0]
             for _, path, role, agent, _, _ in claude:
+                deadline.check()
                 requests += [req for req, _ in cache._claude_file(path, role, agent, anomalies, attributed=False)]
             kept = {r.session for r in cache.dedupe(requests)[0] if r.harness == "claude"}
             mirrored = {r.session for r in requests if r.harness == "claude"} - kept
             claude = [row for row in claude if str(row[1]) not in mirrored]
     except (sqlite3.Error, OSError) as exc:
+        if deadline.passed():
+            raise _OutOfTime from exc
         unavailable["claude"] = str(exc)
     by_spec: dict = {}
     for spec, sid, intervals, unseen, before in opencode:
@@ -339,7 +383,9 @@ def cmd_agent_time(args, root: str, out: Emitter) -> int:
                                         "message": "--overwrite names specs outside this run: "
                                                    + ", ".join(unnamed)})
     seen: dict = {"sessions": {}, "skipped": 0}
-    sessions, unavailable = measure(Path(root).resolve(), cache.opencode_db(args.opencode_db), seen)
+    sessions, unavailable = measure(Path(root).resolve(), cache.opencode_db(args.opencode_db), seen,
+                                    args.time_limit)
+    unread = "time-limit" if "time-limit" in unavailable else "unreadable-source"
     measured, kept, pending, overwritten = [], [], [], []
     held_by = held_elsewhere(backend) if sessions else {}
     elsewhere: list = []
@@ -357,7 +403,7 @@ def cmd_agent_time(args, root: str, out: Emitter) -> int:
             sessions[sid] = own
             elsewhere.append({"id": sid, "sessions": len(others),
                               "in": sorted(set().union(*others.values()))})
-        new, why, held = ((None, "unreadable-source" if unavailable else None, 0)
+        new, why, held = ((None, unread if unavailable else None, 0)
                           if unavailable or not info
                           else combine(old, own, args.replace, sid in overwrite,
                                        lambda keys: clock_of(keys, seen)))
@@ -366,7 +412,7 @@ def cmd_agent_time(args, root: str, out: Emitter) -> int:
                 overwritten.append({"id": sid, "discarded": changes(old, new)})
             else:
                 reason = ("unreadable-spec" if not info else "no-record" if not old and not unavailable
-                          else "has-detail" if stored_entries(old) else why or "unreadable-source")
+                          else "has-detail" if stored_entries(old) else why or unread)
                 overwritten.append({"id": sid, "ignored": reason})
         if old and (new is None or held):
             local = entries(sessions.get(sid, []))[0]
@@ -382,7 +428,7 @@ def cmd_agent_time(args, root: str, out: Emitter) -> int:
             measured.append(row)
             pending.append((info, set_frontmatter_record(info["text"], "agentTime", new)))
         elif not old:
-            reason = ("unreadable-spec" if not info else "unreadable-source" if unavailable
+            reason = ("unreadable-spec" if not info else unread if unavailable
                       else "held-elsewhere" if others and not sessions.get(sid)
                       else "no-time" if sessions.get(sid) else "no-session")
             unmeasured.setdefault(reason, []).append(sid)
@@ -428,6 +474,7 @@ def cmd_agent_time(args, root: str, out: Emitter) -> int:
                  + (", ".join(f"{why} {len(found)}" for why, found in unmeasured.items()) or "0"))
     if seen["skipped"]:
         lines.append(f"  ! {seen['skipped']} malformed row(s) of the OpenCode store skipped")
-    lines += [f"  ! {name} unreadable: {why}" for name, why in unavailable.items()]
+    lines += [f"  ! {name}{'' if name == 'time-limit' else ' unreadable'}: {why}"
+              for name, why in unavailable.items()]
     out.emit(args.json, payload, "\n".join(lines))
     return FINDINGS if unavailable else OK

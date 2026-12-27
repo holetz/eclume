@@ -2,17 +2,16 @@
 allowed-tools: Bash(cq:*), Bash(cq.cmd:*), Read, Grep, Glob, Bash(python3:*), Bash(py:*), AskUserQuestion, Skill
 ---
 
-# /quenching-specs create — capture one spec, one screen, one turn
+# /quenching-specs create — capture at the level asked, one screen, one turn
 
 **Input**: `$ARGUMENTS` — a short description of the problem, a path to a plan
 file, or a plan already developed in this session (including a `<proposed_plan>` block). With no
 argument and no identifiable plan in the conversation, ask what to capture.
 
-Creates ONE spec: `/quenching-specs develop` fills its sections, `/quenching-specs execute` builds
-it, and `/quenching-specs conclude` closes it out under the same identity.
+Creates one spec — a story, a feature or an epic, as the request says — plus the stories it names
+for a feature or epic. `develop` fills each, `execute` builds it, `conclude` closes it.
 
-**One file per step.** Each step below keeps its `**Done when:**` here; how to run it lives in the
-step's own file, loaded when that step runs.
+**One file per step**, loaded when it runs; its `**Done when:**` stays here.
 
 ## The one rule: effort proportional to input
 
@@ -25,9 +24,7 @@ what you were given.**
 | a sentence              | a descriptive title, `## Problem` |
 | a plan, from a file or this session | every section the plan actually supports |
 
-The same richness decides the `complexity` this command computes and writes (step 4), **inversely**:
-a sentence carries the least evidence, so its definition questions still need a human, while a plan
-file already answered most of them. The develop pass re-evaluates the level when it closes.
+`complexity` (step 4) is how much the definition still needs a human; develop re-evaluates it.
 
 ## Workflow
 
@@ -35,7 +32,7 @@ file already answered most of them. The develop pass re-evaluates the level when
 
 Run it from [step 1](.agents/skills/quenching-specs/references/specs-create/step-1-classify.md), read whole.
 
-**Done when:** the path is chosen.
+**Done when:** the path and the level are chosen.
 
 ### 2. Choose the title
 
@@ -57,12 +54,11 @@ Run it from [step 4](.agents/skills/quenching-specs/references/specs-create/step
 a value, or explicitly to none) and reasoned; metadata may be absent, but `complexity` is always
 resolved.
 
-### 5. Capture in ONE call
+### 5. Capture
 
 Run it from [step 5](.agents/skills/quenching-specs/references/specs-create/step-5-capture.md), read whole.
 
-**Done when:** `specs_write(verb="create")` exited 0, `validate` ran in the same call, and the locator it
-returned is in hand.
+**Done when:** every `specs_write(verb="create")` exited 0, `validate` ran, and each id is in hand.
 
 ### 6. The one screen — capture, correction and direction
 
@@ -75,13 +71,12 @@ both — has been fully honoured.
 
 - No interrogation: scope, task, design and policy questions wait for develop.
 - A heading is written when the input supported it, with content the source carries.
+- **Nothing is linked or split by guess**: only what the request names, or the person confirms on the screen.
 - **A plan's merge obligations stay out of `## Tasks`.** On the plan-source path a native plan's
-  "Etapas" routinely end in a version bump, a changelog entry or *update the docs*; what the release *is*
-  is unknowable until the last task lands, so `/quenching-specs conclude` owns them, along with the `/docs/` the work *reveals* and the cycle's
-  own closing actions. A standard the plan declares the spec will write still becomes a checkbox.
+  "Etapas" routinely end in a version bump, a changelog entry or *update the docs*; `/quenching-specs conclude`
+  owns them, with the `/docs/` the work *reveals* and the cycle's own closing actions. A standard the plan declares the spec will write still becomes a checkbox.
 - A descriptive title comes from the input; a generated title or a `titleize` fallback is replaced by asking.
-- **Subject, type, tags and `complexity` are resolved and written in step 5**; the human is asked after the spec exists, on the closing screen.
+- **Metadata is written in step 5**; the human is asked after, on the closing screen.
 - **`/quenching-specs develop` runs after the human chose a direction** on the
   closing screen; a correction alone, with no direction named, ends the run at option B.
-- **The closing screen names what was presumed and why**: every subject,
-  type, tag and `complexity` level carries its reason.
+- **The closing screen names what was presumed and why**, each with its reason.

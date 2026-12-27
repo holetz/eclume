@@ -5,7 +5,9 @@ it before the next spec is cut. The verb fetches `<remote>`, answers "nothing to
 `<remote>/<releaseBranch>` is already an ancestor of `<remote>/<integration>`, and otherwise opens
 the PR primary → integration (or adopts the one already open), merges it through the same path as
 `cq git pr merge` — whose base, the integration branch, is what makes
-`shared.ci.integrationEnforce` apply — and proves the ancestry after a fresh fetch.
+`shared.ci.integrationEnforce` apply — and proves the ancestry after a fresh fetch. On GitHub it
+judges the PR's own checks and the ones its base requires, not a push run of the release branch on
+the same commit; a red check of either still stops it.
 
 A merge that conflicts is never resolved here: the PR stays open and the payload carries
 `reason: back-merge-conflict`, the `files` and the `recipe` (a branch cut from the primary, the
@@ -118,7 +120,7 @@ def _merge(url: str, wait: int) -> dict:
     deadline = time.monotonic() + wait
     while True:
         left = max(0, int(deadline - time.monotonic()))
-        merged = _captured(pull._merge, url=url, wait=left)
+        merged = _captured(pull._merge, url=url, wait=left, own_checks=True)
         if (merged.get("ok") or merged.get("reason") not in TRANSIENT
                 or time.monotonic() + pull.POLL_S > deadline):
             return merged
