@@ -84,6 +84,14 @@ class StoredObject:
 
 
 @dataclass(frozen=True)
+class ObjectStat:
+    """Size of an object and when it was written; for one sent in parts, MinIO dates the assembly."""
+
+    size_bytes: int
+    last_modified: datetime
+
+
+@dataclass(frozen=True)
 class PendingMultipart:
     """A multipart upload in progress in the bucket."""
 
@@ -204,13 +212,18 @@ class Storage:
 
     async def object_size(self, key: str) -> int | None:
         """The object's size in bytes, or `None` if it does not exist."""
+        stat = await self.object_stat(key)
+        return None if stat is None else stat.size_bytes
+
+    async def object_stat(self, key: str) -> ObjectStat | None:
+        """The object's size and date, or `None` if it does not exist."""
         try:
             response = await run_in_threadpool(self._s3.head_object, Bucket=self.bucket, Key=key)
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
                 return None
             raise
-        return response["ContentLength"]
+        return ObjectStat(response["ContentLength"], response["LastModified"])
 
     async def copy_object(self, source: str, target: str) -> None:
         """Copy the object within the bucket, server-side (managed copy, in parts if large)."""

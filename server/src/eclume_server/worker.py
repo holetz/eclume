@@ -7,9 +7,10 @@ still hold for a standalone `arq` (staging, e2e, tests).
 
 The `eclume:default` one consumes what the GPU worker enqueues at the end of a `transcribe` —
 `ingest_transcript` and `transcription_failed` —, purges the embeddings and runs the crons: it
-discards expired uploads, marks as a recoverable failure the transcription job the GPU worker
-abandoned and the chat reply no job will finish (`reap_stalled_jobs`), and relaunches the agent
-step or the summary that never reached the queue (`resume_pipelines`). The `eclume:agents` one
+discards expired uploads, ends the assembled ones no client came back to complete
+(`complete_uploads`), marks as a recoverable failure the transcription job the GPU worker abandoned
+and the chat reply no job will finish (`reap_stalled_jobs`), and relaunches the agent step or the
+summary that never reached the queue (`resume_pipelines`). The `eclume:agents` one
 (`ECLUME_AGENT_MAX_JOBS` slots) runs the pipeline's agent steps (`detect_agenda_type`,
 `fill_fields` and the automatic summary), generates the summaries (`summarize`), and answers the
 chats and the previews: ingestion never waits behind an agent call. Beside its slots, it rewrites
@@ -69,6 +70,7 @@ from eclume_server.summaries import INTERNAL_ERROR, run_summary, start_auto_summ
 from eclume_server.summary_chat import CHAT_TIMEOUT_S, reap_stalled_chats, run_summary_chat
 from eclume_server.transcripts import cancelled, fail, ingest
 from eclume_server.transient import is_transient
+from eclume_server.upload_completion import complete_assembled
 from eclume_server.voice import keeps_samples, platform_voice
 
 if TYPE_CHECKING:
@@ -83,6 +85,8 @@ SUMMARIZE_TIMEOUT_S = 30 * 60
 # Below `splits.STALE_AFTER`, so a split still running is never failed by a new request.
 SPLIT_TIMEOUT_S = 25 * 60
 SUMMARIZE_MAX_TRIES = 500
+# Below the 30 minutes between two runs; the hash of a large object is what takes long.
+COMPLETE_UPLOADS_TIMEOUT_S = 25 * 60
 # Slots of the `eclume:default` worker (arq's default, made explicit): only ingestion, failures and sweeps.
 DEFAULT_MAX_JOBS = 10
 DEFAULT_POLL_DELAY_S = 2.0
@@ -467,6 +471,11 @@ async def expire_uploads(ctx: dict[str, Any]) -> int:
     return expired
 
 
+async def complete_uploads(ctx: dict[str, Any]) -> int:
+    """Create the recordings of the uploads assembled over an hour ago whose client never came back."""
+    return await complete_assembled(ctx["engine"], ctx["storage"], ctx["redis"])
+
+
 async def purge_pairing_codes(conn: AsyncConnection, now: datetime | None = None) -> int:
     """Delete the pairing codes expired without use for longer than `PAIRING_RETENTION`.
 
@@ -620,6 +629,13 @@ def worker_settings(settings: Settings) -> dict[str, Any]:
         ],
         "cron_jobs": [
             cron(expire_uploads, minute={0, 30}, run_at_startup=False),
+            cron(
+                complete_uploads,
+                minute={10, 40},
+                run_at_startup=False,
+                unique=True,
+                timeout=COMPLETE_UPLOADS_TIMEOUT_S,
+            ),
             cron(expire_pairing_codes, minute=15, run_at_startup=False, unique=True),
             cron(purge_expired, hour=3, minute=40, run_at_startup=False, unique=True),
             cron(purge_audio, hour=3, minute=50, run_at_startup=False, unique=True),

@@ -17,11 +17,10 @@ import pytest
 from sqlalchemy import Delete, Insert, Update, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from eclume_server import fields, meeting_tracks, operations, tags, worker
+from eclume_server import fields, meeting_tracks, operations, tags, upload_completion, worker
 from eclume_server.db.session import make_engine, user_tx
 from eclume_server.operations import edit_collections, edit_tags
 from eclume_server.routes import recordings as recording_routes
-from eclume_server.routes import uploads as upload_routes
 from eclume_server.storage import Storage
 from eclume_server.tags import adopt
 from eclume_server_testing.api import PASSWORD, audio_bytes, upload_file
@@ -638,7 +637,7 @@ def test_a_collection_deleted_during_an_edit_is_left_on_no_recording(
         "agent-removes": lambda: run(by_the_agent(remove=[UUID(kept)])),
         "upload": lambda: _upload(api, 600, collection_ids=[gone]),
     }
-    held = {"patch": (recording_routes, "recording_period"), "upload": (upload_routes, "lock_owner_uploads")}
+    held = {"patch": (recording_routes, "recording_period"), "upload": (upload_completion, "lock_owner_uploads")}
     gate = Gate(monkeypatch, *held.get(edit, (operations, "get_visible")), after=True)
     _, deleted = overlapping(services, gate, edits[edit], lambda: api.delete(f"/api/v1/collections/{gone}"))
     assert deleted.status_code == 204, deleted.text
