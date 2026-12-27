@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import selectors
 import socket
 import threading
 import time
@@ -569,8 +570,8 @@ def test_a_retranscription_ends_whatever_the_step_redis_goes_silent_at_and_its_j
     assert api.delete(f"/api/v1/recordings/{recording_id}").status_code == 204
 
 
-# A Redis that answers, slowly: three quarters of the limit for each reply, so two of them already pass it.
-SLOW_LIMIT_S, SLOW_REPLY_S = 1.0, 0.75
+# A Redis that answers, slowly: over half of the limit for each reply, so two of them already pass it.
+SLOW_LIMIT_S, SLOW_REPLY_S = 1.0, 0.55
 
 
 @contextmanager
@@ -1359,22 +1360,43 @@ class _RefusesZrem:
         raise RedisConnectionError("refused")
 
 
-def test_a_refund_that_never_reaches_redis_stops_trying_at_its_ceiling(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(quotas, "REFUND_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(quotas, "LATE_REFUND_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(quotas, "LATE_REFUND_PAUSE_S", 0.02)
-    refuses = _RefusesZrem()
+class _JumpingClock(selectors.DefaultSelector):
+    """The clock of a loop that only waits for timers: instead of sleeping until the next one, it jumps to it.
 
-    async def work() -> tuple[int, bool]:
+    The order of the timers is the one of their delays, whatever the machine does meanwhile.
+    """
+
+    now = 0.0
+
+    def select(self, timeout: float | None = None) -> list[Any]:
+        if not timeout:
+            return super().select(timeout)
+        self.now += timeout
+        return super().select(0)
+
+    def loop(self) -> asyncio.AbstractEventLoop:
+        loop = asyncio.SelectorEventLoop(self)
+        loop.time = lambda: self.now  # type: ignore[method-assign]
+        return loop
+
+
+def test_a_refund_that_never_reaches_redis_stops_trying_at_its_ceiling():
+    refuses = _RefusesZrem()
+    clock = _JumpingClock()
+
+    async def work() -> tuple[float, int, bool, float]:
         others = set(quotas._late_refunds)  # noqa: SLF001
         await refund_agent_request(refuses, uuid4(), "token")  # type: ignore[arg-type]
         [late] = quotas._late_refunds - others  # noqa: SLF001
-        tries = refuses.tries
-        done, _ = await asyncio.wait({late}, timeout=3)  # ends at the ceiling; without one, `run` cancels it
-        return tries, bool(done)
+        answered, tries = clock.now, refuses.tries
+        done, _ = await asyncio.wait({late}, timeout=2 * quotas.LATE_REFUND_TIMEOUT_S)
+        return answered, tries, bool(done), clock.now
 
-    tries, ended = run(work())
+    with asyncio.Runner(loop_factory=clock.loop) as runner:
+        answered, tries, ended, stopped = runner.run(work())
+    assert answered == pytest.approx(quotas.REFUND_TIMEOUT_S), "the caller waits for the refund past its limit"
     assert ended, "the refund goes on past its ceiling"
+    assert stopped == pytest.approx(quotas.LATE_REFUND_TIMEOUT_S), "the refund did not stop at its ceiling"
     assert refuses.tries > tries, "the refund did not go on in the background"
 
 
