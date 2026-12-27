@@ -7,7 +7,9 @@ tags: [fixtures, audio, provenance, privacy, open-source]
 timestamp: 2026-11-05
 audience: both
 authority: current
-source: holetz/eclume#257, holetz/eclume#476
+source:
+  - holetz/eclume#476
+  - holetz/eclume#257
 maintainer: holetz
 ---
 

@@ -7,7 +7,28 @@ tags: [api, jobs, arq, redis, worker, transcricao]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#8, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#33, holetz/eclume#95, holetz/eclume#96, holetz/eclume#97, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#126, holetz/eclume#98, holetz/eclume#117, holetz/eclume#121, holetz/eclume#144, holetz/eclume#142, holetz/eclume#145, holetz/eclume#471
+source:
+  - holetz/eclume#121
+  - holetz/eclume#471
+  - holetz/eclume#12
+  - holetz/eclume#32
+  - holetz/eclume#92
+  - holetz/eclume#142
+  - holetz/eclume#33
+  - holetz/eclume#93
+  - holetz/eclume#94
+  - holetz/eclume#144
+  - holetz/eclume#5
+  - holetz/eclume#15
+  - holetz/eclume#95
+  - holetz/eclume#145
+  - holetz/eclume#26
+  - holetz/eclume#96
+  - holetz/eclume#126
+  - holetz/eclume#97
+  - holetz/eclume#117
+  - holetz/eclume#8
+  - holetz/eclume#98
 maintainer: holetz
 ---
 

@@ -7,7 +7,11 @@ tags: [code, extension, chrome, edge, firefox, teams, meet, meeting-track, secur
 timestamp: 2026-12-25
 audience: both
 authority: current
-source: quenching:specs/806.md, quenching:specs/818.md, quenching:specs/820.md, quenching:specs/878.md
+source:
+  - quenching:specs/820.md
+  - quenching:specs/806.md
+  - quenching:specs/818.md
+  - quenching:specs/878.md
 maintainer: holetz
 ---
 

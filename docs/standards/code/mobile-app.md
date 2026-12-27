@@ -7,7 +7,18 @@ tags: [code, mobile, android, tauri, gravacao, sync, mdns, tls]
 timestamp: 2026-10-05
 audience: both
 authority: current
-source: holetz/eclume#41, holetz/eclume#122, holetz/eclume#130, holetz/eclume#114, holetz/eclume#123, holetz/eclume#117, holetz/eclume#118, holetz/eclume#121, holetz/eclume#102, holetz/eclume#101, holetz/eclume#144
+source:
+  - holetz/eclume#130
+  - holetz/eclume#41
+  - holetz/eclume#101
+  - holetz/eclume#121
+  - holetz/eclume#102
+  - holetz/eclume#122
+  - holetz/eclume#123
+  - holetz/eclume#114
+  - holetz/eclume#144
+  - holetz/eclume#117
+  - holetz/eclume#118
 maintainer: holetz
 ---
 

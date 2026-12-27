@@ -6,7 +6,9 @@ resource: contracts/openapi-v1.yaml, contracts/openapi-v1.bundled.yaml, web/src/
 tags: [api, integracao, pat, escopos, paginacao, mcp]
 timestamp: 2026-12-12
 audience: both
-source: holetz/eclume#127, holetz/eclume#501
+source:
+  - holetz/eclume#501
+  - holetz/eclume#127
 maintainer: holetz
 ---
 

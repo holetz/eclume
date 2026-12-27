@@ -7,7 +7,9 @@ tags: [code, web, audio, opus, webcodecs, upload]
 timestamp: 2026-09-27
 audience: both
 authority: current
-source: holetz/eclume#7, holetz/eclume#37
+source:
+  - holetz/eclume#7
+  - holetz/eclume#37
 maintainer: holetz
 ---
 

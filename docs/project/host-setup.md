@@ -7,7 +7,11 @@ tags: [host, deploy, gpu, runbook]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#1, holetz/eclume#28, holetz/eclume#41, quenching:specs/903.md
+source:
+  - holetz/eclume#1
+  - holetz/eclume#41
+  - quenching:specs/903.md
+  - holetz/eclume#28
 maintainer: holetz
 ---
 

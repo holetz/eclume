@@ -7,7 +7,13 @@ tags: [code, mobile, android, release, apk, host]
 timestamp: 2026-12-22
 audience: both
 authority: current
-source: holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#91, holetz/eclume#108, holetz/eclume#128
+source:
+  - holetz/eclume#90
+  - holetz/eclume#41
+  - holetz/eclume#91
+  - holetz/eclume#108
+  - holetz/eclume#128
+  - holetz/eclume#89
 maintainer: holetz
 ---
 

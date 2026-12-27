@@ -7,7 +7,15 @@ tags: [code, server, web, voz, lgpd, pgvector]
 timestamp: 2026-10-05
 audience: both
 authority: current
-source: holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#95, holetz/eclume#97, holetz/eclume#116, holetz/eclume#144
+source:
+  - holetz/eclume#32
+  - holetz/eclume#34
+  - holetz/eclume#144
+  - holetz/eclume#15
+  - holetz/eclume#95
+  - holetz/eclume#26
+  - holetz/eclume#116
+  - holetz/eclume#97
 maintainer: holetz
 ---
 
