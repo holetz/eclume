@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from eclume_server.input_limits import MAX_COLLECTION_NAME
 from eclume_server_testing.api import audio_bytes, upload_file
+from eclume_server_testing.tracks import execute_sql
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from eclume_server_testing.api import Account, Api
+    from eclume_server_testing.harness import Services
 
 
 def test_catalog_order_and_pagination(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):
@@ -78,6 +81,22 @@ def test_recording_in_several_collections(as_user: Callable[[Account], Api], mak
         },
     )
     assert (refused.status_code, refused.json()["errors"][0]["field"]) == (422, "collection_ids")
+
+
+def test_a_dead_collection_left_on_a_recording_does_not_refuse_its_edits(
+    as_user: Callable[[Account], Api], make_user: Callable[..., Account], services: Services
+):
+    api = as_user(make_user())
+    a, b = (api.post("/api/v1/collections", json={"name": name}).json()["id"] for name in "ab")
+    recording = upload_file(api, audio_bytes(100))
+    url, dead = f"/api/v1/recordings/{recording['id']}", str(uuid4())
+    sql = "UPDATE recordings SET collection_ids = CAST(ARRAY[:dead, :a] AS uuid[]) WHERE id = :id"
+    execute_sql(services, sql, dead=dead, a=a, id=recording["id"])
+    assert api.patch(url, json={"collection_ids": [dead, a, str(uuid4())]}).status_code == 422
+    edited = api.patch(url, json={"collection_ids": [dead, a, b]})
+    assert (edited.status_code, edited.json().get("collection_ids")) == (200, [a, b]), edited.text
+    # No longer on the recording: as unknown as any other.
+    assert api.patch(url, json={"collection_ids": [dead, a]}).status_code == 422
 
 
 def test_collections_belong_to_the_user(as_user: Callable[[Account], Api], make_user: Callable[..., Account]):

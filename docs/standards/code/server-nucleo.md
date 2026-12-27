@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md
 maintainer: holetz
 ---
 
@@ -601,10 +601,13 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   naming preference on or off, and the nightly purge of the account's stale rows.
   `adopt` takes it too, whenever a request writes tags: a new tag holds the user row by its foreign key, and the
   deletion of the account wants that row after the recordings; and a tag already registered could be deleted
-  before the recording that gets it is written, which the deletion would not see. Without the lock a track
-  closed while its recording is being written would miss it, and the reverse; a track could be matched to a recording
-  being deleted; and two updates of many recordings could each hold what the other wants. Changing a
-  field's kind and deleting a field take it as well, though they lock no recording: the deletion of the
+  before the recording that gets it is written, which the deletion would not see. So does whoever adds a collection
+  to a recording, for that second reason (spec 910): an edit that sends any, the bulk action of the Agent, automatic
+  filling and the end of an upload check which ones exist (`collection_ids.py`) and write them under the lock.
+  Only taking a recording out of a collection does not need it: the list is read under the lock of the recording.
+  Without the lock a track closed while its recording is being written would miss it, and the reverse; a track could
+  be matched to a recording being deleted; and two updates of many recordings could each hold what the other wants.
+  Changing a field's kind and deleting a field take it as well, though they lock no recording: the deletion of the
   account reaches the fields and their values by cascades, whose order is that of the names Postgres gave
   its own triggers, so no other path can count on it.
 - **One lock order** (holetz/eclume#809), for every path that holds a recording with anything else:
@@ -856,7 +859,9 @@ and `meeting_matching.py` holds the arithmetic, with no database.
 - **Collections belong to the user** (`collections`, owner policy). `recordings.collection_ids`
   stays an array: the API only accepts ids of the user's own collections (422 on `collection_ids`, in
   `PATCH /recordings` and in `POST /uploads`, which applies them on `complete`), deduplicates, and deleting the
-  collection removes it from the recordings (`array_remove`), bumping their `updated_at`. `recording_count`
+  collection removes it from the recordings (`array_remove`), bumping their `updated_at`. An id the recording already
+  has and whose collection no longer exists (left by a race of before spec 910) never refuses an edit: the next write
+  of the collections, or a split, leaves it out. No migration removes them. `recording_count`
   counts the user's recordings. `GET /tags` aggregates `unnest(tags)` of the user's recordings.
 
 ## Full-text search

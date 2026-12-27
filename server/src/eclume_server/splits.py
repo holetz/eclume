@@ -21,6 +21,7 @@ from uuid import uuid4
 from sqlalchemy import delete, insert, select, update
 
 from eclume_server.audio_cut import AUDIO_CUT_FAILED, cut
+from eclume_server.collection_ids import existing
 from eclume_server.db import tables as t
 from eclume_server.db.session import system_tx, user_tx
 from eclume_server.dispatch import next_for
@@ -293,6 +294,7 @@ async def _commit_parts(conn: AsyncConnection, split: Row, parts: list[Path]) ->
     if state != "running":
         raise SplitReplacedError(str(split["id"]))
     period = await recording_period(conn, original["owner_id"], original["id"])
+    original = {**original, "collection_ids": await existing(conn, original["collection_ids"])}
     for index, path in enumerate(parts):
         await conn.execute(insert(t.recordings).values(**_part_values(original, split, index, path)))
     await _move_markers(conn, original, split)
