@@ -128,8 +128,7 @@ classes of the exception, of the ones behind it and of the members of a group:
 
 A new kind is a line in that module, never the text; a new provider calls it. What the provider itself answered is quoted
 (`http_error`). Migration `050_failure_messages` replaced the older messages. `server/tests/test_provider_failures.py`
-proves the sentences
-and every place where a failure is stored, shown or logged.
+proves the sentences and every place where a failure is stored, shown or logged.
 
 ### What the database cannot store
 
