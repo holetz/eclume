@@ -21,6 +21,10 @@ O que muda no app do celular do eclume (Android). A seção de cada versão é a
   away becomes silence, where before it could be skipped (spec 847).
 - The marker of audio lost while the phone is stalled stays where the silence is, also when the microphone
   changed during the stall; before, it could land where the audio was already back (spec 857).
+- A recording no longer stays on the phone because of one of its details. If the server refuses one, such as an
+  agenda type deleted in the meantime, eclume uploads the recording without it and says in the list what was left
+  out. A recording with more than 1000 markers uploads with all of them. "Sync now" always tries again, also what had
+  stopped after 10 attempts, and what was stuck goes up after the update (spec 924).
 
 ### Security
 

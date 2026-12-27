@@ -8,6 +8,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Corrigido
+
+- A recording no longer stays in the queue because of one of its details. If the server refuses one, such as an
+  agenda type deleted in the meantime, eclume uploads the recording without it and says in the queue what was left
+  out. An imported file with a very long name uploads with the name cut, and a recording with more than 1000 markers
+  uploads with all of them. What was stuck goes up after the update (spec 924).
+
 ## [0.13.0] - 2026-12-26
 
 ### Added
