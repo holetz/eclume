@@ -7,7 +7,10 @@ tags: [windows, station, desktop, runbook, cross-build]
 timestamp: 2026-10-01
 audience: both
 authority: current
-source: holetz/eclume#28, holetz/eclume#34, holetz/eclume#40
+source:
+  - holetz/eclume#40
+  - holetz/eclume#34
+  - holetz/eclume#28
 maintainer: holetz
 ---
 

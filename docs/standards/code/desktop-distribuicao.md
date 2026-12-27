@@ -7,7 +7,21 @@ tags: [code, desktop, release, updater, tauri, ci, instaladores]
 timestamp: 2026-12-24
 audience: both
 authority: current
-source: holetz/eclume#16, holetz/eclume#26, holetz/eclume#40, holetz/eclume#57, holetz/eclume#60, holetz/eclume#88, holetz/eclume#89, holetz/eclume#90, holetz/eclume#109, holetz/eclume#126, holetz/eclume#102, holetz/eclume#101, holetz/eclume#128, holetz/eclume#817
+source:
+  - holetz/eclume#40
+  - holetz/eclume#60
+  - holetz/eclume#90
+  - holetz/eclume#101
+  - holetz/eclume#102
+  - holetz/eclume#16
+  - holetz/eclume#26
+  - holetz/eclume#126
+  - holetz/eclume#57
+  - holetz/eclume#817
+  - holetz/eclume#88
+  - holetz/eclume#128
+  - holetz/eclume#89
+  - holetz/eclume#109
 maintainer: holetz
 ---
 

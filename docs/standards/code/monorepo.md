@@ -7,7 +7,24 @@ tags: [code, monorepo, toolchain, ci, gate]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#2, holetz/eclume#41, holetz/eclume#89, holetz/eclume#90, holetz/eclume#125, holetz/eclume#113, holetz/eclume#130, holetz/eclume#126, holetz/eclume#127, holetz/eclume#760, quenching:specs/793.md, quenching:specs/806.md, quenching:specs/813.md, quenching:specs/800.md, quenching:specs/845.md, quenching:specs/440.md, quenching:specs/903.md
+source:
+  - holetz/eclume#90
+  - holetz/eclume#130
+  - quenching:specs/440.md
+  - holetz/eclume#760
+  - quenching:specs/800.md
+  - holetz/eclume#41
+  - holetz/eclume#2
+  - holetz/eclume#113
+  - quenching:specs/793.md
+  - quenching:specs/813.md
+  - quenching:specs/903.md
+  - holetz/eclume#125
+  - quenching:specs/845.md
+  - holetz/eclume#126
+  - quenching:specs/806.md
+  - holetz/eclume#127
+  - holetz/eclume#89
 maintainer: holetz
 ---
 
@@ -550,6 +567,22 @@ goes into `EXCECOES`, in the script itself, with the reason; an exception that i
 fails. External links are not followed. The pillar also runs `cq design build --check`: the projections
 of the design front (`.design/build/`, generated from `.design/tokens.json`) are versioned, with the
 exception `!.design/build/` in `.gitignore` and out of ruff, and `--check` flags the drift.
+
+**The `source:` of the front matter.** It names the specs a document comes from. One id, or a sentence, stays on the line of
+the key; two or more are a YAML list, one id per line, ordered by the **last digit of the number, then by the number**:
+
+```yaml
+source:
+  - holetz/eclume#150
+  - quenching:specs/910.md
+  - quenching:specs/903.md
+```
+
+On one line, two branches that each added their id always conflicted; at the end of a list, or in the order of the numbers,
+they still would, because specs built side by side have neighbouring numbers. By the last digit they rarely write at the
+same place. When the merge of `main` still conflicts there, and only there, an autonomous conclude does not stop:
+`git merge --abort`, take the id out in a commit, merge, put it back at its place in another commit, as in a
+[CHANGELOG](versionamento.md#where-an-entry-goes). `cq knowledge validate` warns above 40 ids.
 
 **The host side.** `bash deploy/gate.sh [<ref>]` sends the `git archive` of the
 commit to the GPU host and runs `deploy/gate-host.sh` there. Each pillar that runs there gets a container of the `eclume-gate:<versão do Rust>` image (`deploy/gate.Dockerfile`, `--cpus 3`,

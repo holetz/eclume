@@ -7,7 +7,10 @@ tags: [code, web, design-system, css, tema, acessibilidade]
 timestamp: 2026-10-01
 audience: both
 authority: current
-source: holetz/eclume#36, holetz/eclume#122, holetz/eclume#130
+source:
+  - holetz/eclume#130
+  - holetz/eclume#122
+  - holetz/eclume#36
 maintainer: holetz
 ---
 
