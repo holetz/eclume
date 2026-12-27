@@ -67,6 +67,8 @@ log = logging.getLogger(__name__)
 COMPLETING_TTL_S = 120
 COMPLETING_RENEW_S = 30
 COMPLETING_RETRY_S = 5
+# ETag of the parts of an assembled object: the storage no longer has theirs, and `complete` compares none.
+ASSEMBLED_ETAG = '"assembled"'
 # Releases the lock only if it is still this request's.
 _UNLOCK = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end"
 
@@ -167,18 +169,34 @@ def _part_url(ctx: AppContext, request: Request, row: Row, part_number: int) -> 
     }
 
 
-async def _received(ctx: AppContext, row: Row) -> list[dict[str, Any]]:
-    if _status(row) != "in_progress":
-        return []
-    parts = await ctx.storage.list_parts(row["audio_key"], row["s3_upload_id"])
-    return [{"part_number": p.part_number, "etag": p.etag, "size_bytes": p.size_bytes} for p in parts]
+async def _assembled(ctx: AppContext, row: Row) -> bool:
+    """Whether a `complete` that failed later left the whole object: only `complete` is missing, at any time."""
+    return row["status"] == "in_progress" and await ctx.storage.object_size(row["audio_key"]) == row["size_bytes"]
 
 
-def upload_json(row: Row, received: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[str, Any]:
+async def _progress(ctx: AppContext, row: Row) -> tuple[str, list[dict[str, Any]]]:
+    """The status and the parts the storage has; an assembled object has them all, so the client only completes."""
+    status = _status(row)
+    if status == "in_progress":
+        try:
+            parts = await ctx.storage.list_parts(row["audio_key"], row["s3_upload_id"])
+        except MultipartGoneError:
+            status = "expired"
+        else:
+            return status, [{"part_number": p.part_number, "etag": p.etag, "size_bytes": p.size_bytes} for p in parts]
+    if status == "expired" and await _assembled(ctx, row):
+        numbers = range(1, row["part_count"] + 1)
+        return "in_progress", [
+            {"part_number": n, "etag": ASSEMBLED_ETAG, "size_bytes": _part_size(row, n)} for n in numbers
+        ]
+    return status, []
+
+
+def upload_json(row: Row, status: str, received: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[str, Any]:
     """Schema `Upload`."""
     return {
         "id": str(row["id"]),
-        "status": _status(row),
+        "status": status,
         "filename": row["filename"],
         "content_type": row["content_type"],
         "size_bytes": row["size_bytes"],
@@ -193,11 +211,10 @@ def upload_json(row: Row, received: list[dict[str, Any]], parts: list[dict[str, 
     }
 
 
-async def _resume(ctx: AppContext, request: Request, row: Row) -> dict[str, Any]:
-    received = await _received(ctx, row)
+def _resumed(ctx: AppContext, request: Request, row: Row, received: list[dict[str, Any]]) -> dict[str, Any]:
     done = {part["part_number"] for part in received}
     pending = [n for n in range(1, row["part_count"] + 1) if n not in done][:FIRST_PART_URLS]
-    return upload_json(row, received, [_part_url(ctx, request, row, n) for n in pending])
+    return upload_json(row, "in_progress", received, [_part_url(ctx, request, row, n) for n in pending])
 
 
 async def _get_upload(conn: AsyncConnection, upload_id: UUID, *, lock: bool = False) -> Any:  # noqa: ANN401
@@ -215,7 +232,7 @@ def _expired() -> Exception:
 
 
 async def _expire(ctx: AppContext, upload_id: UUID) -> None:
-    """The multipart is gone from the bucket (expired in MinIO or aborted): the upload becomes `expired`."""
+    """The multipart is gone from the bucket (expired in MinIO or aborted) with no object: the upload is `expired`."""
     async with system_tx(ctx.engine) as conn:
         await conn.execute(
             update(t.uploads)
@@ -224,8 +241,8 @@ async def _expire(ctx: AppContext, upload_id: UUID) -> None:
         )
 
 
-def _require_open(row: Row) -> None:
-    status = _status(row)
+def _require_open(row: Row, *, assembled: bool = False) -> None:
+    status = row["status"] if assembled else _status(row)
     if status == "expired":
         raise _expired()
     if status != "in_progress":
@@ -295,7 +312,7 @@ async def create_upload(
                 # The app may have crashed after uploading the audio: the markers go into the existing recording.
                 await _add_markers(conn, duplicate, request_fields, principal)
                 response.status_code = 200
-                return upload_json(row, [], [])
+                return upload_json(row, row["status"], [], [])
 
             open_upload = (
                 (
@@ -313,15 +330,16 @@ async def create_upload(
                 .first()
             )
             if open_upload is not None:
-                closed = "aborted"
-                if _status(open_upload) == "in_progress" and open_upload["size_bytes"] == body.size_bytes:
-                    try:
-                        return await _resume(ctx, request, open_upload)
-                    except MultipartGoneError:
-                        # The multipart is gone from the bucket: this upload expires and another starts.
-                        closed = "expired"
-                else:
+                same_file = open_upload["size_bytes"] == body.size_bytes
+                closed = "expired" if same_file and _status(open_upload) == "in_progress" else "aborted"
+                if closed == "aborted":
+                    # Before looking for the object: with no multipart, no `complete` assembles it afterwards.
                     await ctx.storage.abort_multipart(open_upload["audio_key"], open_upload["s3_upload_id"])
+                if same_file:
+                    status, received = await _progress(ctx, open_upload)
+                    if status == "in_progress":
+                        return _resumed(ctx, request, open_upload, received)
+                # Without the whole object, this upload is closed and another starts.
                 await conn.execute(update(t.uploads).where(t.uploads.c.id == open_upload["id"]).values(status=closed))
 
             await check_upload(conn, principal.user_id, body.size_bytes)
@@ -347,7 +365,7 @@ async def create_upload(
                 .one()
             )
     pending = range(1, min(part_count, FIRST_PART_URLS) + 1)
-    return upload_json(row, [], [_part_url(ctx, request, row, n) for n in pending])
+    return upload_json(row, row["status"], [], [_part_url(ctx, request, row, n) for n in pending])
 
 
 @router.get("/uploads/{upload_id}")
@@ -355,21 +373,20 @@ async def get_upload(upload_id: UUID, principal: Writer, ctx: Ctx) -> dict[str, 
     """Upload state, with the parts storage has already confirmed."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
         row = await _get_upload(conn, upload_id)
-    try:
-        received = await _received(ctx, row)
-    except MultipartGoneError:
+    status, received = await _progress(ctx, row)
+    if status == "expired" and _status(row) == "in_progress":
         await _expire(ctx, upload_id)
-        return upload_json({**row, "status": "expired"}, [], [])
-    return upload_json(row, received, [])
+    return upload_json(row, status, received, [])
 
 
 @router.delete("/uploads/{upload_id}", status_code=204)
 async def abort_upload(upload_id: UUID, principal: Writer, ctx: Ctx) -> Response:
-    """Aborts an in-progress upload and discards its parts; in any other state, nothing changes."""
+    """Aborts an in-progress upload and discards its parts or its object; in any other state, nothing changes."""
     async with user_tx(ctx.engine, principal.user_id) as conn:
         row = await _get_upload(conn, upload_id, lock=True)
         if row["status"] == "in_progress":
             await ctx.storage.abort_multipart(row["audio_key"], row["s3_upload_id"])
+            await ctx.storage.delete_keys([row["audio_key"]])
             await conn.execute(update(t.uploads).where(t.uploads.c.id == upload_id).values(status="aborted"))
     return Response(status_code=204)
 
@@ -423,8 +440,10 @@ async def put_part(
     try:
         etag = await ctx.storage.upload_part(row["audio_key"], row["s3_upload_id"], part_number, data)
     except MultipartGoneError:
-        await _expire(ctx, upload_id)
-        raise _expired() from None
+        if not await _assembled(ctx, row):
+            await _expire(ctx, upload_id)
+            raise _expired() from None
+        etag = ASSEMBLED_ETAG
     return Response(status_code=200, headers={"ETag": etag})
 
 
@@ -495,7 +514,7 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
         recording = await get_visible(conn, row["recording_id"]) if done else None
     if recording is not None:
         return (await render(ctx, principal.user_id, [recording]))[0]
-    _require_open(row)
+    _require_open(row, assembled=_status(row) == "expired" and await _assembled(ctx, row))
     async with _completing(ctx, upload_id):
         try:
             actual = await _assemble(ctx, row, body)
@@ -509,7 +528,7 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
                 if row["status"] in {"completed", "deduplicated"}:
                     finished = _Finished(row["recording_id"])
                 else:
-                    _require_open(row)
+                    _require_open(row, assembled=True)
                     finished = await _finish(conn, row, principal, actual)
                 recording = await get_visible(conn, finished.recording_id)
     if finished.discard:
@@ -521,28 +540,20 @@ async def complete_upload(upload_id: UUID, body: UploadComplete, principal: Writ
 
 
 async def _assemble(ctx: AppContext, row: Row, body: UploadComplete) -> str:
-    """Closes the multipart (if not yet assembled) and returns the object's SHA-256."""
-    key = row["audio_key"]
-    if not await _parts_or_assembled(ctx, row, body):
-        parts = await ctx.storage.list_parts(key, row["s3_upload_id"])
-        await ctx.storage.complete_multipart(key, row["s3_upload_id"], [(p.part_number, p.etag) for p in parts])
-    return await ctx.storage.sha256(key)
+    """Closes the multipart (if not yet assembled) and returns the object's SHA-256.
 
-
-async def _parts_or_assembled(ctx: AppContext, row: Row, body: UploadComplete) -> bool:
-    """Checks the parts; returns `True` if an earlier `complete` already assembled the object.
-
-    A missing multipart with the object present is the `complete` whose commit failed after
-    assembling: it proceeds without reassembling. Missing with no object is `MultipartGoneError`
-    (the upload expires).
+    A missing multipart with the object present was already assembled, by a `complete` whose commit failed or by a call
+    whose answer was lost: it goes on without reassembling. Missing with no object is `MultipartGoneError`.
     """
+    key = row["audio_key"]
     try:
         await _check_parts(ctx, row, body)
+        parts = await ctx.storage.list_parts(key, row["s3_upload_id"])
+        await ctx.storage.complete_multipart(key, row["s3_upload_id"], [(p.part_number, p.etag) for p in parts])
     except MultipartGoneError:
-        if not await ctx.storage.head_object(row["audio_key"]):
+        if not await ctx.storage.head_object(key):
             raise
-        return True
-    return False
+    return await ctx.storage.sha256(key)
 
 
 async def _check_parts(ctx: AppContext, row: Row, body: UploadComplete) -> None:
