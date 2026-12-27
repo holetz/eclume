@@ -4,7 +4,7 @@ title: Agents — providers per purpose, agenda types, summaries, adjustment cha
 description: How the server talks to agents — four providers behind one interface (the server's claude -p with no tools, the Anthropic API, OpenAI-compatible and Ollama only with the GPU queue empty), encrypted API keys, platform providers with one purpose each (summaries, fields, chat, type detection, dictation rewrite), summaries versioned per transcript (generated from the agenda type's instructions in the summarize job, hand-edited with optimistic concurrency, adjusted by the chat) with typed errors and retries, map-reduce for long transcripts the adjustment chat (a JSON tool protocol over the transcript, in the summary_chat job) and the Agent (conversations stored under RLS, attachments with extracted text, generated files to download and an extensible tool registry, in the agent_turn job), the user's skills and the environment actions the agent proposes and the person confirms (agent_action job, through the same operations as the MCP); the matrix of what each provider requires and the optional claude CLI in the image.
 resource: server/src/eclume_server/agents/**, server/src/eclume_server/summaries.py, server/src/eclume_server/crypto.py, server/src/eclume_server/routes/summaries.py, server/src/eclume_server/routes/agent_providers.py, server/src/eclume_server/db/migrations/002_agentes.sql, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/011_plataforma_de_processamento.sql, server/src/eclume_server/db/migrations/014_gravacao_resumo.sql, server/src/eclume_server/summary_chat.py, server/src/eclume_server/routes/summary_chat.py, server/src/eclume_server/resume.py, server/src/eclume_server/privacy.py, server/src/eclume_server/routes/privacy.py, server/src/eclume_server/agent_sessions.py, server/src/eclume_server/agent_files.py, server/src/eclume_server/routes/agent.py, server/src/eclume_server/db/migrations/031_agente_conversas.sql, server/src/eclume_server/agent_skills.py, server/src/eclume_server/agent_actions.py, server/src/eclume_server/operations.py, server/src/eclume_server/routes/agent_skills.py, server/src/eclume_server/db/migrations/032_agente_habilidades_e_acoes.sql
 tags: [code, server, agentes, resumos, versoes, chat, tipos-de-agenda, llm, claude, agente, arquivos, habilidades, acoes]
-timestamp: 2026-12-26
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
@@ -21,6 +21,7 @@ source:
   - holetz/eclume#29
   - holetz/eclume#99
   - holetz/eclume#129
+  - quenching:specs/929.md
 maintainer: holetz
 ---
 
@@ -124,6 +125,17 @@ So the check for an empty value, the cut by length, the match with an option and
 text that is stored. A reply with no text left is an empty one: `Completion` strips the clean text and raises
 `provider_unavailable`, which is retried, so no provider checks it and nothing is ever `done` with no content. A provider returns a `Completion`; a new reader of a reply's JSON calls the function
 (`server/tests/test_agent_reply_text.py`).
+
+### What XML refuses
+
+XML 1.0 holds less than Postgres: no control character but tab, line feed and carriage return, no surrogate, no U+FFFE
+and no U+FFFF. python-docx raises on the whole text over one of them. The set is defined once,
+`input_limits.NOT_IN_XML`, and whatever the server writes as XML passes its text through `drop_not_in_xml` before the
+first call to the writer: today the two makers of a .docx, `exports.render_docx` (title, names, utterances and summary)
+and `agent_files.render_output`. A new one, or a new text in one of these (a document property, a comment, a header),
+does the same. It is done at the writer and never at the entrance: what is stored, what the API answers and the TXT, SRT
+and MD exports keep the character, and only the file loses it. The text of an attachment goes to the database, not
+to XML, so it has a set of its own ([Attachments](#agent)).
 
 ### Where the text goes: each provider's destination
 
