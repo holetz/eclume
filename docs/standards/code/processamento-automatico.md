@@ -4,13 +4,14 @@ title: Automatic processing — pipeline, fields, agenda types and summary by ty
 description: How the server processes a recording after upload — the seven pipeline steps per revision and their states, mandatory speaker naming (the speakers step on hold), the user's fields with rules and the value origin, the agenda types (title pattern, subject rule, default tags, summary instructions), each account's fallback type and the admin's default types, the tag registry (fixed by default or self-managed with limits), the detect_agenda_type and fill_fields jobs (with the auto collections) with their prompts and output JSON, the automatic summary by type and the previews.
 resource: server/src/eclume_server/db/migrations/021_tipo_de_agenda_padrao.sql, server/src/eclume_server/pipeline.py, server/src/eclume_server/speaker_naming.py, server/src/eclume_server/routes/speaker_naming.py, server/src/eclume_server/db/migrations/030_marcacao_dos_locutores.sql, server/src/eclume_server/resume.py, server/src/eclume_server/fields.py, server/src/eclume_server/agenda_types.py, server/src/eclume_server/previews.py, server/src/eclume_server/agents/extraction.py, server/src/eclume_server/summaries.py, server/src/eclume_server/worker.py, server/src/eclume_server/routes/fields.py, server/src/eclume_server/routes/agenda_types.py, server/src/eclume_server/routes/admin_agenda_types.py, server/src/eclume_server/db/migrations/009_tipos_de_agenda.sql, server/src/eclume_server/db/migrations/010_campos_e_valores.sql, server/src/eclume_server/db/migrations/012_etapas_do_pipeline.sql, server/src/eclume_server/db/migrations/013_revisao_do_processamento.sql, server/src/eclume_server/db/migrations/022_colecoes_automaticas.sql, server/src/eclume_server/routes/collections.py, server/src/eclume_server/tags.py, server/src/eclume_server/routes/tags.py, server/src/eclume_server/db/migrations/023_cadastro_de_tags.sql
 tags: [code, server, pipeline, campos, tipos-de-agenda, resumos, agentes]
-timestamp: 2026-10-05
+timestamp: 2026-12-27
 audience: both
 authority: current
 source:
   - holetz/eclume#33
   - holetz/eclume#114
   - holetz/eclume#144
+  - quenching:specs/925.md
   - holetz/eclume#76
   - holetz/eclume#96
   - holetz/eclume#77
@@ -133,6 +134,15 @@ of the types it gets.
 - **A tag written by the user is registered on its own** (`tags.adopt`): the `edited`/`accepted` value of the
   built-in Tags (edit, upload, field) and a type's default tags (create and edit) take the registry's
   spelling, and what is missing is registered with origin `user`.
+- **Two tags are the same when the registry's unique index says so**, `lower(eclume_unaccent(name))`, and Postgres is
+  the one asked (`tags.keys`): a copy of the rule in Python would drift from it, and one that kept only ASCII took every
+  tag in Chinese or Cyrillic for the same. Whatever compares two tag names of the registry uses `tags.keys`.
+- **A name enters the registry composed** (NFC, `tags.written`), and is compared composed. The index drops the loose
+  accents of a decomposed name, so it would take `мой` typed that way for `мои`, another word. The few names that
+  composing makes longer stay as typed, because of the 64.
+- **A written tag is never replaced by a different one.** The index takes all the names made only of accents for one, and
+  a new `мои` for a `мой` registered decomposed before this rule. Such a tag stays on the recording or on the type as it was
+  written, and the registry does not take it.
 - **A tag that leaves the registry meanwhile does not come back.** Deleting, renaming or merging a tag waits for the
   request that is adopting it, and then changes the recording it wrote. The agent's tags are matched again with the
   registry before they are written: one deleted or renamed while the agent worked is left out. The bulk action of the
@@ -255,9 +265,9 @@ goes on; so does an unexpected failure outside the agent call (`internal_error`,
   cadastradas`, `- nome — descrição`, up to 200, with the mode's rule: "use só tags desta lista" (use only tags from this list) or
   "prefira sempre uma tag desta lista… no máximo N nova(s) por gravação" (always prefer a tag from this list… at most N new per recording)) when the built-in Tags is
   eligible, and the expected format.
-- **The agent's tags** (`tags.resolve`): each proposed tag is matched against the registry by
-  `tags.canonical` (ignoring accents and case, hyphens and spaces unified, Portuguese plural turned
-  singular) and takes the registry's spelling; those that do not match only stay in `auto` mode, up to the
+- **The agent's tags** (`tags.resolve`): each proposed tag is matched against the registry first by
+  `tags.keys`, as any tag is, and then by `tags.canonical` (hyphens and spaces unified, Portuguese plural turned
+  singular), and takes the registry's spelling; those that do not match only stay in `auto` mode, up to the
   per-recording limit and the room left in the registry, and enter it with origin `auto`. In `fixed` mode, they
   are dropped.
 - A transcript larger than the window: one call per section (`split_sections`) and the merge — text and
