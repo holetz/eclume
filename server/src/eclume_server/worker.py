@@ -471,11 +471,18 @@ async def purge_pairing_codes(conn: AsyncConnection, now: datetime | None = None
     """Delete the pairing codes expired without use for longer than `PAIRING_RETENTION`.
 
     It lives here, not in `devices.py`, because that one imports `routes` and the worker does not load the API.
+    A code somebody else holds, such as the deletion of its account, is left for the next run: waiting for it while
+    holding another of the same account could deadlock.
     """
     cutoff = (now or datetime.now(UTC)) - PAIRING_RETENTION
     codes = t.pairing_codes
-    result = await conn.execute(delete(codes).where(codes.c.used_at.is_(None), codes.c.expires_at < cutoff))
-    return result.rowcount
+    free = (
+        select(codes.c.id)
+        .where(codes.c.used_at.is_(None), codes.c.expires_at < cutoff)
+        .order_by(codes.c.id)
+        .with_for_update(skip_locked=True)
+    )
+    return (await conn.execute(delete(codes).where(codes.c.id.in_(free)))).rowcount
 
 
 async def expire_pairing_codes(ctx: dict[str, Any]) -> int:

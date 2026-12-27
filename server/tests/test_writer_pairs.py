@@ -255,6 +255,14 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
             ("UPDATE users SET audio_retention_days = 1 WHERE id = :id", account.user_id),
         ):
             assert (await conn.execute(text(sql), {"id": row})).rowcount == 1
+        # What the hourly one removes.
+        await conn.execute(
+            text(
+                "INSERT INTO pairing_codes (user_id, code_hmac, expires_at) "
+                "VALUES (:id, gen_random_uuid()::text, now() - interval '2 days')"
+            ),
+            {"id": account.user_id},
+        )
         # What automatic work may still replace, and the mode where it registers tags.
         await conn.execute(
             text("UPDATE users SET tag_mode = 'auto', tag_new_limit = 3 WHERE id = :id"), {"id": account.user_id}
@@ -292,7 +300,8 @@ def _scene(  # noqa: PLR0915 — one thing after another, for each writer to wri
             await conn.execute(
                 text(
                     "INSERT INTO summary_chat_messages (owner_id, recording_id, transcript_id, role, content, status, "
-                    "created_by) VALUES (:owner, :low, :transcript, 'assistant', '', 'running', :owner) RETURNING id"
+                    "created_by, created_at) VALUES (:owner, :low, :transcript, 'assistant', '', 'running', :owner, "
+                    "now() - interval '1 hour') RETURNING id"
                 ),
                 values,
             )
@@ -493,9 +502,11 @@ def _writers(  # noqa: C901, PLR0915 — one small function per writer
         "choose how to tag": lambda: tags.patch_tag_assignment(
             tags.TagAssignmentPatch(mode="fixed", instructions="x"), me, ctx
         ),
-        # The nightly crons.
+        # The crons.
         "purge the expired rows": lambda: worker.purge_expired(job),
         "purge the audio": lambda: audio_retention._purge_one(engine, low, datetime.now(UTC)),  # noqa: SLF001
+        "purge the pairing codes": as_worker(worker.purge_pairing_codes),
+        "fail the abandoned replies": lambda: summary_chat.reap_stalled_chats(engine),
         # A track, before its close.
         "change a track": lambda: meeting_tracks.put_meeting_track(ids["track"], start, me, ctx, SimpleNamespace()),
         "write a part": lambda: meeting_tracks.put_meeting_track_part(ids["track"], 1, part, me, ctx),
