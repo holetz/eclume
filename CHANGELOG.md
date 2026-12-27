@@ -51,8 +51,9 @@ v1) has its own line and each entry cites it.
 - The log of the server no longer writes what was being stored when something fails: a database error used to print the
   values of the statement, which can be a summary, a segment, a name or an e-mail, and arq printed the arguments of each
   job. An error now says its class, SQLSTATE, constraint, statement without values, files and lines, in the API, the
-  workers, the CLI and the migrations. A 500 answer carries its `X-Request-ID` and its log line the same `request_id`.
-  The GPU worker's log does not change, and lines already written stay as they are (spec 927).
+  workers, the CLI and the migrations. The name of the agenda type the agent chose leaves the log too. A 500 answer
+  carries its `X-Request-ID` and its log line the same `request_id`. The GPU worker's log does not change, and lines
+  already written stay as they are (spec 927).
 
 ## [0.4.0] - 2026-12-26
 

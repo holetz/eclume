@@ -84,7 +84,7 @@ Everything by environment (`eclume_server/config.py`):
     each member of a group. No text and no locals.
   - `describe(exc)` adds the facts read from attributes known to be safe: SQLSTATE, constraint, table,
     column, the number of the argument (`$9`) and the statement with its placeholders, its literals and
-    comments left out; the errno; the operation, code and status of S3; the types of a `ValidationError`;
+    comments left out; the errno, also the one behind a Redis `ConnectionError`; the operation, code and status of S3; the types of a `ValidationError`;
     the `code` of our own exceptions. A class it does not know is only its name. To show more of a class,
     add an attribute to `_FACTS`; never the text.
   - In a log call, pass the exception itself (`log.warning("… %s", exc)`), never `str(exc)` nor an
@@ -93,6 +93,10 @@ Everything by environment (`eclume_server/config.py`):
     library other than uvicorn and arq is replaced by the line of its code that logged, because asyncio, for
     one, writes the exception inside the message.
   - What nobody caught (interpreter, thread, `__del__`) goes through the same formatter.
+  - A process that does not start says why. The lifespan of `create_app` logs its own failure, at startup and
+    at shutdown, because Starlette hands uvicorn the traceback as text, which is not repeated. An invalid
+    setting is logged by the name of its field, also under the `arq` CLI, which reads the settings on import.
+  - What a job returns is logged: it carries ids, counts and codes, never a name, a title or a tag.
   - The text of an unexpected exception is not stored nor answered either: the class name is
     (`storage_deletions.last_error` stores `describe`). The message of a `ProviderError`, which may quote
     the provider, is stored and does not go to the log.
