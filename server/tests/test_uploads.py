@@ -264,7 +264,7 @@ def _assembled(api: Api, data: bytes, monkeypatch: pytest.MonkeyPatch) -> dict[s
         raise RuntimeError
 
     with monkeypatch.context() as patch:
-        patch.setattr("eclume_server.routes.uploads._finish", fail)
+        patch.setattr("eclume_server.upload_completion._finish", fail)
         with pytest.raises(RuntimeError):
             api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
     return upload
@@ -571,7 +571,7 @@ def test_complete_unique_violation_is_409_not_500(
         name = "recordings_owner_id_content_hash_key"
         await conn.execute(text(f"DO $$ BEGIN RAISE unique_violation USING CONSTRAINT = '{name}'; END $$"))
 
-    monkeypatch.setattr("eclume_server.routes.uploads._finish", collide)
+    monkeypatch.setattr("eclume_server.upload_completion._finish", collide)
     response = api.post(f"/api/v1/uploads/{upload['id']}/complete", json={"parts": sent})
     assert response.status_code == 409, response.text
 

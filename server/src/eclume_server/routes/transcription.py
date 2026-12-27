@@ -19,7 +19,7 @@ from eclume_server.db import tables as t
 from eclume_server.db.session import user_tx
 from eclume_server.queue import DEFAULT_LANGUAGE
 from eclume_server.recordings import account_language
-from eclume_server.routes.uploads import LANGUAGE
+from eclume_server.upload_completion import LANGUAGE
 
 if TYPE_CHECKING:
     from uuid import UUID

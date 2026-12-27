@@ -52,7 +52,6 @@ from eclume_server.recordings import (
     render,
     start_next_revision,
 )
-from eclume_server.routes.uploads import LANGUAGE, Kind
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
 from eclume_server.settings_admin import SpeakerCount
@@ -60,6 +59,7 @@ from eclume_server.speaker_naming import CONTINUED, release
 from eclume_server.splits import get_split, request_split
 from eclume_server.summaries import promote_done_summaries
 from eclume_server.tags import adopt
+from eclume_server.upload_completion import LANGUAGE, Kind
 
 log = logging.getLogger(__name__)
 router = APIRouter()
