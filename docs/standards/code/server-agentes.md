@@ -108,7 +108,8 @@ out those characters only, where a reply enters, not at each place that stores o
 every provider), `ProviderError` (its message may quote the other side) and the two readers of a reply's JSON,
 `extraction.parse_object` and `chat._last_object`, because the escape of such a character is plain text until it is read.
 So the check for an empty value, the cut by length, the match with an option and the agent's own searches see the
-text that is stored. A provider returns a `Completion`; a new reader of a reply's JSON calls the function
+text that is stored. A reply with no text left is an empty one: `Completion` strips the clean text and raises
+`provider_unavailable`, which is retried, so no provider checks it and nothing is ever `done` with no content. A provider returns a `Completion`; a new reader of a reply's JSON calls the function
 (`server/tests/test_agent_reply_text.py`).
 
 ### Where the text goes: each provider's destination
@@ -367,7 +368,8 @@ registry.
   (`python-docx`, with a ceiling of 50 MB uncompressed against a zip bomb), up to 10 MB each (the
   `BodyLimitMiddleware` gives the attachment path 10 MB + 64 KB), 5 per question and 20 per conversation. The
   type comes from the extension and is checked against the content (415 `unsupported_media_type`); the extracted
-  text is cut at 200 thousand characters. A PDF without a text layer comes in with empty text and the screen
+  text loses the control characters and what the database cannot store (a PDF with a broken font map yields lone
+  surrogates), and then is cut at 200 thousand characters; in the name, each run of them becomes `-`. A PDF without a text layer comes in with empty text and the screen
   warns "sem texto legível" (no readable text). A PDF that `pypdf` cannot read, or that crosses one of its
   limits (a crafted CMap, for example), is refused with the same 415.
 - **Tool registry** (`agents/agent_tools.py`): each `AgentTool` declares the action name, the
