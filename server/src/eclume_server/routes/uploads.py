@@ -57,6 +57,7 @@ from eclume_server.redis_answers import ask
 from eclume_server.security import sign, signature_matches
 from eclume_server.serialize import Row
 from eclume_server.storage import MultipartGoneError, audio_key
+from eclume_server.tags import adopt
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -654,11 +655,12 @@ async def _finish(conn: AsyncConnection, row: Row, principal: Principal, actual:
         return _Finished(duplicate, discard=True)
     # Before the new row is written: every path takes the account, then recording rows.
     await lock_account(conn, principal.user_id)
+    values["tags"] = await adopt(conn, principal.user_id, values["tags"])
     await conn.execute(insert(t.recordings).values(**values))
     await _add_markers(conn, recording_id, requested, principal)
     # Title and tags requested in the upload are the user's; with no title (the file name), the automatic one replaces it.
     await mark_edited(
-        conn, recording_id, principal.user_id, {key: requested[key] for key in ("title", "tags") if requested.get(key)}
+        conn, recording_id, principal.user_id, {key: values[key] for key in ("title", "tags") if requested.get(key)}
     )
     # The type chosen when stopping the recording is the user's (source `edited`): no detection needed.
     # After the user's values: the title pattern does not replace a title the user wrote.

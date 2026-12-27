@@ -67,26 +67,27 @@ async def adopt(
     """The tags in the registry's spelling, registering the missing ones; without repeats, in the given order.
 
     Compares ignoring accents and case, like the unique index: "Cliente" becomes the already registered "cliente".
-    Called before any recording is locked. Registering takes the account lock: a new tag holds the account's row,
-    which the deletion of the account wants after the recordings. With `recording_id`, the recording that gets
-    the tags, a 404 when it was deleted before that lock: the account may have gone with it, and takes no tag.
+    Called once per request, before any recording is locked: with a tag to look for, it takes the account lock. Until
+    the commit nobody deletes, renames or merges these tags, and whoever does it next finds them in what was written.
+    With `recording_id`, the recording that gets the tags, a 404 when it was deleted before that lock: the account may
+    have gone with it, and takes no tag.
     """
+    wanted = [clean for name in names if (clean := name.strip())]
+    if not wanted:
+        return []
+    await lock_account(conn, owner_id)
+    if recording_id is not None and not await recording_exists(conn, recording_id):
+        raise not_found("Recording does not exist or is not accessible.")
     known = {_plain(row["name"]): row["name"] for row in await catalog(conn, owner_id)}
     result: list[str] = []
     missing: list[str] = []
-    for name in names:
-        clean = name.strip()
+    for clean in wanted:
         key = _plain(clean)
-        if not clean:
-            continue
         if key not in known:
             known[key] = clean
             missing.append(clean)
         result.append(known[key])
     if missing:
-        await lock_account(conn, owner_id)
-        if recording_id is not None and not await recording_exists(conn, recording_id):
-            raise not_found("Recording does not exist or is not accessible.")
         # Sorted, as the unique index compares them: two requests that register the same tags do not deadlock.
         missing.sort(key=_plain)
         await conn.execute(
