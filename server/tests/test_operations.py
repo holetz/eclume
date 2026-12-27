@@ -62,6 +62,9 @@ def test_tags_added_and_removed_without_duplicates(
     assert tags(["auditoria"], ["RASCUNHO"]) is True
     assert api.get(f"/api/v1/recordings/{rid}").json()["tags"] == ["cliente-aurora", "auditoria"]
     assert tags(["auditoria"], []) is False
+    # One tag or two, as the registry says: "οδος" and "ΟΔΟΣ" are two, "Auditória" is "auditoria".
+    assert tags(["οδος", "ΟΔΟΣ"], ["Auditória"]) is True
+    assert api.get(f"/api/v1/recordings/{rid}").json()["tags"] == ["cliente-aurora", "οδος", "ΟΔΟΣ"]
 
 
 def test_collections_and_agenda_type(owner: Account, as_user: Callable[[Account], Api], services: Services):
