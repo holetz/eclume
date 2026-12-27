@@ -169,7 +169,7 @@ def test_a_bad_stored_key_fails_everywhere_with_the_same_words(  # noqa: PLR0913
     errors = [item.json()["error"] for item in (*summaries, *others)]
     errors += [message["error"] for message in answer.json()["messages"] if message["role"] == "assistant"]
     errors += [step["error"] for step in failed.json()["pipeline"] if step["state"] == "failed"]
-    errors += health.json()["recent_failures"]
+    errors += [item for item in health.json()["recent_failures"] if item["recording_id"] == recording["id"]]
     assert len(errors) == 3 + 3 + 1 + 3 + 3  # each step of the recording, and again on the Health screen
     assert {error["code"] for error in errors} == {PROVIDER_NOT_CONFIGURED}
     assert all(SAVE_AGAIN in error["message"] for error in errors)
