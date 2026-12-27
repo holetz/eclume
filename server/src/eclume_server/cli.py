@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from eclume_engines.registro import configurar_logs
 from eclume_server.config import get_settings
+from eclume_server.logs import configure_logs
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -377,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point of the `eclume-server` script."""
     args = build_parser().parse_args(argv)
     # stdout carries the data (`saude --json`, `discover`); the CLI log goes to stderr.
-    configurar_logs(stream=sys.stderr)
+    configure_logs(stream=sys.stderr)
     try:
         if args.command == "migrate":
             asyncio.run(_pending() if args.pendentes else _migrate())
