@@ -40,6 +40,7 @@ from eclume_server.summaries import (
     summary_state,
 )
 from eclume_server.summary_chat import abandon_reply, ensure_not_busy, open_request
+from eclume_server.tags import adopt
 from eclume_server.transcripts import load_speakers, load_transcript, speaker_json, transcript_text_window
 
 if TYPE_CHECKING:
@@ -471,9 +472,15 @@ def _write_tools(server: MCPServer) -> None:
                 changes = [(field, value) for field, value in changes if value is not None]
                 for field_id, value in (fields or {}).items():
                     changes.append((await get_field(conn, uuid_of(field_id, "field_id")), value))
-                # The tag catalog comes before the recording, which the first value locks.
-                for field, value in sorted(changes, key=lambda change: change[0]["builtin"] != "tags"):
-                    await set_value(conn, rid, field, validate_value(field, value), "edited")
+                # A field named twice (the tags, by `tags` and by their id) keeps the last value.
+                valid = {field["id"]: (field, validate_value(field, value)) for field, value in changes}
+                tags_id = builtins["tags"]["id"]
+                if tags_id in valid:
+                    # Before the recording, which the first value locks.
+                    adopted = await adopt(conn, principal.user_id, valid[tags_id][1], recording_id=rid)
+                    valid[tags_id] = (builtins["tags"], adopted)
+                for field, value in valid.values():
+                    await set_value(conn, rid, field, value, "edited")
                 recording = (await conn.execute(select(t.recordings).where(t.recordings.c.id == rid))).mappings().one()
                 values = await recording_values(conn, recording)
         return {

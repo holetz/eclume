@@ -20,7 +20,7 @@ from eclume_server.agenda_types import apply_type
 from eclume_server.db import tables as t
 from eclume_server.db.violations import refusing
 from eclume_server.fields import builtin_fields, set_value, validate_value
-from eclume_server.pipeline import current_revision
+from eclume_server.pipeline import current_revision, lock_recording_rows
 from eclume_server.problems import invalid_field
 from eclume_server.quotas import agent_limit, check_open_summaries, claim_open_summary
 from eclume_server.recordings import get_visible
@@ -31,6 +31,7 @@ from eclume_server.summaries import (
     summary_agenda_type,
     summary_provider,
 )
+from eclume_server.tags import adopt
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -88,16 +89,20 @@ async def edit_tags(
     conn: AsyncConnection, owner_id: UUID, recording_id: UUID, *, add: list[str], remove: list[str]
 ) -> bool:
     """Add and remove tags (origin `edited`, as on screen); `False` if nothing changed."""
-    recording = await get_visible(conn, recording_id)
-    current = list(recording["tags"] or [])
+    await get_visible(conn, recording_id)
+    field = (await builtin_fields(conn, owner_id))["tags"]
+    new = validate_value(field, [tag for tag in add if tag.strip()])
+    added = await adopt(conn, owner_id, new, recording_id=recording_id)
+    # Read under its lock, and never adopted: a tag deleted meanwhile is no longer there, and does not come back.
+    await lock_recording_rows(conn, t.recordings.c.id == recording_id)
+    current = list((await get_visible(conn, recording_id))["tags"] or [])
     removed = {tag.casefold() for tag in remove}
     kept = [tag for tag in current if tag.casefold() not in removed]
     present = {tag.casefold() for tag in kept}
-    wanted = kept + [tag for tag in dict.fromkeys(add) if tag.strip() and tag.casefold() not in present]
+    wanted = kept + [tag for tag in added if tag.casefold() not in present]
     if wanted == current:
         return False
-    builtins = await builtin_fields(conn, owner_id)
-    await set_value(conn, recording_id, builtins["tags"], validate_value(builtins["tags"], wanted), "edited")
+    await set_value(conn, recording_id, field, validate_value(field, wanted), "edited")
     now = datetime.now(UTC)
     await conn.execute(update(t.recordings).where(t.recordings.c.id == recording_id).values(updated_at=now))
     await _touch(conn, recording_id, now)
