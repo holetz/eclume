@@ -20,6 +20,7 @@ from eclume_server.pipeline import lock_account, lock_recording_rows, recording_
 from eclume_server.problems import not_found
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -37,9 +38,28 @@ _PLURALS = (("oes", "ao"), ("aes", "ao"), ("ais", "al"), ("eis", "el"), ("ns", "
 _MIN_PLURAL = 3
 
 
-def _plain(name: str) -> str:
-    """Lowercase and without accents, like the registry's unique index."""
-    return unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower().strip()
+_KEYS = text("SELECT n, lower(eclume_unaccent(normalize(n, NFC))) FROM unnest(CAST(:names AS text[])) AS n")
+
+
+def written(name: str) -> str:
+    """The name as the registry keeps it: without surrounding spaces, and composed (NFC).
+
+    The unique index drops the loose accents of a decomposed name, which turns some letters into others ("й" into "и").
+    The few names that composing makes longer stay as typed: the column has a ceiling.
+    """
+    name = name.strip()
+    composed = unicodedata.normalize("NFC", name)
+    return composed if len(composed) <= len(name) else name
+
+
+async def keys(conn: AsyncConnection, names: Iterable[str]) -> dict[str, str]:
+    """The form to compare each name by, asked of Postgres: two names are one tag when it is the same.
+
+    It is the expression of the registry's unique index, over the composed name. A name it leaves empty (only accents)
+    cannot be told from another such one by the index: it is compared by itself.
+    """
+    rows = await conn.execute(_KEYS, {"names": list(names)})
+    return {name: key if key.strip() else name for name, key in rows}
 
 
 def _singular(word: str) -> str:
@@ -49,9 +69,9 @@ def _singular(word: str) -> str:
     return word[:-1] if word.endswith("s") and len(word) > _MIN_PLURAL else word
 
 
-def canonical(name: str) -> str:
-    """The form to compare two tags by: no accents or case, hyphens and spaces unified, in the singular."""
-    return " ".join(_singular(word) for word in re.split(r"[\s_\-]+", _plain(name)) if word)
+def canonical(key: str) -> str:
+    """The form that joins the variations of a tag, from its key (`keys`): hyphens and spaces unified, in the singular."""
+    return " ".join(_singular(word) for word in re.split(r"[\s_\-]+", key) if word)
 
 
 async def catalog(conn: AsyncConnection, owner_id: UUID) -> list[Row]:
@@ -66,30 +86,33 @@ async def adopt(
 ) -> list[str]:
     """The tags in the registry's spelling, registering the missing ones; without repeats, in the given order.
 
-    Compares ignoring accents and case, like the unique index: "Cliente" becomes the already registered "cliente".
+    Compares ignoring accents and case, as the unique index does: "Cliente" becomes the already registered "cliente".
+    A tag the index would take for one it is not (`keys`) stays as written, and is not registered.
     Called once per request, before any recording is locked: with a tag to look for, it takes the account lock. Until
     the commit nobody deletes, renames or merges these tags, and whoever does it next finds them in what was written.
     With `recording_id`, the recording that gets the tags, a 404 when it was deleted before that lock: the account may
     have gone with it, and takes no tag.
     """
-    wanted = [clean for name in names if (clean := name.strip())]
+    wanted = [clean for name in names if (clean := written(name))]
     if not wanted:
         return []
     await lock_account(conn, owner_id)
     if recording_id is not None and not await recording_exists(conn, recording_id):
         raise not_found("Recording does not exist or is not accessible.")
-    known = {_plain(row["name"]): row["name"] for row in await catalog(conn, owner_id)}
+    registered = [row["name"] for row in await catalog(conn, owner_id)]
+    key_of = await keys(conn, [*registered, *wanted])
+    known = {key_of[name]: name for name in registered}
     result: list[str] = []
     missing: list[str] = []
     for clean in wanted:
-        key = _plain(clean)
+        key = key_of[clean]
         if key not in known:
             known[key] = clean
             missing.append(clean)
         result.append(known[key])
     if missing:
         # Sorted, as the unique index compares them: two requests that register the same tags do not deadlock.
-        missing.sort(key=_plain)
+        missing.sort(key=key_of.__getitem__)
         await conn.execute(
             text(
                 "INSERT INTO tags (owner_id, name, origin) "
@@ -100,28 +123,39 @@ async def adopt(
     return list(dict.fromkeys(result))
 
 
-def resolve(proposed: list[str] | None, names: list[str], *, allow_new: int, room: int) -> tuple[list[str], list[str]]:
+async def resolve(
+    conn: AsyncConnection, proposed: list[str] | None, names: list[str], *, allow_new: int, room: int
+) -> tuple[list[str], list[str]]:
     """The tags the agent proposed, matched against the registry: the ones that stay and, among them, the new ones.
 
-    A variation of a registered tag (case, accent, plural) becomes the registered one. The others only
+    A variation of a registered tag (case, accent, then plural) becomes the registered one. The others only
     stay in the self-managed mode (`allow_new`, the per-recording limit) and while the registry has
     room (`room`); in the fixed mode, they are dropped.
     """
+    wanted = [clean for item in proposed or [] if (clean := written(item))]
+    if not wanted:
+        return [], []
+    key_of = await keys(conn, [*names, *wanted])
+    by_key: dict[str, str] = {}
     by_canonical: dict[str, str] = {}
     for name in names:
-        by_canonical.setdefault(canonical(name), name)
+        by_key.setdefault(key_of[name], name)
+        by_canonical.setdefault(canonical(key_of[name]), name)
     kept: list[str] = []
     new: list[str] = []
-    for item in proposed or []:
-        key = canonical(item)
-        if not key:
+    for item in wanted:
+        key = key_of[item]
+        form = canonical(key)
+        if key in by_key:
+            kept.append(by_key[key])
+        elif not form:
             continue
-        if key in by_canonical:
-            kept.append(by_canonical[key])
+        elif form in by_canonical:
+            kept.append(by_canonical[form])
         elif len(new) < min(allow_new, room):
-            by_canonical[key] = item.strip()
-            new.append(item.strip())
-            kept.append(item.strip())
+            by_canonical[form] = item
+            new.append(item)
+            kept.append(item)
     return list(dict.fromkeys(kept)), new
 
 
