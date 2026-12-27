@@ -9,6 +9,7 @@ takes from the attributes known to be safe. Every process of the server configur
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import re
@@ -44,10 +45,12 @@ _ARQ_TEXT = re.compile(r"[\w.:,=\- ]*")
 
 _SQLSTATE = re.compile(r"[0-9A-Z]{5}")
 _CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+_ERRNO = re.compile(r"\[Errno (-?\d{1,5})\]")
 _ARGUMENT = re.compile(r"invalid input for query argument (\$\d{1,5}):")
-# What may hold a value inside a statement, and the comments and quoted names where a quote opens nothing.
+# What may hold a value inside a statement, and the comments and quoted names where a quote opens nothing. The last
+# line is what opens and is not closed, or a comment inside another: the rest of the statement goes with it.
 _SQL = re.compile(
-    r"""(?P<kept>"[^"]*") | --[^\n]* | /\*.*?\*/
+    r"""(?P<kept>"[^"]*") | --[^\n]* | /\*(?:(?!/\*).)*?\*/
     | (?<!\w)[eE]'(?:[^'\\]|\\.|'')*' | '(?:[^']|'')*' | \$(?P<tag>(?:[^\W\d]\w*)?)\$.*?\$(?P=tag)\$
     | (?:'|"|/\*|\$(?:[^\W\d]\w*)?\$).*""",
     re.DOTALL | re.VERBOSE,
@@ -86,6 +89,17 @@ def _ours(exc: BaseException) -> dict[str, Any]:
     }
 
 
+def _system(exc: OSError) -> dict[str, Any]:
+    # asyncio joins the failures of the addresses of one host in a text, with no `errno` of its own.
+    numbers = [exc.errno] if isinstance(exc.errno, int) else [int(found) for found in _ERRNO.findall(str(exc))]
+    return {"errno": ",".join(errno.errorcode.get(number, str(number)) for number in numbers) or None}
+
+
+def _redis(exc: BaseException) -> dict[str, Any]:
+    behind = exc.__cause__ or exc.__context__
+    return _system(behind) if isinstance(behind, OSError) else {}
+
+
 def _s3(exc: Any) -> dict[str, Any]:  # noqa: ANN401 — idem, of botocore
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     return {
@@ -108,9 +122,10 @@ _FACTS: dict[str, Callable[[Any], dict[str, Any]]] = {
     "sqlalchemy.exc.StatementError": _sqlalchemy,
     "asyncpg.exceptions._base.PostgresMessage": _asyncpg,
     "asyncpg.exceptions._base.InterfaceError": _asyncpg,
+    "redis.exceptions.ConnectionError": _redis,
     "botocore.exceptions.ClientError": _s3,
     "pydantic_core._pydantic_core.ValidationError": _validation,
-    "OSError": lambda exc: {"errno": errno.errorcode.get(exc.errno)},
+    "OSError": _system,
 }
 
 
@@ -196,7 +211,9 @@ def _message(record: logging.LogRecord) -> str:
         return describe(record.msg)
     template = str(record.msg)
     if library == "uvicorn":
-        template = template.partition("\n")[0]  # Starlette hands it a whole traceback as the message
+        # Starlette hands it a whole traceback as the message; `create_app` logs that exception as one.
+        first, _, rest = template.partition("\n")
+        template = f"{first} {WITHHELD}" if rest else first
     if not record.args:
         return template
     try:
@@ -205,11 +222,20 @@ def _message(record: logging.LogRecord) -> str:
         return template
 
 
+def _exc_info(record: logging.LogRecord) -> Any:  # noqa: ANN401 — what logging takes as `exc_info`
+    """The record's own, or that of an exception uvicorn only names, as when it cannot bind or build the app."""
+    if record.exc_info or not record.name.startswith("uvicorn"):
+        return record.exc_info
+    named = (record.msg, *(record.args if isinstance(record.args, tuple) else ()))
+    exc = next((value for value in named if isinstance(value, BaseException)), None)
+    return None if exc is None else (type(exc), exc, exc.__traceback__)
+
+
 class SafeFormatter(JsonFormatter):
     """The shared JSON line, with no text of an exception in it."""
 
     def format(self, record: logging.LogRecord) -> str:  # noqa: D102 — logging.Formatter contract
-        fields = record.__dict__ | {"msg": _message(record), "args": None}
+        fields = record.__dict__ | {"msg": _message(record), "args": None, "exc_info": _exc_info(record)}
         return super().format(logging.makeLogRecord(fields))
 
     def formatException(self, ei: Any) -> str:  # noqa: ANN401, D102, N802 — logging.Formatter contract
@@ -219,7 +245,8 @@ class SafeFormatter(JsonFormatter):
 def _lost(record: logging.LogRecord) -> None:
     """In place of logging's own report of a line it could not write, which prints the raw arguments."""
     failure = _name(sys.exception() or RuntimeError())
-    sys.stderr.write(f"log line lost ({failure}): {record.levelname} {record.pathname}:{record.lineno}\n")
+    with contextlib.suppress(Exception):  # stderr may be closed too, and a log call never raises
+        sys.stderr.write(f"log line lost ({failure}): {record.levelname} {record.pathname}:{record.lineno}\n")
 
 
 def _uncaught(cls: type[BaseException], exc: BaseException, trace: TracebackType | None) -> None:

@@ -655,7 +655,16 @@ def agent_worker_settings(settings: Settings) -> dict[str, Any]:
     }
 
 
-_FROM_ENV = worker_settings(get_settings())
+def _settings_on_import() -> Settings:
+    """The settings of the `arq` CLI, which imports this module before any `startup` configures the log."""
+    try:
+        return get_settings()
+    except ValueError:
+        configure_logs()  # the interpreter is about to print the failure, which quotes what the environment has
+        raise
+
+
+_FROM_ENV = worker_settings(_settings_on_import())
 _AGENTS_FROM_ENV = agent_worker_settings(get_settings())
 
 

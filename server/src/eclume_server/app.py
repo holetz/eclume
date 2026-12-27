@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+log = logging.getLogger("eclume_server.app")
 access_log = logging.getLogger("eclume_server.access")
 REQUEST_ID_HEADER = b"x-request-id"
 # The compose probe and the panel hit this all the time: a successful access is not logged.
@@ -89,7 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def resources(app: FastAPI) -> AsyncIterator[None]:
         engine = make_runtime_engine(settings)
         queue = await Queue.connect(settings.redis_url)
         app.state.ctx = AppContext(settings=settings, engine=engine, storage=Storage(settings), queue=queue)
@@ -101,6 +102,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await cancel_late_refunds()
             await queue.close()
             await engine.dispose()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            async with resources(app):
+                yield
+        except Exception:
+            # Starlette hands uvicorn the traceback as text, which the log does not repeat: only here it is an exception.
+            log.exception("the API failed to start or to stop")
+            raise
 
     app = FastAPI(title="eclume API", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     install_handlers(app)

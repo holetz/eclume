@@ -6,6 +6,7 @@ Each test drives a real process entry point (API, arq worker, CLI) and looks for
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
 import io
 import json
@@ -18,8 +19,11 @@ from arq.connections import RedisSettings, create_pool
 from arq.worker import Worker, func
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from uvicorn import Config
+from uvicorn.lifespan.on import LifespanOn
 
 from eclume_engines.registro import configurar_logs
+from eclume_server import app as app_module
 from eclume_server import cli
 from eclume_server.app import create_app
 from eclume_server.db import migrate
@@ -156,6 +160,34 @@ def test_api_logs_a_failed_request_and_a_lost_task_without_values(
     assert "sqlstate=23505" in unhandled["exc"]
     [lost] = [line for line in lines if line["logger"] == "asyncio"]
     assert "sqlstate=23505" in lost["exc"]
+
+
+def test_api_that_does_not_start_or_stop_says_why(
+    services: Services, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    async def refused(_url: str) -> None:
+        raise ConnectionRefusedError(errno.ECONNREFUSED, SECRET)
+
+    async def broken() -> None:
+        raise RuntimeError(SECRET)
+
+    async def uvicorn_lifespan() -> bool:
+        lifespan = LifespanOn(Config(create_app(services.settings), lifespan="on", log_config=None))
+        await lifespan.startup()
+        if not lifespan.should_exit:
+            await lifespan.shutdown()
+        return lifespan.should_exit
+
+    for owner, name, fake, fact in (
+        (app_module.Queue, "connect", refused, "ConnectionRefusedError: errno=ECONNREFUSED"),
+        (app_module, "cancel_late_refunds", broken, "RuntimeError"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, name, fake)
+            assert run(uvicorn_lifespan())
+        [line] = [line for raw in _logged(capsys).splitlines() if "exc" in (line := json.loads(raw))]
+        assert "app.py" in line["exc"]
+        assert line["exc"].endswith(fact)
 
 
 def test_cli_logs_a_failed_migration_without_its_literals(
