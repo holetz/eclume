@@ -551,8 +551,8 @@ impl Core {
         {
             let queue = self.lock_queue()?;
             if now {
-                // "Sincronizar agora" does not wait for the failures' backoff.
-                queue.retry_failed(sync::MAX_ATTEMPTS)?;
+                // "Sincronizar agora" waits for no backoff and has no limit of attempts.
+                queue.retry_failed()?;
             }
             queue.retry_due(now_ms(), sync::MAX_ATTEMPTS)?;
             if queue.counts()?.pending == 0 {
