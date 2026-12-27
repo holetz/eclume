@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: eclume API
-  version: 2.42.5
+  version: 2.42.6
   summary: Contract v1 of the eclume API, the institutional transcription service.
   description: "Source of truth between the eclume server and its clients: the web frontend, the desktop\n\
     app and PAT integrations, such as the lumea importer.\n\n**Conventions** (detail in `docs/standards/api/contrato-v1.md`):\n\
@@ -14,8 +14,11 @@ info:
     \ is not refused for U+0000.\n- **Limits of an account's e-mail and of an upload's media type** (since\
     \ 2.42.5): the e-mail of a\n  sign-up has at most 254 characters, and an account that already has\
     \ a longer one still signs in.\n  `content_type` has at most 1024 characters and no control character\
-    \ other than tab. Outside\n  them, 422 on the field.\n- Listings paginate by opaque cursor: `?cursor=&limit=`,\
-    \ response `{items, next_cursor}`;\n  `next_cursor: null` is the last page.\n- Errors in `application/problem+json`\
+    \ other than tab. Outside\n  them, 422 on the field.\n- **Limit of an upload's tag** (since 2.42.6):\
+    \ a tag of `UploadCreate` has at most 64 characters,\n  as in `RecordingPatch`; a longer one is 422\
+    \ on the field, before any audio is sent. An upload\n  already open with a value the create refuses\
+    \ today completes without that value.\n- Listings paginate by opaque cursor: `?cursor=&limit=`, response\
+    \ `{items, next_cursor}`;\n  `next_cursor: null` is the last page.\n- Errors in `application/problem+json`\
     \ (RFC 9457) with the stable `code` field. Since 2.14.0,\n  any operation may answer 500 `internal_error`\
     \ (unexpected failure; the detail stays in the\n  server log) and any operation with a body, 413 `payload_too_large`\
     \ (body above the route's\n  ceiling: 64 KiB on the public credential routes `/auth/*`, `/admin/auth/*`\
@@ -8013,6 +8016,7 @@ components:
           items:
             type: string
             minLength: 1
+            maxLength: 64
         collection_ids:
           type: array
           items:

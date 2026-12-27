@@ -45,6 +45,14 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   other than tab, because it becomes a header of the storage; text outside ASCII is taken. A deliberate
   exception to "tightening validation": the storage already refused such a media type, and the index of
   the accounts such an e-mail once it was long enough, both with a 500.
+- **An upload never loses its audio to what it asks for (2.42.6).** What the database would refuse at
+  `complete` is refused at `POST /uploads`, with 422 on the field and before any audio is sent. The one
+  field left was `UploadCreate.tags`: a tag has at most 64 characters, as in `RecordingPatch` (one type,
+  `RecordingTag` in `input_limits.py`); their number has no limit, because the database has none. An upload
+  opened before a limit existed still completes: `complete` validates the stored request against
+  `UploadCreate` again and leaves out what it refuses today, the item of a list or the whole field, and a date
+  left out gives way to the upload time. A limit added to `UploadCreate` therefore needs no other change. A
+  deliberate exception to "tightening validation": such a tag already ended in a 500, after the whole audio.
 - **A signature or a token is compared as bytes (`security.same_secret`)**, never as text:
   `hmac.compare_digest` raises on a text outside ASCII, and a malformed one gets the same 401 as any
   other wrong one.

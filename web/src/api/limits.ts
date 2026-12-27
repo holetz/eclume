@@ -18,6 +18,9 @@ export const PERSON_TAGS_MAX = 20
 /** `people.MAX_PERSON_TAG`: characters per person tag. */
 export const PERSON_TAG_LENGTH_MAX = 64
 
+/** `agenda_types.Tag` (`extraction.MAX_TAG`): characters per default tag of an agenda type. */
+export const TAG_LENGTH_MAX = 64
+
 /** `input_limits.MAX_COLLECTION_NAME`. */
 export const COLLECTION_NAME_MAX = 200
 /** `input_limits.MAX_COLLECTION_DESCRIPTION`. */
