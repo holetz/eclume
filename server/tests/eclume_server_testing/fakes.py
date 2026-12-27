@@ -49,6 +49,9 @@ if TYPE_CHECKING:
 FIXTURE = Path(__file__).resolve().parents[3] / "contracts" / "fixtures" / "transcript-3-locutores.json"
 EMBEDDING_MODEL = "pyannote/wespeaker-voxceleb-resnet34-LM"
 EMBEDDING_DIMS = 256
+# A burst worker waits this long, in full, between a look at its queue and the next: several times per transcribed
+# recording of the suite.
+POLL_DELAY_S = 0.01
 
 
 def voice(seed: int, *, jitter: float = 0.0, jitter_seed: int = 0) -> list[float]:
@@ -214,7 +217,7 @@ def run_gpu(
             on_startup=_gpu_startup,
             ctx=ctx,
             max_jobs=1,
-            poll_delay=0.05,  # arq's 0.5 s would be waited in full by every transcribed recording of the suite
+            poll_delay=POLL_DELAY_S,
         )
     )
     return calls
@@ -319,7 +322,7 @@ def run_cpu(
     agents = agents or FakeAgents()
     for _ in range(_CPU_ROUNDS):
         for make in (worker_settings, agent_worker_settings):
-            params = make(settings) | {"cron_jobs": None, "poll_delay": 0.05}
+            params = make(settings) | {"cron_jobs": None, "poll_delay": POLL_DELAY_S}
             # No wait between attempts: the worker in burst mode would wait for the postponement in real time.
             params["ctx"] = params["ctx"] | {
                 "provider_factory": agents,

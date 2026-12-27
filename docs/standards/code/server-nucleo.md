@@ -7,7 +7,7 @@ tags: [code, server, postgres, rls, auth, upload, pessoas, busca, admin, testes]
 timestamp: 2026-12-26
 audience: both
 authority: current
-source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/923.md
+source: holetz/eclume#5, holetz/eclume#12, holetz/eclume#15, holetz/eclume#26, holetz/eclume#32, holetz/eclume#34, holetz/eclume#35, holetz/eclume#37, holetz/eclume#86, holetz/eclume#97, holetz/eclume#100, holetz/eclume#92, holetz/eclume#94, holetz/eclume#93, holetz/eclume#99, holetz/eclume#98, holetz/eclume#119, holetz/eclume#150, holetz/eclume#805, quenching:specs/903.md, quenching:specs/909.md, quenching:specs/911.md, quenching:specs/910.md, quenching:specs/927.md, quenching:specs/914.md, quenching:specs/923.md
 maintainer: holetz
 ---
 
@@ -943,6 +943,15 @@ and `meeting_matching.py` holds the arithmetic, with no database.
   - Pub/sub ignores the Redis database number, so the dictation channels carry the session's name.
   - A query over `pg_stat_activity` or another cluster-wide catalogue filters by `current_database()` or by
     the PID it blocks.
+- **What nearly every test pays is made cheap in the helpers, never in the product.** A test account costs a password
+  hash and a sign-in, and each helper call may open a connection, so the harness swaps the argon2 hasher of
+  `security.py` for one of minimal cost, stores the password of the test role for one SCRAM iteration, and has the
+  burst workers look at their queue every 0.01 s. What a swap hides needs one test of the product's own value:
+  `test_auth.py` pins the argon2 parameters with `PRODUCT_HASHER`. A resource kept open between tests (a connection,
+  the SQL text of a statement) never carries what another test wrote.
+- **A wait ends on an event, not on a guess of how long it takes.** Where the time itself is what the test proves and
+  nothing but timers runs, the loop takes its time from a clock that jumps to the next timer (`_JumpingClock` in
+  `test_redis_outage.py`): the product's real limits, in no time, in an order no stall of the machine changes.
 - **Conformance:** a response hook on the `TestClient` validates every `/api/v1` response against
   `contracts/openapi-v1.bundled.yaml` with the objects closed (`strictify`): declared status,
   required headers and body. A test checks that the implemented routes are exactly the contract's operations.

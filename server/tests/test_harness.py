@@ -117,6 +117,21 @@ def test_the_dictation_channels_belong_to_the_session(services: Services):
     }
 
 
+def test_a_connection_of_the_suite_pays_one_scram_iteration(services: Services):
+    del services  # it stored the password of the role
+
+    async def go() -> str:
+        engine = create_async_engine(harness.DATABASE_URL)
+        try:
+            async with engine.connect() as conn:
+                query = text("SELECT rolpassword FROM pg_authid WHERE rolname = 'eclume_server'")
+                return (await conn.execute(query)).scalar_one()
+        finally:
+            await engine.dispose()
+
+    assert harness.run(go()).startswith("SCRAM-SHA-256$1:")
+
+
 @pytest.mark.parametrize("already", [False, True])
 def test_the_rows_of_one_key_are_stored_after_the_others(services: Services, *, already: bool):
     keys = [uuid4(), uuid4()]

@@ -18,7 +18,7 @@ from eclume_server import security
 from eclume_server.app import create_app
 from eclume_server_testing.api import PASSWORD, Api
 from eclume_server_testing.conformance import CONFORMANCE, bundle
-from eclume_server_testing.harness import DATABASE_URL, migrate, run
+from eclume_server_testing.harness import DATABASE_URL, PRODUCT_HASHER, migrate, run
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -339,6 +339,32 @@ def test_health_ready_503_names_what_went_down(client: TestClient, monkeypatch: 
     checks = {c["name"]: c["status"] for c in response.json()["checks"]}
     assert checks == {"postgres": "ok", "redis": "ok", "storage": "down"}
     assert response.json()["status"] == "down"
+
+
+def test_a_login_stores_the_password_again_with_the_argon2_parameters_of_the_product(
+    client: TestClient, services: Services, make_user: Callable[..., Account], monkeypatch: pytest.MonkeyPatch
+):
+    """The suite hashes with a cheap hasher (`conftest.py`); this one runs with the product's."""
+    account = make_user()
+
+    async def stored(conn: AsyncConnection) -> str:
+        query = text("SELECT password_hash FROM users WHERE id = :user")
+        return (await conn.execute(query, {"user": account.user_id})).scalar_one()
+
+    def sign_in(password: str) -> int:
+        client.cookies.clear()
+        return client.post("/api/v1/auth/login", json={"email": account.email, "password": password}).status_code
+
+    strong = "$argon2id$v=19$m=65536,t=3,p=4$"
+    before = run(services.sql(stored))
+    assert not before.startswith(strong)
+    monkeypatch.setattr(security, "_hasher", PRODUCT_HASHER)
+    assert sign_in(PASSWORD) == 204
+    after = run(services.sql(stored))
+    assert after.startswith(strong)
+    assert (sign_in(PASSWORD), sign_in(f"{PASSWORD}-2")) == (204, 401)
+    assert run(services.sql(stored)) == after, "a hash with the parameters in force is not written again"
+    client.cookies.clear()
 
 
 def test_slow_argon2_does_not_block_the_event_loop(
