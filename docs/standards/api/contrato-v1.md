@@ -34,7 +34,9 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   body, a query or a path (on `/mcp`, a tool error): a number above the largest its column holds
   (`position` 2147483647; `size_bytes`, `duration_ms` and `at_ms` 9223372036854775807), and a text with
   U+0000 or a lone surrogate. Nothing Postgres stores is refused by this rule, and a text that is never stored as
-  sent (a password, a code, a secret, an API key, the library chat, a dictation) may hold U+0000. The rule
+  sent (a password, a code, a secret, an API key, the library chat, a dictation) may hold U+0000, but not a
+  lone surrogate: it is encoded to be hashed, encrypted or passed on. The limit of its field (`min_length` or
+  another) is what refuses it there, so such a field always has one. The rule
   is one type per kind in `input_limits.py` (`StoredText`, `StoredInteger`, `StoredBigInt`; `STORABLE` where the
   type is not a plain text), never a check in a route: a new field of a request names it, and
   `server/tests/test_database_inputs.py` fails on one that does not.
@@ -53,6 +55,11 @@ mapping to `transcricao.md`) is in [contracts/README.md](/contracts/README.md).
   `UploadCreate` again and leaves out what it refuses today, the item of a list or the whole field, and a date
   left out gives way to the upload time. A limit added to `UploadCreate` therefore needs no other change. A
   deliberate exception to "tightening validation": such a tag already ended in a 500, after the whole audio.
+- **A secret is stored as sent or refused (2.42.7)**, never trimmed or cleaned: whoever sent it would not know
+  that another one was kept. `SecretPut.value` that starts or ends with a space or a line break is 422, where the
+  server used to remove them, and `AgentProviderPatch.api_key` has at least one character when it is not `null`,
+  as `AgentProviderCreate` has. A deliberate exception to "tightening validation"; what is already stored is not
+  read again and keeps working.
 - **A signature or a token is compared as bytes (`security.same_secret`)**, never as text:
   `hmac.compare_digest` raises on a text outside ASCII, and a malformed one gets the same 401 as any
   other wrong one.

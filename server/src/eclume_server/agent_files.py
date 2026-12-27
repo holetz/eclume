@@ -17,6 +17,7 @@ from io import BytesIO
 from typing import TYPE_CHECKING
 
 from eclume_server.exports import _markdown
+from eclume_server.input_limits import drop_unstorable
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -47,7 +48,7 @@ OUTPUT_TYPES = {
 }
 ACCEPTED = ", ".join(f".{ext}" for ext in INPUT_TYPES)
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_UNSAFE_NAME = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")
+_UNSAFE_NAME = re.compile(r"[\\/:*?\"<>|\x00-\x1f\ud800-\udfff]+")
 
 
 class FileRejectedError(Exception):
@@ -84,10 +85,15 @@ def extension(name: str) -> str:
 
 
 def clean_name(name: str, fallback: str = "arquivo") -> str:
-    """A file name without a path or control characters, up to `MAX_NAME`."""
+    """A file name without a path, control characters or lone surrogates, up to `MAX_NAME`."""
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
     base = _UNSAFE_NAME.sub("-", unicodedata.normalize("NFC", base)).strip(" .-")
     return (base or fallback)[:MAX_NAME]
+
+
+def _clean(text: str) -> str:
+    """The text without control characters nor what the database cannot store: a PDF's font map can yield either."""
+    return drop_unstorable(_XML_INVALID.sub("", text))
 
 
 def _decode(data: bytes) -> str:
@@ -109,7 +115,8 @@ def _pdf_text(data: bytes) -> str:
             raise FileRejectedError("The PDF is password-protected.")
         pages = []
         for page in reader.pages[:MAX_PDF_PAGES]:
-            pages.append(page.extract_text() or "")
+            # Cleaned before it is counted: what is not kept takes no room, and `truncated` stays true.
+            pages.append(_clean(page.extract_text() or ""))
             if sum(len(text) for text in pages) > MAX_TEXT_CHARS:
                 break
     except (PyPdfError, ValueError, KeyError, TypeError) as exc:
@@ -151,7 +158,7 @@ def extract_text(name: str, data: bytes) -> Extracted:
         if b"\x00" in data[:8192]:
             raise FileRejectedError("The file is not text.")
         text = _decode(data)
-    text = _XML_INVALID.sub("", text.replace("\r\n", "\n")).strip()
+    text = _clean(text.replace("\r\n", "\n")).strip()
     truncated = len(text) > MAX_TEXT_CHARS
     return Extracted(text=text[:MAX_TEXT_CHARS], media_type=INPUT_TYPES[ext], truncated=truncated)
 

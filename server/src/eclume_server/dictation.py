@@ -337,8 +337,7 @@ async def handle_rewrite(ctx: dict[str, Any], header: dict[str, Any], body: byte
         return _failed("provider_timeout")
     except Exception as exc:  # noqa: BLE001 — the caller waits for a reply; the message may carry user text
         return _failed("internal_error", type(exc).__name__)
-    text = completion.text.strip()
-    return {"ok": True, "text": text} if text else _failed("provider_bad_output")
+    return {"ok": True, "text": completion.text}
 
 
 def _failed(code: str, kind: str = "") -> dict[str, Any]:

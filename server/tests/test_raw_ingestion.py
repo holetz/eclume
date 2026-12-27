@@ -34,6 +34,14 @@ def test_an_untimed_word_keeps_only_the_fields_it_has():
     assert segments[0]["words"] == [{"text": "a"}]
 
 
+def test_a_word_with_no_text_is_not_a_word():
+    words = [{"text": "a", "start_ms": 0, "end_ms": 1}, {"text": "", "start_ms": 1, "end_ms": 2}]
+
+    _, segments, _ = normalize_raw(raw_with(words))
+
+    assert segments[0]["words"] == words[:1]
+
+
 def test_missing_words_stay_absent():
     _, segments, _ = normalize_raw(raw_with(None))
 

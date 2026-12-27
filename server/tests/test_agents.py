@@ -73,6 +73,8 @@ mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 if mode == "ok":
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "# Ata\\n\\n- decidido",
                       "modelUsage": {{"claude-sonnet-5": {{"inputTokens": 10}}}}}}))
+elif mode == "unstorable":
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": " \\0\\ud83d\\n"}}))
 elif mode == "auth":
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": True,
                       "result": "Not logged in · Please run /login"}}))
@@ -301,10 +303,11 @@ def test_openai_compatible_timeout_and_network():
 # --- ollama ----------------------------------------------------------------------------------------
 
 
-def _ollama(idle: bool, calls: list[dict[str, Any]]) -> OllamaProvider:  # noqa: FBT001
+def _ollama(idle: bool, calls: list[dict[str, Any]], reply: str = "resumo") -> OllamaProvider:  # noqa: FBT001
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append({"url": str(request.url), "body": json.loads(request.content)})
-        return httpx.Response(200, json={"model": "qwen3:4b", "message": {"role": "assistant", "content": "resumo"}})
+        body = {"model": "qwen3:4b", "message": {"role": "assistant", "content": reply}}
+        return httpx.Response(200, text=json.dumps(body))
 
     async def gpu_idle() -> bool:
         return idle
@@ -464,6 +467,19 @@ def test_anthropic_refusal_and_errors():
 
     assert error_of(_anthropic(bad_key).complete("s", "p")).code == codes.PROVIDER_AUTH
     assert error_of(_anthropic(bad_key, api_key=None).complete("s", "p")).code == codes.PROVIDER_NOT_CONFIGURED
+
+
+def test_every_provider_refuses_a_reply_made_only_of_what_the_database_cannot_store(fake_claude: FakeClaude):
+    nothing = " \x00\ud83d\n"
+    event_stream = {"content-type": "text/event-stream"}
+    providers = [
+        fake_claude("unstorable")[0],
+        _anthropic(lambda _: httpx2.Response(200, text=_sse(nothing), headers=event_stream)),
+        _openai(lambda _: httpx.Response(200, text=json.dumps({"choices": [{"message": {"content": nothing}}]}))),
+        _ollama(idle=True, calls=[], reply=nothing),
+    ]
+    errors = [error_of(provider.complete("s", "p")) for provider in providers]
+    assert [(error.code, error.retryable) for error in errors] == [(codes.PROVIDER_UNAVAILABLE, True)] * 4
 
 
 def _mid_stream_error(error_type: str) -> Callable[[httpx2.Request], httpx2.Response]:

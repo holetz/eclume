@@ -123,7 +123,5 @@ class AnthropicProvider:
         except anthropic.APIConnectionError as exc:
             raise ProviderError(PROVIDER_UNAVAILABLE, f"Sem conexão com a API da Anthropic: {exc}") from exc
         _check_stop(message.stop_reason)
-        text = "".join(block.text for block in message.content if block.type == "text").strip()
-        if not text:
-            raise ProviderError(PROVIDER_UNAVAILABLE, "A API da Anthropic respondeu sem texto.")
+        text = "".join(block.text for block in message.content if block.type == "text")
         return Completion(text=text, model=message.model)
