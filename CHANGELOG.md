@@ -12,6 +12,9 @@ v1) has its own line and each entry cites it.
 
 ### Fixed
 
+- Deleting an account while the server clears its old pairing codes, or fails its abandoned summary adjustments, no
+  longer makes one of the two fail: before, the deletion could end in a server error with the account still there. Each
+  of the two sweeps now leaves what is being deleted at that moment for its next run (spec 922).
 - Deleting a collection while a recording is being added to it, by an edit, an upload, the Agent or automatic filling, no
   longer leaves the deleted collection on the recording. A recording that already had one accepts edits again: before,
   every edit that sent back its collections was refused; now the deleted one is dropped (spec 910).
