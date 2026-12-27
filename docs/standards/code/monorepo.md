@@ -742,8 +742,9 @@ The job is `desktop`, or `mobile` for a test in `mobile/`. It can fail without h
   throwaway commit adds `--no-fail-fast` to the `cargo test` of the pillar in `deploy/pillars.sh`.
 
 **Evidence** is each failed test by name, its assertion or panic, and the exit code of the job, with only the new tests
-failing. GitHub deletes the log after 90 days, so the spec keeps it in `## Discoveries`:
-`RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
+failing. GitHub deletes the log after 90 days, so the spec keeps it as a `decision:` line, one of the four kinds
+`cq specs discover` takes since quenching 13.0.0, which writes it in `## Design`:
+`decision: RED: <test> failed without the fix in CI (run <run>, desktop, exit 101): <assertion>`.
 
 **Afterwards** (`rmdir` leaves a folder that holds something else):
 
