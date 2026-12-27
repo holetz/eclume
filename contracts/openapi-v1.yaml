@@ -1204,6 +1204,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: >-
+            Another upload of the same file started at the same moment (`code: conflict`): repeat the
+            request, which resumes it or deduplicates. Declared since 2.42.8; the server already
+            answered it.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "422":
           $ref: "#/components/responses/ValidationFailed"
 

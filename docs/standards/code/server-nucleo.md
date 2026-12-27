@@ -458,7 +458,8 @@ Only through the session (the PAT does not serve) and with the credentials' atte
 - **A vanished multipart is never a 500.** `Storage` translates `NoSuchUpload` into `MultipartGoneError`. With no
   object of the declared size, `GET /uploads/{id}` marks the upload `expired` and answers with it; resume by hash marks
   the old one `expired` and opens another; the part `PUT` and `complete` mark `expired` and answer 409
-  `upload_expired`. The desktop and the phone (`eclume-sync`) restart the upload once on receiving that 409.
+  `upload_expired`. Only an upload still `in_progress` is marked, and the answer is the status found then: one
+  aborted meanwhile stays `aborted`, with its 409 `conflict`. The desktop and the phone (`eclume-sync`) restart the upload once on receiving that 409.
 - **An assembled upload is never expired** (spec 923). A multipart is gone because it was discarded or because it was
   assembled, and only the object tells: nobody marks an upload `expired` without looking for it, and a storage that
   does not answer is an error, not an absence. With the object there at the declared size, the `complete` that assembled
@@ -471,7 +472,9 @@ Only through the session (the PAT does not serve) and with the credentials' atte
     upload leaves the open-uploads quota;
   - past the deadline, abort the multipart first and look for the object after: once aborted, no `complete` can
     assemble it in between;
-  - `DELETE /uploads/{id}` deletes the object with the multipart. What a deleted account or a purged upload leaves is
+  - `DELETE /uploads/{id}` deletes the object with the multipart, also under a `complete` that is reading it for the
+    hash. `Storage.sha256` turns any failure of that read into `ObjectGoneError` once the object is not there, never
+    into the hash of what was read, and the `complete` answers as in the previous item. What a deleted account or a purged upload leaves is
     for the weekly reconciliation (`§Deletion`).
 - **Dedup and resume by hash:** the same `sha256` as one of the user's recordings → 200 `deduplicated`;
   as one of their `in_progress` uploads → the same upload, with URLs for the missing parts.
