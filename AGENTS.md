@@ -40,6 +40,8 @@ cq knowledge validate
 - The gate takes the CI pillars from GitHub and runs only `claude` and `gpu-e2e` on the host; `--host` runs them
   all there.
 - Dependency changes update the pillar's manifest and lock together.
+- A merge of `main` that conflicts only in a CHANGELOG or in the `source:` list of a document, where both sides only added,
+  is no reason to stop: [the route](docs/standards/code/versionamento.md#where-an-entry-goes).
 - You may be on the production host itself: before starting, stopping or removing a container, tell which and follow
   [its rule](docs/project/host-setup.md#a-session-on-the-host-itself). Deploy: [deploy-producao.md](docs/project/deploy-producao.md).
 - Author every new artifact (doc, comment, identifier, commit, PR, spec) in English; old pt-BR is being translated.
