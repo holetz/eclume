@@ -14,7 +14,7 @@ import redis
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
-from eclume_server import dictation, quotas
+from eclume_server import dictation, quotas, security
 from eclume_server.accounts import NOTICE_VERSION
 from eclume_server.app import create_app
 from eclume_server.db import tables as t
@@ -22,7 +22,15 @@ from eclume_server.queue import AGENT_QUEUE, DEFAULT_QUEUE, GPU_QUEUE
 from eclume_server_testing import conformance
 from eclume_server_testing.api import Account, Api, admin_login, login, new_admin, new_user
 from eclume_server_testing.conformance import CONFORMANCE
-from eclume_server_testing.harness import REQUIRE_SERVICES, Services, provision, run, teardown, unreachable_services
+from eclume_server_testing.harness import (
+    CHEAP_HASHER,
+    REQUIRE_SERVICES,
+    Services,
+    provision,
+    run,
+    teardown,
+    unreachable_services,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -52,6 +60,8 @@ def services() -> Iterator[Services]:
         # Redis pub/sub ignores the database number, so two sessions would answer each other's requests.
         for name in ("ASR_CHANNEL", "WARM_UP_CHANNEL", "REWRITE_CHANNEL"):
             patch.setattr(dictation, name, f"{getattr(dictation, name)}:{svc.database}")
+        patch.setattr(security, "_hasher", CHEAP_HASHER)
+        patch.setattr(security, "_DUMMY_HASH", CHEAP_HASHER.hash("eclume-dummy-password"))
         yield svc
     teardown(svc)
 

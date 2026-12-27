@@ -23,6 +23,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.dml import UpdateBase
 
+from eclume_server_testing.statements import sql_of
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -74,13 +76,13 @@ def _takes_locks(statement: Any) -> bool:  # noqa: ANN401
     if isinstance(statement, UpdateBase):
         return True
     if isinstance(statement, Select):
-        return statement._for_update_arg is not None or "advisory_xact_lock" in str(statement)  # noqa: SLF001
-    return _LOCKS.search(str(statement)) is not None
+        return statement._for_update_arg is not None or "advisory_xact_lock" in sql_of(statement)  # noqa: SLF001
+    return _LOCKS.search(sql_of(statement)) is not None
 
 
 def _adds_up(statement: Any) -> bool:  # noqa: ANN401
     """Whether the statement takes one lock after another: a `DELETE` holds its row while the cascade waits."""
-    return not isinstance(statement, Select) and "advisory_xact_lock" not in str(statement)
+    return not isinstance(statement, Select) and "advisory_xact_lock" not in sql_of(statement)
 
 
 def install(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,7 +95,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
             return await original(conn, statement, *args, **kwargs)
         writer.adds_up = _adds_up(statement)
         result = await original(conn, statement, *args, **kwargs)
-        writer.steps.append(Step(" ".join(str(statement).split())[:90], writer.transaction_of(conn)))
+        writer.steps.append(Step(sql_of(statement)[:90], writer.transaction_of(conn)))
         if len(writer.steps) == writer.stop_after:
             writer.reached.set()
             await writer.release.wait()

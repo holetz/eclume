@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from eclume_server.problems import ApiProblemError
 from eclume_server_testing.harness import DATABASE_URL, run
+from eclume_server_testing.statements import sql_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -58,7 +59,7 @@ class _Run:
         current = conn.sync_connection.get_transaction()
         if not self.transactions or self.transactions[-1] is not current:
             self.transactions.append(current)
-        self.statements.append((" ".join(str(statement).split())[:70], len(self.transactions)))
+        self.statements.append((sql_of(statement)[:70], len(self.transactions)))
         assert len(self.statements) < _MOST_STATEMENTS, "the request does not end"
         return len(self.statements)
 
@@ -140,7 +141,7 @@ class Sweep:
 
     def restore(self) -> None:
         """Put the account's rows back, and forget what it asked of Redis."""
-        run(_as_owner(self.services, self.kept.restore))
+        self.kept.restore()
         client = redis.Redis.from_url(self.services.settings.redis_url)
         try:
             if keys := list(client.scan_iter(f"*{self.kept.owner}*")):
@@ -186,37 +187,44 @@ class Sweep:
         return found
 
 
-async def _as_owner(services: Services, *statements: str) -> None:
-    """Run as the owner of the tables, with no trigger and no foreign key in the way."""
-    engine = create_async_engine(DATABASE_URL.rsplit("/", 1)[0] + f"/{services.database}")
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("SET LOCAL session_replication_role = replica"))
-            for statement in statements:
-                await conn.exec_driver_sql(statement)
-    finally:
-        await engine.dispose()
-
-
-@dataclass(frozen=True)
 class Kept:
-    """The rows of an account, copied: `restore` is the statement that puts them back."""
+    """The rows of an account, copied to a schema of their own, and one connection that puts them back.
 
-    owner: UUID
-    restore: str
+    It connects as the owner of the tables, with no trigger and no foreign key in the way. Every restore goes through
+    the same connection, which keeps the plans of its statements.
+    """
+
+    def __init__(self, services: Services, owner: UUID) -> None:
+        """Copy the account as it is now."""
+        self.owner = owner
+        self._loop = asyncio.Runner()
+        self._engine = create_async_engine(
+            DATABASE_URL.rsplit("/", 1)[0] + f"/{services.database}",
+            connect_args={"server_settings": {"session_replication_role": "replica"}},
+        )
+        self._execute(*run(_copy(services, owner)))
+
+    def _execute(self, *statements: str) -> None:
+        async def go() -> None:
+            async with self._engine.begin() as conn:
+                for statement in statements:
+                    await conn.exec_driver_sql(statement)
+
+        self._loop.run(go())
+
+    def restore(self) -> None:
+        """Put the rows back as they were copied."""
+        self._execute("SELECT kept.restore()")
+
+    def forget(self) -> None:
+        """Drop the copy and the connection."""
+        self._execute("DROP SCHEMA IF EXISTS kept CASCADE")
+        self._loop.run(self._engine.dispose())
+        self._loop.close()
 
 
-def keep(services: Services, owner: UUID) -> Kept:
-    """Copy the account as it is now to a schema of its own."""
-    return Kept(owner, run(_copy(services, owner)))
-
-
-def forget(services: Services) -> None:
-    """Drop the copy."""
-    run(_as_owner(services, "DROP SCHEMA IF EXISTS kept CASCADE"))
-
-
-async def _copy(services: Services, owner: UUID) -> str:
+async def _copy(services: Services, owner: UUID) -> list[str]:
+    """The statements that copy the rows of the account and define `kept.restore()`, which puts them back."""
 
     async def columns(conn: Any) -> list[Any]:  # noqa: ANN401
         query = text(
@@ -237,9 +245,9 @@ async def _copy(services: Services, owner: UUID) -> str:
         f"CREATE TABLE kept.{table} AS SELECT {names} FROM {table} WHERE {mine}"  # noqa: S608 — the names come from the catalog
         for table, (names, mine) in owned.items()
     ]
-    await _as_owner(services, "DROP SCHEMA IF EXISTS kept CASCADE", "CREATE SCHEMA kept", *copies)
     back = [
         f"DELETE FROM {table} WHERE {mine}; INSERT INTO {table} ({names}) SELECT {names} FROM kept.{table};"  # noqa: S608
         for table, (names, mine) in owned.items()
     ]
-    return f"DO $$ BEGIN {' '.join(back)} END $$"
+    restore = f"CREATE FUNCTION kept.restore() RETURNS void LANGUAGE plpgsql AS $$ BEGIN {' '.join(back)} END $$"
+    return ["DROP SCHEMA IF EXISTS kept CASCADE", "CREATE SCHEMA kept", *copies, restore]
