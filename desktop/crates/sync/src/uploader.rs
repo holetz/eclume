@@ -12,8 +12,12 @@ use jiff::{tz::TimeZone, Timestamp};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Capture, MarkerInput, UploadCreate};
+use crate::details::{self, DetailsRefused, MARKERS, MAX_MARKERS};
 use crate::protocol::Client;
 use crate::transport::TrustMode;
+
+/// The longest device name the markers' route takes, in characters.
+const MAX_DEVICE_NAME: usize = 200;
 
 /// The file type the desktop records (Ogg/Opus mono 16 kHz), used for rows without `content_type`.
 pub const CONTENT_TYPE: &str = "audio/ogg; codecs=opus";
@@ -96,14 +100,8 @@ impl HttpUploader {
             recorded_at_source: recording.recorded_at_source,
             kind: recording.kind,
             agenda_type_id: recording.agenda_type_id.clone(),
-            markers: markers
-                .iter()
-                .map(|marker| MarkerInput {
-                    client_id: marker.client_id.clone(),
-                    at_ms: u64::try_from(marker.at_ms).unwrap_or(0),
-                    note: marker.note.clone(),
-                })
-                .collect(),
+            // The others go up after the recording exists ([`HttpUploader::send_rest`]).
+            markers: marker_inputs(markers.iter().take(MAX_MARKERS)),
             duration_ms: recording.duration_ms.and_then(|ms| u64::try_from(ms).ok()),
             // The recording's language, otherwise the device's; with neither, the server account's
             // applies.
@@ -114,8 +112,56 @@ impl HttpUploader {
                 device_name: self.device_name.clone(),
                 client_version: self.client_version.clone(),
             },
+            left_out: recording.left_out.clone(),
         }
     }
+
+    /// Sends the markers the create did not carry, those past its limit or all of them when it had
+    /// to leave them out, and keeps on the row whether they arrived.
+    fn send_rest(
+        &self,
+        recording: &QueuedRecording,
+        recording_id: &str,
+        markers: &[Marker],
+        left_out: &[String],
+    ) -> Result<()> {
+        let refused = left_out.iter().any(|field| field == MARKERS);
+        let sent = if refused { 0 } else { MAX_MARKERS };
+        if markers.len() <= sent {
+            return Ok(());
+        }
+        let rest = marker_inputs(markers.iter().skip(sent));
+        let device: Option<String> = self
+            .device_name
+            .as_ref()
+            .map(|name| name.chars().take(MAX_DEVICE_NAME).collect());
+        let arrived = self
+            .client
+            .send_markers(recording_id, &rest, device.as_deref())?;
+        // The row already says it: carried and none refused, or left out and refused again.
+        if arrived != refused {
+            return Ok(());
+        }
+        let mut left_out: Vec<String> = left_out
+            .iter()
+            .filter(|field| *field != MARKERS)
+            .cloned()
+            .collect();
+        if !arrived {
+            left_out.push(MARKERS.to_string());
+        }
+        self.lock()?.set_left_out(&recording.id, &left_out)
+    }
+}
+
+fn marker_inputs<'a>(markers: impl Iterator<Item = &'a Marker>) -> Vec<MarkerInput> {
+    markers
+        .map(|marker| MarkerInput {
+            client_id: marker.client_id.clone(),
+            at_ms: u64::try_from(marker.at_ms).unwrap_or(0),
+            note: marker.note.clone(),
+        })
+        .collect()
 }
 
 impl Uploader for HttpUploader {
@@ -136,16 +182,29 @@ impl Uploader for HttpUploader {
             }
         };
         let markers = self.lock()?.markers(&recording.id)?;
-        let create = self.create_request(recording, &markers, size, sha256.clone());
-        let uploaded = self.client.upload(
-            &recording.path,
-            &create,
-            recording.upload_id.as_deref(),
-            &mut |upload_id| {
-                self.lock()?
-                    .set_upload_state(&recording.id, upload_id, Some(&sha256))
-            },
-        )?;
+        let mut create = self.create_request(recording, &markers, size, sha256.clone());
+        let mut save_upload_id = |upload_id: Option<&str>| {
+            self.lock()?
+                .set_upload_state(&recording.id, upload_id, Some(&sha256))
+        };
+        let resume = recording.upload_id.as_deref();
+        let first = self
+            .client
+            .upload(&recording.path, &create, resume, &mut save_upload_id);
+        let uploaded = match first {
+            Err(err) => {
+                let Some(refused) = err.downcast_ref::<DetailsRefused>() else {
+                    return Err(err);
+                };
+                log::warn!("recording {} goes without details: {err:#}", recording.id);
+                create.left_out.extend(refused.fields.iter().cloned());
+                // On the row before the upload: the next attempt starts without them.
+                self.lock()?.set_left_out(&recording.id, &create.left_out)?;
+                self.client
+                    .upload(&recording.path, &create, None, &mut save_upload_id)?
+            }
+            Ok(uploaded) => uploaded,
+        };
         if uploaded.deduplicated {
             log::info!(
                 "recording {} was already on the server ({})",
@@ -153,14 +212,20 @@ impl Uploader for HttpUploader {
                 uploaded.recording_id
             );
         }
+        self.send_rest(
+            recording,
+            &uploaded.recording_id,
+            &markers,
+            &create.left_out,
+        )?;
         Ok(uploaded.recording_id)
     }
 }
 
-/// The name from which the server derives the title. An import uses the original name with the
-/// uploaded file's extension (`kickoff-guion.ogg`); an app recording uses
-/// `2026-09-24 14-00 Teams.ogg` or `2026-09-26 10-42 nota.ogg`, in local time, as the browser names
-/// it.
+/// The name from which the server derives the title. An import uses the original name, cut to what
+/// the contract takes, with the uploaded file's extension (`kickoff-guion.ogg`); an app recording
+/// uses `2026-09-24 14-00 Teams.ogg` or `2026-09-26 10-42 nota.ogg`, in local time, as the browser
+/// names it.
 pub fn filename(recording: &QueuedRecording) -> String {
     if let (Source::Upload, Some(name)) = (recording.source, &recording.original_name) {
         let ext = recording
@@ -168,7 +233,7 @@ pub fn filename(recording: &QueuedRecording) -> String {
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or("ogg");
-        return format!("{name}.{ext}");
+        return details::fit_filename(name, ext);
     }
     let when = Timestamp::from_millisecond(recording.started_at)
         .ok()
@@ -212,8 +277,9 @@ mod tests {
     use eclume_recorder::{NewImport, RecordedAtSource};
 
     use super::*;
+    use crate::protocol::script::{json, Script};
     use crate::protocol::RetryPolicy;
-    use crate::transport::UreqTransport;
+    use crate::transport::{Transport, UreqTransport};
 
     fn recording(meeting_app: Option<&str>) -> QueuedRecording {
         let queue = recorded_queue();
@@ -419,5 +485,210 @@ mod tests {
         let json = serde_json::to_value(uploader.create_request(&converted, &[], 10, "ab".into()))
             .unwrap();
         assert_eq!(json["content_type"], CONTENT_TYPE);
+    }
+
+    /// A queue with the finished recording `g1` over a real file.
+    fn queue_on_disk(name: &str) -> (Arc<Mutex<Queue>>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("eclume-{name}-{}.ogg", std::process::id()));
+        std::fs::write(&path, b"audio").unwrap();
+        let queue = Queue::open_in_memory().unwrap();
+        queue
+            .begin("g1", &path.with_extension("part"), 1_758_733_205_000)
+            .unwrap();
+        queue
+            .finish("g1", &path, 1_758_733_265_000, 60_000, 5)
+            .unwrap();
+        (Arc::new(Mutex::new(queue)), path)
+    }
+
+    /// The uploader of `queue` over the scripted transport, without waiting between retries.
+    fn scripted(queue: &Arc<Mutex<Queue>>, script: Script) -> (HttpUploader, Arc<Script>) {
+        let script = Arc::new(script);
+        let retry = RetryPolicy {
+            sleep: Arc::new(|_| ()),
+            ..RetryPolicy::default()
+        };
+        let transport = Arc::clone(&script) as Arc<dyn Transport>;
+        let client = Client::new(transport, "https://eclume.test", "eclp_x", retry).unwrap();
+        let uploader = HttpUploader::from_client(client, Arc::clone(queue), "eclume-desktop/0.1.0");
+        (uploader, script)
+    }
+
+    fn upload(uploader: &HttpUploader, queue: &Mutex<Queue>) -> Result<String> {
+        let recording = queue.lock().unwrap().get("g1").unwrap().unwrap();
+        uploader.upload(&recording)
+    }
+
+    fn body(script: &Script, request: usize) -> serde_json::Value {
+        serde_json::from_slice(&script.seen()[request].body).unwrap()
+    }
+
+    /// The server's 422 naming `fields`.
+    fn refusing(fields: &[&str]) -> Result<crate::HttpResponse> {
+        let errors: Vec<_> = fields
+            .iter()
+            .map(|field| serde_json::json!({"field": field, "message": "refused"}))
+            .collect();
+        json(
+            422,
+            serde_json::json!({"title": "Invalid data", "status": 422, "code": "validation_failed",
+                               "errors": errors}),
+        )
+    }
+
+    fn left_out(queue: &Mutex<Queue>) -> Vec<String> {
+        queue.lock().unwrap().get("g1").unwrap().unwrap().left_out
+    }
+
+    /// The server's answer to a file it already has: the shortest way to a confirmed recording.
+    fn deduplicated() -> Result<crate::HttpResponse> {
+        json(
+            200,
+            serde_json::json!({"id": "up-1", "status": "deduplicated", "part_size": 5,
+                               "part_count": 0, "recording_id": "rec-1"}),
+        )
+    }
+
+    #[test]
+    fn agenda_type_deleted_meanwhile_does_not_hold_the_recording() {
+        let (queue, path) = queue_on_disk("agenda-type");
+        queue
+            .lock()
+            .unwrap()
+            .save_details("g1", Some("Visita"), Some("7c0e2f7a"), None)
+            .unwrap();
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", refusing(&["agenda_type_id"]))
+                .expect("POST /api/v1/uploads", deduplicated()),
+        );
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert_eq!(body(&script, 0)["agenda_type_id"], "7c0e2f7a");
+        let resent = body(&script, 1);
+        assert!(resent.get("agenda_type_id").is_none(), "{resent}");
+        assert_eq!(resent["title"], "Visita");
+        assert_eq!(left_out(&queue), ["agenda_type_id"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// One resend per attempt; the next attempt starts without what was refused before, so a second
+    /// refused field does not stop the recording either.
+    #[test]
+    fn second_refused_detail_goes_out_on_the_next_attempt() {
+        let (queue, path) = queue_on_disk("two-details");
+        queue
+            .lock()
+            .unwrap()
+            .save_details("g1", Some("Visita"), Some("7c0e2f7a"), Some("pt"))
+            .unwrap();
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", refusing(&["language"]))
+                .expect("POST /api/v1/uploads", refusing(&["agenda_type_id"]))
+                .expect("POST /api/v1/uploads", refusing(&["agenda_type_id"]))
+                .expect("POST /api/v1/uploads", deduplicated()),
+        );
+        assert!(upload(&uploader, &queue).is_err());
+        assert_eq!(left_out(&queue), ["language"]);
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert!(body(&script, 2).get("language").is_none());
+        assert_eq!(left_out(&queue), ["language", "agenda_type_id"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn refusal_of_the_file_itself_stays_a_failure() {
+        let (queue, path) = queue_on_disk("file-field");
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default().expect("POST /api/v1/uploads", refusing(&["title", "size_bytes"])),
+        );
+        let err = upload(&uploader, &queue).unwrap_err();
+        assert!(format!("{err:#}").contains("422"), "{err:#}");
+        assert_eq!(script.seen().len(), 1);
+        assert!(left_out(&queue).is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn long_original_name_fits_the_contract_and_keeps_the_extension() {
+        let queue = Queue::open_in_memory().unwrap();
+        queue
+            .begin_import(&NewImport {
+                id: "i1",
+                path: Path::new("/tmp/i1.mp4"),
+                recorded_at: 1_758_733_205_000,
+                recorded_at_source: RecordedAtSource::User,
+                original_name: &"é".repeat(254),
+                content_type: Some("video/mp4"),
+                duration_ms: 1_000,
+                bytes: 10,
+            })
+            .unwrap();
+        let name = filename(&queue.get("i1").unwrap().unwrap());
+        assert_eq!(name.chars().count(), 255);
+        assert_eq!(name, format!("{}.mp4", "é".repeat(251)));
+    }
+
+    #[test]
+    fn markers_past_the_limit_go_up_after_the_recording_exists() {
+        let (queue, path) = queue_on_disk("markers");
+        for at in 0..1_001 {
+            queue.lock().unwrap().add_marker("g1", at, None).unwrap();
+        }
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", deduplicated())
+                .expect(
+                    "POST /api/v1/recordings/rec-1/markers",
+                    json(200, serde_json::json!({"items": []})),
+                ),
+        );
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert_eq!(body(&script, 0)["markers"].as_array().unwrap().len(), 1_000);
+        let rest = body(&script, 1);
+        assert_eq!(rest["markers"].as_array().unwrap().len(), 1);
+        assert_eq!(rest["markers"][0]["at_ms"], 1_000);
+        assert!(left_out(&queue).is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Markers the create could not carry still go up by their own route; only what that one refuses
+    /// too is told, and what fails for a moment keeps the recording in the queue.
+    #[test]
+    fn refused_markers_are_tried_on_the_recording() {
+        const ROUTE: &str = "POST /api/v1/recordings/rec-1/markers";
+        let (queue, path) = queue_on_disk("refused-markers");
+        queue
+            .lock()
+            .unwrap()
+            .add_marker("g1", 7, Some("prazo"))
+            .unwrap();
+        let stored = || json(200, serde_json::json!({"items": []}));
+        let (uploader, script) = scripted(
+            &queue,
+            Script::default()
+                .expect("POST /api/v1/uploads", refusing(&["markers[0].note"]))
+                .expect("POST /api/v1/uploads", deduplicated())
+                .expect(ROUTE, refusing(&["markers[0].note"]))
+                .expect("POST /api/v1/uploads", deduplicated())
+                .expect(ROUTE, json(401, serde_json::json!({})))
+                .expect("POST /api/v1/uploads", deduplicated())
+                .expect(ROUTE, stored()),
+        );
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert!(body(&script, 1).get("markers").is_none());
+        assert_eq!(body(&script, 2)["markers"][0]["note"], "prazo");
+        assert_eq!(left_out(&queue), ["markers"]);
+
+        assert!(upload(&uploader, &queue).is_err());
+        assert_eq!(left_out(&queue), ["markers"]);
+
+        assert_eq!(upload(&uploader, &queue).unwrap(), "rec-1");
+        assert!(left_out(&queue).is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -911,6 +911,7 @@ mod tests {
             details_pending: false,
             server_title: None,
             language: None,
+            left_out: Vec::new(),
         }
     }
 

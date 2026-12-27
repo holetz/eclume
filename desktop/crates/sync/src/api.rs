@@ -52,6 +52,17 @@ pub struct UploadCreate {
     pub language: Option<String>,
     pub source: Source,
     pub capture: Capture,
+    /// Fields the request goes without, by name: the server refused them.
+    #[serde(skip)]
+    pub left_out: Vec<String>,
+}
+
+/// `POST /api/v1/recordings/{id}/markers`: idempotent by `client_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MarkerBatch<'a> {
+    pub markers: &'a [MarkerInput],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<&'a str>,
 }
 
 /// A part URL, with the headers the `PUT` must carry.
@@ -125,6 +136,16 @@ pub struct Problem {
     pub title: Option<String>,
     pub detail: Option<String>,
     pub code: Option<String>,
+    /// With `validation_failed`, one item per refused field.
+    #[serde(default)]
+    pub errors: Vec<FieldError>,
+}
+
+/// A field the server refused.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FieldError {
+    /// Its path (`size_bytes`, `markers[3].note`).
+    pub field: String,
 }
 
 /// `GET /api/v1/server`: the public descriptor (holetz/eclume#35).

@@ -715,6 +715,35 @@ fn worker_probe_and_report() {
     let _ = std::fs::remove_dir_all(queue_dir);
 }
 
+/// "Sync now" is the person asking: it also tries a recording whose automatic attempts are over,
+/// which the cycle by itself leaves alone.
+#[test]
+fn sync_now_retries_past_the_attempt_limit() {
+    use eclume_mobile_core::sync::MAX_ATTEMPTS;
+    use eclume_mobile_core::{cycle, lock};
+
+    let (core, script, _guard) = connected_core("sync-agora");
+    upload_script(&script);
+    let queue = Arc::clone(lock(&core).unwrap().queue());
+    let dir = std::env::temp_dir().join(format!("eclume-sync-agora-{}", std::process::id()));
+    {
+        let mut queue = queue.lock().unwrap();
+        recording(&queue, &dir, "g1", 10);
+        for _ in 0..MAX_ATTEMPTS {
+            queue.claim_next().unwrap().unwrap();
+            queue.mark_failed("g1", "rede fora").unwrap();
+            queue.retry_due(i64::MAX, i64::MAX).unwrap();
+        }
+        queue.claim_next().unwrap().unwrap();
+        queue.mark_failed("g1", "rede fora").unwrap();
+    }
+    lock(&core).unwrap().network_changed(true);
+    assert_eq!(cycle(&core, false).unwrap().map(|_| ()), None);
+    let report = cycle(&core, true).unwrap().expect("nothing was synced");
+    assert_eq!((report.synced, report.failed), (1, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// With automatic sync off the worker's probe reports nothing pending, so the `SyncWorker` neither
 /// enters the foreground nor claims to upload; the network state stays real.
 #[test]

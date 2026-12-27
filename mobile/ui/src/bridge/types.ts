@@ -101,6 +101,8 @@ export interface LocalRecording {
   apagada: boolean
   tipo_de_agenda: string | null
   ultimo_erro: string | null
+  /** The details the server refused, by contract field name: the recording goes without them. */
+  left_out: string[]
 }
 
 export interface Step {

@@ -41,6 +41,7 @@ export function localRecording(partial: Partial<LocalRecording> = {}): LocalReco
     apagada: false,
     tipo_de_agenda: 'Reunião de equipe',
     ultimo_erro: null,
+    left_out: [],
     ...partial,
   }
 }

@@ -3,8 +3,9 @@
 //! Resuming means `GET /uploads/{id}`, skipping `parts_received` and requesting `part-urls` for the
 //! rest.
 //!
-//! Each request retries with backoff for network failures, 408, 429 and 5xx; other errors (401,
-//! 403, 422...) fail immediately with the problem message.
+//! Each request retries with backoff for network failures, 408, 429 and 5xx, and the create for the
+//! 409 of another one at the same moment; other errors (401, 403, 422...) fail immediately with the
+//! problem message. A 422 on details of the recording is told apart ([`DetailsRefused`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -18,9 +19,10 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::api::{
-    self, CompletedPart, PartUrl, PartUrls, PartUrlsRequest, Problem, Upload, UploadComplete,
-    UploadCreate,
+    self, CompletedPart, MarkerBatch, MarkerInput, PartUrl, PartUrls, PartUrlsRequest, Problem,
+    Upload, UploadComplete, UploadCreate,
 };
+use crate::details::{self, DetailsRefused, MAX_MARKERS};
 use crate::transport::{HttpRequest, HttpResponse, Transport};
 
 /// Prefix of every eclume PAT.
@@ -175,11 +177,20 @@ impl Client {
 
     /// Sends with retries and backoff; returns the last response, successful or otherwise.
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+        self.send_while(request, |response| is_transient(response.status))
+    }
+
+    /// Sends again while the network fails or `again` says the response is worth repeating.
+    fn send_while(
+        &self,
+        request: &HttpRequest,
+        again: impl Fn(&HttpResponse) -> bool,
+    ) -> Result<HttpResponse> {
         let mut attempt = 0;
         loop {
             let result = self.transport.send(request.clone());
             let retry_after = match &result {
-                Ok(response) if !is_transient(response.status) => return result,
+                Ok(response) if !again(response) => return result,
                 // The interruption is intentional (the eclume network went down): do not retry.
                 Err(err) if eclume_recorder::is_interrupted(err) => return result,
                 Ok(response) => response
@@ -618,19 +629,65 @@ impl Client {
     }
 
     /// Creates a new upload and saves it; `Err` carries the recording already resolved by the
-    /// server (dedup).
+    /// server (dedup). Refused details of the recording fail with [`DetailsRefused`].
     fn start_upload(
         &self,
         create: &UploadCreate,
         save_upload_id: &mut dyn FnMut(Option<&str>) -> Result<()>,
     ) -> Result<std::result::Result<Upload, Uploaded>> {
-        let request = HttpRequest::new("POST", self.endpoint("/uploads")).json(create)?;
-        let upload: Upload = self.call_json("falha ao iniciar o upload", request)?;
+        const WHAT: &str = "falha ao iniciar o upload";
+        let body = details::body(create)?;
+        let request =
+            self.authorize(HttpRequest::new("POST", self.endpoint("/uploads")).json(&body)?);
+        let response = self.send_while(&request, |response| {
+            is_transient(response.status) || details::lost_race(response)
+        })?;
+        if !response.is_success() {
+            let err = api_error(WHAT, &response);
+            return Err(match details::refused(&response, &body) {
+                Some(fields) => anyhow::Error::new(DetailsRefused {
+                    fields,
+                    message: err.to_string(),
+                }),
+                None => err,
+            });
+        }
+        let upload: Upload = parse(WHAT, &response)?;
         if upload.status != api::status::IN_PROGRESS {
             return finished(upload).map(Err);
         }
         save_upload_id(Some(&upload.id))?;
         Ok(Ok(upload))
+    }
+
+    /// Sends markers to a recording that already exists, in batches. `false`: the server refused
+    /// some for good, and trying again would not help.
+    pub fn send_markers(
+        &self,
+        recording_id: &str,
+        markers: &[MarkerInput],
+        device_name: Option<&str>,
+    ) -> Result<bool> {
+        const WHAT: &str = "falha ao enviar os marcadores";
+        let url = self.endpoint(&format!("/recordings/{recording_id}/markers"));
+        let mut all = true;
+        for markers in markers.chunks(MAX_MARKERS) {
+            let request = HttpRequest::new("POST", url.clone()).json(&MarkerBatch {
+                markers,
+                device_name,
+            })?;
+            let response = self.send(&self.authorize(request))?;
+            if response.is_success() {
+                continue;
+            }
+            let err = api_error(WHAT, &response);
+            if response.status == 401 || is_transient(response.status) {
+                return Err(err);
+            }
+            log::warn!("{err:#}");
+            all = false;
+        }
+        Ok(all)
     }
 
     fn send_parts(&self, path: &Path, size: u64, upload: &Upload) -> Result<Uploaded> {
@@ -949,6 +1006,7 @@ mod tests {
                 device_name: None,
                 client_version: "eclume-desktop/0.1.0".into(),
             },
+            left_out: Vec::new(),
         };
         (path, create)
     }
@@ -1544,6 +1602,28 @@ mod tests {
                 Duration::from_secs(7)
             ]
         );
+    }
+
+    /// Two creates of the same file at once: the loser repeats the request. Any other 409 fails.
+    #[test]
+    fn create_that_lost_the_race_is_repeated() {
+        let conflict = |code: &str| json(409, serde_json::json!({"code": code}));
+        let mut dedup = upload("deduplicated", vec![], &[]);
+        dedup["recording_id"] = "rec-6".into();
+        let script = Script::default()
+            .expect("POST /api/v1/uploads", conflict("conflict"))
+            .expect("POST /api/v1/uploads", json(200, dedup))
+            .expect("POST /api/v1/uploads", conflict("other"));
+        let (client, _, slept) = make_client(script);
+        let (path, create) = file();
+        let uploaded = client
+            .upload(&path, &create, None, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(uploaded.recording_id, "rec-6");
+        assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(1)]);
+        assert!(client
+            .upload(&path, &create, None, &mut |_| Ok(()))
+            .is_err());
     }
 
     #[test]

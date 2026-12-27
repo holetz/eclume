@@ -106,6 +106,19 @@ describe('recording detail', () => {
     expect(await screen.findByRole('heading', { name: '2026-09-26 09-00 gravação' })).toBeInTheDocument()
   })
 
+  it('says which details the server refused', async () => {
+    openApp('/recording/g1', (p) => {
+      p.detail = {
+        gravacao: localRecording({ left_out: ['agenda_type_id', 'consent'] }),
+        caminho: null,
+        marcadores: [],
+        etapas: [],
+        endereco_na_web: null,
+      }
+    })
+    expect(await screen.findByText('Ficou de fora, o servidor recusou: tipo de agenda, consent')).toBeInTheDocument()
+  })
+
   it('in the server queue, says why the transcription waits', async () => {
     openApp('/recording/g1', (p) => {
       p.detail = {

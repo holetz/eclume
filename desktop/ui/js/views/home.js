@@ -109,6 +109,16 @@ function recordingLabel(recording, now) {
   return parts.filter(Boolean).join(" · ");
 }
 
+/** The details the server refused, in words: a field unknown here goes by its contract name. */
+function leftOut(fields) {
+  const names = fields.map((field) => {
+    const key = `home.leftOutFields.${field.split(".")[0]}`;
+    const name = t(key);
+    return name === key ? field : name;
+  });
+  return t("home.leftOut", { fields: names.join(", ") });
+}
+
 /** Singular or plural marker count. */
 export function markerCount(n) {
   return t("note.markerCount", { count: n });
@@ -361,6 +371,7 @@ export function mount(section, app) {
           el("span", {}, recordingLabel(recording, now)),
           el("span", { class: tone === "neutral" ? "badge" : `badge badge-${tone}` }, label),
           error ? el("span", { class: "queue-error" }, error) : null,
+          recording.left_out?.length ? el("span", { class: "queue-left-out" }, leftOut(recording.left_out)) : null,
           wait ? el("span", { class: "queue-wait" }, wait) : null,
         );
       }),

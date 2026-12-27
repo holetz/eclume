@@ -3,6 +3,7 @@
 //! (sign-in, pairing and server descriptor).
 
 pub mod api;
+mod details;
 pub mod devices;
 pub mod discovery;
 pub mod outcome;
