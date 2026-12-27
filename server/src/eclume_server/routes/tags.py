@@ -26,7 +26,7 @@ from eclume_server.input_limits import StoredText
 from eclume_server.pagination import iso
 from eclume_server.pipeline import hold_user, lock_account
 from eclume_server.problems import conflict, invalid_field, not_found
-from eclume_server.tags import MAX_CATALOG, MAX_NEW_LIMIT, replace_everywhere
+from eclume_server.tags import MAX_CATALOG, MAX_NEW_LIMIT, replace_everywhere, written
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -120,7 +120,7 @@ async def list_tags(principal: Reader, ctx: Ctx) -> dict[str, Any]:
 @router.post("/tags", status_code=201)
 async def create_tag(body: TagCreate, principal: Writer, ctx: Ctx) -> dict[str, Any]:
     """Registers a tag; the same name (ignoring accents and case) is 409."""
-    name = body.name.strip()
+    name = written(body.name)
     if not name:
         raise invalid_field("name", "cannot be empty")
     with refusing("tags_owner_name_idx", conflict(TAG_TAKEN, "tag_exists")):
@@ -143,7 +143,7 @@ async def update_tag(tag_id: UUID, body: TagPatch, principal: Writer, ctx: Ctx) 
         raise invalid_field("body", "send at least one field")
     if any(value is None for value in values.values()):
         raise invalid_field("body", "the fields do not accept null")
-    values = {key: value.strip() for key, value in values.items()}
+    values = {key: written(value) if key == "name" else value.strip() for key, value in values.items()}
     if values.get("name") == "":
         raise invalid_field("name", "cannot be empty")
     with refusing("tags_owner_name_idx", conflict(TAG_TAKEN, "tag_exists")):

@@ -433,14 +433,15 @@ async def _lock_for_answer(
     add, which need the account too. `False` when the recording, or its account, was deleted meanwhile.
     """
     shown = [name for name, _ in guide.tags]
-    kept, new = resolve(values.get("tags"), shown, allow_new=guide.allow_new, room=MAX_CATALOG - len(shown))
+    room = MAX_CATALOG - len(shown)
+    kept, new = await resolve(conn, values.get("tags"), shown, allow_new=guide.allow_new, room=room)
     if kept or collects:
         await lock_account(conn, recording["owner_id"])
         if not await recording_exists(conn, recording["id"]):
             return False
     if kept:
         names = [row["name"] for row in await catalog(conn, recording["owner_id"])]
-        current, _ = resolve(kept, [*names, *new], allow_new=0, room=0)
+        current, _ = await resolve(conn, kept, [*names, *new], allow_new=0, room=0)
         kept = await adopt(conn, recording["owner_id"], current, origin="auto")
     if "tags" in values:
         values["tags"] = kept or None
