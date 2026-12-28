@@ -8,12 +8,19 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-28
+
 ### Corrigido
 
 - A recording no longer stays in the queue because of one of its details. If the server refuses one, such as an
   agenda type deleted in the meantime, eclume uploads the recording without it and says in the queue what was left
   out. An imported file with a very long name uploads with the name cut, and a recording with more than 1000 markers
   uploads with all of them. What was stuck goes up after the update (spec 924).
+
+### Security
+
+- The library that talks to the Linux desktop (zbus) moves to its fixed release, past RUSTSEC-2026-0724: another
+  program of the same session could send a message that cut eclume off from notifications, the keyring and shortcuts.
 
 ## [0.13.0] - 2026-12-26
 
