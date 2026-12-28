@@ -13,6 +13,12 @@ export const MARKS = {
   text: '[data-tid="closed-caption-text"]',
 }
 
+/**
+ * The section Teams names before the title of a call opened from the calendar. Only these: after any other, such
+ * as a chat, comes the name of a person or a group.
+ */
+const CALENDAR = ['Calendar', 'Calendário', 'Calendario', 'Calendrier']
+
 const MENU_WAIT_MS = 3_000
 
 function find(doc: Document, marks: string[]): HTMLElement | null {
@@ -58,8 +64,12 @@ const adapter: Adapter = {
     // The tab's title is the meeting's only while the call fills the page. With the call minimized it
     // names a chat or another section, and the calling toolbar is gone.
     if (!find(doc, MARKS.more)) return null
-    const [title, app, ...rest] = doc.title.replace(/^\(\d+\+?\)\s*/, '').split('|').map((part) => part.trim())
-    return title && app === 'Microsoft Teams' && rest.length === 0 ? title : null
+    const parts = doc.title.replace(/^\(\d+\+?\)\s*/, '').split('|').map((part) => part.trim())
+    if (parts.pop() !== 'Microsoft Teams') return null
+    const [first = '', second, ...rest] = parts
+    if (rest.length > 0) return null
+    if (CALENDAR.includes(first)) return second || null
+    return second === undefined ? first || null : null
   },
 
   captions(doc) {

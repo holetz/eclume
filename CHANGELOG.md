@@ -10,6 +10,12 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Fixed
+
+- The browser extension sends the title of a Teams call opened from the calendar. Teams names the tab with the section
+  before the title, so every such call arrived without one. A call whose tab names a chat still goes with no title, so
+  that a person's name is never taken for it (extension 0.1.5, spec 946).
+
 ## [0.5.0] - 2026-12-28
 
 ### Fixed
