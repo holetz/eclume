@@ -10,11 +10,19 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
 ### Fixed
 
 - The browser extension sends the title of a Teams call opened from the calendar. Teams names the tab with the section
   before the title, so every such call arrived without one. A call whose tab names a chat still goes with no title, so
   that a person's name is never taken for it (extension 0.1.5, spec 946).
+
+### For those who host
+
+- No migration and no new, changed or removed environment variable. Contract 2.42.10, unchanged.
+- The apps already installed keep working. The desktop app 0.13.2 installs the extension 0.1.5; a copy loaded by hand
+  is replaced with the package of the extension page.
 
 ## [0.5.0] - 2026-12-28
 
