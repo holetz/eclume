@@ -19,7 +19,17 @@ test.each([
   ['(3) Weekly | Microsoft Teams', 'Weekly'],
   ['(9+) Weekly | Microsoft Teams', 'Weekly'],
   ['Microsoft Teams', null],
+  ['Calendar | Weekly | Microsoft Teams', 'Weekly'],
+  ['(5) Calendar | Weekly | Microsoft Teams', 'Weekly'],
+  ['Calendário | Weekly | Microsoft Teams', 'Weekly'],
+  ['Calendar | Microsoft Teams', null],
+  ['(5) Calendar | Microsoft Teams', null],
+  ['Calendar | Calendar | Microsoft Teams', 'Calendar'],
+  ['Calendar |  | Microsoft Teams', null],
+  ['Calendar | Weekly | Sample Org | Microsoft Teams', null],
   ['Chat | Sam Sample | Microsoft Teams', null],
+  ['(3) Chat | Sam Sample - Sample Org | Microsoft Teams', null],
+  ['Compact view of the meeting | Weekly | Microsoft Teams', null],
   ['Weekly', null],
 ])('title of a tab named %s', (name, title) => {
   expect(adapter.title(page(MORE, name))).toBe(title)

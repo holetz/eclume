@@ -34,7 +34,7 @@ export class TeamsPage implements SyntheticPage {
     this.said = []
     this.on = false
     this.title = title
-    this.doc.title = `${title} | Microsoft Teams`
+    this.doc.title = `Calendar | ${title} | Microsoft Teams`
     const more = this.node('button', { id: 'callingButtons-showMoreBtn', 'data-tid': 'more-button', 'aria-expanded': 'false' }, 'More')
     more.addEventListener('click', () => this.toggleMenu(more))
     this.doc.body.replaceChildren(
@@ -73,7 +73,7 @@ export class TeamsPage implements SyntheticPage {
 
   rename(title: string): void {
     this.title = title
-    this.doc.title = `(2) ${title} | Microsoft Teams`
+    this.doc.title = `(2) Calendar | ${title} | Microsoft Teams`
   }
 
   setCaptions(on: boolean): void {
@@ -131,13 +131,13 @@ export class TeamsPage implements SyntheticPage {
     this.doc.getElementById('callingButtons-showMoreBtn')?.setAttribute('hidden', '')
     this.doc.getElementById('callingButtons-showMoreBtn')?.removeAttribute('data-tid')
     this.doc.getElementById('callingButtons-showMoreBtn')?.setAttribute('id', 'parked')
-    this.doc.title = `${title} | Microsoft Teams`
+    this.doc.title = `(3) Chat | ${title} | Microsoft Teams`
   }
 
   lookBack(): void {
     const more = this.doc.getElementById('parked')
     more?.removeAttribute('hidden')
     more?.setAttribute('id', 'callingButtons-showMoreBtn')
-    this.doc.title = `${this.title} | Microsoft Teams`
+    this.doc.title = `Calendar | ${this.title} | Microsoft Teams`
   }
 }

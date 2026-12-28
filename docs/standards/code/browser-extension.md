@@ -155,6 +155,13 @@ sure of. Real meeting content never enters the repository, not even as a fixture
 
 The markers of Teams came from public projects that read the same page, not from a recorded call.
 
+**The title of a Teams call** is in the name of the tab, after the section it was opened from. Read in a real call
+(Edge, work account, 2026-12-28): `(5) Calendar | <title> | Microsoft Teams` in the call, and
+`(3) Chat | <person> - <organization> | Microsoft Teams` in a chat while the call goes on in the compact view. So the
+second part is a title only after the calendar section, whose names are a list in `teams.ts` (`Calendar` was seen, the
+others are translations). Any other section gives no title: the name of a person as the title of a meeting is worse
+than none. The tab of a call opened from a chat or a channel was not seen.
+
 ## Google Meet
 
 `src/sites/meet.ts`. **No marker was proven on a call of ours**: they come from public projects that read the same
