@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-28
+
 ### Fixed
 
 - The browser extension that eclume installs in Edge and Chromium sends the title of a Teams call opened from the
