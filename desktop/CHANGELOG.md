@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-28
+
 ### Corrigido
 
 - A recording no longer stays in the queue because of one of its details. If the server refuses one, such as an

@@ -10,6 +10,8 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
 ### Fixed
 
 - Deleting a collection while a recording is being added to it, by an edit, an upload, the Agent or automatic filling, no
@@ -79,6 +81,13 @@ v1) has its own line and each entry cites it.
 - A dictation is no longer lost over a character that cannot be encoded in what the engine heard, nor a Word file of the
   Agent or of a recording's export over one that the format does not hold: each ended in a server error. The character
   is left out and the rest is kept; in the case of the file, what is stored does not change (spec 929).
+
+### For those who host
+
+- **Migration** `050_failure_messages`, not destructive: rewrites the stored failure messages that carried the words
+  of an HTTP client or of the system. Data only, and the server of the version before runs on it (spec 938).
+- No new, changed or removed environment variable.
+- Contract 2.42.10. The apps already installed keep working; the desktop app 0.13.1 goes with this version.
 
 ## [0.4.0] - 2026-12-26
 
