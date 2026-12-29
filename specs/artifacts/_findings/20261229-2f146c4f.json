@@ -1,0 +1,26 @@
+{
+  "id": "20261229-2f146c4f",
+  "title": "A manual recording goes on from one call to the next without a question to split",
+  "severity": "medium",
+  "effect": "Detection never stops a manual recording. When the page says its call ended and another began, the meeting ends and a new one starts, and nobody is asked to split, so two meetings stay in one recording.",
+  "recommendation": "When a call starts with a manual recording that already had a call, ask to split, as a meeting change does.",
+  "where": [
+    {
+      "path": "desktop/crates/detect/src/auto.rs",
+      "line": 195
+    }
+  ],
+  "source": {
+    "stage": "review",
+    "spec": 947,
+    "commit": "a9cfe45c4df165b9626e800bd22431bdaac2ab27",
+    "key": null
+  },
+  "status": {
+    "state": "open",
+    "at": "2026-12-29T14:31:46Z",
+    "by": "Israel Holetz",
+    "agent": true
+  },
+  "history": []
+}

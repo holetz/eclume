@@ -1,0 +1,31 @@
+{
+  "id": "20261228-74de03a5",
+  "title": "Claude Code 2.1.358 accepts the own root, so the MCP twin may no longer be needed",
+  "severity": "medium",
+  "theme": "certificates",
+  "effect": "The spec and deploy-producao.md say Claude Code refuses the own root. On 2.1.358 (Linux) it passes TLS with it, and with no variable through the system store. Building the twin line would trust a less restricted certificate for nothing.",
+  "recommendation": "In develop, test the Claude Code versions to support on each platform; if they take the own root, drop the twin from the spec and correct the runbook.",
+  "where": [
+    {
+      "path": "docs/project/deploy-producao.md",
+      "line": 551
+    }
+  ],
+  "source": {
+    "stage": "session",
+    "spec": 940,
+    "commit": null,
+    "key": "940-claude-code-own-root"
+  },
+  "repro": {
+    "command": "claude mcp list, server without a token, CLAUDE_CODE_CERT_STORE=bundled, with and without NODE_EXTRA_CA_CERTS=eclume-root.crt",
+    "output": "with: TLS passes (JSON Parse error on the OAuth answer); without: UNABLE_TO_GET_ISSUER_CERT_LOCALLY"
+  },
+  "status": {
+    "state": "open",
+    "at": "2026-12-28T14:13:57Z",
+    "by": "Israel Holetz",
+    "agent": true
+  },
+  "history": []
+}

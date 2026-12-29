@@ -1,0 +1,26 @@
+{
+  "id": "20261229-6fdc4b72",
+  "title": "The page script keeps a way to turn a call off that nothing on the page uses any more",
+  "severity": "low",
+  "effect": "With the sign gone, Recorder.turn, its pending choice and the call/off message are reached only by tests: code to maintain with no use in the package.",
+  "recommendation": "Remove the choice made at the page from the recorder, the messages and the worker, with its tests, keeping the choice made in the popup.",
+  "where": [
+    {
+      "path": "extension/src/content/recorder.ts",
+      "line": 156
+    }
+  ],
+  "source": {
+    "stage": "review",
+    "spec": 947,
+    "commit": "a9cfe45c4df165b9626e800bd22431bdaac2ab27",
+    "key": null
+  },
+  "status": {
+    "state": "open",
+    "at": "2026-12-29T14:31:49Z",
+    "by": "Israel Holetz",
+    "agent": true
+  },
+  "history": []
+}

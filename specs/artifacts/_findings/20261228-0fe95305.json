@@ -1,0 +1,21 @@
+{
+  "id": "20261228-0fe95305",
+  "title": "On Linux the browsers' certificate database needs a tool the computer may not have",
+  "severity": "medium",
+  "theme": "certificates",
+  "effect": "On the owner's Ubuntu, certutil (libnss3-tools) was not installed. Edge 159 could not connect the extension with the root already in the system store, because ~/.pki/nssdb was empty; adding the root there with trust C,, made Edge open the server.",
+  "recommendation": "In develop, decide how the app writes the NSS database without certutil: load the NSS library, depend on the package in the deb, or say what to install.",
+  "source": {
+    "stage": "session",
+    "spec": 940,
+    "commit": null,
+    "key": "940-linux-certutil-missing"
+  },
+  "status": {
+    "state": "open",
+    "at": "2026-12-28T14:13:57Z",
+    "by": "Israel Holetz",
+    "agent": true
+  },
+  "history": []
+}

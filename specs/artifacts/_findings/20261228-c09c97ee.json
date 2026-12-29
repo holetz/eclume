@@ -1,0 +1,27 @@
+{
+  "id": "20261228-c09c97ee",
+  "title": "What the extension does while a Teams call is in the compact view was not measured",
+  "severity": "medium",
+  "theme": "teams",
+  "effect": "Teams moves the call to a window of its own. If the leave button goes with it, the extension takes the call as ended after 5 s and the captions said meanwhile are lost; nobody has seen which it is.",
+  "recommendation": "Run a live call with captions, open the compact view for a minute, come back, and compare the track with what was said.",
+  "where": [
+    {
+      "path": "extension/src/content/recorder.ts",
+      "line": 99
+    }
+  ],
+  "source": {
+    "stage": "build",
+    "spec": 946,
+    "commit": null,
+    "key": "946-compact-view"
+  },
+  "status": {
+    "state": "open",
+    "at": "2026-12-28T14:42:30Z",
+    "by": "Israel Holetz",
+    "agent": true
+  },
+  "history": []
+}
