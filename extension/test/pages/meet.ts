@@ -57,6 +57,10 @@ export class MeetPage implements SyntheticPage {
     this.prejoin()
   }
 
+  leaveControl(): Element {
+    return this.doc.querySelector('[jsname="CQylAd"] i') as Element
+  }
+
   loseControls(): void {
     this.parked = this.doc.getElementById('bar')
     this.parked?.remove()

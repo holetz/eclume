@@ -1,9 +1,10 @@
+import type { Followed } from './follow.ts'
 import type { Call, Connection, Outcome, Part, SiteSettings, Track, Turn } from './model.ts'
 
 // Everything the extension keeps, in the IndexedDB of its own origin. A page or a content script runs in
 // the origin of the site and has no way to open it; `chrome.storage` is open to content scripts.
 export interface Schema {
-  settings: { connection: Connection; sites: Record<string, SiteSettings> }
+  settings: { connection: Connection; sites: Record<string, SiteSettings>; followed: Followed[] }
   calls: Call
   turns: Turn & { call: string }
   tracks: Track

@@ -34,6 +34,13 @@ async function permit(origins: string[]): Promise<boolean> {
   return chrome.permissions.request({ origins }).catch(() => false)
 }
 
+/** Also asked at the click. Taken back, the desktop app is told nothing more. */
+async function allowApp(wanted: boolean): Promise<void> {
+  const app = { permissions: ['nativeMessaging'] } satisfies chrome.permissions.Permissions
+  if (wanted ? await chrome.permissions.request(app).catch(() => false) : await chrome.permissions.remove(app).catch(() => false)) await load()
+  else drawLists()
+}
+
 function connectForm(): HTMLElement {
   const address = el('input', { id: 'address', required: true, autocomplete: 'off', spellcheck: false })
   const code = el('input', { id: 'code', autocomplete: 'off', spellcheck: false })
@@ -110,11 +117,20 @@ const drawLists = redrawer(lists, () => {
         site.enabled && site.allowed && el('p', { className: 'muted sub' }, t('site_captions_hint')),
       ]
     })),
+    state.connection && state.app && el('section', {}, el('h2', {}, t('app')),
+      el('label', {}, siteBox('app', state.app.allowed, (wanted) => void allowApp(wanted)), t('app_on')),
+      el('p', { className: 'muted sub' }, t('app_hint')),
+      state.app.allowed && state.app.found === null && el('p', { className: 'muted sub' }, t('app_waiting')),
+      state.app.allowed && state.app.found === false && el('p', { className: 'problem' }, named('error', 'no-app'), ' ', button(t('retry'), () => send({ type: 'ui/app' })))),
     errorLine(problems.track),
     trackSection(state, press('track'), () => drawLists()),
     outcomeSection(state),
   ]
 })
+
+/** Until then the worker is left alone, so the browser stops it: only its next one can talk to the app. */
+let quietUntil = 0
+const WORKER_STOPS_MS = 40_000
 
 let connected: boolean | null = null
 async function load(): Promise<void> {
@@ -128,6 +144,10 @@ async function load(): Promise<void> {
   }
   drawStatus()
   drawLists()
+  if (state?.app?.allowed && state.app.found === null && Date.now() >= quietUntil) {
+    quietUntil = Date.now() + WORKER_STOPS_MS
+    await ask({ type: 'ui/app' })
+  }
   if (!state) return
   // The form is drawn again only when it changes shape, so what is being typed stays.
   if (connected === (state.connection !== null)) return
@@ -147,4 +167,6 @@ document.documentElement.lang = chrome.i18n.getUILanguage()
 document.title = t('short_name')
 ;(document.getElementById('server-heading') as HTMLElement).textContent = t('connection')
 void load()
-setInterval(() => void load(), 1_000)
+setInterval(() => {
+  if (!state?.app?.allowed || state.app.found !== null || Date.now() >= quietUntil || Date.now() < quietUntil - WORKER_STOPS_MS + 3_000) void load()
+}, 1_000)

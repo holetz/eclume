@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -66,17 +66,25 @@ export class Call {
   leave() {
     return this.page.evaluate(() => (window as unknown as Wired).site.leave())
   }
+  /** A real press of the page's own control that leaves. The call goes to nothing the adapter knows as outside. */
+  async pressLeave() {
+    const place = await this.page.evaluate(() => {
+      const control = (window as unknown as Wired).site.leaveControl()
+      control.addEventListener('click', (event) => {
+        event.stopImmediatePropagation()
+        document.body.replaceChildren()
+      }, true)
+      const { x, y, width, height } = control.getBoundingClientRect()
+      return { x: x + width / 2, y: y + height / 2 }
+    })
+    await this.page.mouse.click(place.x, place.y)
+  }
   captionsOn() {
     return this.page.evaluate(() => (window as unknown as Wired).site.captionsOn())
   }
-  /** A real press of the last control of the sign, the one that turns the call off or on. */
-  async pressSign() {
-    const box = await this.badge.boundingBox()
-    if (!box) throw new Error('no sign on the page')
-    await this.page.mouse.click(box.x + box.width - 20, box.y + box.height / 2)
-  }
-  get badge() {
-    return this.page.locator('eclume-badge')
+  /** What the page holds outside its own body: the extension draws nothing in it. */
+  added() {
+    return this.page.evaluate(() => Array.from(document.documentElement.children, (node) => node.tagName).filter((name) => name !== 'HEAD' && name !== 'BODY'))
   }
 }
 
@@ -120,7 +128,7 @@ export class Extension {
     if (granted) {
       const file = join(folder, 'package/manifest.json')
       const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
-      await writeFile(file, JSON.stringify({ ...manifest, host_permissions: [...site.origins, 'http://127.0.0.1/*', 'https://127.0.0.1/*'] }))
+      await writeFile(file, JSON.stringify({ ...manifest, host_permissions: [...site.origins, 'http://127.0.0.1/*', 'https://127.0.0.1/*'], permissions: [...(manifest['permissions'] as string[]), 'nativeMessaging'] }))
     }
     const extension = new Extension(site, folder, language)
     await extension.open()
@@ -154,6 +162,26 @@ export class Extension {
 
   private settingsPages(): Page[] {
     return this.context.pages().filter((page) => page.url().endsWith('/settings.html'))
+  }
+
+  /** A desktop app in this profile, which writes down what it is told of the calls. Its answer is `ok`, as the real one's. */
+  async installApp(): Promise<() => Promise<string[]>> {
+    const host = join(this.folder, 'app.mjs')
+    const log = join(this.folder, 'told')
+    const hosts = join(this.folder, 'profile/NativeMessagingHosts')
+    await writeFile(host, `#!${process.execPath}
+import { appendFileSync, readSync } from 'node:fs'
+const read = (size) => { const part = Buffer.alloc(size); readSync(0, part); return part }
+appendFileSync(${JSON.stringify(log)}, read(read(4).readUInt32LE()) + '\\n')
+const answer = Buffer.from('{"ok":true}')
+const size = Buffer.alloc(4)
+size.writeUInt32LE(answer.length)
+process.stdout.write(Buffer.concat([size, answer]))
+`, { mode: 0o755 })
+    await mkdir(hosts, { recursive: true })
+    const id = new URL(await this.url('')).host
+    await writeFile(join(hosts, 'io.github.holetz.eclume.json'), JSON.stringify({ name: 'io.github.holetz.eclume', description: 'eclume', path: host, type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] }))
+    return async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter((line) => line !== '' && !line.includes('hello'))
   }
 
   async close(): Promise<void> {

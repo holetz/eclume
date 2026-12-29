@@ -60,6 +60,8 @@ const adapter: Adapter = {
 
   outside: (doc) => find(doc, MARKS.lobby) !== null,
 
+  leaves: (pressed) => pressed.closest(MARKS.hangUp.join(',')) !== null,
+
   title(doc) {
     // The tab's title is the meeting's only while the call fills the page. With the call minimized it
     // names a chat or another section, and the calling toolbar is gone.

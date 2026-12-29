@@ -22,7 +22,7 @@ async function call(list: Turn[], title: string | null = 'Weekly'): Promise<void
   const rest = { epoch: 1, title, reading: 'reading' as const, captionsSeen: true }
   for (let i = 0; i < list.length; i += 500) await h.service.page({ type: 'call/report', call: reply.call, turns: list.slice(i, i + 500), ...rest }, page())
   h.now += Math.max(1_000, list.length * 10)
-  void h.service.page({ type: 'call/end', call: reply.call, at: h.now, choice: null, turns: [], ...rest }, page())
+  void h.service.page({ type: 'call/end', call: reply.call, at: h.now, sure: true, choice: null, turns: [], ...rest }, page())
   await rested()
   // A slow machine can pause between requests for longer than that. A held request never ends: not waited for.
   await Promise.race([h.service.idle(), new Promise((resolve) => setTimeout(resolve, 5_000))])
@@ -93,7 +93,7 @@ describe('the worker is stopped', () => {
         }
         return result as never
       })
-      const end = { type: 'call/end' as const, call: 'call' in reply ? reply.call : '', at: h.now + 100, choice: null, turns: list, epoch: 1, title: 'Weekly', reading: 'reading' as const, captionsSeen: true }
+      const end = { type: 'call/end' as const, call: 'call' in reply ? reply.call : '', at: h.now + 100, sure: true, choice: null, turns: list, epoch: 1, title: 'Weekly', reading: 'reading' as const, captionsSeen: true }
       h.now += 1_000
       void h.service.page(end, page())
       await rested(() => count)

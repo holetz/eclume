@@ -16,8 +16,9 @@ test('the permissions are the declared ones, and nothing is granted on install',
   const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>
   // A new permission needs its reason in docs/standards/code/browser-extension.md §Permissions.
   expect(manifest['permissions']).toEqual(['alarms', 'scripting', 'unlimitedStorage'])
+  expect(manifest['optional_permissions']).toEqual(['nativeMessaging'])
   expect(manifest['optional_host_permissions']).toEqual(['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'])
-  for (const key of ['host_permissions', 'optional_permissions', 'content_scripts', 'externally_connectable', 'web_accessible_resources']) expect(manifest).not.toHaveProperty(key)
+  for (const key of ['host_permissions', 'content_scripts', 'externally_connectable', 'web_accessible_resources']) expect(manifest).not.toHaveProperty(key)
   expect(manifest).toMatchObject({ manifest_version: 3, version: (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }).version })
 })
 
@@ -51,6 +52,7 @@ test('the Firefox package differs only in what Firefox needs, with a fixed id an
   const firefox = JSON.parse(readFileSync('dist/eclume-firefox/manifest.json', 'utf8')) as Record<string, unknown>
   const shared = { ...chromium }
   delete shared['key']
+  delete shared['optional_permissions']
   delete shared['minimum_chrome_version']
   expect(firefox).toEqual({
     ...shared,

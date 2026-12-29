@@ -27,6 +27,7 @@ const draw = redrawer(root, () => {
     connectionLine(state),
     problem !== null && el('p', { className: 'problem' }, named('error', problem)),
     state.connection && callSection(state, send, () => draw()),
+    state.connection && state.app?.allowed === false && el('p', { className: 'muted' }, t('app_ask')),
     state.connection && el('section', {}, el('h2', {}, t('sites')), ...sites.flatMap((site) => {
       // Asking the browser for a site closes this popup in some systems, so it is done in the settings page.
       const box = siteBox(`site-${site.id}`, site.enabled && site.allowed, (wanted) =>

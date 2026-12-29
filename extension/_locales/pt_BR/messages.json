@@ -41,17 +41,11 @@
   "badge_no_names": {
     "message": "Algumas legendas não têm nome. O que essas pessoas dizem não é guardado"
   },
-  "badge_not_saved": {
-    "message": "O eclume não conseguiu guardar as últimas legendas e está tentando de novo"
-  },
   "badge_turn_off": {
     "message": "Desligar nesta reunião"
   },
   "badge_turn_on": {
     "message": "Ligar"
-  },
-  "badge_turn_captions_on": {
-    "message": "Ligar legendas"
   },
   "this_call": {
     "message": "Esta reunião"
@@ -300,5 +294,23 @@
   },
   "error_nothing_kept": {
     "message": "Nada desta reunião está mais guardado aqui. Se ela foi enviada, apague no servidor."
+  },
+  "app": {
+    "message": "App do eclume neste computador"
+  },
+  "app_on": {
+    "message": "Parar a gravação do app quando a reunião terminar"
+  },
+  "app_hint": {
+    "message": "O app do eclume é avisado de quando uma reunião começa e termina, e de nada do que é dito nela. Sem isto, ele espera o navegador liberar o microfone."
+  },
+  "app_ask": {
+    "message": "O app do eclume pode parar de gravar assim que a reunião termina. Permita em Configurações."
+  },
+  "error_no_app": {
+    "message": "O app do eclume não respondeu. Abra o app, feche o navegador por completo e abra de novo."
+  },
+  "app_waiting": {
+    "message": "Conectando ao app do eclume. A primeira vez leva até um minuto."
   }
 }

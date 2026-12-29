@@ -381,7 +381,7 @@ describe('a message that names the call of another tab', () => {
     expect(before?.id).not.toBe(others?.id)
     const forged = { call: before?.id ?? '', epoch: 1, turns: [{ seq: 90, name: 'Sam Sample', text: 'Not of this call.', startAt: h.now, endAt: h.now }], title: 'Forged', reading: 'no-names' as const, captionsSeen: true }
     const from = { kind: 'page' as const, site: h.site, tabId: other.id, documentId: other.documentId }
-    const message = type === 'call/report' ? { type, ...forged } : { type, at: h.now, choice: null, ...forged }
+    const message = type === 'call/report' ? { type, ...forged } : { type, at: h.now, sure: true, choice: null, ...forged }
     expect(await h.service.page(message, from)).toEqual({ state: 'gone' })
     // Not even from another document of the very same tab, as a page that is already gone.
     expect(await h.service.page(message, { ...from, tabId: tab.id })).toEqual({ state: 'gone' })

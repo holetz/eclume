@@ -135,6 +135,11 @@ const adapter: Adapter = {
   outside: (doc) =>
     !leaveButton(doc) && (doc.querySelector(MARKS.outsideButton) !== null || buttons(doc).some((b) => MARKS.outsideTexts.includes(textOf(b)))),
 
+  leaves(pressed) {
+    const button = pressed.closest('button')
+    return button !== null && (hasIcon(button, MARKS.leaveIcon) || button.matches(MARKS.leave.join(',')))
+  },
+
   title(doc) {
     for (const mark of MARKS.title) {
       const element = doc.querySelector(mark)

@@ -62,6 +62,10 @@ export class TeamsPage implements SyntheticPage {
     this.prejoin()
   }
 
+  leaveControl(): Element {
+    return this.doc.getElementById('hangup-button') as Element
+  }
+
   loseControls(): void {
     this.parked = this.doc.getElementById('toolbar')
     this.parked?.remove()

@@ -41,17 +41,11 @@
   "badge_no_names": {
     "message": "Some captions have no name. What those people say is not kept"
   },
-  "badge_not_saved": {
-    "message": "eclume could not save the last captions and is trying again"
-  },
   "badge_turn_off": {
     "message": "Turn off for this call"
   },
   "badge_turn_on": {
     "message": "Turn on"
-  },
-  "badge_turn_captions_on": {
-    "message": "Turn captions on"
   },
   "this_call": {
     "message": "This call"
@@ -300,5 +294,23 @@
   },
   "error_nothing_kept": {
     "message": "Nothing of this call is kept here any more. If it was sent, delete it on the server."
+  },
+  "app": {
+    "message": "eclume app on this computer"
+  },
+  "app_on": {
+    "message": "Stop the app's recording when the call ends"
+  },
+  "app_hint": {
+    "message": "The eclume app is told when a call starts and ends, and nothing of what is said in it. Without this, it waits for the browser to release the microphone."
+  },
+  "app_ask": {
+    "message": "The eclume app can stop recording as soon as the call ends. Allow it in Settings."
+  },
+  "error_no_app": {
+    "message": "The eclume app did not answer. Open it, close the browser completely and open it again."
+  },
+  "app_waiting": {
+    "message": "Connecting to the eclume app. The first time takes up to a minute."
   }
 }

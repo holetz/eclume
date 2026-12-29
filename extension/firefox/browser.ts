@@ -155,9 +155,7 @@ export class Tab {
 /** The site's synthetic page. */
 export class Call {
   readonly tab: Tab
-  private readonly browser: Marionette
-  constructor(browser: Marionette, tab: Tab) {
-    this.browser = browser
+  constructor(tab: Tab) {
     this.tab = tab
   }
   /** Enters a call and nothing more: for a page that must not be read. */
@@ -166,11 +164,11 @@ export class Call {
   }
   /**
    * Enters a call that is read. Firefox runs the page script a moment after the page loads, and what is on
-   * the page before that is left out, so nothing is said until the sign is there.
+   * the page before that is left out, so nothing is said until it had time to start.
    */
   async join(title: string, captions = true): Promise<void> {
     await this.enter(title, captions)
-    await expect.poll(() => this.signs()).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
   }
   say(name: string, text: string) {
     return this.tab.run('window.captions = [window.site.say(args[0], args[1])]', [name, text])
@@ -187,15 +185,9 @@ export class Call {
   setCaptions(on: boolean) {
     return this.tab.run('window.site.setCaptions(args[0])', [on])
   }
-  signs() {
-    return this.tab.run<number>(`return document.querySelectorAll('eclume-badge').length`)
-  }
-  /** A real press of the last control of the sign, the one that turns the call off or on. */
-  async pressSign(): Promise<void> {
-    await expect.poll(() => this.signs()).toBe(1)
-    const [x, y] = await this.tab.run<[number, number]>(`const box = document.querySelector('eclume-badge').getBoundingClientRect(); return [Math.round(box.right - 20), Math.round(box.top + box.height / 2)]`)
-    const actions = [{ type: 'pointerMove', duration: 0, x, y, origin: 'viewport' }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]
-    await this.browser.send('WebDriver:PerformActions', { actions: [{ type: 'pointer', id: 'mouse', actions }] })
+  /** What the page holds outside its own body: the extension draws nothing in it. */
+  added() {
+    return this.tab.run<string[]>(`return Array.from(document.documentElement.children, (node) => node.tagName).filter((name) => name !== 'HEAD' && name !== 'BODY')`)
   }
 }
 
@@ -315,7 +307,7 @@ export class Extension {
     const tab = await this.newTab(() => this.browser.send('WebDriver:NewWindow', { type: 'tab' }))
     await tab.front()
     await this.browser.send('WebDriver:Navigate', { url: this.home })
-    return new Call(this.browser, tab)
+    return new Call(tab)
   }
 
   /** What the icon says over a tab, asked from a file of the extension so the background is not woken. */

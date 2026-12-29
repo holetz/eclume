@@ -1,9 +1,7 @@
 import type { CallReply } from '../core/calls.ts'
 import type { PageMessage } from '../background/messages.ts'
 import { siteOf } from '../sites/registry.ts'
-import { t } from '../ui/text.ts'
-import { PageBadge } from './badge.ts'
-import { type Badge, Recorder } from './recorder.ts'
+import { Recorder } from './recorder.ts'
 
 const READ_MS = 200
 const LOADED = Symbol.for('eclume.page')
@@ -20,37 +18,33 @@ function run(): void {
     if (!reply || 'error' in reply) throw new Error('eclume: not stored')
     return reply
   }
-  let badge: PageBadge | null = null
-  let shown: Badge | null = null
-  const show = (next: Badge | null) => {
-    shown = next
-    badge ??= new PageBadge(document, t, { turn: (off) => void recorder.turn(off), captions: () => void recorder.turnCaptionsOn() })
-    badge.show(document, next)
-  }
-  const recorder = new Recorder({ doc: document, adapter: site.adapter, send, show })
+  const recorder = new Recorder({ doc: document, adapter: site.adapter, send })
 
   let waiting: ReturnType<typeof setTimeout> | null = null
   const read = () => {
     waiting = null
-    // The extension was updated, reloaded or removed: a new copy takes over, this one leaves no trace.
+    // The extension was updated, reloaded or removed: a new copy takes over.
     if (!chrome.runtime?.id) return stop()
     recorder.tick()
-    // The page may have removed it.
-    if (shown) badge?.show(document, shown)
   }
   const observer = new MutationObserver(() => {
     waiting ??= setTimeout(read, READ_MS)
   })
   const timer = setInterval(read, 1_000)
   const closing = () => recorder.close()
+  const pressed = (event: Event) => {
+    if (event.isTrusted && event.target instanceof Element) recorder.press(event.target)
+  }
   const stop = () => {
+    removeEventListener('click', pressed, true)
     observer.disconnect()
     clearInterval(timer)
     removeEventListener('pagehide', closing)
-    badge?.show(document, null)
   }
   observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['id', 'data-tid'] })
   addEventListener('pagehide', closing)
+  // Before the page's own handlers, which take the control away.
+  addEventListener('click', pressed, true)
   chrome.runtime.onMessage.addListener((message: unknown) => {
     if ((message as { type?: unknown } | null)?.type === 'nudge') recorder.nudge()
   })
