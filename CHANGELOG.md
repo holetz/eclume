@@ -10,6 +10,18 @@ v1) has its own line and each entry cites it.
 
 ## [Unreleased]
 
+### Added
+
+- The browser extension lets the desktop app stop an automatic recording as soon as the call ends on the page, so a
+  meeting no longer runs into the next one while the browser holds the microphone. Allow it once in the settings of the
+  extension; it needs the desktop app of its next version (extension 0.1.6, spec 947).
+
+### Changed
+
+- The browser extension leaves out what an organization writes after a speaker's name, as in "Alex Example - Branch 12".
+  Two people of one call who would end up with the same name keep the whole one. It also no longer shows a sign on the
+  page of the call: its icon and its popup say the state (extension 0.1.6, spec 947).
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed

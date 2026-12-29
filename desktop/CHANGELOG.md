@@ -8,6 +8,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Unreleased]
 
+### Added
+
+- An automatic recording of a Teams or Google Meet call in the browser stops as soon as you leave the call, and the next
+  call is another recording, even while the browser holds the microphone. It needs the browser extension: in its
+  settings, turn on "Stop the app's recording when the call ends" and allow it. Edge and Chromium take the new version
+  of the extension when they start (spec 947).
+
+### Changed
+
+- The browser extension leaves out what an organization writes after a speaker's name and no longer shows a sign on the
+  page of the call (spec 947).
+
 ## [0.13.2] - 2026-12-28
 
 ### Fixed
