@@ -63,6 +63,8 @@ futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tauri-winrt-notification = "0.7"
+# Where the browsers look for the app the extension talks to. The version `eclume-detect` already brings.
+winreg = "0.55"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6"

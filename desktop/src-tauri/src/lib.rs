@@ -20,6 +20,7 @@ mod legacy_migration;
 mod mirror_sync;
 mod notify;
 mod opencode_plugin;
+mod page_calls;
 mod recent;
 pub mod shortcuts;
 pub mod state;
@@ -402,8 +403,13 @@ fn reap_once(app: &AppHandle, ticks: u64) {
 pub fn run() {
     // A headless dictation (the OpenCode plugin) answers on stdout and exits: before the builder and
     // the single-instance hand-off, which would pass the arguments to the open app instead.
-    if dictate_cli::requested(&std::env::args().collect::<Vec<_>>()) {
+    let args: Vec<String> = std::env::args().collect();
+    if dictate_cli::requested(&args) {
         std::process::exit(dictate_cli::main());
+    }
+    // The same for a message of the browser extension.
+    if page_calls::requested(&args) {
+        std::process::exit(page_calls::main());
     }
     tauri::Builder::default()
         // First plugin: the second instance passes its arguments to the first and exits.

@@ -257,9 +257,9 @@ pub(crate) fn config_home(
     })
 }
 
-/// The executable the plugin should run: an AppImage's own path (`$APPIMAGE`), since the mounted
+/// The executable another program should run: an AppImage's own path (`$APPIMAGE`), since the mounted
 /// `current_exe` changes on every start and would ask for a new approval each time.
-fn binary() -> Option<PathBuf> {
+pub(crate) fn binary() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)

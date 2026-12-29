@@ -149,7 +149,7 @@ fn riff_length(header: &[u8]) -> Option<usize> {
 
 /// The OS config dir Tauri resolves for the app (`app_config_dir`): `$XDG_CONFIG_HOME` or
 /// `~/.config` on Linux, `%APPDATA%` on Windows, `~/Library/Application Support` on macOS.
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let base = if cfg!(target_os = "windows") {
         env("APPDATA").map(PathBuf::from)

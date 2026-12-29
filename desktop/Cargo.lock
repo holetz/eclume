@@ -1418,6 +1418,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-winrt-notification 0.7.3",
  "tokio",
+ "winreg",
  "zip",
 ]
 

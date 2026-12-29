@@ -21,6 +21,7 @@ use zip::ZipArchive;
 use crate::crx::Key;
 use crate::integrations::{Action, Line, LineState, Report};
 use crate::opencode_plugin::{config_home, write_if_differs};
+use crate::page_calls;
 use crate::state::AppState;
 
 /// The package `npm --prefix web run pack:extension` writes.
@@ -512,6 +513,25 @@ fn folder(app: &AppHandle) -> Result<PathBuf> {
     Ok(app.path().app_data_dir()?.join(FOLDER))
 }
 
+/// The ids the extension may have: loaded by hand, and the app's copy when there is a key.
+fn extension_ids(dir: &Path) -> Vec<String> {
+    let own = fs::read(dir.join(SIGNING_KEY))
+        .ok()
+        .and_then(|kept| Key::read(&kept).ok())
+        .map(|key| key.extension_id());
+    std::iter::once(HAND_ID.to_string()).chain(own).collect()
+}
+
+/// The browsers that can start the app for a message of the extension. The snap's confinement lets
+/// it run nothing outside itself.
+fn host_configs(browsers: &[Found]) -> Vec<PathBuf> {
+    browsers
+        .iter()
+        .filter(|found| !found.browser.in_home)
+        .map(|found| found.config.clone())
+        .collect()
+}
+
 /// Applies the preference. A development build writes nothing in the browsers of the person.
 fn run(app: &AppHandle) {
     if cfg!(debug_assertions) {
@@ -521,7 +541,18 @@ fn run(app: &AppHandle) {
     let result = app
         .state::<AppState>()
         .browser_extension()
-        .and_then(|enabled| Ok(apply(&folder(app)?, &browsers(), enabled)));
+        .and_then(|enabled| {
+            let (dir, browsers) = (folder(app)?, browsers());
+            let failures = apply(&dir, &browsers, enabled);
+            // After it, which makes the key the id of the app's copy comes from.
+            page_calls::register(
+                &host_configs(&browsers),
+                &dir,
+                &extension_ids(&dir),
+                enabled,
+            );
+            Ok(failures)
+        });
     *last = result.unwrap_or_else(|err| {
         vec![Failure {
             browser: None,
@@ -766,6 +797,22 @@ mod tests {
         // Chrome reads nothing from there, and a browser that is absent gets no folder.
         assert!(files(&home.join(".config/google-chrome")).is_empty());
         assert!(!home.join(".config/chromium").exists());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_host_is_for_the_hand_copy_and_the_apps_and_not_for_the_snap() {
+        let (app, home, browsers) = home(
+            "host",
+            &[".config/google-chrome", "snap/chromium/common/chromium"],
+        );
+        assert_eq!(extension_ids(&app), [HAND_ID]);
+        let id = signing_key(&app).unwrap().extension_id();
+        assert_eq!(extension_ids(&app), [HAND_ID.to_string(), id]);
+        assert_eq!(
+            host_configs(&browsers),
+            [home.join(".config/google-chrome")]
+        );
         fs::remove_dir_all(&home).unwrap();
     }
 
