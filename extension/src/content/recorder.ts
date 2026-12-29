@@ -4,7 +4,7 @@ import { TurnTracker } from '../core/turns.ts'
 import type { PageMessage } from '../background/messages.ts'
 import type { Adapter } from '../sites/adapter.ts'
 
-/** What the page shows about the extension while in a call. */
+/** How the reading of the call on the page goes. Nothing of it is drawn there: the popup and the icon say it. */
 export interface Badge {
   state: 'on' | 'off' | 'problem'
   reason: OffReason | null
@@ -18,12 +18,15 @@ export interface RecorderOptions {
   adapter: Adapter
   /** Rejects when the worker could not store the message: it is sent again. */
   send: (message: PageMessage) => Promise<CallReply>
-  show: (badge: Badge | null) => void
+  /** Told at each change of that. */
+  show?: (badge: Badge | null) => void
   now?: () => number
 }
 
 /** The controls of a page vanish for a moment when it draws them again. */
 const LEFT_MS = 5_000
+/** After the person pressed the control that leaves, its absence is the end. The page may ask to confirm first. */
+const PRESSED_MS = 15_000
 /** The page's title changes a moment before or after the call itself. */
 const TITLE_MS = 3_000
 const ALIVE_MS = 10_000
@@ -59,6 +62,7 @@ export class Recorder {
   private triedAt = 0
   private reported = ''
   private leftAt: number | null = null
+  private pressedAt = -Infinity
   private pending = new Map<number, Turn>()
   /** The person's choice for the call on the page, until the worker has it. Only leaving the call drops it. */
   private choice: Choice | null = null
@@ -70,7 +74,7 @@ export class Recorder {
   /** Grows each time a call is left: an answer about an earlier one never touches the next. */
   private visit = 0
   /** What a call left before the worker answered its start still has to hand over. */
-  private late: { at: number; turns: Turn[]; choice: Choice | null } | null = null
+  private late: { at: number; sure: boolean; turns: Turn[]; choice: Choice | null } | null = null
   /** Calls that ended here and whose end the worker has not stored yet. No other call starts before them. */
   private ends: PageMessage[] = []
   private ending = false
@@ -88,7 +92,7 @@ export class Recorder {
   private observedOutside = false
 
   constructor(options: RecorderOptions) {
-    this.o = { now: Date.now, ...options }
+    this.o = { now: Date.now, show: () => undefined, ...options }
   }
 
   /** Looks at the page. Called at each change of it and at least once a second. */
@@ -100,7 +104,8 @@ export class Recorder {
       this.observedOutside = true
       if (!this.inside) return
       this.leftAt ??= now
-      if (now - this.leftAt >= LEFT_MS || adapter.outside(doc)) this.leave(this.leftAt)
+      const sure = now - this.pressedAt <= PRESSED_MS || adapter.outside(doc)
+      if (sure || now - this.leftAt >= LEFT_MS) this.leave(this.leftAt, sure)
       return
     }
     if (this.leftAt !== null) {
@@ -125,6 +130,11 @@ export class Recorder {
     if (this.failed ? now - this.triedAt >= 1_000 : news) void this.flush()
   }
 
+  /** The person pressed something on the page. */
+  press(target: Element): void {
+    if (this.inside && this.o.adapter.leaves(target)) this.pressedAt = this.o.now()
+  }
+
   /** The worker asked for a report: a choice was made somewhere else. */
   nudge(): void {
     this.lastSent = 0
@@ -140,7 +150,7 @@ export class Recorder {
     for (const message of this.ends) void this.o.send(message).catch(() => undefined)
   }
 
-  /** The person's choice for this call, from the button on the page. */
+  /** The person's choice for this call, made at the page. */
   async turn(off: boolean): Promise<void> {
     if (!this.inside) return
     // From this moment nothing is read, and reading starts again only when the worker says so.
@@ -235,7 +245,7 @@ export class Recorder {
     } catch {
       this.failed = true
       if (visit === this.visit) this.unanswered = true
-      else if (this.late) this.endUnanswered(this.late.at, this.late.choice)
+      else if (this.late) this.endUnanswered(this.late)
       this.badge()
     } finally {
       this.starting = false
@@ -259,13 +269,13 @@ export class Recorder {
     const { late } = this
     if (!late || !('call' in reply)) return
     const report = { epoch: reply.epoch, turns: carry(late.turns, reply.nextSeq), title: null, reading: 'reading' as const, captionsSeen: false }
-    this.ends.push({ type: 'call/end', call: reply.call, at: late.at, choice: late.choice, ...report })
+    this.ends.push({ type: 'call/end', call: reply.call, at: late.at, sure: late.sure, choice: late.choice, ...report })
     void this.deliverEnds()
   }
 
   /** A call this page left without knowing whether the worker has it. */
-  private endUnanswered(at: number, choice: Choice | null): void {
-    this.ends.push({ type: 'call/left', at, choice })
+  private endUnanswered({ at, sure, choice }: { at: number; sure: boolean; choice: Choice | null }): void {
+    this.ends.push({ type: 'call/left', at, sure, choice })
     void this.deliverEnds()
   }
 
@@ -352,15 +362,18 @@ export class Recorder {
     for (const turn of sent) if (this.pending.get(turn.seq) === turn) this.pending.delete(turn.seq)
   }
 
-  /** Whatever belongs to the call goes with it: the next one inherits nothing. */
-  private leave(at: number): void {
+  /**
+   * Whatever belongs to the call goes with it: the next one inherits nothing. `sure` is false when its controls
+   * only went away: it may go on in another window.
+   */
+  private leave(at: number, sure = true): void {
     const { call, choice } = this
     const turns = [...this.pending.values()]
     // The last words and the end go in one message, so neither arrives without the other.
-    if (call) this.ends.push({ type: 'call/end', call: call.id, at, choice, ...this.report(call, turns) })
-    else if (this.starting) this.late ??= { at, turns, choice }
+    if (call) this.ends.push({ type: 'call/end', call: call.id, at, sure, choice, ...this.report(call, turns) })
+    else if (this.starting) this.late ??= { at, sure, turns, choice }
     // The start on its way says by itself how it went.
-    else if (this.unanswered) this.endUnanswered(at, choice)
+    else if (this.unanswered) this.endUnanswered({ at, sure, choice })
     this.unanswered = false
     this.inside = false
     this.observedOutside = true
@@ -372,6 +385,7 @@ export class Recorder {
     this.title = null
     this.settled = null
     this.leftAt = null
+    this.pressedAt = -Infinity
     this.reading = 'reading'
     this.o.show(null)
     void this.deliverEnds()

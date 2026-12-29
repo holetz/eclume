@@ -16,14 +16,14 @@ const site = { id: 'site', name: NAME, origins: ['https://site.example.com/*'], 
 const connection = { origin: 'https://eclume.example.com', server: 'eclume', account: 'a0@example.com', rejected: false, allowed: true }
 let state: State
 let reply: (message: { type: string; [key: string]: unknown }) => unknown
-let request: (wanted?: { origins: string[] }) => Promise<boolean>
+let request: (wanted?: object) => Promise<boolean>
 const sent: unknown[] = []
 
 beforeEach(() => {
   vi.resetModules()
   vi.useFakeTimers({ toFake: ['setInterval'] })
   sent.length = 0
-  state = { connection, sites: [site], call: null, tracks: [], outcomes: [] }
+  state = { connection, sites: [site], call: null, tracks: [], outcomes: [], app: null }
   reply = () => ({ ok: true })
   request = async () => true
   vi.stubGlobal('chrome', {
@@ -36,7 +36,7 @@ beforeEach(() => {
         return reply(message)
       },
     },
-    permissions: { request: (wanted: { origins: string[] }) => request(wanted) },
+    permissions: { request: (wanted: object) => request(wanted) },
     tabs: { query: async () => [{ id: 1 }], create: () => undefined },
   })
 })
@@ -69,6 +69,33 @@ test('turning Meet on asks the browser for meet.google.com alone', async () => {
   document.querySelector<HTMLInputElement>(`#site-${meet.id}`)?.click()
   await vi.waitFor(() => expect(sent).toEqual([{ type: 'ui/site', site: 'meet', enabled: true }]))
   expect(asked).toEqual([{ origins: ['https://meet.google.com/*'] }])
+})
+
+test('telling the desktop app is asked at the press, and what does not answer is said', async () => {
+  const asked: unknown[] = []
+  request = async (wanted) => {
+    state = { ...state, app: { allowed: true, found: null } }
+    return Boolean(asked.push(wanted))
+  }
+  reply = () => {
+    state = { ...state, app: { allowed: true, found: false } }
+    return { error: 'no-app' }
+  }
+  state = { ...state, app: { allowed: false, found: null } }
+  await open('settings')
+  expect(asked).toEqual([])
+  document.querySelector<HTMLInputElement>('#app')?.click()
+  await vi.waitFor(() => expect(sent).toEqual([{ type: 'ui/app' }]))
+  expect(asked).toEqual([{ permissions: ['nativeMessaging'] }])
+  expect(document.body.textContent).toContain(text('app_waiting'))
+  vi.advanceTimersByTime(1_000)
+  await vi.waitFor(() => expect(document.body.textContent).toContain(text('error_no_app')))
+})
+
+test.each([[{ allowed: false, found: null }, true], [{ allowed: true, found: true }, false], [null, false]] as const)('the popup asks for the desktop app only where it is there to allow: %j', async (app, asks) => {
+  state = { ...state, app }
+  await open('popup')
+  expect(document.body.textContent?.includes(text('app_ask'))).toBe(asks)
 })
 
 test('the popup says when what was read of a call could not be deleted, and stops saying it after the next press', async () => {

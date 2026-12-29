@@ -12,6 +12,8 @@ export interface SyntheticPage {
   /** Enters a call from the join screen, without a reload. Captions are off unless asked for. */
   join(title: string, options?: { captions?: boolean }): void
   leave(): void
+  /** The page's own control that leaves the call. */
+  leaveControl(): Element
   /** The controls of the call vanish for a moment while the site draws them again. */
   loseControls(): void
   findControls(): void

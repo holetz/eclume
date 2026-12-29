@@ -1,5 +1,6 @@
 import type { Tx } from './db.ts'
 import type { Call, Reading, Turn } from './model.ts'
+import { cutNames } from './names.ts'
 import { LIMITS, PART_BYTES, pack } from './pack.ts'
 import { deleteTrack } from './outbox.ts'
 import { clip } from './text.ts'
@@ -224,7 +225,7 @@ async function toTracks(tx: Tx, call: Call, endedAt: number): Promise<void> {
       return void tx.put('outcomes', { id: crypto.randomUUID(), call: call.id, uuid: null, key: call.key, platform: call.platform, title: null, endedAt, result: 'nothing-read' })
     }
   }
-  for (const packed of pack({ startedAt: call.startedAt, endedAt: call.capturing ? endedAt : Math.min(call.pausedAt, endedAt) }, turns)) {
+  for (const packed of pack({ startedAt: call.startedAt, endedAt: call.capturing ? endedAt : Math.min(call.pausedAt, endedAt) }, cutNames(turns))) {
     const id = crypto.randomUUID()
     packed.parts.forEach((part, i) => tx.put('parts', { track: id, number: i + 1, turns: part }))
     tx.put('tracks', {

@@ -4,9 +4,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import en from '../../_locales/en/messages.json'
 import pt from '../../_locales/pt_BR/messages.json'
 import type { State, TrackView } from '../../src/background/service.ts'
-import { PageBadge } from '../../src/content/badge.ts'
 import type { Problem } from '../../src/core/model.ts'
-import { type Key, t } from '../../src/ui/text.ts'
+import { t } from '../../src/ui/text.ts'
 import { callSection, connectionLine, outcomeSection, trackSection } from '../../src/ui/view.ts'
 
 type Entry = { message: string; placeholders?: { value: { content: string } } }
@@ -24,7 +23,7 @@ beforeEach(() => {
 const track = (over: Partial<TrackView> = {}): TrackView => ({ id: 't', title: 'Weekly', startedAt: 0, turns: 3, problem: null, stopped: false, deleting: false, nextAt: 0, other: null, ...over })
 const state = (over: Partial<State> = {}): State => ({
   connection: { origin: 'https://eclume.example.com', server: 'eclume', account: 'a0@example.com', rejected: false, allowed: true },
-  sites: [], call: null, tracks: [], outcomes: [], ...over,
+  sites: [], call: null, tracks: [], outcomes: [], app: null, ...over,
 })
 const press = (root: Element | null, text: string) => [...(root?.querySelectorAll('button') ?? [])].find((b) => b.textContent === text)?.click()
 
@@ -113,54 +112,5 @@ describe('what a person sees', () => {
     expect(connectionLine(state({ connection: null })).textContent).toBe(t('not_connected'))
     expect(connectionLine(state({ connection: { ...connection, rejected: true } })).textContent).toBe(t('connection_rejected'))
     expect(connectionLine(state({ connection: { ...connection, allowed: false } })).textContent).toBe(t('connection_blocked'))
-  })
-})
-
-describe('the sign on the page', () => {
-  const make = () => {
-    const actions = { turn: vi.fn(), captions: vi.fn() }
-    const attach = vi.spyOn(Element.prototype, 'attachShadow')
-    const badge = new PageBadge(document, t as (key: Key) => string, actions)
-    const root = attach.mock.results.at(-1)?.value as ShadowRoot
-    return { actions, badge, root }
-  }
-
-  test('is closed to the page and ignores the presses a script makes', () => {
-    const { actions, badge, root } = make()
-    badge.show(document, { state: 'on', reason: null, reading: 'reading' })
-    const host = document.querySelector('eclume-badge')
-    expect(host?.shadowRoot).toBeNull()
-    for (const button of root.querySelectorAll('button')) button.click()
-    expect(actions.turn).not.toHaveBeenCalled()
-    expect(actions.captions).not.toHaveBeenCalled()
-  })
-
-  test('offers nothing to turn off once the call is over and only its end is missing', () => {
-    const { badge, root } = make()
-    const toggle = () => [...root.querySelectorAll('button')].at(-1)?.style.getPropertyValue('display')
-    badge.show(document, { state: 'problem', reason: null, reading: 'reading' })
-    expect(toggle()).toBe('inline-block')
-    badge.show(document, { state: 'problem', reason: null, reading: 'reading', over: true })
-    expect(toggle()).toBe('none')
-    badge.show(document, null)
-  })
-
-  test('says each state and comes back when the page removes it', () => {
-    const { badge, root } = make()
-    const says = (b: Parameters<PageBadge['show']>[1]) => {
-      badge.show(document, b)
-      return root.querySelector('div span:nth-child(2)')?.textContent
-    }
-    expect(says({ state: 'on', reason: null, reading: 'reading' })).toBe(t('badge_on'))
-    expect(says({ state: 'off', reason: 'call', reading: 'reading' })).toBe(t('badge_off'))
-    expect(says({ state: 'off', reason: 'disconnected', reading: 'reading' })).toBe(t('badge_disconnected'))
-    expect(says({ state: 'problem', reason: null, reading: 'captions-off' })).toBe(t('badge_captions_off'))
-    expect(says({ state: 'problem', reason: null, reading: 'no-names' })).toBe(t('badge_no_names'))
-    expect(says({ state: 'problem', reason: null, reading: 'reading' })).toBe(t('badge_not_saved'))
-    document.querySelector('eclume-badge')?.remove()
-    says({ state: 'on', reason: null, reading: 'reading' })
-    expect(document.querySelectorAll('eclume-badge')).toHaveLength(1)
-    badge.show(document, null)
-    expect(document.querySelector('eclume-badge')).toBeNull()
   })
 })

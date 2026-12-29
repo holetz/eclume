@@ -2,9 +2,9 @@
 type: standard
 title: Meeting detection and sync in the desktop app
 description: The desktop app notices a meeting from the mic in use by another process combined with process and window title, applies the app's policy (record, ask or ignore) with debounce and a visible indication, notices when the meeting changes (title or rejoin) and splits, asks or only marks, signs in to the server with e-mail and password or a pairing code (first run, mDNS and the CA pinned by fingerprint) and uploads each recording with the device credential through contract v1's resumable upload (with the chosen transcription language), only deleting the local file after confirmation, and announces the end of processing of each of the account's recordings (summary ready with "Copiar", summary that failed, ready with no summary, transcription that failed) and keeps the account's latest recordings in the window's Recentes panel (phase, progress, "precisa de você" and Copy summary) and in the tray menu's Recentes section, each with its own count — these are the signals, the state machine, the account, the protocol, the outcome notice, the recent panel, the CA and retention, and what the sync crate offers the mobile app.
-resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
+resource: desktop/crates/detect/**, desktop/crates/sync/**, desktop/src-tauri/src/auto.rs, desktop/src-tauri/src/page_calls.rs, desktop/src-tauri/src/sync.rs, desktop/src-tauri/src/recent.rs, desktop/src-tauri/src/account.rs, desktop/src-tauri/src/notify.rs, desktop/src-tauri/src/config.rs, desktop/src-tauri/src/tray.rs, desktop/ui/**
 tags: [code, desktop, deteccao, sync, upload, dispositivo, mdns, tls, tauri]
-timestamp: 2026-12-27
+timestamp: 2026-12-29
 audience: both
 authority: current
 source:
@@ -20,6 +20,7 @@ source:
   - holetz/eclume#153
   - holetz/eclume#144
   - quenching:specs/924.md
+  - quenching:specs/947.md
   - holetz/eclume#57
   - holetz/eclume#117
   - holetz/eclume#147
@@ -96,6 +97,29 @@ announces a change, never in the first `CHANGE_WARMUP` (60 s) of a meeting, when
 - **a rejoin with no title**: with no title known at all, the mic was released for at least
   `REJOIN_GAP` (3 s) and came back (a shorter release is a device switch). With a known title the
   title decides, so a rejoin of the same meeting is not a change.
+
+### The calls of a page
+
+The browser extension tells the app when a call starts and ends on its page
+([browser-extension.md](browser-extension.md#the-desktop-app)). `page_calls.rs` is the process the browser starts for each
+message: it leaves a small file in `<app config>/page-calls/` and exits. The detection loop takes the files every 250 ms,
+in order; one older than 60 s is dropped. `Debouncer::page` applies them, only to a meeting whose microphone is a
+browser's:
+
+| From the page | Effect |
+|---|---|
+| `Started` | the meeting takes that call; with none yet, it starts at the next poll, without the 3 s. If the call it had was gone, `Changed` |
+| `Ended`, of the meeting's call or of a call it did not know | `Ended` at once, without the 15 s |
+| `Gone` | nothing by itself: 3 s with the microphone released end the meeting instead of 15 |
+| `Back` | the call goes on |
+
+**The hold.** After an `Ended` with no other call on a page, a browser that goes on holding the microphone starts nothing:
+that is what joined one meeting to the next. The hold ends with another call, with the microphone released, or with a
+native app on it. So a call on a site the extension does not read, right after one it reads and with the microphone never
+released, is not noticed, and the person starts that recording. While the meeting has a call, a microphone released and
+taken again is no rejoin.
+
+A manual recording is not stopped by any of this, as by no detection.
 
 ## Policies and automatic recording
 

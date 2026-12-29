@@ -42,6 +42,18 @@ export function siteBehaviour(site: Site): void {
       expect(tab.badge).toBeNull()
     })
 
+    test('what the organization writes after a name is not sent, and a new page script goes on in the same turn', async () => {
+      tab.page.join('Weekly', { captions: true })
+      await h.wait()
+      const caption = tab.page.say('Alex Example - Branch 12', 'Let us')
+      await h.wait(2_000)
+      tab.replaceScript()
+      caption.becomes('Let us start.')
+      await h.wait(2_000)
+      await h.leave(tab)
+      expect(h.sent()).toEqual(['Alex Example: Let us start.'])
+    })
+
     test('a caption corrected while it grows is one turn', async () => {
       tab.page.join('Weekly', { captions: true })
       const caption = tab.page.say('Alex Example', 'I')

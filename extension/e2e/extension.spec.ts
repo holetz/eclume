@@ -9,9 +9,7 @@ import { Extension, Mock, TOKEN, expect, test } from './browser.ts'
 test('a call is read, kept until it ends and sent whole', async ({ extension, server }) => {
   await extension.setUp(server.origin)
   const call = await extension.visit()
-  await expect(call.badge).toHaveCount(0)
   await call.join('Project weekly')
-  await expect(call.badge).toBeVisible()
   await call.say('Alex Example', 'Let us')
   // A turn starts as long before it appears as its words take to say: the next one must appear later than that.
   await call.page.waitForTimeout(2_000)
@@ -22,16 +20,33 @@ test('a call is read, kept until it ends and sent whole', async ({ extension, se
   await expect(popup.getByText('eclume is reading the captions of this call')).toBeVisible()
   await expect(popup.getByText('Captions read: 2')).toBeVisible()
   await expect(popup.getByText('Project weekly')).toBeVisible()
+  expect(await call.added()).toEqual([])
   expect(server.tracks.size).toBe(0)
   await call.leave()
   await expect.poll(() => server.said()).toEqual(['Alex Example: Let us start with the schedule.', 'Sam Sample: The first item is done.'])
   expect(server.closed).toMatchObject([{ platform: extension.site.platform, title: 'Project weekly', state: 'closed' }])
-  await expect(call.badge).toHaveCount(0)
   await expect(popup.getByText('Sent', { exact: false }).last()).toBeVisible()
   await expect.poll(() => extension.icon(call)).toBe('')
   // Nothing went anywhere but to the site's own page and the server.
   expect(extension.outside.filter((r) => new URL(r.url).origin !== extension.home)).toEqual([])
   expect(extension.outside.filter((r) => JSON.stringify(r.headers).includes(TOKEN))).toEqual([])
+})
+
+test('the desktop app is told when a call starts and ends, and nothing of what was said', async ({ extension, server }) => {
+  const told = await extension.installApp()
+  await extension.setUp(server.origin)
+  const call = await extension.visit()
+  await call.join('Project weekly')
+  await call.say('Alex Example', 'Let us start.')
+  await expect.poll(async () => (await told()).length).toBe(1)
+  await call.pressLeave()
+  await expect.poll(async () => (await told()).length, { timeout: 3_000 }).toBe(2)
+  const [started, ended] = (await told()).map((line) => JSON.parse(line) as Record<string, unknown>)
+  expect(started).toEqual({ type: 'started', call: expect.any(String) as unknown, site: extension.site.id, at: expect.any(Number) as unknown })
+  expect(ended).toEqual({ ...started, type: 'ended', at: expect.any(Number) as unknown })
+  const settings = await extension.settings()
+  await expect(settings.getByLabel("Stop the app's recording when the call ends")).toBeChecked()
+  await expect(settings.getByText('did not answer')).toHaveCount(0)
 })
 
 test('captions are turned on when allowed, and stay off once the person turned them off', async ({ extension, server }) => {
@@ -47,26 +62,23 @@ test('captions are turned on when allowed, and stay off once the person turned t
   expect(await call.captionsOn()).toBe(false)
 })
 
-test('the person turns the call off on the page with a real press; a script of the page cannot', async ({ extension, server }) => {
+test('the person turns the call off in the popup; a script of the page cannot', async ({ extension, server }) => {
   await extension.setUp(server.origin)
   const call = await extension.visit()
   await call.join('Weekly')
   await call.say('Alex Example', 'Said before.')
   await expect.poll(() => extension.icon(call)).toBe('ON')
   const found = await call.page.evaluate(async () => {
-    const host = document.querySelector('eclume-badge') as HTMLElement
-    host.click()
-    host.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
     window.postMessage({ type: 'call/off', off: true }, '*')
     window.postMessage({ type: 'ui/disconnect' }, '*')
     const { chrome: page } = window as unknown as { chrome?: { runtime?: { sendMessage?: unknown } } }
-    return { shadow: host.shadowRoot, runtime: typeof page?.runtime?.sendMessage, text: host.textContent, databases: (await indexedDB.databases()).length }
+    return { runtime: typeof page?.runtime?.sendMessage, databases: (await indexedDB.databases()).length }
   })
-  expect(found).toEqual({ shadow: null, runtime: 'undefined', text: '', databases: 0 })
+  expect(found).toEqual({ runtime: 'undefined', databases: 0 })
   await call.page.waitForTimeout(1_500)
   expect(await extension.icon(call)).toBe('ON')
 
-  await call.pressSign()
+  await (await extension.popup(call)).getByRole('button', { name: 'Turn off for this call' }).click()
   await expect.poll(() => extension.icon(call)).toBe('OFF')
   await call.say('Sam Sample', 'Said while it was off.')
   await extension.stopWorker()
@@ -75,31 +87,6 @@ test('the person turns the call off on the page with a real press; a script of t
   await call.leave()
   await expect.poll(() => server.said()).toEqual(['Alex Example: Said before.'])
   await expect.poll(() => extension.icon(call)).toBe('')
-})
-
-test('a call turned off on the page before its start could be saved is never read, and the next one is', async ({ extension, server }) => {
-  await extension.setUp(server.origin)
-  const call = await extension.visit()
-  await extension.breakStorage(true)
-  await call.join('Private')
-  await expect(call.badge).toBeVisible()
-  await call.pressSign()
-  await call.say('Sam Sample', 'Said while it was off.')
-  await call.page.waitForTimeout(3_000)
-  await extension.breakStorage(false)
-  await expect.poll(() => extension.icon(call)).toBe('OFF')
-  await extension.stopWorker()
-  await call.page.waitForTimeout(12_000)
-  expect(await extension.icon(call)).toBe('OFF')
-  await call.leave()
-  await expect.poll(() => extension.icon(call)).toBe('')
-  await call.join('Next')
-  await call.say('Alex Example', 'In the next call.')
-  await call.page.waitForTimeout(6_000)
-  await call.leave()
-  await expect.poll(() => server.said()).toEqual(['Alex Example: In the next call.'])
-  expect(JSON.stringify(server.hits)).not.toContain('Said while it was off.')
-  expect(server.closed.map((track) => track.title)).toEqual(['Next'])
 })
 
 test('a site that could not be turned off is shown as still read, with the choice not saved', async ({ extension, server }) => {
@@ -112,7 +99,7 @@ test('a site that could not be turned off is shown as still read, with the choic
   await expect(settings.getByText('Not saved: you turned this off, and it is still on.')).toBeVisible()
   await expect(box).toBeChecked()
   await extension.breakStorage(false)
-  await settings.getByRole('button', { name: 'Try again' }).click()
+  await settings.getByText('Not saved: you turned this off').getByRole('button', { name: 'Try again' }).click()
   await expect(box).not.toBeChecked()
   await expect(settings.getByText('Not saved', { exact: false })).toHaveCount(0)
 })
@@ -125,14 +112,15 @@ test('the site turned off stops the call at once and leaves no script on the nex
   await expect.poll(() => extension.icon(call)).toBe('ON')
   const settings = await extension.settings()
   await settings.getByLabel(`Read calls on ${extension.site.name}`).click()
-  await expect(call.badge).toHaveCount(0)
+  await expect.poll(() => extension.icon(call)).not.toBe('ON')
   await call.say('Sam Sample', 'Said while it was off.')
   await call.page.reload()
   await expect.poll(() => server.said()).toEqual(['Alex Example: Said before.'])
   await call.join('Another')
   await call.say('Sam Sample', 'Not read either.')
   await call.page.waitForTimeout(3_000)
-  await expect(call.badge).toHaveCount(0)
+  expect(await extension.icon(call)).toBe('OFF')
+  expect(server.tracks.size).toBe(1)
 })
 
 test('a tab closed right after a caption loses neither the caption nor the end', async ({ extension, server }) => {
@@ -278,7 +266,7 @@ test('the package as built is granted nothing, and opens its settings when insta
     const call = await extension.visit()
     await call.join('Weekly')
     await call.page.waitForTimeout(2_000)
-    await expect(call.badge).toHaveCount(0)
+    expect(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length)).toBe(0)
   } finally {
     await extension.dispose()
   }

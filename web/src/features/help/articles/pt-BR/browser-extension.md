@@ -5,7 +5,7 @@ pages: [extensao]
 related: [link-a-device, link-speaker-to-person, split-a-recording]
 terms: [extensão, legendas, Teams, Meet, nomes, reunião, sugestão, dividir]
 order: 5
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 A extensão lê, na página de uma chamada do Microsoft Teams ou do Google Meet, o título e quem diz o quê nas legendas e envia ao seu
 servidor depois da chamada. O eclume então dá nomes à gravação do mesmo período. A extensão não grava áudio:
@@ -23,6 +23,13 @@ não volta: abra [Extensão do navegador](/extensao), baixe o arquivo e siga os 
 Para ligar, abra a configuração da extensão (o ícone do eclume no navegador, depois Configurações), escreva o
 endereço do servidor e um código de vínculo de [Extensão do navegador](/extensao) e ligue o Microsoft Teams ou
 o Google Meet.
+
+Se o app eclume está neste computador, ligue também "Parar a gravação do app quando a reunião terminar" e permita
+no navegador. O app para a gravação automática assim que você sai da chamada e não a junta com a próxima. Faça isso
+fora de uma chamada.
+
+A extensão não mostra nada na página da chamada: o ícone dela e a janela que ele abre dizem se a chamada está sendo
+lida. O que vem depois do nome, como em "Ana Exemplo - Agência 12", não é enviado.
 
 ## O que aparece na gravação
 

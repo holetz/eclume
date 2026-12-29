@@ -16,6 +16,8 @@ export function manifest(version: string): chrome.runtime.ManifestV3 & Record<st
     options_ui: { page: 'settings.html', open_in_tab: true },
     background: { service_worker: 'worker.js' },
     permissions: ['alarms', 'scripting', 'unlimitedStorage'],
+    // Asked at a press too: a new required permission would make the browser turn the extension off on update.
+    optional_permissions: ['nativeMessaging'],
     // What may be asked, not what is granted: the address of a self-hosted server is unknown here. The
     // code asks for one exact origin at a time, at a person's click.
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
@@ -35,6 +37,8 @@ export function manifest(version: string): chrome.runtime.ManifestV3 & Record<st
 export function firefoxManifest(version: string): Record<string, unknown> {
   const shared: Record<string, unknown> = { ...manifest(version) }
   delete shared['key']
+  // The desktop app registers itself only in the browsers it installs the extension in.
+  delete shared['optional_permissions']
   delete shared['minimum_chrome_version']
   return {
     ...shared,

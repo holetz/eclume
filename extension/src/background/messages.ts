@@ -4,20 +4,25 @@ import { clean } from '../core/text.ts'
 import { siteOf } from '../sites/registry.ts'
 import type { Site } from '../sites/adapter.ts'
 
-/** From the page script. The page itself has no way to send any of these. */
+/**
+ * From the page script. The page itself has no way to send any of these. `sure` is false when the controls of
+ * the call only went away: it may go on in another window.
+ */
 export type PageMessage =
   | ({ type: 'call/start' } & Start)
   | ({ type: 'call/report'; call: string } & Report)
-  | ({ type: 'call/end'; call: string; at: number; choice: Choice | null } & Report)
+  | ({ type: 'call/end'; call: string; at: number; sure: boolean; choice: Choice | null } & Report)
   | ({ type: 'call/off' } & Start)
   /** The page left a call whose start was never answered, so it has no id for it. */
-  | { type: 'call/left'; at: number; choice: Choice | null }
+  | { type: 'call/left'; at: number; sure: boolean; choice: Choice | null }
 
 /** From the popup and the settings page. */
 export type UiMessage =
   | { type: 'ui/state'; tabId: number | null }
   | { type: 'ui/connect'; address: string; code: string; token: string }
   | { type: 'ui/disconnect' }
+  /** Asks the desktop app for an answer, after the person allowed it. */
+  | { type: 'ui/app' }
   | { type: 'ui/site'; site: string; enabled?: boolean; captions?: boolean }
   | { type: 'ui/call'; call: string; action: 'on' | 'off' | 'erase' }
   | { type: 'ui/track'; track: string; action: 'retry' | 'delete' | 'forget' }
@@ -77,7 +82,7 @@ export function pageMessage(value: unknown): PageMessage | null {
     }
     case 'call/left': {
       const chosen = choice(v['choice'])
-      return moment(v['at']) && chosen !== undefined ? { type: 'call/left', at: v['at'], choice: chosen } : null
+      return moment(v['at']) && bool(v['sure']) && chosen !== undefined ? { type: 'call/left', at: v['at'], sure: v['sure'], choice: chosen } : null
     }
     case 'call/report':
     case 'call/end': {
@@ -85,7 +90,7 @@ export function pageMessage(value: unknown): PageMessage | null {
       if (!sent || !text(v['call'], 64)) return null
       if (v['type'] === 'call/report') return { type: 'call/report', call: v['call'], ...sent }
       const chosen = choice(v['choice'])
-      return moment(v['at']) && chosen !== undefined ? { type: 'call/end', call: v['call'], at: v['at'], choice: chosen, ...sent } : null
+      return moment(v['at']) && bool(v['sure']) && chosen !== undefined ? { type: 'call/end', call: v['call'], at: v['at'], sure: v['sure'], choice: chosen, ...sent } : null
     }
     default:
       return null
@@ -100,7 +105,8 @@ export function uiMessage(value: unknown): UiMessage | null {
     case 'ui/connect':
       return text(v['address'], 2048) && text(v['code'], 64) && text(v['token'], 512) ? { type: 'ui/connect', address: v['address'], code: v['code'], token: v['token'] } : null
     case 'ui/disconnect':
-      return { type: 'ui/disconnect' }
+    case 'ui/app':
+      return { type: v['type'] }
     case 'ui/site':
       return text(v['site'], 64) ? { type: 'ui/site', site: v['site'], ...(bool(v['enabled']) && { enabled: v['enabled'] }), ...(bool(v['captions']) && { captions: v['captions'] }) } : null
     case 'ui/call': {

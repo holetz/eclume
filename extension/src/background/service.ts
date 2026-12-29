@@ -2,6 +2,7 @@ import { type Fetch, call as request } from '../core/api.ts'
 import { parseAddress } from '../core/address.ts'
 import { type CallReply, type Gate, type Page, callOf, endCall, eraseCall, leaveCall, reap, report, settle, startCall, turnCall } from '../core/calls.ts'
 import type { Database, Tx } from '../core/db.ts'
+import { type News, follow } from '../core/follow.ts'
 import type { Call, Connection, Outcome, Problem, Reading, SiteSettings } from '../core/model.ts'
 import { Outbox, deleteTrack, forgetTrack, retryTrack } from '../core/outbox.ts'
 import { SITES, siteOf } from '../sites/registry.ts'
@@ -24,6 +25,13 @@ export interface Browser {
   /** A page of the extension is open: replacing the extension closes it, and the browser with it when it is the only tab. */
   visible(): Promise<boolean>
   system(): Promise<'windows' | 'macos' | 'linux'>
+  /**
+   * Whether the person lets the extension talk to the desktop app, or null where there is none to talk to.
+   * `starting`: allowed after this worker started, and only the next worker can do it.
+   */
+  appAccess(): Promise<'yes' | 'starting' | 'no' | null>
+  /** Tells the desktop app of this computer, and says whether it answered. */
+  tellApp(news: News | { type: 'hello' }): Promise<boolean>
   /** Name of the device at the server, in the browser's language. */
   deviceName(): string
 }
@@ -39,7 +47,7 @@ export type ConnectError =
   | 'code' | 'token' | 'scope' | 'too-many' | 'answer-lost' | 'missing'
 
 /** What the popup and the settings page say when something asked there was not done. */
-export type UiError = ConnectError | 'nothing-kept' | 'failed' | 'unreadable'
+export type UiError = ConnectError | 'no-app' | 'nothing-kept' | 'failed' | 'unreadable'
 
 export interface CallView {
   id: string
@@ -70,6 +78,8 @@ export interface State {
   call: CallView | null
   tracks: TrackView[]
   outcomes: Outcome[]
+  /** The desktop app: whether it may be told, and whether it answered last, or null when that is not known. */
+  app: { allowed: boolean; found: boolean | null } | null
 }
 
 /** The first contract with meeting tracks. */
@@ -85,6 +95,8 @@ export class Service {
   private queue: Promise<unknown> = Promise.resolve()
   /** Connections written by this worker: tells an attempt whether what it read before still holds. */
   private writes = 0
+  private appFound: boolean | null = null
+  private telling: Promise<unknown> = Promise.resolve()
 
   constructor(options: { db: Database; browser: Browser; fetch: Fetch; now?: () => number; beat?: () => void }) {
     this.db = options.db
@@ -125,9 +137,11 @@ export class Service {
   /** A message of the page script. */
   async page(message: PageMessage, sender: Extract<From, { kind: 'page' }>): Promise<CallReply> {
     const page: Page = { site: sender.site.id, platform: sender.site.platform, tabId: sender.tabId, documentId: sender.documentId }
+    let before: string | null = null
     const reply = await this.serial(() =>
       this.withGate<CallReply>(page.site, async (tx, gate) => {
         const now = this.now()
+        before = (await callOf(tx, page))?.id ?? null
         switch (message.type) {
           case 'call/start':
             return startCall(tx, page, gate, message, now)
@@ -149,6 +163,7 @@ export class Service {
         }
       }),
     )
+    await this.after(() => this.followCalls((message.type === 'call/end' || message.type === 'call/left') && !message.sure ? before : null))
     if (message.type !== 'call/report') await this.refresh()
     else await this.icons()
     return reply
@@ -166,6 +181,24 @@ export class Service {
     void this.send()
   }
 
+  /** Tells the desktop app which calls started and ended since it was last told, whatever ended them. */
+  private async followCalls(unsure: string | null = null): Promise<void> {
+    const allowed = (await this.browser.appAccess()) === 'yes'
+    const news = await this.serial(async () => {
+      const { followed, calls } = await this.db.run('readonly', async (tx) => ({ followed: (await tx.setting('followed')) ?? [], calls: await tx.all('calls') }))
+      const next = allowed ? follow(followed, calls, unsure, await this.browser.tabs(), this.now()) : { followed: [], news: [] }
+      if (JSON.stringify(next.followed) !== JSON.stringify(followed)) await this.db.run('readwrite', async (tx) => tx.set('followed', next.followed))
+      return next.news
+    })
+    // In order, and with nobody waiting: the page and the server do not depend on the app.
+    for (const one of news) this.telling = this.telling.then(() => this.tell(one))
+  }
+
+  private async tell(news: Parameters<Browser['tellApp']>[0]): Promise<boolean> {
+    this.appFound = await this.browser.tellApp(news).catch(() => false)
+    return this.appFound
+  }
+
   private async send(): Promise<void> {
     await this.outbox.flush().catch((error: unknown) => console.error('eclume: sending failed', error))
     await this.icons().catch(() => undefined)
@@ -174,6 +207,7 @@ export class Service {
   /** The worker started, a minute went by, a tab closed: whatever was left behind goes on from the disk. */
   async tick(): Promise<void> {
     await this.reap()
+    await this.after(() => this.followCalls())
     await this.refresh()
   }
 
@@ -250,6 +284,10 @@ export class Service {
       case 'ui/disconnect':
         await this.setConnection(null)
         return { ok: true }
+      case 'ui/app':
+        await this.after(() => this.followCalls())
+        if ((await this.browser.appAccess()) !== 'yes') return { ok: true }
+        return (await this.tell({ type: 'hello' })) ? { ok: true } : { error: 'no-app' }
       case 'ui/site': {
         if (!SITES.some((site) => site.id === message.site)) return { ok: true }
         await this.serial(() =>
@@ -300,6 +338,7 @@ export class Service {
       }
     })
     const { connection, call } = data
+    const access = await this.browser.appAccess()
     const view = (c: Call): CallView => ({ id: c.id, site: c.site, title: c.title, turns: data.turns, capturing: c.capturing, off: c.off, reading: c.reading })
     return {
       connection: connection
@@ -323,6 +362,7 @@ export class Service {
           other: t.key === connection?.key ? null : (t.key.split('|')[0] ?? ''),
         })),
       outcomes: data.outcomes.sort((a, b) => b.endedAt - a.endedAt),
+      app: access === null ? null : { allowed: access !== 'no', found: this.appFound },
     }
   }
 

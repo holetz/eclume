@@ -5,6 +5,7 @@ import { type Browser, type ConnectError, type Icons, Service, type State } from
 import { type From, pageMessage, uiMessage } from '../src/background/messages.ts'
 import { type Badge, Recorder } from '../src/content/recorder.ts'
 import { Database } from '../src/core/db.ts'
+import type { News } from '../src/core/follow.ts'
 import type { CallReply } from '../src/core/calls.ts'
 import type { Site } from '../src/sites/adapter.ts'
 import { SITES } from '../src/sites/registry.ts'
@@ -96,6 +97,11 @@ export class Harness {
   awake = false
   /** The popup or the settings page is open. */
   visible = false
+  /** What the desktop app was told, or null while the person does not allow it. */
+  told: string[] | null = null
+  appThere = true
+  /** The person allowed it, and this worker cannot do it yet. */
+  appStarting = false
   service!: Service
   origins = [ORIGIN]
   private readonly idb = new IDBFactory()
@@ -128,6 +134,11 @@ export class Harness {
       show: async (icons) => void (this.icons = icons),
       visible: async () => this.visible,
       system: async () => 'linux',
+      appAccess: async () => (this.told === null ? 'no' : this.appStarting ? 'starting' : 'yes'),
+      tellApp: async (news: News | { type: 'hello' }) => {
+        if (this.appThere && news.type !== 'hello') this.told?.push(`${news.type} ${this.nameOf(news.call)}`)
+        return this.appThere
+      },
       deviceName: () => 'Browser extension',
     }
     return new Service({
@@ -208,6 +219,13 @@ export class Harness {
     await this.service.tick()
     await this.service.idle()
     await this.settled()
+  }
+
+  /** The calls the app knows, in the order they were told: A, B, C. */
+  private readonly named: string[] = []
+  private nameOf(call: string): string {
+    if (!this.named.includes(call)) this.named.push(call)
+    return String.fromCharCode(65 + this.named.indexOf(call))
   }
 
   /** Leaves the call and lets the end be noticed and sent. */

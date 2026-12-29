@@ -193,6 +193,17 @@ fn is_browser(haystack: &str) -> bool {
     BROWSERS.iter().any(|b| haystack.contains(b))
 }
 
+/// The meeting [`classify`] finds, if any, is in a browser: one uses the mic and no native meeting
+/// app does.
+pub fn in_browser(snapshot: &Snapshot) -> bool {
+    let users: Vec<String> = snapshot
+        .mic_users
+        .iter()
+        .map(AudioClient::haystack)
+        .collect();
+    users.iter().any(|h| is_browser(h)) && !users.iter().any(|h| native_app(h).is_some())
+}
+
 /// A browser or native Teams is using the mic: only then is reading window titles useful (the
 /// browser meeting's app, the Teams meeting's subject).
 pub fn wants_window_titles(users: &[AudioClient]) -> bool {
@@ -375,6 +386,14 @@ mod tests {
                 .collect(),
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn a_meeting_is_in_a_browser_only_with_no_native_app_on_the_mic() {
+        assert!(in_browser(&mic(&[("msedge", "Microsoft Edge")])));
+        assert!(!in_browser(&mic(&[("msedge", ""), ("zoom", "")])));
+        assert!(!in_browser(&mic(&[("obs", "OBS")])));
+        assert!(!in_browser(&mic(&[])));
     }
 
     #[test]

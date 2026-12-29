@@ -4,6 +4,8 @@ import { t } from '../ui/text.ts'
 import type { Browser, Icon } from './service.ts'
 
 export const ALARM = 'eclume'
+/** The name the desktop app registers in the browsers: desktop/src-tauri/src/page_calls.rs. */
+const APP = 'io.github.holetz.eclume'
 const PAGE_SCRIPT = 'page.js'
 const BADGES: Record<Icon, { text: string; color: string }> = {
   on: { text: 'ON', color: '#56663a' },
@@ -81,5 +83,13 @@ export const browser: Browser = {
     const { os } = await chrome.runtime.getPlatformInfo()
     return os === 'win' ? 'windows' : os === 'mac' ? 'macos' : 'linux'
   },
+  async appAccess() {
+    const { optional_permissions: optional = [] } = chrome.runtime.getManifest() as { optional_permissions?: string[] }
+    if (!optional.includes('nativeMessaging')) return null
+    if (!(await chrome.permissions.contains({ permissions: ['nativeMessaging'] }))) return 'no'
+    // The browser gives a running worker no new function of `runtime`.
+    return typeof chrome.runtime.sendNativeMessage === 'function' ? 'yes' : 'starting'
+  },
+  tellApp: async (news) => ((await chrome.runtime.sendNativeMessage(APP, news)) as { ok?: unknown } | undefined)?.ok === true,
   deviceName: () => t('device_name'),
 }

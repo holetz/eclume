@@ -23,6 +23,8 @@ export interface Adapter {
    * was is over. Without it a call ends only after its controls are gone for a while.
    */
   outside(doc: Document): boolean
+  /** What was pressed is the page's own control that leaves the call. */
+  leaves(pressed: Element): boolean
   /** The meeting's title, or null while the page does not show it for certain. */
   title(doc: Document): string | null
   captions(doc: Document): Captions
