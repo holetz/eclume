@@ -1,6 +1,6 @@
 [project]
 name = "eclume-server"
-version = "0.5.1"
+version = "0.6.0"
 description = "The eclume API: accounts, PATs, recordings, summaries, people and search."
 readme = "README.md"
 requires-python = ">=3.12"
