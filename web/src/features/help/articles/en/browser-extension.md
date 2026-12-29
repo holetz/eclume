@@ -24,12 +24,12 @@ not come back there: open [Browser extension](/extensao), download the file and 
 To connect it, open the extension settings (the eclume icon in the browser, then Settings), write the server
 address and a link code from [Browser extension](/extensao), then turn on Microsoft Teams or Google Meet.
 
-If the eclume app is on this computer, also turn on **Stop the app's recording when the call ends** and allow it in the
+If the eclume app is on this computer, also turn on "Stop the app's recording when the call ends" and allow it in the
 browser. The app stops an automatic recording as soon as you leave the call and does not join it to the next one. Do
 this outside a call.
 
 The extension shows nothing on the page of the call: its icon and the window it opens say whether the call is being
-read. What an organization writes after a name, as in "Alex Example - Branch 12", is not sent.
+read. What comes after a name, as in "Alex Example - Branch 12", is not sent.
 
 ## What you see on the recording
 

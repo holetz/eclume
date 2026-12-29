@@ -24,12 +24,12 @@ Para ligar, abra a configuração da extensão (o ícone do eclume no navegador,
 endereço do servidor e um código de vínculo de [Extensão do navegador](/extensao) e ligue o Microsoft Teams ou
 o Google Meet.
 
-Se o app eclume está neste computador, ligue também **Parar a gravação do app quando a reunião terminar** e permita
+Se o app eclume está neste computador, ligue também "Parar a gravação do app quando a reunião terminar" e permita
 no navegador. O app para a gravação automática assim que você sai da chamada e não a junta com a próxima. Faça isso
 fora de uma chamada.
 
 A extensão não mostra nada na página da chamada: o ícone dela e a janela que ele abre dizem se a chamada está sendo
-lida. O que a organização escreve depois do nome, como em "Ana Exemplo - Agência 12", não é enviado.
+lida. O que vem depois do nome, como em "Ana Exemplo - Agência 12", não é enviado.
 
 ## O que aparece na gravação
 
