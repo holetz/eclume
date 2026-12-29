@@ -1,10 +1,10 @@
 ---
 type: standard
 title: The browser extension that reads meeting pages
-description: How the Chrome, Edge and Firefox extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, how the desktop app signs, installs and updates it in Edge and Chromium on Linux, and what is different in Firefox.
-resource: extension/src/**, extension/test/**, extension/e2e/**, extension/firefox/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs
+description: How the Chrome, Edge and Firefox extension in extension/ works — a core that knows no site, one adapter per site with its own synthetic page and the shared behaviour suite, turns kept in IndexedDB and sent after the call as a meeting track, what a person did always winning, the permissions and why each one exists, the connect flow, the package at a stable path, how the desktop app signs, installs and updates it in Edge and Chromium on Linux and is told when a call ends, and what is different in Firefox.
+resource: extension/src/**, extension/test/**, extension/e2e/**, extension/firefox/**, extension/scripts/**, extension/_locales/**, extension/package.json, desktop/src-tauri/src/browser_extension.rs, desktop/src-tauri/src/crx.rs, desktop/src-tauri/src/page_calls.rs
 tags: [code, extension, chrome, edge, firefox, teams, meet, meeting-track, security]
-timestamp: 2026-12-25
+timestamp: 2026-12-29
 audience: both
 authority: current
 source:
@@ -12,6 +12,7 @@ source:
   - quenching:specs/806.md
   - quenching:specs/818.md
   - quenching:specs/878.md
+  - quenching:specs/947.md
 maintainer: holetz
 ---
 
@@ -19,7 +20,8 @@ maintainer: holetz
 
 The extension in `extension/` reads, on the page of a web call, what the page already shows: the title,
 the start and the end, and who said what in the captions. It sends that as a meeting track
-([contrato-v1.md](../api/contrato-v1.md#meeting-track)) to the eclume server of the person, and to nothing
+([contrato-v1.md](../api/contrato-v1.md#meeting-track)) to the eclume server of the person. The desktop
+app of the same computer is told only when a call starts and ends ([below](#the-desktop-app)). Nothing goes anywhere
 else. It records no audio. How to install and use it is in
 [browser-extension.md](../../how-to/browser-extension.md).
 
@@ -30,7 +32,7 @@ else. It records no audio. How to install and use it is in
 | `src/core/` | turns out of caption snapshots, packing within the contract's limits, storage, sending | any site, and the browser API (lint and a test fail on them) |
 | `src/sites/` | one adapter per site: page to snapshot; `registry.ts` is the only list of sites | the server, the storage |
 | `src/background/` | the worker: every decision, all storage, every request | how a page looks |
-| `src/content/` | the page script and the sign on the page: reports what the adapter sees | the server address and the token |
+| `src/content/` | the page script: reports what the adapter sees and draws nothing | the server address and the token |
 | `src/ui/` | popup, settings page and the texts of `_locales/` | storage: it asks the worker |
 
 The page script decides nothing. Each message to the worker is answered with what is wanted now (on, off,
@@ -62,7 +64,7 @@ page of every site: the first in the project `all`, each other one in a project 
   adapter that sees the join screen (`outside`) ends the call at once.
 - A call joined within 5 s of one that was turned off, with no screen between them, **stays off**: the two look like
   one call whose controls were drawn again. The title could tell them apart, but it is not looked at while a call is
-  off, and a call renamed in that moment would be read against the person's choice. The sign says off and one press
+  off, and a call renamed in that moment would be read against the person's choice. The popup says off and one press
   turns it on.
 - A choice made on the page that could not be stored is sent again before anything else, and nothing is read
   meanwhile. While the worker has no call yet, or lost it, the choice goes **inside** the message that starts the
@@ -77,7 +79,7 @@ page of every site: the first in the project `all`, each other one in a project 
   again (`chooseSite` in `src/ui/view.ts`). Any other press that was not saved has an error line until the next one,
   and so does an interface that cannot read what is stored. A deletion that was written is never said to have failed
   because what follows it did; a connection made takes away the error of an earlier disconnect.
-- A caption with words and no name keeps the sign on "names cannot be read" for 10 s after it leaves the page: its
+- A caption with words and no name keeps the popup on "names cannot be read" for 10 s after it leaves the page: its
   words are not kept, however fast it went.
 - Captions are turned on only if the person allowed it for the site, at most once per call, and never after
   they were seen on. The person who turned them off is not contradicted.
@@ -89,6 +91,17 @@ page of every site: the first in the project `all`, each other one in a project 
   can stop waiting.
 - "Delete what was read" deletes everything the call became, also when the call ended a moment before the press.
   When nothing of it is here any more, the popup says so.
+
+**Nothing is drawn on the page.** Whether a call is read, and what is wrong with its captions, is said by the icon and
+the popup, and a call is turned off in the popup. `Recorder` still reports that state (`show`), which the suites check;
+no surface listens to it in the package.
+
+## Names
+
+An organization may write the unit after the name, as in `Alex Example - Branch 12`. What follows the first ` - `, with
+its spaces, is left out of what is sent (`src/core/names.ts`). It is cut when the call becomes a track and not when it is
+read, because what is stored is compared with what the page shows. Two people of one track whose names would become the
+same keep theirs whole.
 
 ## Loses nothing
 
@@ -138,6 +151,35 @@ The limits of this promise:
   back. Losing them is the safe side. Nothing in the extension deletes the row of a live call; the browser clearing
   part of its data does, and it takes what was stored of the call too.
 
+## The desktop app
+
+The recording is the desktop app's, which alone knows only when the microphone is released. The extension tells it of
+the calls, by native messaging: the browser starts the app's executable with one message, for the extensions the app
+named, and no port is open. What the app does with it is in
+[desktop-deteccao-e-sync.md](desktop-deteccao-e-sync.md#the-calls-of-a-page).
+
+| Message | When |
+|---|---|
+| `started` | the worker has a call it had not told |
+| `ended` | the call ended **for certain** |
+| `gone` | its controls left the page for 5 s and nothing says why |
+| `back` | the call that was gone is on the page again, by the title |
+| `hello` | the person allowed it, or the settings page asks whether the app answers |
+
+- Each carries the id of the call here, the site and the moment. **Never a title, a name or a caption.**
+- **An end is certain** when the person pressed the page's own control that leaves (`leaves` of the adapter) in the 15 s
+  before the controls went, when the page shows the outside of a call, when the page or its tab is gone, or when another
+  call started. That press also spares the 5 s wait. Controls that just go are not an end: Teams takes them to another
+  window in its compact view, and a recording stopped there would lose the rest of the meeting.
+- `src/core/follow.ts` compares the calls stored with the ones already told (`followed`, in the settings table), so a
+  crashed tab and a stopped worker are covered, and nothing is told twice.
+- After `gone`, the next call of the tab waits up to 12 s for its title. The same title is the same call.
+- A call turned off is still a call: its start and end are told. A site turned off, or no server connected, has none.
+- The app closed, not installed or older loses the message and nothing else: reading and sending do not wait for it.
+- **After the person allows it, the worker that is running cannot do it yet**: the browser adds the function only to the
+  next one. The settings page then leaves the worker alone for 40 s, so the browser stops it, and asks again. A call
+  that goes on meanwhile keeps the worker, so its end may not be told. The browser's own prompt has no automated test.
+
 ## A new site
 
 1. Write `src/sites/<site>.ts`: an `Adapter` (`src/sites/adapter.ts`) and its `Site`, with **every selector in
@@ -179,7 +221,7 @@ page, and the live call of the how-to is what proves them.
 A meeting with no title shows its code where the title goes, so the code is its title.
 
 **The person's own captions** carry "You" in Meet's language (en, pt-BR, es and fr are known). The adapter puts the
-name of `[data-self-name]` there; without it the name is empty, so the words are not kept and the sign says names
+name of `[data-self-name]` there; without it the name is empty, so the words are not kept and the popup says names
 cannot be read. "You" is never sent as a name.
 
 **A block that rolls.** Meet has one block per speaker, drops its oldest words and empties it when it grows long.
@@ -207,6 +249,7 @@ Text alone does not always tell what the page did. The limits:
 | `alarms` | wakes the worker to send what is waiting |
 | `scripting` | runs the page script only on the sites turned on |
 | `unlimitedStorage` | a call not sent yet is not evicted by the browser |
+| `optional_permissions` `nativeMessaging` | tells the desktop app when a call starts and ends. Optional because the browser turns an extension off when an update brings a new required permission |
 | `optional_host_permissions` `https://*/*`, `http://localhost/*`, `http://127.0.0.1/*` | the ceiling of what may be asked: the address of a self-hosted server is unknown to the package |
 
 **No host is granted on install.** The settings page asks for one exact set of origins at a person's click: the
@@ -227,7 +270,9 @@ goes in with its reason here.
 - The sender of a message comes from the browser (`src/background/messages.ts`): a page script counts only from
   the top frame of a registered site, and only for the call of its own tab and document. The shape and size of
   every message are checked. Pages cannot message the extension at all.
-- The sign on the page is in a closed shadow root and ignores presses made by a script.
+- A press of the control that leaves counts only when the browser says a person made it.
+- The desktop app takes messages only from the ids in its manifest (`allowed_origins`), checks their size and shape, and
+  the most one can do is end or split a recording.
 - Page text enters the interface as text. Lint refuses `innerHTML` and its kin and `eval`; the policy is
   `default-src 'none'; script-src 'self'`.
 - `http://` is accepted only for this computer.
@@ -287,6 +332,11 @@ no question and no password. A browser with no config folder gets nothing, and a
 | Google Chrome | `~/.config/google-chrome` | by hand: it reads only `/opt/google/chrome/extensions` and `/usr/share/google-chrome/extensions`, which are root's |
 | any, on Windows and macOS | | by hand: the system lets it install only from the store |
 
+- **The way to the app** (`page_calls.rs`): `NativeMessagingHosts/io.github.holetz.eclume.json` in the config folder of
+  Edge, Chromium and Chrome, for the hand copy and the app's; on Windows the file is in the app's data and the registry of
+  the person points to it; on macOS it is in the browser's folder of `Application Support`. It is written at each start
+  while the installation is on, and removed when it is off. Chromium from the snap does not have it: its confinement runs
+  nothing outside itself. Windows and macOS were not tried on a real machine.
 - **The files.** `eclume-extension.crx`, the committed zip byte for byte behind a signed header (CRX3, `crx.rs`), and
   `<id>.json` with `external_crx` and `external_version`. The package goes first, each through a temporary file
   renamed into place, and only what differs is written. The package is beside the `.json` because the snap reads

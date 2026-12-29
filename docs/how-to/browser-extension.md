@@ -4,12 +4,13 @@ title: Use the browser extension on Teams and Google Meet calls
 description: How to get the eclume extension from the desktop app or load it by hand in Chrome and Edge, connect it to your server by pairing code or token, turn it on for Teams and Google Meet, and prove it in a real call of each.
 resource: extension/scripts/build.ts, extension/src/manifest.ts, extension/src/firefox/permissions.ts, extension/src/ui/settings.ts, extension/src/ui/popup.ts
 tags: [extension, chrome, edge, firefox, teams, meet, instalacao]
-timestamp: 2026-12-24
+timestamp: 2026-12-29
 audience: both
 source:
   - quenching:specs/820.md
   - quenching:specs/806.md
   - quenching:specs/818.md
+  - quenching:specs/947.md
 maintainer: holetz
 ---
 
@@ -88,16 +89,23 @@ again. Going past the warning in the tab is not a fix, because the browser forge
 2. Names come from the captions, so they must be on. Check **Turn captions on when a call starts**, or turn them on
    yourself in each call. Other people do not see it.
 
+3. If the eclume desktop app is on this computer, check **Stop the app's recording when the call ends** and allow it. The
+   app then stops an automatic recording as soon as you leave the call, and does not join it to the next one. Do it
+   outside a call; the first time takes up to a minute. If the page says the app did not answer, open the app, close the
+   browser completely and open it again. Chromium from the snap cannot reach the app.
+
 To stop using it, press **Disconnect**, and revoke **Browser extension** in eclume under **Desktop app › Linked
 computers**.
 
 ## In a call
 
-- A sign at the bottom of the page and the icon say what is happening: **ON** reading, **OFF** not reading, **!**
+- The icon says what is happening: **ON** reading, **OFF** not reading, **!**
   something needs you, such as captions that are off.
-- **Turn off for this call** is in the sign and in the popup. What was read before is kept and sent at the end;
+- Nothing is drawn on the page. The popup says the same in words.
+- **Turn off for this call** is in the popup. What was read before is kept and sent at the end;
   **Delete what was read** in the popup removes it.
-- A person whose captions show no name is said by the sign, and what that person says is not kept.
+- What an organization writes after a name, as in "Alex Example - Branch 12", is not sent.
+- A person whose captions show no name is said by the popup, and what that person says is not kept.
 - If you close the tab a moment after someone speaks, the last caption may be missing. Leave the call first.
 - If you clear the browser's data during a call, what was read of it is gone, and its last words may be too.
 - The call is sent when it ends. If the server is away it stays under **Calls not sent yet** and goes by itself later.
@@ -128,30 +136,32 @@ No automated test joins a real call. Do this once in each browser you use, and a
 Use a call of your own, with someone who knows about the test.
 
 1. Record the call with eclume as usual, and join it from the browser at `https://teams.microsoft.com`.
-2. Within a few seconds the sign says that eclume is reading the captions and the icon says **ON**.
+2. Within a few seconds the icon says **ON** and the popup says that eclume is reading the captions.
 3. Speak, and have the other person speak. The popup shows the title of the call and the number of captions going up.
-4. Turn captions off in Teams. The sign says so and they stay off. Turn them on again.
+4. Turn captions off in Teams. The icon says **!** and they stay off. Turn them on again.
 5. Press **Turn off for this call**, say something, and turn it on again. What was said meanwhile must not count.
 6. Leave the call. Within a minute the popup lists it under **Last calls** as **Sent**.
-7. In eclume, open the recording after it is transcribed: the title and the names come from the call.
+7. With the desktop app allowed (step 4), record two calls back to back with an automatic recording: leave the first and
+   join the second at once. The first recording stops when you leave, and the second is another one. Then, in a call,
+   go to a chat so that Teams shows the call in its compact view: the recording must go on.
+8. In eclume, open the recording after it is transcribed: the title and the names come from the call.
 
 **Teams installed as an app (Edge).** Open Teams in Edge, then the menu **⋯ › More tools › Apps › Install this site as
-an app**, with the names your version uses. Join a call from the app window and repeat steps 2 to 7. The app window has no toolbar: the
-sign on the page is what tells you, and you turn the call off there. The popup, where your version offers it, is under
-the **⋯** menu of the window.
+an app**, with the names your version uses. Join a call from the app window and repeat steps 2 to 8. The app window has no toolbar: the
+popup, where your version offers it, is under the **⋯** menu of the window.
 
-If the sign never appears in a call, or says it reads no names, Teams changed its page: the markers to correct are in
+If the icon never says **ON** in a call, or says it reads no names, Teams changed its page: the markers to correct are in
 `extension/src/sites/teams.ts`.
 
 ### Google Meet
 
 In a meeting of your own, with someone who knows about the test:
 
-1. Record with eclume as usual and join from the browser at `https://meet.google.com`. The join screen shows no sign.
-2. In the call the sign appears and the icon says **ON**. The popup shows the meeting's title, or its code.
+1. Record with eclume as usual and join from the browser at `https://meet.google.com`. On the join screen the icon says nothing.
+2. In the call the icon says **ON**. The popup shows the meeting's title, or its code.
 3. Turn captions on. Speak, and have the other person speak for more than two minutes without a pause. The popup
    counts captions, and a long talk by one person is one caption, so the number may not move while they speak.
-   **Your own words must appear under your name, not "You"**: if the sign says names cannot be read when only you
+   **Your own words must appear under your name, not "You"**: if the popup says names cannot be read when only you
    speak, note it.
 4. Press **Turn off for this call**, say something, and turn it on again. What was said meanwhile must not count.
    What the same person goes on saying stays out until Meet starts a new caption for someone. The same happens after
@@ -160,7 +170,7 @@ In a meeting of your own, with someone who knows about the test:
 6. In eclume, open the recording after it is transcribed: the title and the names are right, and nothing that was
    said once is missing or repeated.
 
-If the sign never appears, or says it reads no names, the markers to correct are in `extension/src/sites/meet.ts`.
+If the icon never says **ON**, or the popup says it reads no names, the markers to correct are in `extension/src/sites/meet.ts`.
 With Meet in a language other than English, Portuguese, Spanish or French, your own words go under the word Meet
 uses for "You".
 
