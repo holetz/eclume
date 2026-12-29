@@ -18,9 +18,9 @@ pub use auto::{
     Recording,
 };
 pub use classify::{
-    classify, is_self, meeting_title, wants_window_titles, AppKey, AudioClient, SignalSource,
-    Snapshot,
+    classify, in_browser, is_self, meeting_title, wants_window_titles, AppKey, AudioClient,
+    SignalSource, Snapshot,
 };
-pub use debounce::{DebounceConfig, DebouncedDetector, Debouncer};
+pub use debounce::{DebounceConfig, DebouncedDetector, Debouncer, PageCall};
 pub use guard::{Condition, Guard, GuardAction, GuardConfig, Observation, ANSWER_WITHIN};
 pub use platform::SystemSignals;

@@ -2,12 +2,16 @@
 //! ends after a longer silence, so brief mic releases (device switches, reconnection)
 //! do not open and close recordings. While a meeting lasts, a back-to-back hop to another
 //! meeting (a new meeting window title, or the app leaving the mic and coming back) is a change.
+//!
+//! The browser extension says when a call starts and ends on its page ([`PageCall`]). The end of
+//! the call a browser's meeting belongs to is the end of the meeting, at once, and the mic that
+//! the browser goes on holding after it starts nothing.
 
 use std::time::{Duration, Instant};
 
 use eclume_recorder::{MeetingDetector, MeetingEvent};
 
-use crate::classify::{classify, meeting_title, AppKey, SignalSource};
+use crate::classify::{classify, in_browser, meeting_title, AppKey, SignalSource};
 
 /// A change is only announced this long after the meeting (or the last change) began.
 pub const CHANGE_WARMUP: Duration = Duration::from_secs(60);
@@ -16,6 +20,20 @@ pub const TITLE_STABLE: Duration = Duration::from_secs(5);
 /// The meeting app away from the mic at least this long, and back before the meeting ends, is a
 /// rejoin.
 pub const REJOIN_GAP: Duration = Duration::from_secs(3);
+
+/// Calls of pages kept at a time: an end that never arrives must not add up.
+const MAX_CALLS: usize = 8;
+
+/// What the browser extension saw on the page of a call. Each carries the call's id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageCall {
+    Started(String),
+    /// The call's controls left the page and nothing says why: it may go on in another window.
+    Gone(String),
+    /// A call that was gone is on its page again.
+    Back(String),
+    Ended(String),
+}
 
 /// How long the signal must last to start, or be absent to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +63,12 @@ struct Meeting {
     candidate: Option<(String, Instant)>,
     /// Titles a change already announced: none is announced twice.
     announced: Vec<String>,
+    /// A browser is the one using the mic: only then do the calls of pages count.
+    browser: bool,
+    /// The page's call it belongs to, when known.
+    call: Option<String>,
+    /// That call is gone from its page: the next one is another meeting.
+    gone: bool,
 }
 
 /// Turns classification at each instant into meeting start, change and end events.
@@ -56,6 +80,12 @@ pub struct Debouncer {
     /// Since when detection has been absent, during an ongoing meeting.
     absent_since: Option<Instant>,
     active: Option<Meeting>,
+    /// The calls going on in pages, oldest first.
+    calls: Vec<String>,
+    /// A browser uses the mic now.
+    browser: bool,
+    /// The browser's call ended and it still holds the mic: that starts no meeting.
+    held: bool,
 }
 
 impl Debouncer {
@@ -65,7 +95,83 @@ impl Debouncer {
             present_since: None,
             absent_since: None,
             active: None,
+            calls: Vec::new(),
+            browser: false,
+            held: false,
         }
+    }
+
+    /// Records whether a browser is the one using the mic, before each [`Self::observe`]. The
+    /// browser letting go of the mic, or another app taking it, ends the hold.
+    pub fn observe_browser(&mut self, browser: bool) {
+        self.browser = browser;
+        self.held &= browser;
+        if let Some(meeting) = self.active.as_mut() {
+            meeting.browser |= browser;
+        }
+    }
+
+    /// What the browser extension saw.
+    pub fn page(&mut self, now: Instant, event: PageCall) -> Option<MeetingEvent> {
+        match event {
+            PageCall::Started(call) => self.page_started(now, call),
+            PageCall::Back(call) => match self.active.as_mut() {
+                Some(meeting) if meeting.call.as_ref() == Some(&call) => {
+                    meeting.gone = false;
+                    None
+                }
+                _ => self.page_started(now, call),
+            },
+            PageCall::Gone(call) => {
+                if let Some(meeting) = self.active.as_mut() {
+                    meeting.gone |= meeting.call.as_ref() == Some(&call);
+                }
+                None
+            }
+            PageCall::Ended(call) => self.page_ended(&call),
+        }
+    }
+
+    fn page_started(&mut self, now: Instant, call: String) -> Option<MeetingEvent> {
+        self.held = false;
+        self.calls.retain(|known| *known != call);
+        self.calls.push(call.clone());
+        if self.calls.len() > MAX_CALLS {
+            self.calls.remove(0);
+        }
+        let meeting = self.active.as_mut().filter(|meeting| meeting.browser)?;
+        if meeting.call.is_none() {
+            meeting.call = Some(call);
+            return None;
+        }
+        if !meeting.gone {
+            // Two calls at a time: the meeting is the first one's.
+            return None;
+        }
+        meeting.call = Some(call);
+        meeting.gone = false;
+        meeting.since = now;
+        meeting.title = None;
+        meeting.candidate = None;
+        Some(MeetingEvent::Changed {
+            app: meeting.app.as_str().to_string(),
+            title: None,
+        })
+    }
+
+    fn page_ended(&mut self, call: &str) -> Option<MeetingEvent> {
+        self.calls.retain(|known| known != call);
+        let ours = self.active.as_ref().is_none_or(|meeting| {
+            meeting.browser && meeting.call.as_deref().is_none_or(|own| own == call)
+        });
+        if !ours {
+            return None;
+        }
+        // With another call going on, the mic is that one's.
+        self.held = self.browser && self.calls.is_empty();
+        self.present_since = None;
+        self.absent_since = None;
+        self.active.take().map(|_| MeetingEvent::Ended)
     }
 
     /// The ongoing meeting, after debounce.
@@ -95,7 +201,13 @@ impl Debouncer {
             }
             None => {
                 let since = *self.absent_since.get_or_insert(now);
-                if now.duration_since(since) < self.config.end_after {
+                // The page lost sight of the call: the mic released settles it sooner.
+                let end_after = if meeting.gone {
+                    REJOIN_GAP
+                } else {
+                    self.config.end_after
+                };
+                if now.duration_since(since) < end_after {
                     return None;
                 }
                 self.absent_since = None;
@@ -112,12 +224,14 @@ impl Debouncer {
         detection: Option<AppKey>,
         title: Option<&str>,
     ) -> Option<MeetingEvent> {
-        let Some(app) = detection else {
+        let Some(app) = detection.filter(|_| !self.held) else {
             self.present_since = None;
             return None;
         };
         let since = *self.present_since.get_or_insert(now);
-        if now.duration_since(since) < self.config.start_after {
+        // A call on a page needs no more proof.
+        let certain = self.browser && !self.calls.is_empty();
+        if !certain && now.duration_since(since) < self.config.start_after {
             return None;
         }
         self.present_since = None;
@@ -128,6 +242,9 @@ impl Debouncer {
             title: title.clone(),
             candidate: None,
             announced: Vec::new(),
+            browser: self.browser,
+            call: self.calls.last().filter(|_| self.browser).cloned(),
+            gone: false,
         });
         Some(MeetingEvent::Started {
             app: app.as_str().to_string(),
@@ -138,7 +255,8 @@ impl Debouncer {
     /// A change, at least [`CHANGE_WARMUP`] into the meeting: a title different from the
     /// meeting's, current for [`TITLE_STABLE`] and never announced; or, with no title known at
     /// all, the app back on the mic after at least [`REJOIN_GAP`] away. With a known title only
-    /// the title decides, so rejoining the same meeting is no change. A meeting with no title
+    /// the title decides, so rejoining the same meeting is no change; with a known page's call,
+    /// the page does. A meeting with no title
     /// takes the first one it sees, silently.
     fn change(
         meeting: &mut Meeting,
@@ -148,8 +266,10 @@ impl Debouncer {
         title: Option<&str>,
     ) -> Option<MeetingEvent> {
         let warm = now.duration_since(meeting.since) >= CHANGE_WARMUP;
-        let rejoined =
-            gap.is_some_and(|gap| gap >= REJOIN_GAP) && title.is_none() && meeting.title.is_none();
+        let rejoined = gap.is_some_and(|gap| gap >= REJOIN_GAP)
+            && title.is_none()
+            && meeting.title.is_none()
+            && meeting.call.is_none();
         match title {
             None => meeting.candidate = None,
             Some(title) if meeting.title.is_none() => {
@@ -214,6 +334,12 @@ impl<S: SignalSource> DebouncedDetector<S> {
     pub fn active(&self) -> Option<AppKey> {
         self.debouncer.active()
     }
+
+    /// What the browser extension saw, between two polls.
+    pub fn page(&mut self, event: PageCall) -> Option<MeetingEvent> {
+        let now = (self.clock)();
+        self.debouncer.page(now, event)
+    }
 }
 
 impl<S: SignalSource> MeetingDetector for DebouncedDetector<S> {
@@ -224,6 +350,7 @@ impl<S: SignalSource> MeetingDetector for DebouncedDetector<S> {
                 self.last_error = None;
                 let app = classify(&snapshot);
                 let title = app.and_then(|app| meeting_title(app, &snapshot.window_titles));
+                self.debouncer.observe_browser(in_browser(&snapshot));
                 self.debouncer.observe(now, app, title.as_deref())
             }
             // No signal at this instant: counts as neither presence nor absence.
@@ -305,6 +432,136 @@ mod tests {
         );
         assert_eq!(d.observe(secs(t0, 4), Some(AppKey::Navegador), None), None);
         assert_eq!(d.active(), Some(AppKey::Meet));
+    }
+
+    /// A second of a browser on the mic, or of nobody on it.
+    fn second(d: &mut Debouncer, now: Instant, browser: bool) -> Option<MeetingEvent> {
+        d.observe_browser(browser);
+        d.observe(now, browser.then_some(AppKey::Navegador), None)
+    }
+
+    fn started() -> Option<MeetingEvent> {
+        Some(MeetingEvent::Started {
+            app: "navegador".into(),
+            title: None,
+        })
+    }
+
+    /// A meeting of call `a` in a browser, started at t=0 s.
+    fn browser_meeting(t0: Instant) -> Debouncer {
+        let mut d = Debouncer::new(DebounceConfig::default());
+        assert_eq!(d.page(t0, PageCall::Started("a".into())), None);
+        // The page says it is a call: there is nothing to wait for.
+        assert_eq!(second(&mut d, t0, true), started());
+        d
+    }
+
+    #[test]
+    fn the_end_of_the_call_ends_the_meeting_and_the_mic_still_held_starts_nothing() {
+        let t0 = Instant::now();
+        let mut d = browser_meeting(t0);
+        second(&mut d, secs(t0, 10), true);
+        assert_eq!(
+            d.page(secs(t0, 11), PageCall::Ended("a".into())),
+            Some(MeetingEvent::Ended)
+        );
+        for s in 12..300 {
+            assert_eq!(second(&mut d, secs(t0, s), true), None, "{s} s");
+        }
+        // The next call is another meeting, with the mic never released.
+        assert_eq!(d.page(secs(t0, 300), PageCall::Started("b".into())), None);
+        assert_eq!(second(&mut d, secs(t0, 301), true), started());
+    }
+
+    #[test]
+    fn the_hold_ends_when_the_mic_is_released_or_a_native_app_takes_it() {
+        let t0 = Instant::now();
+        let mut d = browser_meeting(t0);
+        d.page(secs(t0, 11), PageCall::Ended("a".into()));
+        assert_eq!(second(&mut d, secs(t0, 12), true), None);
+        assert_eq!(second(&mut d, secs(t0, 13), false), None);
+        assert_eq!(second(&mut d, secs(t0, 14), true), None);
+        assert_eq!(second(&mut d, secs(t0, 17), true), started());
+
+        let mut d = browser_meeting(t0);
+        d.page(secs(t0, 11), PageCall::Ended("a".into()));
+        for s in 12..=15 {
+            d.observe_browser(false);
+            let event = d.observe(secs(t0, s), Some(AppKey::Zoom), None);
+            assert_eq!(event.is_some(), s == 15, "{s} s");
+        }
+    }
+
+    #[test]
+    fn a_call_gone_from_its_page_ends_nothing_until_the_mic_or_another_call_says_so() {
+        let t0 = Instant::now();
+        let mut d = browser_meeting(t0);
+        assert_eq!(d.page(secs(t0, 10), PageCall::Gone("a".into())), None);
+        for s in 11..200 {
+            assert_eq!(second(&mut d, secs(t0, s), true), None, "{s} s");
+        }
+        // Back on its page: a short release of the mic is no end again.
+        assert_eq!(d.page(secs(t0, 200), PageCall::Back("a".into())), None);
+        assert_eq!(second(&mut d, secs(t0, 201), false), None);
+        assert_eq!(second(&mut d, secs(t0, 206), false), None);
+        assert_eq!(second(&mut d, secs(t0, 207), true), None);
+
+        d.page(secs(t0, 210), PageCall::Gone("a".into()));
+        assert_eq!(
+            d.page(secs(t0, 220), PageCall::Started("b".into())),
+            changed("navegador", None)
+        );
+        d.page(secs(t0, 230), PageCall::Gone("b".into()));
+        assert_eq!(second(&mut d, secs(t0, 231), false), None);
+        assert_eq!(
+            second(&mut d, secs(t0, 234), false),
+            Some(MeetingEvent::Ended)
+        );
+    }
+
+    #[test]
+    fn only_the_call_of_the_meeting_ends_it() {
+        let t0 = Instant::now();
+        let mut d = browser_meeting(t0);
+        d.page(secs(t0, 5), PageCall::Started("b".into()));
+        assert_eq!(d.page(secs(t0, 6), PageCall::Ended("b".into())), None);
+        d.page(secs(t0, 7), PageCall::Started("c".into()));
+        assert_eq!(
+            d.page(secs(t0, 8), PageCall::Ended("a".into())),
+            Some(MeetingEvent::Ended)
+        );
+        // The other call goes on, and the mic is its own.
+        assert_eq!(second(&mut d, secs(t0, 9), true), started());
+
+        // A native meeting has nothing to do with a page.
+        let mut d = Debouncer::new(DebounceConfig::default());
+        d.observe(t0, Some(AppKey::Zoom), None);
+        assert!(d.observe(secs(t0, 3), Some(AppKey::Zoom), None).is_some());
+        d.page(secs(t0, 4), PageCall::Started("a".into()));
+        assert_eq!(d.page(secs(t0, 5), PageCall::Ended("a".into())), None);
+        assert_eq!(d.active(), Some(AppKey::Zoom));
+    }
+
+    #[test]
+    fn a_meeting_that_began_before_the_app_knew_its_call_takes_it() {
+        let t0 = Instant::now();
+        // The join screen already uses the mic.
+        let mut d = Debouncer::new(DebounceConfig::default());
+        second(&mut d, t0, true);
+        assert_eq!(second(&mut d, secs(t0, 3), true), started());
+        assert_eq!(d.page(secs(t0, 9), PageCall::Started("a".into())), None);
+        assert_eq!(
+            d.page(secs(t0, 20), PageCall::Ended("a".into())),
+            Some(MeetingEvent::Ended)
+        );
+        // The app opened in the middle of a call: only its end arrives.
+        let mut d = Debouncer::new(DebounceConfig::default());
+        second(&mut d, t0, true);
+        second(&mut d, secs(t0, 3), true);
+        assert_eq!(
+            d.page(secs(t0, 20), PageCall::Ended("x".into())),
+            Some(MeetingEvent::Ended)
+        );
     }
 
     /// A Teams meeting started at t=3 s with `title`.
