@@ -255,7 +255,7 @@ services:
     cpu_shares: 1024
     mem_limit: ${ECLUME_MEM_REDIS:-256m}
     memswap_limit: ${ECLUME_MEMSWAP_REDIS:-384m}
-    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     # Valkey (BSD-3-Clause) speaks the Redis protocol; the service keeps the `redis` name and URLs.
     # The command must be `valkey-server` (not its Redis-named symlink): only then the entrypoint drops root.
     command: ["valkey-server", "/usr/local/etc/redis/redis.conf"]
